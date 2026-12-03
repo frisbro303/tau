@@ -96,7 +96,9 @@ async function turn({ prompt, cwd, model, system, tools, resume }) {
         }
       } else if (m.type === "result") {
         emit({ type: "usage", context, written: m.usage?.output_tokens ?? 0 });
-        done(m.subtype === "success" ? null : (m.errors ?? []).join("\n") || m.subtype);
+        // A failure can come as a "success" marked an error (a model that isn't there, say), its why in `result`.
+        const failed = m.subtype !== "success" || m.is_error;
+        done(failed ? (m.errors ?? []).join("\n") || m.result || m.subtype : null);
       }
     }
   } catch (e) {
