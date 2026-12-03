@@ -51,7 +51,6 @@ pub struct Chat {
     /// None without a way to reach Claude.
     agent: Option<Arc<Mutex<Agent>>>,
     model: String,
-    cwd: PathBuf,
     items: Vec<Item>,
     input: Entity<TextField>,
     /// While a turn runs: what stops it.
@@ -104,7 +103,6 @@ impl Chat {
         Self {
             agent,
             model,
-            cwd,
             items,
             input,
             working: None,
@@ -383,13 +381,12 @@ impl Render for Chat {
             .child(
                 div()
                     .flex()
-                    .justify_between()
+                    .justify_end()
                     .px_4()
                     .py_1()
                     .bg(theme.surface)
                     .text_xs()
                     .text_color(theme.dim)
-                    .child(self.cwd.display().to_string())
                     .child(div().flex().gap_3().children(jobs).child(status).child(self.model.clone())),
             )
     }
