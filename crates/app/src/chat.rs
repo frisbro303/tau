@@ -14,8 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img,
-    prelude::*, px,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img, prelude::*, px,
 };
 use tau_agent::{Agent, Event, api, inbox, jobs};
 
@@ -367,18 +366,7 @@ impl Chat {
                 .child(div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
                 .into_any_element(),
         });
-        let source = text.to_string();
-        let copy = (!streaming).then(|| {
-            div()
-                .id(("copy", slot as usize))
-                .text_xs()
-                .text_color(theme.faint)
-                .cursor_pointer()
-                .hover(|style| style.text_color(theme.accent))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(source.clone())))
-                .child("copy source")
-        });
-        div().px_1().flex().flex_col().gap(px(10.)).children(pieces).child(div().flex().justify_end().children(copy)).into_any_element()
+        div().px_1().flex().flex_col().gap(px(10.)).children(pieces).into_any_element()
     }
 }
 

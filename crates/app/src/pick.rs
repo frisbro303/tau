@@ -1,6 +1,6 @@
 //! Selecting text in the typeset replies, as on a web page: drag across it (from one block
 //! into the next, and from reply to reply), double-click a word, triple-click a line,
-//! shift-click to extend; ⌘C copies it. A block is a picture, so this is drawn over it:
+//! shift-click to extend. What's selected is copied as the mouse comes up (⌘C copies it too). A block is a picture, so this is drawn over it:
 //! where its glyphs are ([`Glyph`]s, from the typesetter) says what's under the mouse and
 //! what to highlight. A click on a link opens it, if it's a web page.
 //!
@@ -280,13 +280,18 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                     return;
                 }
-                let clicked = STATE.with(|s| {
+                let (clicked, chose) = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let was = std::mem::replace(&mut s.dragging, false);
-                    was && s.range().is_none()
-                        && s.head.0 == id
-                        && s.down_at.is_some_and(|d| (d.x - e.position.x).abs() < px(3.) && (d.y - e.position.y).abs() < px(3.))
+                    // Every block hears it: the one the selection ends in answers.
+                    let ours = s.head.0 == id && s.anchor.is_some();
+                    let still = s.down_at.is_some_and(|d| (d.x - e.position.x).abs() < px(3.) && (d.y - e.position.y).abs() < px(3.));
+                    (was && ours && still && s.range().is_none(), ours && s.range().is_some())
                 });
+                // What's selected is copied as the mouse comes up.
+                if chose {
+                    copy(cx);
+                }
                 if !clicked {
                     return;
                 }
