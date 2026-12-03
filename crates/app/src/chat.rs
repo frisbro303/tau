@@ -71,6 +71,8 @@ pub struct Chat {
     /// None without a way to reach Claude.
     agent: Option<Arc<Mutex<Agent>>>,
     model: String,
+    /// The project.
+    cwd: PathBuf,
     items: Vec<Item>,
     /// Replies so far: the next one's slot.
     slots: u64,
@@ -172,6 +174,7 @@ impl Chat {
         Self {
             agent,
             model,
+            cwd,
             items,
             slots: 0,
             suggested: 0,
@@ -508,6 +511,55 @@ fn tokens(n: u64) -> String {
 }
 
 impl Chat {
+    /// What an empty conversation shows: what tau is, where, on what, and how it's used.
+    fn welcome(&self, theme: &Theme) -> impl IntoElement {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let folder = self.cwd.display().to_string();
+        let folder = match folder.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() => format!("~{rest}"),
+            _ => folder,
+        };
+        let hint = |keys: &'static str, what: &'static str| {
+            div()
+                .flex()
+                .gap_3()
+                .child(div().w(px(110.)).flex_none().text_right().font_family(theme.mono_font.clone()).text_color(theme.accent).child(keys))
+                .child(div().text_color(theme.muted_foreground).child(what))
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(18.))
+            .child(div().text_size(px(64.)).line_height(px(64.)).text_color(theme.accent).child("τ"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(folder))
+                    .child(div().text_sm().text_color(theme.dim).child(self.model.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .text_sm()
+                    .child(hint("Enter", "send"))
+                    .child(hint("/", "commands: /model, /clear, /copy, /jobs"))
+                    .child(hint("⌥Enter", "queue a message while it works"))
+                    .child(hint("Esc", "stop"))
+                    .child(hint("⇧-select", "quote a reply into the prompt")),
+            )
+    }
+
     /// A reply, typeset: as much as is, then what's come since as it is, and if it
     /// didn't compile, its source and why.
     fn render_reply(&self, slot: u64, text: &str, streaming: bool, theme: &Theme, window: &Window) -> AnyElement {
@@ -670,6 +722,7 @@ impl Render for Chat {
                             .child(div().p_4().flex().flex_col().gap_3().children(items)),
                     )
                     .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
+                    .children(self.items.is_empty().then(|| self.welcome(&theme)))
                     .children(copied),
             )
             .child(
