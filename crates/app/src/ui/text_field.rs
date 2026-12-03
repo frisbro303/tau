@@ -276,6 +276,9 @@ impl TextField {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
+        } else {
+            // Nothing selected here: what's selected in the conversation.
+            crate::select::copy(cx);
         }
     }
 

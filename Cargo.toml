@@ -22,6 +22,13 @@ futures = "0.3"
 # Shaders compile at launch: building them needs the Metal toolchain.
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 libc = "0.2"
+# Code in replies, highlighted: Sublime Text's grammars, with pure-Rust regexes.
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+# Math in replies, typeset.
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-render = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
 

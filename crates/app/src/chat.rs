@@ -19,7 +19,7 @@ use tau_agent::{Agent, Event, api, inbox, jobs};
 use crate::theme::{Theme, theme};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 
-actions!(chat, [Stop]);
+actions!(chat, [Stop, CopySelected]);
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
@@ -27,7 +27,7 @@ const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, /clear to start over)
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌘Enter: send now · Esc: stop)";
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat"))]);
+    cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat")), KeyBinding::new("cmd-c", CopySelected, Some("Chat"))]);
 }
 
 enum Item {
@@ -51,6 +51,8 @@ pub struct Chat {
     /// None without a way to reach Claude.
     agent: Option<Arc<Mutex<Agent>>>,
     model: String,
+    /// The project: where figures' paths are from.
+    cwd: PathBuf,
     items: Vec<Item>,
     input: Entity<TextField>,
     /// While a turn runs: what stops it.
@@ -103,6 +105,7 @@ impl Chat {
         Self {
             agent,
             model,
+            cwd,
             items,
             input,
             working: None,
@@ -271,7 +274,7 @@ impl Chat {
     fn render_item(&self, ix: usize, item: &Item, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match item {
             Item::User(text) => div().px_3().py_2().rounded_md().bg(theme.user_message).child(text.clone()).into_any_element(),
-            Item::Assistant(text) => div().px_1().child(text.trim().to_string()).into_any_element(),
+            Item::Assistant(text) => div().px_1().child(crate::md::render(text.trim(), theme, &format!("said-{ix}"), &self.cwd)).into_any_element(),
             Item::Error(text) => div().px_1().text_color(theme.danger).child(text.clone()).into_any_element(),
             Item::Note(text) => div().px_1().text_sm().text_color(theme.dim).child(text.clone()).into_any_element(),
             Item::Tool { name, summary, output, open, .. } => {
@@ -309,6 +312,16 @@ impl Chat {
     }
 }
 
+/// A count of tokens, short: 850, 12.3k, 1.2M.
+fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..100_000 => format!("{:.1}k", n as f64 / 1000.),
+        100_000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
 fn first_line(text: &str) -> SharedString {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
@@ -316,7 +329,8 @@ fn first_line(text: &str) -> SharedString {
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::select::frame(window);
         let theme = theme(cx).clone();
         let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, cx)).collect();
         let queued: Vec<AnyElement> = self
@@ -349,7 +363,7 @@ impl Render for Chat {
         let status = match (&self.working, self.usage) {
             (Some(cancel), _) if cancel.load(Ordering::SeqCst) => "stopping…".to_string(),
             (Some(_), _) => "working…".to_string(),
-            (None, Some((context, written))) => format!("context {}k · written {}k", context / 1000, written / 1000),
+            (None, Some((context, written))) => format!("context {} · written {}", tokens(context), tokens(written)),
             (None, None) => String::new(),
         };
         let jobs =
@@ -357,6 +371,15 @@ impl Render for Chat {
         div()
             .key_context("Chat")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
+            .on_action(|_: &CopySelected, _, cx| {
+                crate::select::copy(cx);
+            })
+            // A click anywhere drops what's selected (a click on text then selects anew).
+            .capture_any_mouse_down(|_, window, _| {
+                if crate::select::clear() {
+                    window.refresh();
+                }
+            })
             .size_full()
             .flex()
             .flex_col()
