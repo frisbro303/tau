@@ -1,16 +1,20 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
 //! - [`chat`]: the window: the conversation, the prompt, and the status bar
+//! - [`commands`]: the prompt's commands, and completing them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
 //! - [`ui`]: shared widgets
 //! - [`theme`]: colors and fonts
+//! - [`zoom`]: everything bigger or smaller
 
 mod chat;
+mod commands;
 mod pick;
 mod theme;
 mod typeset;
 mod ui;
+mod zoom;
 
 use std::path::PathBuf;
 
@@ -26,13 +30,25 @@ fn main() {
     Application::new().run(move |cx| {
         theme::install(cx.window_appearance(), cx);
         ui::text_field::bind_keys(cx);
+        zoom::load();
+        zoom::bind_keys(cx);
         chat::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| {
             tau_agent::jobs::kill_all();
             cx.quit();
         });
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)] }]);
+        cx.set_menus(vec![
+            Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)] },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Zoom In", zoom::ZoomIn),
+                    MenuItem::action("Zoom Out", zoom::ZoomOut),
+                    MenuItem::action("Actual Size", zoom::ActualSize),
+                ],
+            },
+        ]);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 tau_agent::jobs::kill_all();

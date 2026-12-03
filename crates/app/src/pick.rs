@@ -1,6 +1,8 @@
 //! Selecting text in the typeset replies, as on a web page: drag across it (from one block
 //! into the next, and from reply to reply), double-click a word, triple-click a line,
-//! shift-click to extend. What's selected is copied as the mouse comes up (⌘C copies it too). A block is a picture, so this is drawn over it:
+//! What's selected is copied as the mouse comes up (⌘C copies it too), and "Copied" shows
+//! there for a moment. Selected with shift held, it goes into the prompt instead, where the
+//! cursor is: a quick way to quote the agent back to itself. A block is a picture, so this is drawn over it:
 //! where its glyphs are ([`Glyph`]s, from the typesetter) says what's under the mouse and
 //! what to highlight. A click on a link opens it, if it's a web page.
 //!
@@ -34,6 +36,8 @@ struct State {
     dragging: bool,
     /// Where the mouse went down: a click (not a drag) on a link opens it.
     down_at: Option<Point<Pixels>>,
+    /// Shift was held: what's selected goes into the prompt, not onto the clipboard.
+    into_prompt: bool,
 }
 
 impl State {
@@ -82,6 +86,26 @@ impl State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// What was done with a selection, where, and when: it's said there for a moment.
+    static NOTICE: std::cell::Cell<Option<(std::time::Instant, Point<Pixels>, &'static str)>> = const { std::cell::Cell::new(None) };
+    /// What puts text into the prompt: the conversation's.
+    static INTO_PROMPT: RefCell<Option<IntoPrompt>> = RefCell::new(None);
+}
+
+/// What puts text into the prompt.
+type IntoPrompt = Box<dyn Fn(String, &mut gpui::Window, &mut App)>;
+
+/// How long the notice shows.
+const NOTICE_FOR: std::time::Duration = std::time::Duration::from_millis(1200);
+
+/// What to say about a selection just taken ("Copied", "Added to prompt"), and where (in the window).
+pub fn notice() -> Option<(Point<Pixels>, &'static str)> {
+    NOTICE.get().filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(_, at, what)| (at, what))
+}
+
+/// What a selection made with shift held goes to.
+pub fn on_into_prompt(put: impl Fn(String, &mut gpui::Window, &mut App) + 'static) {
+    INTO_PROMPT.with(|p| *p.borrow_mut() = Some(Box::new(put)));
 }
 
 /// A new frame: where blocks were painted before is gone.
@@ -243,16 +267,14 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                     let at = place(&glyphs, local(e.position));
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
-                        let extending = e.modifiers.shift && s.anchor.is_some();
                         let (from, to) = match e.click_count {
                             1 => (at, at),
                             2 => word(&glyphs, at),
                             _ => line(&glyphs, at),
                         };
-                        if !extending {
-                            s.anchor = Some((id, from));
-                        }
+                        s.anchor = Some((id, from));
                         s.head = (id, to);
+                        s.into_prompt = e.modifiers.shift;
                         s.dragging = e.click_count == 1;
                         s.down_at = Some(e.position);
                     });
@@ -280,17 +302,35 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                     return;
                 }
-                let (clicked, chose) = STATE.with(|s| {
+                let (clicked, chose, into_prompt) = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let was = std::mem::replace(&mut s.dragging, false);
                     // Every block hears it: the one the selection ends in answers.
                     let ours = s.head.0 == id && s.anchor.is_some();
                     let still = s.down_at.is_some_and(|d| (d.x - e.position.x).abs() < px(3.) && (d.y - e.position.y).abs() < px(3.));
-                    (was && ours && still && s.range().is_none(), ours && s.range().is_some())
+                    (was && ours && still && s.range().is_none(), ours && s.range().is_some(), s.into_prompt)
                 });
-                // What's selected is copied as the mouse comes up.
-                if chose {
-                    copy(cx);
+                // What's selected is copied as the mouse comes up (or with shift, put into the
+                // prompt), and that's said, for a moment.
+                let done = match (chose, into_prompt) {
+                    (false, _) => None,
+                    (true, false) => copy(cx).then_some("Copied"),
+                    (true, true) => selected().and_then(|text| {
+                        clear();
+                        let put = INTO_PROMPT.with(|p| p.borrow_mut().take())?;
+                        put(text, window, cx);
+                        INTO_PROMPT.with(|p| *p.borrow_mut() = Some(put));
+                        Some("Added to prompt")
+                    }),
+                };
+                if let Some(what) = done {
+                    NOTICE.set(Some((std::time::Instant::now(), e.position, what)));
+                    window.refresh();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(NOTICE_FOR).await;
+                        cx.update(|cx| cx.refresh_windows()).ok();
+                    })
+                    .detach();
                 }
                 if !clicked {
                     return;

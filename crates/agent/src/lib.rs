@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
+/// Claude's models, for `/model`.
+pub const MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"];
+
 /// What happens while the agent works, as it happens.
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -97,6 +100,14 @@ impl Agent {
         match &self.backend {
             Backend::Sdk(sdk) => &sdk.model,
             Backend::Api { client, .. } => &client.model,
+        }
+    }
+
+    /// Go on with `model`: the conversation carries on.
+    pub fn set_model(&mut self, model: &str) {
+        match &mut self.backend {
+            Backend::Sdk(sdk) => sdk.model = model.to_string(),
+            Backend::Api { client, .. } => client.model = model.to_string(),
         }
     }
 

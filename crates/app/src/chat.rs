@@ -13,19 +13,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
-use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img, prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img, prelude::*};
 use tau_agent::{Agent, Event, api, inbox, jobs};
 
 use crate::theme::{Theme, theme};
 use crate::ui::text_field::{TextField, TextFieldEvent};
+use crate::zoom::px;
 
 actions!(chat, [Stop, CopySelected]);
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
-const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, /clear to start over)";
+const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, / for commands)";
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌘Enter: send now · Esc: stop)";
 
 pub fn bind_keys(cx: &mut App) {
@@ -66,6 +65,8 @@ pub struct Chat {
     items: Vec<Item>,
     /// Replies so far: the next one's slot.
     slots: u64,
+    /// Which of the commands suggested for what's typed is picked.
+    suggested: usize,
     input: Entity<TextField>,
     /// While a turn runs: what stops it.
     working: Option<Arc<AtomicBool>>,
@@ -87,7 +88,13 @@ impl Chat {
             TextFieldEvent::Submit => this.submit(false, cx),
             TextFieldEvent::SubmitNow => this.submit(true, cx),
             TextFieldEvent::Cancel => this.stop(cx),
-            _ => {}
+            TextFieldEvent::Changed => {
+                this.suggested = 0;
+                cx.notify();
+            }
+            TextFieldEvent::Up => this.move_suggestion(-1, cx),
+            TextFieldEvent::Down => this.move_suggestion(1, cx),
+            TextFieldEvent::Complete => drop(this.complete(cx)),
         });
         // Under the user's Claude login, through the Agent SDK; with TAU_BACKEND=api, an API key.
         let mut items = vec![];
@@ -101,6 +108,15 @@ impl Chat {
             Some(Agent::with_login(&model, cwd.clone()))
         };
         let agent = agent.map(|agent| Arc::new(Mutex::new(agent)));
+
+        // A selection made with shift held goes into the prompt, where the cursor is.
+        let chat = cx.entity().downgrade();
+        let field = input.clone();
+        crate::pick::on_into_prompt(move |text, window, cx| {
+            field.update(cx, |field, cx| field.insert(&text, cx));
+            field.read(cx).focus(window);
+            chat.update(cx, |_, cx| cx.notify()).ok();
+        });
 
         // Background jobs finishing: told here as well as to the model.
         let (finished_tx, mut finished_rx) = futures::channel::mpsc::unbounded::<jobs::Job>();
@@ -119,6 +135,7 @@ impl Chat {
             model,
             items,
             slots: 0,
+            suggested: 0,
             input,
             working: None,
             after: AfterTurn::Send,
@@ -131,6 +148,16 @@ impl Chat {
 
     /// Enter (`now`: ⌘Enter): send, or while it works, queue (and with `now`, interrupt to send).
     fn submit(&mut self, now: bool, cx: &mut Context<Self>) {
+        // A command half typed: Enter completes it, and runs it if that's all it needs.
+        let typed = self.input.read(cx).text().to_string();
+        if let Some(picked) = self.suggestions(cx).into_iter().nth(self.suggested)
+            && picked.text.trim() != typed.trim()
+        {
+            self.complete(cx);
+            if !picked.complete {
+                return cx.notify();
+            }
+        }
         let text = self.input.read(cx).text().trim().to_string();
         self.input.update(cx, |field, cx| field.set_text("", cx));
         if self.working.is_some() {
@@ -146,17 +173,74 @@ impl Chat {
         if text.is_empty() {
             return;
         }
-        if text == "/clear" {
-            if let Some(agent) = &self.agent {
-                agent.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            }
-            self.items.clear();
-            crate::pick::forget();
-            self.usage = None;
-            self.items.push(Item::Note("Started over.".into()));
-            return cx.notify();
+        if let Some((name, arg)) = crate::commands::parse(&text) {
+            return self.run_command(name, &arg, cx);
         }
         self.start_turn(text, cx);
+    }
+
+    /// The commands suggested for what's typed: only while idle (working, what's typed steers).
+    fn suggestions(&self, cx: &App) -> Vec<crate::commands::Suggestion> {
+        if self.working.is_some() {
+            return vec![];
+        }
+        crate::commands::suggestions(self.input.read(cx).text())
+    }
+
+    fn move_suggestion(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.suggestions(cx).len();
+        if count > 0 {
+            self.suggested = (self.suggested as isize + by).rem_euclid(count as isize) as usize;
+            cx.notify();
+        }
+    }
+
+    /// Tab: what's typed becomes the picked suggestion. Whether there was one to take.
+    fn complete(&mut self, cx: &mut Context<Self>) -> Option<crate::commands::Suggestion> {
+        let picked = self.suggestions(cx).into_iter().nth(self.suggested)?;
+        self.input.update(cx, |field, cx| field.set_text(picked.text.clone(), cx));
+        self.suggested = 0;
+        Some(picked)
+    }
+
+    fn run_command(&mut self, name: &str, arg: &str, cx: &mut Context<Self>) {
+        let note = match name {
+            "clear" => {
+                if let Some(agent) = &self.agent {
+                    agent.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+                self.items.clear();
+                crate::pick::forget();
+                self.usage = None;
+                "Started over.".to_string()
+            }
+            "copy" => match self.items.iter().rev().find_map(|item| if let Item::Assistant { text, .. } = item { Some(text.clone()) } else { None }) {
+                Some(text) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    "Copied the last reply's source.".to_string()
+                }
+                None => "There's no reply to copy yet.".to_string(),
+            },
+            "jobs" => match tau_agent::tools::run("jobs", &serde_json::json!({ "action": "list" }), std::path::Path::new("/"), &AtomicBool::new(false)) {
+                Ok(list) | Err(list) => list,
+            },
+            "model" if arg.is_empty() => format!("The model is {}. Others: {}.", self.model, tau_agent::MODELS.join(", ")),
+            // A model's name is one word: claude-…; anything else is a slip.
+            "model" if !(arg.starts_with("claude-") && !arg.contains(char::is_whitespace)) => {
+                format!("There's no model \"{arg}\". Try one of {}.", tau_agent::MODELS.join(", "))
+            }
+            "model" => {
+                if let Some(agent) = &self.agent {
+                    agent.lock().unwrap_or_else(|e| e.into_inner()).set_model(arg);
+                }
+                self.model = arg.to_string();
+                format!("Going on with {arg}.")
+            }
+            _ => return,
+        };
+        self.items.push(Item::Note(note));
+        self.scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     /// A turn with `prompt` (empty: only what's in the inbox, a job's end, say).
@@ -346,14 +430,15 @@ impl Chat {
     /// didn't compile, its source and why.
     fn render_reply(&self, slot: u64, text: &str, streaming: bool, theme: &Theme, window: &Window) -> AnyElement {
         // The transcript's width, inside its padding and the reply's.
-        let width = f32::from(window.viewport_size().width) - 2. * 16. - 2. * 4.;
-        let blocks = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), theme);
+        let zoom = crate::zoom::get();
+        let width = f32::from(window.viewport_size().width) - (2. * 16. + 2. * 4.) * zoom;
+        let blocks = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), zoom, theme);
         let pieces = blocks.into_iter().enumerate().map(|(i, shown)| match shown {
             crate::typeset::Shown::Page(page) => div()
                 .relative()
                 .flex_none()
-                .w(px(page.width))
-                .h(px(page.height))
+                .w(gpui::px(page.width))
+                .h(gpui::px(page.height))
                 .child(img(page.image).size_full())
                 .child(crate::pick::overlay(slot * 10_000 + i as u64, page.glyphs, page.links, theme.link.opacity(0.35)))
                 .into_any_element(),
@@ -378,6 +463,7 @@ fn first_line(text: &str) -> SharedString {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::zoom::apply(window);
         crate::pick::frame();
         let theme = theme(cx).clone();
         let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, window, cx)).collect();
@@ -407,6 +493,33 @@ impl Render for Chat {
                     .into_any_element()
             })
             .collect();
+        // The commands what's typed could be: the picked one marked; a click takes one.
+        let suggestions: Vec<AnyElement> = self
+            .suggestions(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, suggestion)| {
+                let picked = ix == self.suggested;
+                div()
+                    .id(("suggestion", ix))
+                    .flex()
+                    .gap_3()
+                    .px_2()
+                    .py(px(3.))
+                    .rounded_sm()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(picked, |d| d.bg(theme.user_message))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.suggested = ix;
+                        this.complete(cx);
+                        this.input.read(cx).focus(window);
+                    }))
+                    .child(div().font_family(theme.mono_font.clone()).text_color(if picked { theme.foreground } else { theme.accent }).child(suggestion.label))
+                    .child(div().text_color(theme.muted_foreground).child(suggestion.about))
+                    .into_any_element()
+            })
+            .collect();
         let jobs_running = jobs::running();
         let status = match (&self.working, self.usage) {
             (Some(cancel), _) if cancel.load(Ordering::SeqCst) => "stopping…".to_string(),
@@ -416,8 +529,25 @@ impl Render for Chat {
         };
         let jobs =
             (jobs_running > 0).then(|| div().text_color(theme.accent).child(format!("{jobs_running} job{} running", if jobs_running == 1 { "" } else { "s" })));
+        // "Copied" (or "Added to prompt"), for a moment, where a selection was taken.
+        let copied = crate::pick::notice().map(|(at, what)| {
+            div()
+                .absolute()
+                .left(at.x + px(10.))
+                .top(at.y - px(36.))
+                .px_2()
+                .py(px(4.))
+                .rounded_md()
+                .bg(theme.accent)
+                .shadow_md()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.background)
+                .child(what)
+        });
         div()
             .key_context("Chat")
+            .relative()
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
             .on_action(|_: &CopySelected, _, cx| {
                 crate::pick::copy(cx);
@@ -440,7 +570,15 @@ impl Render for Chat {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(div().id("transcript").size_full().overflow_y_scroll().track_scroll(&self.scroll).p_4().flex().flex_col().gap_3().children(items))
+                    .child(
+                        // Padded inside: padding on the scrolled box itself would make it overflow by as much.
+                        div()
+                            .id("transcript")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(div().p_4().flex().flex_col().gap_3().children(items)),
+                    )
                     .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground)),
             )
             .child(
@@ -454,6 +592,7 @@ impl Render for Chat {
                     .flex_col()
                     .gap_2()
                     .children(queued)
+                    .children(suggestions)
                     .child(self.input.clone()),
             )
             .child(
@@ -467,5 +606,6 @@ impl Render for Chat {
                     .text_color(theme.dim)
                     .child(div().flex().gap_3().children(jobs).child(status).child(self.model.clone())),
             )
+            .children(copied)
     }
 }

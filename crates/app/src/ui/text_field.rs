@@ -138,6 +138,15 @@ impl TextField {
         cx.notify();
     }
 
+    /// Put `text` in where the cursor is (over what's selected), apart from what's beside it.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let range = self.selected.clone();
+        let before = self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        let after = self.text[range.end..].chars().next().is_some_and(|c| !c.is_whitespace());
+        let text = format!("{}{}{}", if before { " " } else { "" }, text.trim(), if after { " " } else { "" });
+        self.replace(range, &text, cx);
+    }
+
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = placeholder.into();
         cx.notify();

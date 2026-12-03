@@ -30,7 +30,8 @@ struct Geometry {
 fn geometry(handle: &ScrollHandle, track: Bounds<Pixels>) -> Option<Geometry> {
     let viewport = f32::from(handle.bounds().size.height);
     let scroll = f32::from(handle.max_offset().height);
-    if scroll <= 0.5 || viewport <= 0. {
+    // A pixel or two over is rounding, not more to see.
+    if scroll <= 2. || viewport <= 0. {
         return None;
     }
     let length = f32::from(track.size.height);

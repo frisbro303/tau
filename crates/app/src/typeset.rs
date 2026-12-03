@@ -75,7 +75,9 @@ pub enum Shown {
 /// What's needed to typeset: what changes the picture.
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Look {
+    /// The page's width, in points (a point is a pixel, unzoomed).
     width: u32,
+    zoom_x100: u32,
     /// Pixels to a point.
     scale_x100: u32,
     colors: Vec<String>,
@@ -115,16 +117,16 @@ fn hex(color: Hsla) -> String {
     format!("{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
 }
 
-fn look(width: f32, scale: f32, t: &Theme) -> Look {
+fn look(width: f32, scale: f32, zoom: f32, t: &Theme) -> Look {
     let colors =
         [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent].into_iter().chain(t.syntax).map(hex).collect();
-    Look { width: width.max(100.).round() as u32, scale_x100: (scale * 100.).round() as u32, colors }
+    Look { width: (width / zoom).max(100.).round() as u32, zoom_x100: (zoom * 100.).round() as u32, scale_x100: (scale * 100.).round() as u32, colors }
 }
 
 /// Reply `slot`'s `source` (`streaming`: still coming), typeset a block at a time,
-/// `width` pixels wide at `scale` pixels to a pixel, in `t`'s colors.
-pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, t: &Theme) -> Vec<Shown> {
-    let look = look(width, scale, t);
+/// `width` pixels wide at `scale` pixels to a pixel and `zoom`ed, in `t`'s colors.
+pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, zoom: f32, t: &Theme) -> Vec<Shown> {
+    let look = look(width, scale, zoom, t);
     let blocks = blocks(source);
     let count = blocks.len();
     let mut state = state();
@@ -419,16 +421,24 @@ mod world {
             let compiled = typst::compile::<PagedDocument>(&*self).output;
             let document = compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))?;
             let page = document.pages().first().ok_or("nothing typeset")?;
-            let scale = look.scale_x100 as f32 / 100.;
+            // Zoomed, a point is more pixels; drawn at the screen's resolution.
+            let zoom = look.zoom_x100 as f32 / 100.;
+            let scale = look.scale_x100 as f32 / 100. * zoom;
             let options = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(scale as f64), ..Default::default() };
             let png = typst_render::render(page, &options).encode_png().map_err(|e| e.to_string())?;
             let size = page.frame.size();
             let (mut glyphs, mut links) = (vec![], vec![]);
             walk(&page.frame, Transform::identity(), &mut glyphs, &mut links);
+            for g in &mut glyphs {
+                (g.x, g.y, g.w, g.h) = (g.x * zoom, g.y * zoom, g.w * zoom, g.h * zoom);
+            }
+            for l in &mut links {
+                (l.x, l.y, l.w, l.h) = (l.x * zoom, l.y * zoom, l.w * zoom, l.h * zoom);
+            }
             Ok(Page {
                 image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
-                width: size.x.to_pt() as f32,
-                height: size.y.to_pt() as f32,
+                width: size.x.to_pt() as f32 * zoom,
+                height: size.y.to_pt() as f32 * zoom,
                 glyphs: std::sync::Arc::new(in_reading_order(glyphs)),
                 links: std::sync::Arc::new(links),
             })
@@ -532,7 +542,7 @@ mod tests {
     #[test]
     fn a_reply_is_typeset_in_pis_look() {
         let t = crate::theme::dark();
-        let look = look(600., 2., &t);
+        let look = look(600., 2., 1., &t);
         let mut doc = world::Doc::new();
         let source = "= Mean\n\nThe *sample mean* is $overline(x) = 1/n sum_(i=1)^n x_i$, with `xs`:\n\n```rust\nfn mean(xs: &[f64]) -> f64 { xs.iter().sum::<f64>() / xs.len() as f64 }\n```\n\n- one\n- two\n\n#table(columns: 2, [a], [b])\n";
         let page = doc.typeset(source, &look).unwrap();
@@ -559,7 +569,7 @@ mod tests {
         assert_eq!(repair("#link(\"https://ty"), "#link(\"https://ty\")");
         assert_eq!(repair("done: `x` and $y$ and *z*"), "done: `x` and $y$ and *z*");
         let mut doc = world::Doc::new();
-        let look = look(500., 1., &crate::theme::dark());
+        let look = look(500., 1., 1., &crate::theme::dark());
         for cut in ["= Mean\n\nThe *sample", "$ sum_(i=1", "```rust\nfn mean(xs: &[f64]", "#table(columns: 2, [a], [b"] {
             assert!(doc.typeset(&repair(cut), &look).is_ok(), "{cut:?} repaired: {:?}", repair(cut));
         }
@@ -567,7 +577,7 @@ mod tests {
 
     #[test]
     fn the_theme_is_a_tm_theme() {
-        let theme = tm_theme(&look(600., 2., &crate::theme::dark()));
+        let theme = tm_theme(&look(600., 2., 1., &crate::theme::dark()));
         assert!(theme.contains("<string>comment</string>") && theme.matches("<dict><key>scope</key>").count() == 6);
     }
 }
