@@ -1,0 +1,33 @@
+# Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
+#
+# Layered like ghostwrite: the pure crate at the bottom, the gpui app on top.
+# Nothing below `app` knows about the UI.
+#
+#   agent  the model's API, the loop (ask, run tools, ask again), and the tools
+#   app    the gpui application (binary `tau`)
+[workspace]
+resolver = "3"
+members = ["crates/agent", "crates/app"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+tau-agent = { path = "crates/agent" }
+
+futures = "0.3"
+# Shaders compile at launch: building them needs the Metal toolchain.
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+libc = "0.2"
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
