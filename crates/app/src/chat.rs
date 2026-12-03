@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
+use gpui::AnimationExt as _;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img, prelude::*};
 use tau_agent::{Agent, Event, inbox, jobs};
 
@@ -26,6 +27,9 @@ use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::zoom::px;
 
 actions!(chat, [Stop, CopySelected]);
+
+/// When notices are counted from: each one's animation is told apart by when it began.
+static NOTICES_SINCE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
@@ -610,20 +614,26 @@ impl Render for Chat {
         let jobs =
             (jobs_running > 0).then(|| div().text_color(theme.accent).child(format!("{jobs_running} job{} running", if jobs_running == 1 { "" } else { "s" })));
         // "Copied" (or "Added to prompt"), for a moment, where a selection was taken.
-        let copied = crate::pick::notice().map(|(at, what)| {
+        // "Copied" (or "Added to prompt"): a small label in the conversation's corner,
+        // there for a moment and fading out.
+        let copied = crate::pick::notice().map(|(what, when, lasts)| {
+            let started = when.duration_since(*NOTICES_SINCE.get_or_init(std::time::Instant::now)).as_millis() as usize;
+            let left = lasts.saturating_sub(when.elapsed());
             div()
                 .absolute()
-                .left(at.x + px(10.))
-                .top(at.y - px(36.))
+                .bottom(px(10.))
+                .right(px(18.))
                 .px_2()
-                .py(px(4.))
+                .py(px(2.))
                 .rounded_md()
-                .bg(theme.accent)
-                .shadow_md()
+                .bg(theme.foreground)
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.background)
                 .child(what)
+                .with_animation(("notice", started), gpui::Animation::new(left), |label, done| {
+                    // Held, then faded.
+                    label.opacity(if done < 0.5 { 1. } else { 1. - (done - 0.5) / 0.5 })
+                })
         });
         div()
             .key_context("Chat")
@@ -659,7 +669,8 @@ impl Render for Chat {
                             .track_scroll(&self.scroll)
                             .child(div().p_4().flex().flex_col().gap_3().children(items)),
                     )
-                    .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground)),
+                    .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
+                    .children(copied),
             )
             .child(
                 div()
@@ -686,6 +697,5 @@ impl Render for Chat {
                     .text_color(theme.dim)
                     .child(div().flex().gap_3().children(jobs).child(status).child(self.model.clone())),
             )
-            .children(copied)
     }
 }

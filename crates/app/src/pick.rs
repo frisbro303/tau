@@ -96,11 +96,12 @@ thread_local! {
 type IntoPrompt = Box<dyn Fn(String, &mut gpui::Window, &mut App)>;
 
 /// How long the notice shows.
-const NOTICE_FOR: std::time::Duration = std::time::Duration::from_millis(1200);
+const NOTICE_FOR: std::time::Duration = std::time::Duration::from_millis(1400);
 
-/// What to say about a selection just taken ("Copied", "Added to prompt"), and where (in the window).
-pub fn notice() -> Option<(Point<Pixels>, &'static str)> {
-    NOTICE.get().filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(_, at, what)| (at, what))
+/// What to say about a selection just taken ("Copied", "Added to prompt"), when it was
+/// taken (to tell one notice from the next), and how long it shows.
+pub fn notice() -> Option<(&'static str, std::time::Instant, std::time::Duration)> {
+    NOTICE.get().filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(when, _, what)| (what, when, NOTICE_FOR))
 }
 
 /// What a selection made with shift held goes to.
