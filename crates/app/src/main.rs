@@ -1,11 +1,13 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
 //! - [`chat`]: the window: the conversation, the prompt, and the status bar
-//! - [`typeset`]: the agent's replies, written in Typst, typeset
+//! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
+//! - [`pick`]: selecting text in them, and following their links
 //! - [`ui`]: shared widgets
 //! - [`theme`]: colors and fonts
 
 mod chat;
+mod pick;
 mod theme;
 mod typeset;
 mod ui;

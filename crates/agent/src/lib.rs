@@ -72,7 +72,7 @@ pub fn system(cwd: &Path) -> String {
          - Write your replies in Typst markup, not Markdown: tau typesets them with Typst. \
          = Heading, == Subheading; *bold*, _italic_; - bullets, + numbered; `code` and ```rust fenced blocks```; \
          #link(\"https://…\")[text]; math as $x_i^2$ in a line and $ sum_(i=1)^n x_i $ (spaces inside) on its own line, \
-         in Typst's math (frac(a, b), sqrt(x), overline(x), alpha, RR); tables as #table(columns: 2, [a], [b]). \
+         in Typst's math (frac(a, b), sqrt(x), overline(x), alpha, RR, arrows as -> or arrow.r); tables as #table(columns: 2, [a], [b]). \
          Escape a literal * _ $ # @ or < with a backslash. Keep to markup: no #set, #show, #import or loops.\n\n\
          {}\n\n\
          Working directory: {}\nPlatform: {}",

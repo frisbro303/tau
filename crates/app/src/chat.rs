@@ -22,7 +22,7 @@ use tau_agent::{Agent, Event, api, inbox, jobs};
 use crate::theme::{Theme, theme};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 
-actions!(chat, [Stop]);
+actions!(chat, [Stop, CopySelected]);
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
@@ -30,7 +30,7 @@ const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, /clear to start over)
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌘Enter: send now · Esc: stop)";
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat"))]);
+    cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat")), KeyBinding::new("cmd-c", CopySelected, Some("Chat"))]);
 }
 
 enum Item {
@@ -347,11 +347,25 @@ impl Chat {
     fn render_reply(&self, slot: u64, text: &str, streaming: bool, theme: &Theme, window: &Window) -> AnyElement {
         // The transcript's width, inside its padding and the reply's.
         let width = f32::from(window.viewport_size().width) - 2. * 16. - 2. * 4.;
-        let shown = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), theme);
-        let rest = text.get(shown.covers..).unwrap_or_default().trim();
-        let page = shown.page.map(|page| img(page.image).flex_none().w(px(page.width)).h(px(page.height)));
-        let plain = (!rest.is_empty()).then(|| div().whitespace_normal().child(rest.to_string()));
-        let error = shown.error.map(|why| div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")));
+        let blocks = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), theme);
+        let pieces = blocks.into_iter().enumerate().map(|(i, shown)| match shown {
+            crate::typeset::Shown::Page(page) => div()
+                .relative()
+                .flex_none()
+                .w(px(page.width))
+                .h(px(page.height))
+                .child(img(page.image).size_full())
+                .child(crate::pick::overlay(slot * 10_000 + i as u64, page.glyphs, page.links, theme.link.opacity(0.35)))
+                .into_any_element(),
+            crate::typeset::Shown::Plain(text) => div().whitespace_normal().child(text).into_any_element(),
+            crate::typeset::Shown::Failed(text, why) => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().font_family(theme.mono_font.clone()).text_size(px(12.)).text_color(theme.muted_foreground).child(text))
+                .child(div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
+                .into_any_element(),
+        });
         let source = text.to_string();
         let copy = (!streaming).then(|| {
             div()
@@ -361,18 +375,9 @@ impl Chat {
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme.accent))
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(source.clone())))
-                .child("copy")
+                .child("copy source")
         });
-        div()
-            .px_1()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(page)
-            .children(plain)
-            .children(error)
-            .child(div().flex().justify_end().children(copy))
-            .into_any_element()
+        div().px_1().flex().flex_col().gap(px(10.)).children(pieces).child(div().flex().justify_end().children(copy)).into_any_element()
     }
 }
 
@@ -424,6 +429,15 @@ impl Render for Chat {
         div()
             .key_context("Chat")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
+            .on_action(|_: &CopySelected, _, cx| {
+                crate::pick::copy(cx);
+            })
+            // A click anywhere drops what's selected (a click on a reply then selects anew).
+            .capture_any_mouse_down(|_, window, _| {
+                if crate::pick::clear() {
+                    window.refresh();
+                }
+            })
             .size_full()
             .flex()
             .flex_col()

@@ -2,11 +2,18 @@
 //! document as wide as the conversation, as tall as it needs, in pi's colors, drawn as
 //! a picture at the screen's resolution.
 //!
-//! Typesetting is in the background, on a thread of its own with the fonts loaded once:
-//! until a reply's ready, the last version of it that was is shown, and what's come
-//! since as plain text. While it streams, only whole paragraphs are typeset (up to the
-//! last blank line), so a half-written one doesn't fail. A reply that doesn't compile
-//! when it's done shows its source, and why.
+//! Typesetting is in the background, on a thread of its own with the fonts loaded once;
+//! of the versions of a reply waiting, only the newest is typeset, so it keeps up.
+//! Until a version's ready, the last one that was is shown.
+//!
+//! A reply is typeset a block at a time (what's between blank lines, a code fence whole):
+//! a slip in one shows that block's source and why, and the rest is typeset all the same;
+//! and while it streams, the blocks before the last are done and kept, so only the one
+//! being written is typeset again, with what's still open in it closed for now ([`repair`]:
+//! a `$`, a code fence, a `*`, a bracket).
+//!
+//! Each picture comes with where its glyphs and links are, so its text can be selected
+//! and its links clicked ([`crate::pick`]).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -22,20 +29,47 @@ use crate::theme::Theme;
 const SIZE: f32 = 14.;
 const MONO_SIZE: f32 = 12.;
 
-/// A reply typeset: the picture, and its size in (logical) pixels.
+/// A block typeset: the picture, its size in (logical) pixels, and where its glyphs
+/// and links are.
 #[derive(Clone)]
 pub struct Page {
     pub image: Arc<Image>,
     pub width: f32,
     pub height: f32,
+    pub glyphs: Arc<Vec<Glyph>>,
+    pub links: Arc<Vec<Link>>,
 }
 
-/// What to show of a reply: the picture of as much of it as has been typeset (`covers`
-/// bytes of its source), and if it failed, why.
-pub struct Shown {
-    pub page: Option<Page>,
-    pub covers: usize,
-    pub error: Option<String>,
+/// A glyph on the page: its box (in pixels from the page's top left), the text it
+/// stands for, and which line it's on (counted down the page).
+#[derive(Clone, Debug)]
+pub struct Glyph {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub text: String,
+    pub line: u32,
+}
+
+/// A link on the page: its box, and where it goes.
+#[derive(Clone, Debug)]
+pub struct Link {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub url: String,
+}
+
+/// What to show of a block of a reply.
+pub enum Shown {
+    /// Typeset (perhaps an earlier version of it, while the newest is).
+    Page(Page),
+    /// Not typeset yet: its source, as it is.
+    Plain(String),
+    /// It didn't compile: its source, and why.
+    Failed(String, String),
 }
 
 /// What's needed to typeset: what changes the picture.
@@ -57,8 +91,8 @@ struct Job {
 #[derive(Default)]
 struct State {
     done: HashMap<u64, Result<Page, String>>,
-    /// Each reply's last picture: what it covers.
-    last: HashMap<String, (Page, usize)>,
+    /// Each reply's last picture.
+    last: HashMap<String, Page>,
     asked: HashMap<u64, ()>,
     send: Option<Sender<Job>>,
 }
@@ -87,43 +121,165 @@ fn look(width: f32, scale: f32, t: &Theme) -> Look {
     Look { width: width.max(100.).round() as u32, scale_x100: (scale * 100.).round() as u32, colors }
 }
 
-/// Reply `slot`'s `source` (`streaming`: still coming), typeset `width` pixels wide at
-/// `scale` pixels to a pixel, in `t`'s colors: as much of it as there is.
-pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, t: &Theme) -> Shown {
+/// Reply `slot`'s `source` (`streaming`: still coming), typeset a block at a time,
+/// `width` pixels wide at `scale` pixels to a pixel, in `t`'s colors.
+pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, t: &Theme) -> Vec<Shown> {
     let look = look(width, scale, t);
-    // Streaming, whole paragraphs only.
-    let upto = if streaming { source.rfind("\n\n").unwrap_or(0) } else { source.len() };
-    let wanted = &source[..upto];
+    let blocks = blocks(source);
+    let count = blocks.len();
     let mut state = state();
-    let last = state.last.get(slot).cloned();
-    let stale = |last: Option<(Page, usize)>| match last {
-        Some((page, covers)) if covers <= source.len() => Shown { page: Some(page), covers, error: None },
-        _ => Shown { page: None, covers: 0, error: None },
-    };
-    if wanted.trim().is_empty() {
-        return stale(None);
-    }
-    let key = {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (wanted, &look).hash(&mut h);
-        h.finish()
-    };
-    match state.done.get(&key).cloned() {
-        Some(Ok(page)) => {
-            state.last.insert(slot.to_string(), (page.clone(), upto));
-            Shown { page: Some(page), covers: upto, error: None }
-        }
-        Some(Err(why)) if !streaming => Shown { error: Some(why), ..stale(last) },
-        // Streaming, a failure's only for now: what's come before still shows.
-        Some(Err(_)) => stale(last),
-        None => {
-            if state.asked.insert(key, ()).is_none() {
-                let job = Job { key, slot: slot.to_string(), source: wanted.to_string(), look };
-                state.send.get_or_insert_with(start).send(job).ok();
+    let mut shown = vec![];
+    for (i, block) in blocks.into_iter().enumerate() {
+        let text = &source[block];
+        // The block being written: what's open in it, closed for now.
+        let writing = streaming && i + 1 == count;
+        let typst = if writing { repair(text) } else { text.to_string() };
+        let piece = format!("{slot}-{i}");
+        let key = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&typst, &look).hash(&mut h);
+            h.finish()
+        };
+        let last = state.last.get(&piece).cloned();
+        shown.push(match state.done.get(&key).cloned() {
+            Some(Ok(page)) => {
+                state.last.insert(piece, page.clone());
+                Shown::Page(page)
             }
-            stale(last)
+            // Half-written, it may not compile yet: what was, or the text.
+            Some(Err(_)) if writing => last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page),
+            Some(Err(why)) => Shown::Failed(text.to_string(), why),
+            None => {
+                if state.asked.insert(key, ()).is_none() {
+                    let job = Job { key, slot: piece, source: typst, look: look.clone() };
+                    state.send.get_or_insert_with(start).send(job).ok();
+                }
+                last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page)
+            }
+        });
+    }
+    shown
+}
+
+/// Where `source`'s blocks are: what's between blank lines, but a code fence whole.
+pub fn blocks(source: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = vec![];
+    let (mut start, mut fence, mut at) = (None::<usize>, false, 0);
+    for line in source.split_inclusive('\n') {
+        let blank = line.trim().is_empty();
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+        }
+        match (blank && !fence, start) {
+            (true, Some(from)) => {
+                out.push(from..at);
+                start = None;
+            }
+            (false, None) => start = Some(at),
+            _ => {}
+        }
+        at += line.len();
+    }
+    if let Some(from) = start {
+        out.push(from..source.len());
+    }
+    // Without the newline that ends it.
+    out.into_iter().map(|r| r.start..r.start + source[r].trim_end().len()).filter(|r| !r.is_empty()).collect()
+}
+
+/// `source` cut off mid-reply, with what's open closed, so it compiles as far as it goes:
+/// raw text, math, strong and emphasis, brackets and strings, closed innermost first.
+pub fn repair(source: &str) -> String {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Open {
+        Raw(usize),
+        Math,
+        Strong,
+        Emph,
+        Bracket(char),
+        Str,
+    }
+    let mut open: Vec<Open> = vec![];
+    let chars: Vec<char> = source.chars().collect();
+    let in_code = |open: &[Open]| open.iter().any(|o| matches!(o, Open::Bracket('(') | Open::Bracket('{')));
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match open.last().copied() {
+            Some(Open::Raw(n)) => {
+                let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+                if run >= n && run > 0 {
+                    open.pop();
+                }
+                i += run.max(1);
+                continue;
+            }
+            Some(Open::Str) => {
+                match c {
+                    '\\' => i += 1,
+                    '"' => drop(open.pop()),
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let math = open.last() == Some(&Open::Math);
+        match c {
+            '\\' => i += 1,
+            '/' if chars.get(i + 1) == Some(&'/') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '`' if !math => {
+                let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+                open.push(Open::Raw(run));
+                i += run;
+                continue;
+            }
+            '"' if math || in_code(&open) => open.push(Open::Str),
+            '$' if math => drop(open.pop()),
+            '$' => open.push(Open::Math),
+            '*' | '_' if !math && !in_code(&open) => {
+                let kind = if c == '*' { Open::Strong } else { Open::Emph };
+                if open.last() == Some(&kind) {
+                    open.pop();
+                } else {
+                    open.push(kind);
+                }
+            }
+            '(' | '[' | '{' => open.push(Open::Bracket(c)),
+            ')' | ']' | '}' => {
+                let opener = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if open.last() == Some(&Open::Bracket(opener)) {
+                    open.pop();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut out = source.to_string();
+    for o in open.iter().rev() {
+        match o {
+            Open::Raw(n) if *n >= 3 => out.push_str(&format!("\n{}", "`".repeat(*n))),
+            Open::Raw(n) => out.push_str(&"`".repeat(*n)),
+            Open::Math => out.push('$'),
+            Open::Strong => out.push('*'),
+            Open::Emph => out.push('_'),
+            Open::Bracket('(') => out.push(')'),
+            Open::Bracket('[') => out.push(']'),
+            Open::Bracket(_) => out.push('}'),
+            Open::Str => out.push('"'),
         }
     }
+    out
 }
 
 /// The typesetter: a thread of its own, the fonts loaded once. Of the jobs waiting for
@@ -218,13 +374,15 @@ fn tm_theme(look: &Look) -> String {
 mod world {
     use typst::diag::{FileError, FileResult};
     use typst::foundations::{Bytes, Datetime, Duration};
+    use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+    use typst::model::Destination;
     use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
     use typst::text::{Font, FontBook};
     use typst::utils::LazyHash;
     use typst::{Library, LibraryExt, World};
     use typst_layout::PagedDocument;
 
-    use super::{Look, Page, preamble, tm_theme};
+    use super::{Glyph, Link, Look, Page, preamble, tm_theme};
 
     const SYSTEM_FONTS: &[&str] = &["/System/Library/Fonts/HelveticaNeue.ttc", "/System/Library/Fonts/Menlo.ttc"];
 
@@ -265,12 +423,81 @@ mod world {
             let options = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(scale as f64), ..Default::default() };
             let png = typst_render::render(page, &options).encode_png().map_err(|e| e.to_string())?;
             let size = page.frame.size();
+            let (mut glyphs, mut links) = (vec![], vec![]);
+            walk(&page.frame, Transform::identity(), &mut glyphs, &mut links);
             Ok(Page {
                 image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
                 width: size.x.to_pt() as f32,
                 height: size.y.to_pt() as f32,
+                glyphs: std::sync::Arc::new(in_reading_order(glyphs)),
+                links: std::sync::Arc::new(links),
             })
         }
+    }
+
+    /// The glyphs and links in `frame`, placed by `ts`.
+    fn walk(frame: &Frame, ts: Transform, glyphs: &mut Vec<Glyph>, links: &mut Vec<Link>) {
+        for (at, item) in frame.items() {
+            let here = ts.pre_concat(Transform::translate(at.x, at.y));
+            match item {
+                FrameItem::Group(group) => walk(&group.frame, here.pre_concat(group.transform), glyphs, links),
+                FrameItem::Text(text) => {
+                    let size = text.size.to_pt();
+                    let mut x = 0.;
+                    let mut last = None;
+                    for glyph in &text.glyphs {
+                        let advance = glyph.x_advance.at(text.size).to_pt();
+                        let corner = |dx: f64, dy: f64| Point::new(Abs::pt(x + dx), Abs::pt(dy)).transform(here);
+                        let (top_left, bottom_right) = (corner(0., -size * 0.8), corner(advance, size * 0.25));
+                        // Glyphs of one cluster stand for its text once.
+                        let range = glyph.range();
+                        let shown = if last == Some(range.clone()) { String::new() } else { text.text.get(range.clone()).unwrap_or_default().to_string() };
+                        last = Some(range);
+                        glyphs.push(Glyph {
+                            x: top_left.x.to_pt() as f32,
+                            y: top_left.y.to_pt() as f32,
+                            w: (bottom_right.x - top_left.x).to_pt() as f32,
+                            h: (bottom_right.y - top_left.y).to_pt() as f32,
+                            text: shown,
+                            line: 0,
+                        });
+                        x += advance;
+                    }
+                }
+                FrameItem::Link(Destination::Url(url), size) => {
+                    let corner = Point::zero().transform(here);
+                    links.push(Link {
+                        x: corner.x.to_pt() as f32,
+                        y: corner.y.to_pt() as f32,
+                        w: size.x.to_pt() as f32,
+                        h: size.y.to_pt() as f32,
+                        url: url.as_str().to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Glyphs as they're read: line by line, from the left. A glyph's on the line of the
+    /// one before if their middles are close; math's raised and lowered bits stay on theirs.
+    fn in_reading_order(mut glyphs: Vec<Glyph>) -> Vec<Glyph> {
+        glyphs.retain(|g| g.w > 0. || !g.text.is_empty());
+        glyphs.sort_by(|a, b| (a.y + a.h / 2.).total_cmp(&(b.y + b.h / 2.)));
+        let mut line = 0;
+        let mut middle = f32::NEG_INFINITY;
+        let mut height: f32 = 0.;
+        for g in &mut glyphs {
+            let m = g.y + g.h / 2.;
+            if m - middle > height.max(g.h) * 0.5 {
+                line += 1;
+                middle = m;
+                height = g.h;
+            }
+            g.line = line;
+        }
+        glyphs.sort_by(|a, b| (a.line, a.x).partial_cmp(&(b.line, b.x)).unwrap_or(std::cmp::Ordering::Equal));
+        glyphs
     }
 
     impl World for Doc {
@@ -311,6 +538,31 @@ mod tests {
         let page = doc.typeset(source, &look).unwrap();
         assert!((page.width - 600.).abs() < 1. && page.height > 100., "{} x {}", page.width, page.height);
         assert!(doc.typeset("an unclosed $x", &look).is_err());
+        let text: String = page.glyphs.iter().filter(|g| g.line == page.glyphs[0].line).map(|g| g.text.as_str()).collect();
+        assert_eq!(text, "Mean", "the heading's glyphs, in order");
+        let linked = doc.typeset("see #link(\"https://typst.app\")[Typst]", &look).unwrap();
+        assert_eq!(linked.links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["https://typst.app"]);
+    }
+
+    #[test]
+    fn blocks_are_between_blank_lines_and_fences_are_whole() {
+        let source = "= Mean\n\nOne\ntwo\n\n\n```py\na = 1\n\nb = 2\n```\nafter\n\nlast";
+        let texts: Vec<&str> = blocks(source).into_iter().map(|r| &source[r]).collect();
+        assert_eq!(texts, ["= Mean", "One\ntwo", "```py\na = 1\n\nb = 2\n```\nafter", "last"]);
+    }
+
+    #[test]
+    fn what_is_open_is_closed_while_it_streams() {
+        assert_eq!(repair("The *mean is $x_i"), "The *mean is $x_i$*");
+        assert_eq!(repair("```rust\nfn a() {"), "```rust\nfn a() {\n```");
+        assert_eq!(repair("#table(columns: 2, [a], [b"), "#table(columns: 2, [a], [b])");
+        assert_eq!(repair("#link(\"https://ty"), "#link(\"https://ty\")");
+        assert_eq!(repair("done: `x` and $y$ and *z*"), "done: `x` and $y$ and *z*");
+        let mut doc = world::Doc::new();
+        let look = look(500., 1., &crate::theme::dark());
+        for cut in ["= Mean\n\nThe *sample", "$ sum_(i=1", "```rust\nfn mean(xs: &[f64]", "#table(columns: 2, [a], [b"] {
+            assert!(doc.typeset(&repair(cut), &look).is_ok(), "{cut:?} repaired: {:?}", repair(cut));
+        }
     }
 
     #[test]
