@@ -196,7 +196,7 @@ impl Chat {
                 return cx.notify();
             }
         }
-        let text = self.input.read(cx).text().trim().to_string();
+        let text = self.input.read(cx).expanded().trim().to_string();
         self.input.update(cx, |field, cx| field.set_text("", cx));
         if self.working.is_some() {
             if !text.is_empty() {
@@ -319,7 +319,7 @@ impl Chat {
         if self.working.is_none() {
             return self.submit(false, cx);
         }
-        let text = self.input.read(cx).text().trim().to_string();
+        let text = self.input.read(cx).expanded().trim().to_string();
         if !text.is_empty() {
             self.input.update(cx, |field, cx| field.set_text("", cx));
             self.followups.push_back(text);

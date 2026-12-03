@@ -3,6 +3,10 @@
 //! (growing a line at a time, or scrolling to the cursor where its height is
 //! fixed), and tells its owner about Enter, Esc, ↑/↓ and Tab through
 //! [`TextFieldEvent`]s.
+//!
+//! What's pasted long (more than a few lines, or a lot of text) shows as a marker,
+//! `[pasted 33 lines]`, so the field stays small; [`TextField::expanded`] is the text
+//! with each marker back to what was pasted.
 
 use std::ops::Range;
 
@@ -104,6 +108,26 @@ pub struct TextField {
     /// As last drawn: the text's lines, where its top left was, and how tall a line is.
     last_layout: Option<(WrappedLine, Point<Pixels>, Pixels)>,
     selecting: bool,
+    /// What long pastes are shown as, and what they were.
+    pastes: Vec<(String, String)>,
+}
+
+/// Pasted text this long shows as a marker.
+const LONG_LINES: usize = 3;
+const LONG_CHARS: usize = 500;
+
+/// How long `text` is, if it's long enough to show as a marker: `33 lines`, `1240 chars`.
+fn long(text: &str) -> Option<String> {
+    let (lines, chars) = (text.trim_end().lines().count(), text.chars().count());
+    if lines <= LONG_LINES && chars <= LONG_CHARS {
+        return None;
+    }
+    Some(if lines > 1 { format!("{lines} lines") } else { format!("{chars} chars") })
+}
+
+/// `text` with each marker back to what was pasted.
+fn expand(text: &str, pastes: &[(String, String)]) -> String {
+    pastes.iter().fold(text.to_string(), |text, (marker, pasted)| text.replacen(marker, pasted, 1))
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -127,6 +151,7 @@ impl TextField {
             marked: None,
             last_layout: None,
             selecting: false,
+            pastes: vec![],
         }
     }
 
@@ -134,9 +159,27 @@ impl TextField {
         &self.text
     }
 
+    /// The text, with what long pastes are shown as back to what they were: what's sent.
+    pub fn expanded(&self) -> String {
+        expand(&self.text, &self.pastes)
+    }
+
+    /// `text` as it's put in: as it is, or if it's long, a marker for it.
+    fn shown(&mut self, text: &str) -> String {
+        let Some(size) = long(text) else { return text.replace('\n', " ") };
+        // Two of the same size: told apart.
+        let same = self.pastes.iter().filter(|(marker, _)| marker.starts_with(&format!("[pasted {size}"))).count();
+        let marker = if same == 0 { format!("[pasted {size}]") } else { format!("[pasted {size} #{}]", same + 1) };
+        self.pastes.push((marker.clone(), text.to_string()));
+        marker
+    }
+
     /// Replace the text, with the cursor at the end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.text = text.into();
+        if self.text.is_empty() {
+            self.pastes.clear();
+        }
         self.selected = self.text.len()..self.text.len();
         self.marked = None;
         cx.notify();
@@ -147,7 +190,8 @@ impl TextField {
         let range = self.selected.clone();
         let before = self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
         let after = self.text[range.end..].chars().next().is_some_and(|c| !c.is_whitespace());
-        let text = format!("{}{}{}", if before { " " } else { "" }, text.trim(), if after { " " } else { "" });
+        let shown = self.shown(text.trim());
+        let text = format!("{}{}{}", if before { " " } else { "" }, shown, if after { " " } else { "" });
         self.replace(range, &text, cx);
     }
 
@@ -282,7 +326,8 @@ impl TextField {
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let range = self.selected.clone();
-            self.replace(range, &text.replace('\n', " "), cx);
+            let shown = self.shown(&text);
+            self.replace(range, &shown, cx);
         }
     }
 
@@ -605,5 +650,20 @@ impl Element for TextFieldElement {
         });
         let layout = (prepainted.line.clone(), prepainted.origin, line_height);
         self.field.update(cx, |field, _| field.last_layout = Some(layout));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_pastes_show_as_markers_and_are_sent_whole() {
+        assert_eq!(long("one\ntwo\nthree"), None, "a few lines go in as they are");
+        let code = (1..=33).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(long(&code).as_deref(), Some("33 lines"));
+        assert_eq!(long(&"x".repeat(1240)).as_deref(), Some("1240 chars"));
+        let pastes = vec![("[pasted 33 lines]".to_string(), code.clone())];
+        assert_eq!(expand("look at [pasted 33 lines] please", &pastes), format!("look at {code} please"));
     }
 }
