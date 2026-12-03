@@ -1,5 +1,5 @@
-//! Claude through the Agent SDK, under the user's Claude login: a Node process of its
-//! own (`agent/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off;
+//! `claude`: Claude through the Agent SDK, under the user's Claude login: a Node process
+//! of its own (`agent/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off;
 //! the model calls tau's, and the sidecar hands each call back here to run.
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::provider::{Model, Provider};
 use crate::{Event, tools};
 
 /// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
@@ -18,7 +19,7 @@ const SIDECAR: &str = include_str!("../../../agent/sidecar.mjs");
 const PACKAGE: &str = include_str!("../../../agent/package.json");
 
 pub struct Sdk {
-    pub model: String,
+    model: String,
     cwd: PathBuf,
     system: String,
     process: Option<Sidecar>,
@@ -33,13 +34,8 @@ struct Sidecar {
 }
 
 impl Sdk {
-    pub fn new(model: &str, cwd: &Path, system: String) -> Self {
-        Self { model: model.to_string(), cwd: cwd.to_path_buf(), system, process: None, session: None, written: 0 }
-    }
-
-    /// Forget the conversation: the next turn starts a new session.
-    pub fn clear(&mut self) {
-        self.session = None;
+    pub fn new(cwd: &Path) -> Self {
+        Self { model: String::new(), cwd: cwd.to_path_buf(), system: String::new(), process: None, session: None, written: 0 }
     }
 
     fn start(&mut self) -> Result<&mut Sidecar, String> {
@@ -67,7 +63,7 @@ impl Sdk {
     }
 
     /// The models the user's login can use, as Claude Code lists them.
-    pub fn models(&mut self) -> Result<Vec<crate::Model>, String> {
+    fn listed(&mut self) -> Result<Vec<Model>, String> {
         let cwd = self.cwd.clone();
         let sidecar = self.start()?;
         send(&sidecar.stdin, &json!({ "type": "models", "cwd": cwd })).map_err(|e| e.to_string())?;
@@ -81,14 +77,20 @@ impl Sdk {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|m| crate::Model { id: s(m, "value"), resolved: m["resolved"].as_str().map(str::to_string), name: s(m, "name"), about: s(m, "about") })
+                .map(|m| Model {
+                    provider: "claude".into(),
+                    id: s(m, "value"),
+                    resolved: m["resolved"].as_str().map(str::to_string),
+                    name: s(m, "name"),
+                    about: s(m, "about"),
+                })
                 .collect());
         }
         self.process = None;
         Err("the agent exited".into())
     }
 
-    pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+    fn turn(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         let turn = json!({
             "type": "turn",
             "prompt": prompt,
@@ -136,6 +138,26 @@ impl Sdk {
     }
 }
 
+impl Provider for Sdk {
+    fn name(&self) -> &str {
+        "claude"
+    }
+
+    fn models(&mut self) -> Result<Vec<Model>, String> {
+        self.listed()
+    }
+
+    fn run(&mut self, model: &str, prompt: &str, system: &str, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+        (self.model, self.system, self.cwd) = (model.to_string(), system.to_string(), cwd.to_path_buf());
+        self.turn(prompt, cancel, emit);
+    }
+
+    /// The next turn starts a new session.
+    fn clear(&mut self) {
+        self.session = None;
+    }
+}
+
 /// Read one turn, running the tools it calls, up to `done`. False if the sidecar went away.
 fn read_turn(
     lines: &mut impl Iterator<Item = std::io::Result<String>>,
@@ -155,20 +177,7 @@ fn read_turn(
             "text" => emit(Event::Text(s("text"))),
             "tool_call" => {
                 let (id, name, input) = (s("id"), s("name"), &message["input"]);
-                emit(Event::ToolCall { id: id.clone(), name: name.clone(), summary: tools::describe(&name, input) });
-                let (output, error) = if cancel.load(Ordering::SeqCst) {
-                    ("stopped by the user".to_string(), true)
-                } else {
-                    match tools::run(&name, input, cwd, cancel) {
-                        Ok(out) => (out, false),
-                        Err(out) => (out, true),
-                    }
-                };
-                emit(Event::ToolResult { id: id.clone(), output: output.clone(), error });
-                let (output, steered) = crate::inbox::with_result(&output);
-                if !steered.is_empty() {
-                    emit(Event::Steered(steered));
-                }
+                let (output, error) = crate::provider::call_tool(&id, &name, input, cwd, cancel, emit);
                 if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "error": error })).is_err() {
                     return false;
                 }
@@ -260,16 +269,19 @@ mod tests {
     fn claude_calls_taus_tools_and_remembers() {
         let dir = std::env::temp_dir().join(format!("tau-live-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut sdk = Sdk::new("claude-haiku-5-5", &dir, crate::system(&dir));
+        let mut sdk = Sdk::new(&dir);
+        let system = crate::system(&dir);
         let mut events = vec![];
-        sdk.run("Use bash to run `echo tau-ok`, then tell me in one line what it printed.", &AtomicBool::new(false), &mut |e| events.push(e));
+        let ask = "Use bash to run `echo tau-ok`, then tell me in one line what it printed.";
+        sdk.run("claude-haiku-5-5", ask, &system, &dir, &AtomicBool::new(false), &mut |e| events.push(e));
         println!("{events:#?}");
         assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, .. } if name == "bash")), "it used tau's bash");
         assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "tau-ok")));
         assert!(!events.iter().any(|e| matches!(e, Event::Error(_))));
 
         let mut again = vec![];
-        sdk.run("What command did you just run? Answer with the command only.", &AtomicBool::new(false), &mut |e| again.push(e));
+        let ask = "What command did you just run? Answer with the command only.";
+        sdk.run("claude-haiku-5-5", ask, &system, &dir, &AtomicBool::new(false), &mut |e| again.push(e));
         let said: String = again.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
         println!("{said}");
         assert!(said.contains("echo tau-ok"), "the session goes on: {said}");

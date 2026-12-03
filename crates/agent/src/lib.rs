@@ -1,39 +1,35 @@
-//! The agent: a conversation with the model, which asks for tools, has them
-//! run, and goes on until it answers without asking for any.
+//! The agent: a conversation with a model, which asks for tools, has them run, and goes
+//! on until it answers without asking for any.
 //!
-//! - [`sdk`]: Claude through the Agent SDK, under the user's Claude login (the default)
-//! - [`api`]: Claude's Messages API, streamed, with an API key
-//! - [`tools`]: read, write, edit, bash, jobs: the only tools, whichever way Claude is reached
+//! - [`provider`]: what runs turns, the models they have, and the list they make
+//! - [`sdk`] (`claude`), [`anthropic`], [`openai`]: the providers there are
+//! - [`api`]: Claude's Messages API, streamed
+//! - [`tools`]: read, write, edit, bash, jobs: the only tools, whichever model runs
 //! - [`jobs`]: background jobs
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //!
 //! It blocks: run it on a thread of its own, and hear what happens through [`Event`]s.
 
+pub mod anthropic;
 pub mod api;
 pub mod inbox;
 pub mod jobs;
+pub mod openai;
+pub mod provider;
 pub mod sdk;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
-use serde_json::{Value, json};
+use provider::Transcript;
+pub use provider::{Model, Provider};
 
-pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+/// The model turns run on to begin with: Claude's, under the login.
+pub const DEFAULT_MODEL: &str = "claude/claude-sonnet-5-5";
 
-/// Claude's models, for `/model`, until the login's own list comes ([`Agent::models`]).
-pub const MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"];
-
-/// A model that can be used: its id (what `/model` takes), the model it stands for (an
-/// alias's), and what it's called and for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Model {
-    pub id: String,
-    pub resolved: Option<String>,
-    pub name: String,
-    pub about: String,
-}
+/// Claude's models under the login, until its own list comes.
+const CLAUDE: &[(&str, &str)] = &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("claude-sonnet-5-5", "Sonnet 5.5")];
 
 /// What happens while the agent works, as it happens.
 #[derive(Debug, Clone)]
@@ -64,14 +60,15 @@ pub enum Event {
     Done,
 }
 
-/// How Claude is reached.
-enum Backend {
-    Sdk(sdk::Sdk),
-    Api { client: api::Client, messages: Vec<Value>, written: u64 },
-}
-
 pub struct Agent {
-    backend: Backend,
+    providers: Vec<Box<dyn Provider>>,
+    /// The model turns run on: its provider's place, and its id there.
+    current: (usize, String),
+    /// The provider the last turn ran on: another one gets the conversation so far.
+    last: Option<usize>,
+    transcript: Transcript,
+    /// Every provider's models, as last asked.
+    models: Vec<Model>,
     pub cwd: PathBuf,
 }
 
@@ -96,137 +93,143 @@ pub fn system(cwd: &Path) -> String {
 }
 
 impl Agent {
-    /// Claude under the user's Claude login, through the Agent SDK.
-    pub fn with_login(model: &str, cwd: PathBuf) -> Self {
-        Self { backend: Backend::Sdk(sdk::Sdk::new(model, &cwd, system(&cwd))), cwd }
+    /// Every provider there is on this machine ([`provider::registered`]).
+    pub fn new(cwd: PathBuf) -> Self {
+        Self::with(provider::registered(&cwd), cwd)
     }
 
-    /// Claude's API, with a key.
-    pub fn with_api(client: api::Client, cwd: PathBuf) -> Self {
-        Self { backend: Backend::Api { client, messages: vec![], written: 0 }, cwd }
+    /// These providers; the first runs turns until another model's picked.
+    pub fn with(providers: Vec<Box<dyn Provider>>, cwd: PathBuf) -> Self {
+        let first = DEFAULT_MODEL.split_once('/').map_or(DEFAULT_MODEL, |(_, id)| id);
+        let current = match providers.first().map(|p| p.name()) {
+            Some("claude") | None => first.to_string(),
+            Some(_) => String::new(),
+        };
+        Self { providers, current: (0, current), last: None, transcript: Transcript::default(), models: vec![], cwd }
     }
 
-    pub fn model(&self) -> &str {
-        match &self.backend {
-            Backend::Sdk(sdk) => &sdk.model,
-            Backend::Api { client, .. } => &client.model,
+    /// The model turns run on: `provider/id`.
+    pub fn model(&self) -> String {
+        match self.providers.get(self.current.0) {
+            Some(p) => format!("{}/{}", p.name(), self.current.1),
+            None => "no provider".into(),
         }
     }
 
-    /// The models that can be used: under the login, the ones it has; with an API key, Claude's.
+    /// Every provider's models, asked of each (a provider that can't say has none, but
+    /// the Claude login's are known without asking).
     pub fn models(&mut self) -> Vec<Model> {
-        let known = || MODELS.iter().map(|m| Model { id: m.to_string(), resolved: None, name: m.to_string(), about: String::new() }).collect();
-        match &mut self.backend {
-            Backend::Sdk(sdk) => sdk.models().ok().filter(|m| !m.is_empty()).unwrap_or_else(known),
-            Backend::Api { .. } => known(),
+        let mut all = vec![];
+        for provider in &mut self.providers {
+            let name = provider.name().to_string();
+            match provider.models() {
+                Ok(models) if !models.is_empty() => all.extend(models),
+                _ if name == "claude" => all.extend(CLAUDE.iter().map(|(id, n)| Model {
+                    provider: name.clone(),
+                    id: id.to_string(),
+                    resolved: None,
+                    name: n.to_string(),
+                    about: String::new(),
+                })),
+                _ => {}
+            }
         }
+        // The first provider's first model, if none's been picked.
+        if self.current.1.is_empty()
+            && let Some(first) = all.iter().find(|m| m.provider == self.providers[self.current.0].name())
+        {
+            self.current.1 = first.id.clone();
+        }
+        self.models = all.clone();
+        all
     }
 
-    /// Go on with `model`: the conversation carries on.
-    pub fn set_model(&mut self, model: &str) {
-        match &mut self.backend {
-            Backend::Sdk(sdk) => sdk.model = model.to_string(),
-            Backend::Api { client, .. } => client.model = model.to_string(),
+    /// Go on with `wanted`: `provider/model`, or a model's id (or what an alias stands for)
+    /// if only one provider has it. What it's known as, or why not.
+    pub fn set_model(&mut self, wanted: &str) -> Result<String, String> {
+        if self.models.is_empty() {
+            self.models();
         }
+        let matches = |m: &Model, id: &str| m.id == id || m.resolved.as_deref() == Some(id);
+        let found: Vec<&Model> = match wanted.split_once('/') {
+            Some((provider, id)) if self.providers.iter().any(|p| p.name() == provider) => {
+                self.models.iter().filter(|m| m.provider == provider && matches(m, id)).collect()
+            }
+            _ => self.models.iter().filter(|m| matches(m, wanted)).collect(),
+        };
+        let model = match found.as_slice() {
+            [one] => (*one).clone(),
+            [] => return Err(format!("there's no model \"{wanted}\"")),
+            many => {
+                let names: Vec<String> = many.iter().map(|m| m.full()).collect();
+                return Err(format!("\"{wanted}\" could be {}: say which", names.join(" or ")));
+            }
+        };
+        let at = self.providers.iter().position(|p| p.name() == model.provider).ok_or("its provider's gone")?;
+        self.current = (at, model.id.clone());
+        Ok(model.full())
+    }
+
+    /// The providers there are.
+    pub fn providers(&self) -> Vec<String> {
+        self.providers.iter().map(|p| p.name().to_string()).collect()
     }
 
     /// Forget the conversation.
     pub fn clear(&mut self) {
-        match &mut self.backend {
-            Backend::Sdk(sdk) => sdk.clear(),
-            Backend::Api { messages, .. } => messages.clear(),
+        for provider in &mut self.providers {
+            provider.clear();
         }
+        self.transcript.clear();
+        self.last = None;
     }
 
     /// One turn: `prompt`, then as many rounds of tools as the model wants.
     pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
-        let cwd = self.cwd.clone();
         // What came in since the last turn goes with this one.
         let waiting = inbox::take();
         let users: Vec<String> = waiting.iter().filter_map(|w| if let inbox::Waiting::User(t) = w { Some(t.clone()) } else { None }).collect();
         if !users.is_empty() {
             emit(Event::Steered(users));
         }
-        let prompt = match (prompt.is_empty(), waiting.is_empty()) {
+        let said = match (prompt.is_empty(), waiting.is_empty()) {
             (_, true) => prompt.to_string(),
             (true, false) => inbox::render(&waiting),
             (false, false) => format!("{}\n\n{prompt}", inbox::render(&waiting)),
         };
-        let prompt = prompt.as_str();
-        match &mut self.backend {
-            Backend::Sdk(sdk) => sdk.run(prompt, cancel, emit),
-            Backend::Api { client, messages, written } => run_api(client, messages, written, &cwd, prompt, cancel, emit),
-        }
-        emit(Event::Done);
-    }
-}
-
-/// Add to the user's side: after a stop the conversation may already end on it.
-fn push_user(messages: &mut Vec<Value>, mut content: Vec<Value>) {
-    match messages.last_mut() {
-        Some(last) if last["role"] == "user" => {
-            if let Some(blocks) = last["content"].as_array_mut() {
-                blocks.append(&mut content);
-            }
-        }
-        _ => messages.push(json!({ "role": "user", "content": content })),
-    }
-}
-
-/// The loop, with the API: ask, run the tools it calls, ask again.
-fn run_api(client: &api::Client, messages: &mut Vec<Value>, written: &mut u64, cwd: &Path, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
-    push_user(messages, vec![json!({ "type": "text", "text": prompt })]);
-    let system = system(cwd);
-    let tools = tools::schema();
-    loop {
-        let reply = match client.ask(&system, &tools, messages, cancel, &mut |text| emit(Event::Text(text.to_string()))) {
-            Ok(reply) => reply,
-            Err(e) => return emit(Event::Error(e)),
+        let Some(provider) = self.providers.get_mut(self.current.0) else {
+            emit(Event::Error("there's no provider to run turns on".into()));
+            return emit(Event::Done);
         };
-        *written += reply.usage.1;
-        emit(Event::Usage { context: reply.usage.0 + reply.usage.1, written: *written });
-        // A reply cut short is dropped: its tool calls would have no results.
-        if reply.stop_reason == "cancelled" {
-            return;
-        }
-        let calls: Vec<Value> = reply.content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
-        if !reply.content.is_empty() {
-            messages.push(json!({ "role": "assistant", "content": reply.content }));
-        }
-        if calls.is_empty() {
-            if reply.stop_reason == "max_tokens" {
-                emit(Event::Error("the reply hit the token limit".into()));
+        // On another provider than the last turn's: the conversation so far, from the start.
+        let moved = self.last.is_some_and(|last| last != self.current.0) && !self.transcript.is_empty();
+        let sent = if moved {
+            provider.clear();
+            format!("{}\n\n{said}", self.transcript.render())
+        } else {
+            said.clone()
+        };
+        // What it replies, and the tools it calls, for the transcript.
+        let mut replied = String::new();
+        let mut hear = |event: Event| {
+            match &event {
+                Event::Text(text) => replied.push_str(text),
+                Event::ToolCall { name, summary, .. } => replied.push_str(&format!("\n[{name}: {summary}]\n")),
+                _ => {}
             }
-            return;
-        }
-        let mut results = vec![];
-        for call in &calls {
-            let (id, name) = (call["id"].as_str().unwrap_or_default(), call["name"].as_str().unwrap_or_default());
-            emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, &call["input"]) });
-            let (output, error) = if cancel.load(Ordering::SeqCst) {
-                ("stopped by the user".to_string(), true)
-            } else {
-                match tools::run(name, &call["input"], cwd, cancel) {
-                    Ok(out) => (out, false),
-                    Err(out) => (out, true),
-                }
-            };
-            emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
-            let (output, steered) = inbox::with_result(&output);
-            if !steered.is_empty() {
-                emit(Event::Steered(steered));
-            }
-            results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output, "is_error": error }));
-        }
-        push_user(messages, results);
-        if cancel.load(Ordering::SeqCst) {
-            return;
-        }
+            emit(event);
+        };
+        provider.run(&self.current.1, &sent, &system(&self.cwd), &self.cwd, cancel, &mut hear);
+        self.transcript.push(&said, replied.trim());
+        self.last = Some(self.current.0);
+        emit(Event::Done);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     /// A server that answers one request per round with its events, as server-sent
@@ -286,7 +289,8 @@ mod tests {
         let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         inbox::take();
         let (url, served) = stand_in(vec![tool_round(), answer_round()]);
-        let mut agent = Agent::with_api(api::Client::at("key", "a model", &url), std::env::temp_dir());
+        let mut agent = Agent::with(vec![Box::new(anthropic::Anthropic::new(api::Client::at("key", "", &url)))], std::env::temp_dir());
+        agent.current.1 = "a model".into();
         let mut events = vec![];
         agent.run("go", &AtomicBool::new(false), &mut |e| {
             if matches!(e, Event::ToolCall { .. }) {
@@ -330,6 +334,62 @@ mod tests {
         assert!(told.contains(&format!("Background job {id}")) && told.contains("exit code 0"), "{told}");
     }
 
+    /// An OpenAI-style server: a reply per round, its chunks as server-sent events.
+    fn openai_round(chunks: &[&str]) -> Vec<&'static str> {
+        chunks.iter().map(|c| &*Box::leak(c.to_string().into_boxed_str())).chain(["[DONE]"]).collect()
+    }
+
+    #[test]
+    fn an_openai_style_server_runs_tools_too() {
+        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        inbox::take();
+        let (url, served) = stand_in(vec![
+            openai_round(&[
+                r#"{"choices":[{"delta":{"content":"Looking."}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"bash","arguments":"{\"command\": "}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"echo hi\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            ]),
+            openai_round(&[
+                r#"{"choices":[{"delta":{"content":"It says hi."},"finish_reason":"stop"}]}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":4}}"#,
+            ]),
+        ]);
+        let mut local = openai::OpenAi::new("local", &url, None);
+        let mut events = vec![];
+        let dir = std::env::temp_dir();
+        local.run("tiny", "what does echo say?", "be brief", &dir, &AtomicBool::new(false), &mut |e| events.push(e));
+        let bodies = served.join().unwrap();
+        assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "hi")));
+        assert!(events.iter().any(|e| matches!(e, Event::Usage { written: 4, .. })));
+        let second = bodies[1]["messages"].as_array().unwrap();
+        assert_eq!(second[0]["role"], "system");
+        assert_eq!(second[2]["tool_calls"][0]["function"]["arguments"], "{\"command\": \"echo hi\"}");
+        assert_eq!(second[3]["role"], "tool");
+        assert_eq!(second[3]["content"], "hi");
+        assert_eq!(bodies[0]["tools"][3]["function"]["name"], "bash", "tau's tools, as functions");
+    }
+
+    #[test]
+    fn another_provider_gets_the_conversation_so_far() {
+        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        inbox::take();
+        let answer = |text: &str| openai_round(&[&format!(r#"{{"choices":[{{"delta":{{"content":"{text}"}},"finish_reason":"stop"}}]}}"#)]);
+        let (one, first) = stand_in(vec![answer("Paris.")]);
+        let (two, second) = stand_in(vec![answer("About two million.")]);
+        let providers: Vec<Box<dyn Provider>> = vec![Box::new(openai::OpenAi::new("one", &one, None)), Box::new(openai::OpenAi::new("two", &two, None))];
+        let mut agent = Agent::with(providers, std::env::temp_dir());
+        agent.models =
+            ["one", "two"].iter().map(|p| Model { provider: p.to_string(), id: "m".into(), resolved: None, name: "m".into(), about: String::new() }).collect();
+        assert!(agent.set_model("m").unwrap_err().contains("one/m or two/m"), "a name two providers have is asked about");
+        assert_eq!(agent.set_model("one/m").unwrap(), "one/m");
+        agent.run("What's the capital of France?", &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(agent.set_model("two/m").unwrap(), "two/m");
+        agent.run("How many live there?", &AtomicBool::new(false), &mut |_| {});
+        first.join().unwrap();
+        let asked = second.join().unwrap()[0]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+        assert!(asked.contains("capital of France") && asked.contains("Paris.") && asked.ends_with("How many live there?"), "{asked}");
+    }
+
     #[test]
     fn a_tool_call_runs_and_its_result_goes_back() {
         let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -349,7 +409,8 @@ mod tests {
                 r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}"#,
             ],
         ]);
-        let mut agent = Agent::with_api(api::Client::at("key", "a model", &url), std::env::temp_dir());
+        let mut agent = Agent::with(vec![Box::new(anthropic::Anthropic::new(api::Client::at("key", "", &url)))], std::env::temp_dir());
+        agent.current.1 = "a model".into();
         let mut events = vec![];
         agent.run("what does echo say?", &AtomicBool::new(false), &mut |e| events.push(e));
         let bodies = served.join().unwrap();
@@ -365,7 +426,6 @@ mod tests {
         assert_eq!(second[1]["content"][1]["input"]["command"], "echo hello");
         assert_eq!(second[2]["content"][0]["type"], "tool_result");
         assert_eq!(second[2]["content"][0]["content"], "hello");
-        let Backend::Api { messages, .. } = &agent.backend else { unreachable!() };
-        assert_eq!(messages.len(), 4, "and the answer is kept");
+        assert_eq!(agent.transcript.render().matches("<user>").count(), 1, "and the turn is kept");
     }
 }

@@ -22,14 +22,17 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "clear", about: "start over: a new conversation", args: Args::None },
     Command { name: "copy", about: "copy the last reply's Typst source", args: Args::None },
     Command { name: "jobs", about: "list the background jobs", args: Args::None },
-    Command { name: "model", about: "switch model, going on with the conversation", args: Args::Model },
+    Command { name: "model", about: "switch model (any provider's), going on with the conversation", args: Args::Model },
 ];
 
 /// What `args` can be: (what's typed, what it is).
 fn options(args: Args, models: &[Model]) -> Vec<(String, String)> {
     match args {
         Args::None => vec![],
-        Args::Model => models.iter().map(|m| (m.id.clone(), format!("{} · {}", m.name, m.about))).collect(),
+        Args::Model => models
+            .iter()
+            .map(|m| (m.full(), [m.name.as_str(), m.about.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")))
+            .collect(),
     }
 }
 
@@ -66,7 +69,12 @@ pub fn suggestions(typed: &str, models: &[Model]) -> Vec<Suggestion> {
             let Some(command) = COMMANDS.iter().find(|c| c.name == name) else { return vec![] };
             options(command.args, models)
                 .into_iter()
-                .filter(|(a, _)| a.starts_with(arg.trim_start()) && a != arg.trim())
+                // By its whole name (`claude/op…`) or, the provider left out, its own (`op…`).
+                .filter(|(a, _)| {
+                    let typed = arg.trim_start();
+                    let own = a.split_once('/').map_or(a.as_str(), |(_, id)| id);
+                    (a.starts_with(typed) || own.starts_with(typed)) && a != arg.trim() && own != arg.trim()
+                })
                 .map(|(a, about)| Suggestion { text: format!("/{name} {a}"), label: a, about, complete: true })
                 .collect()
         }
@@ -86,7 +94,10 @@ mod tests {
     use super::*;
 
     fn models() -> Vec<Model> {
-        ["opus", "sonnet", "claude-opus-5-5"].iter().map(|m| Model { id: m.to_string(), resolved: None, name: m.to_string(), about: String::new() }).collect()
+        [("claude", "opus"), ("claude", "sonnet"), ("ollama", "qwen3:8b")]
+            .iter()
+            .map(|(p, m)| Model { provider: p.to_string(), id: m.to_string(), resolved: None, name: m.to_string(), about: String::new() })
+            .collect()
     }
 
     fn suggestions(typed: &str) -> Vec<Suggestion> {
@@ -101,8 +112,10 @@ mod tests {
         assert_eq!(c, ["/clear", "/copy"]);
         let model = &suggestions("/mo")[0];
         assert_eq!((model.text.as_str(), model.complete), ("/model ", false), "a command with arguments waits for one");
-        let opus: Vec<String> = suggestions("/model o").into_iter().map(|s| s.text).collect();
-        assert_eq!(opus, ["/model opus"], "the login's models, aliases and all");
+        let opus: Vec<String> = suggestions("/model op").into_iter().map(|s| s.text).collect();
+        assert_eq!(opus, ["/model claude/opus"], "by its own name, the provider left out");
+        let local: Vec<String> = suggestions("/model ollama/").into_iter().map(|s| s.text).collect();
+        assert_eq!(local, ["/model ollama/qwen3:8b"], "or a provider's");
         assert!(suggestions("/model claude-opus-5-5").is_empty(), "nothing left to complete");
         assert!(suggestions("hello").is_empty() && suggestions("/nothing").is_empty());
         assert_eq!(parse("/model claude-haiku-5-5"), Some(("model", "claude-haiku-5-5".into())));

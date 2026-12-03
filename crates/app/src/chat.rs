@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img, prelude::*};
-use tau_agent::{Agent, Event, api, inbox, jobs};
+use tau_agent::{Agent, Event, inbox, jobs};
 
 use crate::theme::{Theme, theme};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -92,7 +92,6 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let model = std::env::var("TAU_MODEL").unwrap_or_else(|_| tau_agent::DEFAULT_MODEL.to_string());
         let input = cx.new(|cx| TextField::new("", IDLE_PLACEHOLDER, cx));
         input.read(cx).focus(window);
         let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
@@ -114,27 +113,29 @@ impl Chat {
             TextFieldEvent::Down => this.move_suggestion(1, cx),
             TextFieldEvent::Complete => drop(this.complete(cx)),
         });
-        // Under the user's Claude login, through the Agent SDK; with TAU_BACKEND=api, an API key.
-        let mut items = vec![];
-        let agent = if std::env::var("TAU_BACKEND").as_deref() == Ok("api") {
-            let agent = api::key().map(|key| Agent::with_api(api::Client::new(&key, &model), cwd.clone()));
-            if agent.is_none() {
-                items.push(Item::Error("No API key: set ANTHROPIC_API_KEY, or leave TAU_BACKEND unset to use your Claude login.".into()));
-            }
-            agent
-        } else {
-            Some(Agent::with_login(&model, cwd.clone()))
-        };
-        let agent = agent.map(|agent| Arc::new(Mutex::new(agent)));
+        // Every provider there is; turns go to the default model, or TAU_MODEL's, once the list's in.
+        let items = vec![];
+        let agent = Agent::new(cwd.clone());
+        let model = agent.model();
+        let agent = Some(Arc::new(Mutex::new(agent)));
 
-        // The models the login can use, asked for while the window opens.
+        // The models every provider has, asked for while the window opens.
         if let Some(agent) = agent.clone() {
             let (tx, rx) = futures::channel::oneshot::channel();
-            std::thread::spawn(move || drop(tx.send(agent.lock().unwrap_or_else(|e| e.into_inner()).models())));
+            std::thread::spawn(move || {
+                let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+                let models = agent.models();
+                let wanted = std::env::var("TAU_MODEL").ok().map(|m| agent.set_model(&m));
+                drop(tx.send((models, agent.model(), wanted)));
+            });
             cx.spawn(async move |this, cx| {
-                if let Ok(models) = rx.await {
+                if let Ok((models, model, wanted)) = rx.await {
                     this.update(cx, |this, cx| {
                         this.models = models;
+                        this.model = model;
+                        if let Some(Err(why)) = wanted {
+                            this.items.push(Item::Error(format!("TAU_MODEL: {why}")));
+                        }
                         cx.notify();
                     })
                     .ok();
@@ -171,10 +172,7 @@ impl Chat {
             slots: 0,
             suggested: 0,
             dismissed: false,
-            models: tau_agent::MODELS
-                .iter()
-                .map(|m| tau_agent::Model { id: m.to_string(), resolved: None, name: m.to_string(), about: String::new() })
-                .collect(),
+            models: vec![],
             input,
             working: None,
             after: AfterTurn::Send,
@@ -265,19 +263,17 @@ impl Chat {
                 Ok(list) | Err(list) => list,
             },
             "model" if arg.is_empty() => {
-                format!("The model is {}. Others: {}.", self.model, self.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
+                let others: Vec<String> = self.models.iter().map(|m| m.full()).collect();
+                format!("The model is {}. There are: {}.", self.model, others.join(", "))
             }
-            // One the login has: by its name, or the model an alias stands for.
-            "model" if !self.models.iter().any(|m| m.id == arg || m.resolved.as_deref() == Some(arg)) => {
-                format!("There's no model \"{arg}\". Try one of {}.", self.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
-            }
-            "model" => {
-                if let Some(agent) = &self.agent {
-                    agent.lock().unwrap_or_else(|e| e.into_inner()).set_model(arg);
+            "model" => match self.agent.as_ref().map(|agent| agent.lock().unwrap_or_else(|e| e.into_inner()).set_model(arg)) {
+                Some(Ok(model)) => {
+                    self.model = model.clone();
+                    format!("Going on with {model}.")
                 }
-                self.model = arg.to_string();
-                format!("Going on with {arg}.")
-            }
+                Some(Err(why)) => format!("Couldn't switch: {why}."),
+                None => "There's no agent.".into(),
+            },
             _ => return,
         };
         self.items.push(Item::Note(note));
