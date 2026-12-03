@@ -23,11 +23,15 @@ fn main() {
         theme::install(cx.window_appearance(), cx);
         ui::text_field::bind_keys(cx);
         chat::bind_keys(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| {
+            tau_agent::jobs::kill_all();
+            cx.quit();
+        });
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)] }]);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
+                tau_agent::jobs::kill_all();
                 cx.quit();
             }
         })
@@ -40,7 +44,11 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| cx.new(|cx| chat::Chat::new(cwd.clone(), window, cx))).expect("the window opens");
+        cx.open_window(options, |window, cx| {
+            theme::observe(window);
+            cx.new(|cx| chat::Chat::new(cwd.clone(), window, cx))
+        })
+        .expect("the window opens");
         cx.activate(true);
     });
 }

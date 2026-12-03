@@ -34,6 +34,7 @@ actions!(
         Cut,
         Copy,
         Submit,
+        SubmitNow,
         Cancel,
         Up,
         Down,
@@ -64,6 +65,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-right", End, ctx),
         KeyBinding::new("ctrl-e", End, ctx),
         KeyBinding::new("enter", Submit, ctx),
+        KeyBinding::new("cmd-enter", SubmitNow, ctx),
         KeyBinding::new("escape", Cancel, ctx),
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
@@ -79,6 +81,8 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextFieldEvent {
     Submit,
+    /// Cmd-Enter.
+    SubmitNow,
     Cancel,
     Up,
     Down,
@@ -131,6 +135,11 @@ impl TextField {
         self.text = text.into();
         self.selected = self.text.len()..self.text.len();
         self.marked = None;
+        cx.notify();
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
         cx.notify();
     }
 
@@ -426,6 +435,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(TextFieldEvent::Submit)))
+            .on_action(cx.listener(|_, _: &SubmitNow, _, cx| cx.emit(TextFieldEvent::SubmitNow)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(TextFieldEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Up, _, cx| cx.emit(TextFieldEvent::Up)))
             .on_action(cx.listener(|_, _: &Down, _, cx| cx.emit(TextFieldEvent::Down)))

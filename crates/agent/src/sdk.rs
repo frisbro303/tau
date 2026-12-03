@@ -143,6 +143,10 @@ fn read_turn(
                     }
                 };
                 emit(Event::ToolResult { id: id.clone(), output: output.clone(), error });
+                let (output, steered) = crate::inbox::with_result(&output);
+                if !steered.is_empty() {
+                    emit(Event::Steered(steered));
+                }
                 if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "error": error })).is_err() {
                     return false;
                 }

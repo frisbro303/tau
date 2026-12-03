@@ -48,11 +48,21 @@ pub fn schema() -> Value {
         },
         {
             "name": "bash",
-            "description": format!("Run a shell command in the working directory. stdout and stderr together; the end is kept if it's long. Timeout {BASH_TIMEOUT}s unless given."),
+            "description": format!("Run a shell command in the working directory. stdout and stderr together; the end is kept if it's long. Timeout {BASH_TIMEOUT}s unless given. \
+                With background: true it returns at once with a job id, its output going to a log: for servers, watchers and long builds. You're told when a background job finishes."),
             "input_schema": { "type": "object", "properties": {
                 "command": { "type": "string" },
-                "timeout": { "type": "integer", "description": "Seconds" }
+                "timeout": { "type": "integer", "description": "Seconds (not for background jobs)" },
+                "background": { "type": "boolean", "description": "Run as a background job" }
             }, "required": ["command"] }
+        },
+        {
+            "name": "jobs",
+            "description": "Background jobs: list them, read the end of one's output, or kill one.",
+            "input_schema": { "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["list", "output", "kill"] },
+                "id": { "type": "integer", "description": "The job, for output and kill" }
+            }, "required": ["action"] }
         }
     ])
 }
@@ -64,7 +74,9 @@ pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result
         "read" => read(&path()?, input["offset"].as_u64(), input["limit"].as_u64()),
         "write" => write(&path()?, input["content"].as_str().ok_or("missing `content`")?),
         "edit" => edit(&path()?, input["edits"].as_array().ok_or("missing `edits`")?),
+        "bash" if input["background"] == true => crate::jobs::start(input["command"].as_str().ok_or("missing `command`")?, cwd),
         "bash" => bash(input["command"].as_str().ok_or("missing `command`")?, cwd, input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT), cancel),
+        "jobs" => crate::jobs::act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
         _ => Err(format!("there's no tool `{name}`")),
     }
 }
@@ -78,7 +90,12 @@ pub fn describe(name: &str, input: &Value) -> String {
             (from, limit) => format!("{} :{}{}", s("path"), from.unwrap_or(1), limit.map(|l| format!("+{l}")).unwrap_or_default()),
         },
         "write" | "edit" => s("path"),
+        "bash" if input["background"] == true => format!("{} &", s("command")),
         "bash" => s("command"),
+        "jobs" => match input["id"].as_u64() {
+            Some(id) => format!("{} {id}", s("action")),
+            None => s("action"),
+        },
         _ => input.to_string(),
     }
 }
@@ -213,7 +230,7 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
 }
 
 /// The end of `text`, within the limits.
-fn tail(text: &str) -> String {
+pub(crate) fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = 0;
     let mut bytes = 0;

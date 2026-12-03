@@ -3,11 +3,15 @@
 //!
 //! - [`sdk`]: Claude through the Agent SDK, under the user's Claude login (the default)
 //! - [`api`]: Claude's Messages API, streamed, with an API key
-//! - [`tools`]: read, write, edit, bash: the only tools, whichever way Claude is reached
+//! - [`tools`]: read, write, edit, bash, jobs: the only tools, whichever way Claude is reached
+//! - [`jobs`]: background jobs
+//! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //!
 //! It blocks: run it on a thread of its own, and hear what happens through [`Event`]s.
 
 pub mod api;
+pub mod inbox;
+pub mod jobs;
 pub mod sdk;
 pub mod tools;
 
@@ -23,6 +27,8 @@ pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 pub enum Event {
     /// More of the model's text.
     Text(String),
+    /// What the user wrote while the model worked, handed over to it.
+    Steered(Vec<String>),
     /// The model asked for a tool.
     ToolCall {
         id: String,
@@ -63,7 +69,9 @@ pub fn system(cwd: &Path) -> String {
          - Look before you change: read files, use bash for ls, rg, find, git.\n\
          - Use edit for targeted changes, write for new files or full rewrites.\n\
          - Be concise; show file paths clearly.\n\n\
+         {}\n\n\
          Working directory: {}\nPlatform: {}",
+        inbox::explained(),
         cwd.display(),
         std::env::consts::OS
     )
@@ -98,6 +106,18 @@ impl Agent {
     /// One turn: `prompt`, then as many rounds of tools as the model wants.
     pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         let cwd = self.cwd.clone();
+        // What came in since the last turn goes with this one.
+        let waiting = inbox::take();
+        let users: Vec<String> = waiting.iter().filter_map(|w| if let inbox::Waiting::User(t) = w { Some(t.clone()) } else { None }).collect();
+        if !users.is_empty() {
+            emit(Event::Steered(users));
+        }
+        let prompt = match (prompt.is_empty(), waiting.is_empty()) {
+            (_, true) => prompt.to_string(),
+            (true, false) => inbox::render(&waiting),
+            (false, false) => format!("{}\n\n{prompt}", inbox::render(&waiting)),
+        };
+        let prompt = prompt.as_str();
         match &mut self.backend {
             Backend::Sdk(sdk) => sdk.run(prompt, cancel, emit),
             Backend::Api { client, messages, written } => run_api(client, messages, written, &cwd, prompt, cancel, emit),
@@ -157,6 +177,10 @@ fn run_api(client: &api::Client, messages: &mut Vec<Value>, written: &mut u64, c
                 }
             };
             emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
+            let (output, steered) = inbox::with_result(&output);
+            if !steered.is_empty() {
+                emit(Event::Steered(steered));
+            }
             results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output, "is_error": error }));
         }
         push_user(messages, results);
@@ -203,8 +227,66 @@ mod tests {
         (url, served)
     }
 
+    /// The inbox and the jobs are the process's: tests that use them take turns.
+    pub(crate) static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn tool_round() -> Vec<&'static str> {
+        vec![
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"bash","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"echo hi\"}"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        ]
+    }
+
+    fn answer_round() -> Vec<&'static str> {
+        vec![
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}"#,
+        ]
+    }
+
+    #[test]
+    fn what_the_user_writes_mid_turn_goes_with_the_next_tool_result() {
+        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        inbox::take();
+        let (url, served) = stand_in(vec![tool_round(), answer_round()]);
+        let mut agent = Agent::with_api(api::Client::at("key", "a model", &url), std::env::temp_dir());
+        let mut events = vec![];
+        agent.run("go", &AtomicBool::new(false), &mut |e| {
+            if matches!(e, Event::ToolCall { .. }) {
+                inbox::steer("use python instead");
+            }
+            events.push(e);
+        });
+        let bodies = served.join().unwrap();
+        let result = bodies[1]["messages"][2]["content"][0]["content"].as_str().unwrap().to_string();
+        assert!(result.starts_with("hi") && result.contains("use python instead"), "{result}");
+        assert!(events.iter().any(|e| matches!(e, Event::Steered(said) if said == &["use python instead"])));
+        assert!(inbox::take().is_empty());
+    }
+
+    #[test]
+    fn a_background_job_runs_on_and_its_end_is_told() {
+        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        inbox::take();
+        let no = AtomicBool::new(false);
+        let started = tools::run("bash", &json!({"command": "echo one; sleep 0.3; echo two", "background": true}), &std::env::temp_dir(), &no).unwrap();
+        let id: u64 = started.split_whitespace().nth(3).unwrap().trim_end_matches('.').parse().unwrap();
+        assert!(tools::run("jobs", &json!({"action": "list"}), &std::env::temp_dir(), &no).unwrap().contains("running"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while jobs::all().iter().any(|j| j.id == id && j.ended.is_none()) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let out = tools::run("jobs", &json!({"action": "output", "id": id}), &std::env::temp_dir(), &no).unwrap();
+        assert!(out.contains("exit code 0") && out.contains("one\ntwo"), "{out}");
+        let told = inbox::render(&inbox::take());
+        assert!(told.contains(&format!("Background job {id}")) && told.contains("exit code 0"), "{told}");
+    }
+
     #[test]
     fn a_tool_call_runs_and_its_result_goes_back() {
+        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         let (url, served) = stand_in(vec![
             vec![
                 r#"{"type":"message_start","message":{"usage":{"input_tokens":10}}}"#,

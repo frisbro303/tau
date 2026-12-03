@@ -1,13 +1,20 @@
 //! The window: the conversation so far, the prompt under it, and a status bar.
 //! The agent runs on a thread of its own; its events come back over a channel.
+//!
+//! While it works, what's typed steers it: Enter queues a message, handed over at
+//! the model's next step (with the result of the tool it called), and what's still
+//! queued when the turn ends is the next turn. ⌘Enter (or "send now" on a queued
+//! message) interrupts the turn to send at once. Esc stops it, and gives back what
+//! was queued. A background job finishing is told to the model the same way; if
+//! it's idle, that starts a turn.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
-use gpui::{AnyElement, App, Context, Entity, FontWeight, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, prelude::*, px};
-use tau_agent::{Agent, Event, api};
+use gpui::{AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, prelude::*, px};
+use tau_agent::{Agent, Event, api, inbox, jobs};
 
 use crate::theme::{Theme, theme};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -16,6 +23,8 @@ actions!(chat, [Stop]);
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
+const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, /clear to start over)";
+const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌘Enter: send now · Esc: stop)";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat"))]);
@@ -29,8 +38,17 @@ enum Item {
     Note(String),
 }
 
+/// What happens to what's still queued when the turn ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterTurn {
+    /// It's sent: the turn ended, or was interrupted to send now.
+    Send,
+    /// It goes back in the prompt: the user stopped the turn.
+    GiveBack,
+}
+
 pub struct Chat {
-    /// None without an API key.
+    /// None without a way to reach Claude.
     agent: Option<Arc<Mutex<Agent>>>,
     model: String,
     cwd: PathBuf,
@@ -38,6 +56,9 @@ pub struct Chat {
     input: Entity<TextField>,
     /// While a turn runs: what stops it.
     working: Option<Arc<AtomicBool>>,
+    after: AfterTurn,
+    /// What the user wrote while it works, not yet handed over (the inbox has them too).
+    queued: Vec<String>,
     scroll: ScrollHandle,
     /// Tokens in the context, and written in all.
     usage: Option<(u64, u64)>,
@@ -47,10 +68,11 @@ pub struct Chat {
 impl Chat {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = std::env::var("TAU_MODEL").unwrap_or_else(|_| tau_agent::DEFAULT_MODEL.to_string());
-        let input = cx.new(|cx| TextField::new("", "Ask tau… (Enter to send, Esc to stop, /clear to start over)", cx));
+        let input = cx.new(|cx| TextField::new("", IDLE_PLACEHOLDER, cx));
         input.read(cx).focus(window);
         let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
-            TextFieldEvent::Submit => this.submit(cx),
+            TextFieldEvent::Submit => this.submit(false, cx),
+            TextFieldEvent::SubmitNow => this.submit(true, cx),
             TextFieldEvent::Cancel => this.stop(cx),
             _ => {}
         });
@@ -66,15 +88,51 @@ impl Chat {
             Some(Agent::with_login(&model, cwd.clone()))
         };
         let agent = agent.map(|agent| Arc::new(Mutex::new(agent)));
-        Self { agent, model, cwd, items, input, working: None, scroll: ScrollHandle::new(), usage: None, _subscription: subscription }
+
+        // Background jobs finishing: told here as well as to the model.
+        let (finished_tx, mut finished_rx) = futures::channel::mpsc::unbounded::<jobs::Job>();
+        jobs::on_finished(move |job| drop(finished_tx.unbounded_send(job.clone())));
+        cx.spawn(async move |this, cx| {
+            while let Some(job) = finished_rx.next().await {
+                if this.update(cx, |this, cx| this.job_finished(job, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            agent,
+            model,
+            cwd,
+            items,
+            input,
+            working: None,
+            after: AfterTurn::Send,
+            queued: vec![],
+            scroll: ScrollHandle::new(),
+            usage: None,
+            _subscription: subscription,
+        }
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    /// Enter (`now`: ⌘Enter): send, or while it works, queue (and with `now`, interrupt to send).
+    fn submit(&mut self, now: bool, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_string();
-        if text.is_empty() || self.working.is_some() {
+        self.input.update(cx, |field, cx| field.set_text("", cx));
+        if self.working.is_some() {
+            if !text.is_empty() {
+                inbox::steer(text.clone());
+                self.queued.push(text);
+            }
+            if now && !self.queued.is_empty() {
+                self.interrupt(AfterTurn::Send, cx);
+            }
+            return cx.notify();
+        }
+        if text.is_empty() {
             return;
         }
-        self.input.update(cx, |field, cx| field.set_text("", cx));
         if text == "/clear" {
             if let Some(agent) = &self.agent {
                 agent.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -84,16 +142,25 @@ impl Chat {
             self.items.push(Item::Note("Started over.".into()));
             return cx.notify();
         }
-        let Some(agent) = self.agent.clone() else { return };
-        self.items.push(Item::User(text.clone()));
-        self.scroll.scroll_to_bottom();
+        self.start_turn(text, cx);
+    }
 
+    /// A turn with `prompt` (empty: only what's in the inbox, a job's end, say).
+    fn start_turn(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent.clone() else { return };
+        if !prompt.is_empty() {
+            self.items.push(Item::User(prompt.clone()));
+        }
+        self.scroll.scroll_to_bottom();
+        self.after = AfterTurn::Send;
         let cancel = Arc::new(AtomicBool::new(false));
         self.working = Some(cancel.clone());
+        self.input.update(cx, |field, cx| field.set_placeholder(WORKING_PLACEHOLDER, cx));
+
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Event>();
         std::thread::spawn(move || {
             let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
-            agent.run(&text, &cancel, &mut |event| drop(tx.unbounded_send(event)));
+            agent.run(&prompt, &cancel, &mut |event| drop(tx.unbounded_send(event)));
         });
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
@@ -102,8 +169,7 @@ impl Chat {
                 while let Ok(event) = rx.try_recv() {
                     events.push(event);
                 }
-                let alive = this.update(cx, |this, cx| this.apply(events, cx)).is_ok();
-                if !alive {
+                if this.update(cx, |this, cx| this.apply(events, cx)).is_err() {
                     break;
                 }
             }
@@ -112,11 +178,32 @@ impl Chat {
         cx.notify();
     }
 
+    /// Esc: stop, and give back what was queued.
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.interrupt(AfterTurn::GiveBack, cx);
+    }
+
+    fn interrupt(&mut self, after: AfterTurn, cx: &mut Context<Self>) {
         if let Some(cancel) = &self.working {
             cancel.store(true, Ordering::SeqCst);
+            self.after = after;
             cx.notify();
         }
+    }
+
+    /// Send what's queued now: "send now" on a queued message.
+    fn send_now(&mut self, cx: &mut Context<Self>) {
+        self.interrupt(AfterTurn::Send, cx);
+    }
+
+    fn job_finished(&mut self, job: jobs::Job, cx: &mut Context<Self>) {
+        let command = job.command.lines().next().unwrap_or_default().to_string();
+        self.items.push(Item::Note(format!("Background job {} finished ({}): {command}", job.id, job.ended.unwrap_or_default())));
+        // Idle, the model hears of it now; working, at its next step.
+        if self.working.is_none() {
+            self.start_turn(String::new(), cx);
+        }
+        cx.notify();
     }
 
     fn apply(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
@@ -128,6 +215,14 @@ impl Chat {
                     Some(Item::Assistant(said)) => said.push_str(&text),
                     _ => self.items.push(Item::Assistant(text)),
                 },
+                Event::Steered(said) => {
+                    for text in said {
+                        if let Some(ix) = self.queued.iter().position(|q| *q == text) {
+                            self.queued.remove(ix);
+                        }
+                        self.items.push(Item::User(text));
+                    }
+                }
                 Event::ToolCall { id, name, summary } => self.items.push(Item::Tool { id, name, summary, output: None, open: false }),
                 Event::ToolResult { id, output, error } => {
                     if let Some(Item::Tool { output: slot, .. }) = self.items.iter_mut().rev().find(|item| matches!(item, Item::Tool { id: i, .. } if *i == id))
@@ -137,17 +232,35 @@ impl Chat {
                 }
                 Event::Usage { context, written } => self.usage = Some((context, written)),
                 Event::Error(message) => self.items.push(Item::Error(message)),
-                Event::Done => {
-                    if self.working.take().is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
-                        self.items.push(Item::Note("Stopped.".into()));
-                    }
-                }
+                Event::Done => self.turn_ended(cx),
             }
         }
         if following {
             self.scroll.scroll_to_bottom();
         }
         cx.notify();
+    }
+
+    fn turn_ended(&mut self, cx: &mut Context<Self>) {
+        let stopped = self.working.take().is_some_and(|cancel| cancel.load(Ordering::SeqCst));
+        self.input.update(cx, |field, cx| field.set_placeholder(IDLE_PLACEHOLDER, cx));
+        let left = inbox::take_back();
+        self.queued.clear();
+        if stopped && self.after == AfterTurn::GiveBack {
+            self.items.push(Item::Note("Stopped.".into()));
+            if !left.is_empty() {
+                let typed = self.input.read(cx).text().to_string();
+                let back = left.into_iter().chain((!typed.is_empty()).then_some(typed)).collect::<Vec<_>>().join(" ");
+                self.input.update(cx, |field, cx| field.set_text(back, cx));
+            }
+            return;
+        }
+        if stopped {
+            self.items.push(Item::Note("Interrupted.".into()));
+        }
+        if !left.is_empty() {
+            self.start_turn(left.join("\n\n"), cx);
+        }
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -159,40 +272,33 @@ impl Chat {
 
     fn render_item(&self, ix: usize, item: &Item, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match item {
-            Item::User(text) => div().px_3().py_2().rounded_md().bg(theme.raised).child(text.clone()).into_any_element(),
+            Item::User(text) => div().px_3().py_2().rounded_md().bg(theme.user_message).child(text.clone()).into_any_element(),
             Item::Assistant(text) => div().px_1().child(text.trim().to_string()).into_any_element(),
             Item::Error(text) => div().px_1().text_color(theme.danger).child(text.clone()).into_any_element(),
-            Item::Note(text) => div().px_1().text_sm().text_color(theme.muted_foreground).child(text.clone()).into_any_element(),
+            Item::Note(text) => div().px_1().text_sm().text_color(theme.dim).child(text.clone()).into_any_element(),
             Item::Tool { name, summary, output, open, .. } => {
-                let (mark, color) = match output {
-                    None => ("…", theme.muted_foreground),
-                    Some((_, false)) => ("✓", theme.success),
-                    Some((_, true)) => ("✗", theme.danger),
+                let bg: Hsla = match output {
+                    None => theme.tool_pending,
+                    Some((_, false)) => theme.tool_success,
+                    Some((_, true)) => theme.tool_error,
                 };
                 let header = div()
                     .flex()
                     .gap_2()
-                    .child(div().text_color(color).child(mark))
-                    .child(div().font_weight(FontWeight::BOLD).text_color(theme.accent).child(name.clone()))
-                    .child(div().flex_1().text_color(theme.foreground).child(first_line(summary)));
-                let body = output.as_ref().filter(|(out, _)| !out.is_empty()).map(|(out, error)| {
+                    .child(div().font_weight(FontWeight::BOLD).text_color(theme.foreground).child(name.clone()))
+                    .child(div().flex_1().text_color(theme.accent).child(first_line(summary)));
+                let body = output.as_ref().filter(|(out, _)| !out.is_empty()).map(|(out, _)| {
                     let lines: Vec<&str> = out.lines().collect();
                     let shown = if *open || lines.len() <= FOLDED_LINES { out.clone() } else { lines[..FOLDED_LINES].join("\n") };
                     let more = (!*open && lines.len() > FOLDED_LINES)
-                        .then(|| div().text_color(theme.muted_foreground).child(format!("… {} more lines (click to show)", lines.len() - FOLDED_LINES)));
-                    div()
-                        .mt_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(theme.raised)
-                        .text_color(if *error { theme.danger } else { theme.muted_foreground })
-                        .child(shown)
-                        .children(more)
+                        .then(|| div().text_color(theme.dim).child(format!("… {} more lines (click to show)", lines.len() - FOLDED_LINES)));
+                    div().mt_1().text_color(theme.muted_foreground).child(shown).children(more)
                 });
                 div()
                     .id(("tool", ix))
-                    .px_1()
+                    .px_3()
+                    .py_2()
+                    .bg(bg)
                     .font_family(theme.mono_font.clone())
                     .text_size(px(12.))
                     .cursor_pointer()
@@ -215,12 +321,41 @@ impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, cx)).collect();
+        let queued: Vec<AnyElement> = self
+            .queued
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .text_sm()
+                    .child(div().text_color(theme.dim).child("queued"))
+                    .child(div().flex_1().text_color(theme.muted_foreground).child(text.clone()))
+                    .child(
+                        div()
+                            .id(("send-now", ix))
+                            .px_2()
+                            .rounded_sm()
+                            .text_color(theme.accent)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.user_message))
+                            .on_click(cx.listener(|this, _, _, cx| this.send_now(cx)))
+                            .child("send now"),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let jobs_running = jobs::running();
         let status = match (&self.working, self.usage) {
             (Some(cancel), _) if cancel.load(Ordering::SeqCst) => "stopping…".to_string(),
-            (Some(_), _) => "working… (Esc to stop)".to_string(),
+            (Some(_), _) => "working…".to_string(),
             (None, Some((context, written))) => format!("context {}k · written {}k", context / 1000, written / 1000),
             (None, None) => String::new(),
         };
+        let jobs =
+            (jobs_running > 0).then(|| div().text_color(theme.accent).child(format!("{jobs_running} job{} running", if jobs_running == 1 { "" } else { "s" })));
         div()
             .key_context("Chat")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
@@ -232,7 +367,19 @@ impl Render for Chat {
             .font_family(theme.ui_font.clone())
             .text_size(px(14.))
             .child(div().id("transcript").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).p_4().flex().flex_col().gap_3().children(items))
-            .child(div().border_t_1().border_color(theme.border).bg(theme.surface).px_4().py_3().child(self.input.clone()))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(if self.working.is_some() { theme.accent } else { theme.border })
+                    .bg(theme.surface)
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(queued)
+                    .child(self.input.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -241,9 +388,9 @@ impl Render for Chat {
                     .py_1()
                     .bg(theme.surface)
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.dim)
                     .child(self.cwd.display().to_string())
-                    .child(div().flex().gap_3().child(status).child(self.model.clone())),
+                    .child(div().flex().gap_3().children(jobs).child(status).child(self.model.clone())),
             )
     }
 }
