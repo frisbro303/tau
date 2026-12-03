@@ -67,6 +67,10 @@ pub struct Chat {
     slots: u64,
     /// Which of the commands suggested for what's typed is picked.
     suggested: usize,
+    /// The commands' list was closed (Esc), until what's typed changes.
+    dismissed: bool,
+    /// The models the login can use: what `/model` takes.
+    models: Vec<tau_agent::Model>,
     input: Entity<TextField>,
     /// While a turn runs: what stops it.
     working: Option<Arc<AtomicBool>>,
@@ -87,9 +91,15 @@ impl Chat {
         let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
             TextFieldEvent::Submit => this.submit(false, cx),
             TextFieldEvent::SubmitNow => this.submit(true, cx),
+            // Esc: closes the commands' list if it's open; else stops.
+            TextFieldEvent::Cancel if !this.suggestions(cx).is_empty() => {
+                this.dismissed = true;
+                cx.notify();
+            }
             TextFieldEvent::Cancel => this.stop(cx),
             TextFieldEvent::Changed => {
                 this.suggested = 0;
+                this.dismissed = false;
                 cx.notify();
             }
             TextFieldEvent::Up => this.move_suggestion(-1, cx),
@@ -108,6 +118,22 @@ impl Chat {
             Some(Agent::with_login(&model, cwd.clone()))
         };
         let agent = agent.map(|agent| Arc::new(Mutex::new(agent)));
+
+        // The models the login can use, asked for while the window opens.
+        if let Some(agent) = agent.clone() {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            std::thread::spawn(move || drop(tx.send(agent.lock().unwrap_or_else(|e| e.into_inner()).models())));
+            cx.spawn(async move |this, cx| {
+                if let Ok(models) = rx.await {
+                    this.update(cx, |this, cx| {
+                        this.models = models;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
 
         // A selection made with shift held goes into the prompt, where the cursor is.
         let chat = cx.entity().downgrade();
@@ -136,6 +162,11 @@ impl Chat {
             items,
             slots: 0,
             suggested: 0,
+            dismissed: false,
+            models: tau_agent::MODELS
+                .iter()
+                .map(|m| tau_agent::Model { id: m.to_string(), resolved: None, name: m.to_string(), about: String::new() })
+                .collect(),
             input,
             working: None,
             after: AfterTurn::Send,
@@ -181,10 +212,10 @@ impl Chat {
 
     /// The commands suggested for what's typed: only while idle (working, what's typed steers).
     fn suggestions(&self, cx: &App) -> Vec<crate::commands::Suggestion> {
-        if self.working.is_some() {
+        if self.working.is_some() || self.dismissed {
             return vec![];
         }
-        crate::commands::suggestions(self.input.read(cx).text())
+        crate::commands::suggestions(self.input.read(cx).text(), &self.models)
     }
 
     fn move_suggestion(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -224,10 +255,12 @@ impl Chat {
             "jobs" => match tau_agent::tools::run("jobs", &serde_json::json!({ "action": "list" }), std::path::Path::new("/"), &AtomicBool::new(false)) {
                 Ok(list) | Err(list) => list,
             },
-            "model" if arg.is_empty() => format!("The model is {}. Others: {}.", self.model, tau_agent::MODELS.join(", ")),
-            // A model's name is one word: claude-…; anything else is a slip.
-            "model" if !(arg.starts_with("claude-") && !arg.contains(char::is_whitespace)) => {
-                format!("There's no model \"{arg}\". Try one of {}.", tau_agent::MODELS.join(", "))
+            "model" if arg.is_empty() => {
+                format!("The model is {}. Others: {}.", self.model, self.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
+            }
+            // One the login has: by its name, or the model an alias stands for.
+            "model" if !self.models.iter().any(|m| m.id == arg || m.resolved.as_deref() == Some(arg)) => {
+                format!("There's no model \"{arg}\". Try one of {}.", self.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
             }
             "model" => {
                 if let Some(agent) = &self.agent {

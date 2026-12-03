@@ -8,9 +8,11 @@
 //   { type: "turn", prompt, cwd, model, system, tools: [{ name, description, input_schema }], resume }
 //   { type: "tool_result", id, output, error }
 //   { type: "interrupt" }
+//   { type: "models", cwd }: the models the user's login can use
 // Out, on stdout:
 //   { type: "session", session }  { type: "text", text }  { type: "tool_call", id, name, input }
 //   { type: "usage", context, written }  { type: "done", error }
+//   { type: "models", models: [{ value, resolved, name, about }] }
 // Anything else it has to say goes to stderr.
 
 import { createInterface } from "node:readline";
@@ -108,6 +110,25 @@ async function turn({ prompt, cwd, model, system, tools, resume }) {
   }
 }
 
+/// The models the user's login can use: asked of a session that's never given a prompt.
+async function models({ cwd }) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  async function* never() {
+    await held;
+  }
+  try {
+    const q = query({ prompt: never(), options: { cwd, tools: [], settingSources: [], strictMcpConfig: true } });
+    const list = await q.supportedModels();
+    release();
+    emit({ type: "models", models: list.map((m) => ({ value: m.value, resolved: m.resolvedModel ?? null, name: m.displayName, about: m.description })) });
+  } catch (e) {
+    release();
+    console.error(`couldn't list the models: ${e?.message ?? e}`);
+    emit({ type: "models", models: [] });
+  }
+}
+
 const lines = createInterface({ input: process.stdin });
 lines.on("line", (line) => {
   if (!line.trim()) return;
@@ -119,6 +140,7 @@ lines.on("line", (line) => {
   }
   if (process.env.TAU_DEBUG) console.error("←", line.slice(0, 200));
   if (req.type === "turn") turn(req);
+  else if (req.type === "models") models(req);
   else if (req.type === "tool_result") {
     waiting.get(req.id)?.({ output: req.output, error: req.error });
     waiting.delete(req.id);

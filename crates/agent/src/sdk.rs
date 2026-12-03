@@ -66,6 +66,28 @@ impl Sdk {
         Ok(self.process.as_mut().expect("started"))
     }
 
+    /// The models the user's login can use, as Claude Code lists them.
+    pub fn models(&mut self) -> Result<Vec<crate::Model>, String> {
+        let cwd = self.cwd.clone();
+        let sidecar = self.start()?;
+        send(&sidecar.stdin, &json!({ "type": "models", "cwd": cwd })).map_err(|e| e.to_string())?;
+        for line in sidecar.lines.by_ref() {
+            let Ok(message) = serde_json::from_str::<Value>(&line.map_err(|e| e.to_string())?) else { continue };
+            if message["type"] != "models" {
+                continue;
+            }
+            let s = |m: &Value, k: &str| m[k].as_str().unwrap_or_default().to_string();
+            return Ok(message["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| crate::Model { id: s(m, "value"), resolved: m["resolved"].as_str().map(str::to_string), name: s(m, "name"), about: s(m, "about") })
+                .collect());
+        }
+        self.process = None;
+        Err("the agent exited".into())
+    }
+
     pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         let turn = json!({
             "type": "turn",

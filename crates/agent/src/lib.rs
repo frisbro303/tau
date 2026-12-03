@@ -22,8 +22,18 @@ use serde_json::{Value, json};
 
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
-/// Claude's models, for `/model`.
+/// Claude's models, for `/model`, until the login's own list comes ([`Agent::models`]).
 pub const MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"];
+
+/// A model that can be used: its id (what `/model` takes), the model it stands for (an
+/// alias's), and what it's called and for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub resolved: Option<String>,
+    pub name: String,
+    pub about: String,
+}
 
 /// What happens while the agent works, as it happens.
 #[derive(Debug, Clone)]
@@ -100,6 +110,15 @@ impl Agent {
         match &self.backend {
             Backend::Sdk(sdk) => &sdk.model,
             Backend::Api { client, .. } => &client.model,
+        }
+    }
+
+    /// The models that can be used: under the login, the ones it has; with an API key, Claude's.
+    pub fn models(&mut self) -> Vec<Model> {
+        let known = || MODELS.iter().map(|m| Model { id: m.to_string(), resolved: None, name: m.to_string(), about: String::new() }).collect();
+        match &mut self.backend {
+            Backend::Sdk(sdk) => sdk.models().ok().filter(|m| !m.is_empty()).unwrap_or_else(known),
+            Backend::Api { .. } => known(),
         }
     }
 
