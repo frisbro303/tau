@@ -511,21 +511,9 @@ fn tokens(n: u64) -> String {
 }
 
 impl Chat {
-    /// What an empty conversation shows: what tau is, where, on what, and how it's used.
+    /// What an empty conversation shows: a faint τ, and the project's name.
     fn welcome(&self, theme: &Theme) -> impl IntoElement {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let folder = self.cwd.display().to_string();
-        let folder = match folder.strip_prefix(&home) {
-            Some(rest) if !home.is_empty() => format!("~{rest}"),
-            _ => folder,
-        };
-        let hint = |keys: &'static str, what: &'static str| {
-            div()
-                .flex()
-                .gap_3()
-                .child(div().w(px(110.)).flex_none().text_right().font_family(theme.mono_font.clone()).text_color(theme.accent).child(keys))
-                .child(div().text_color(theme.muted_foreground).child(what))
-        };
+        let name = self.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         div()
             .absolute()
             .top_0()
@@ -535,29 +523,9 @@ impl Chat {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(18.))
-            .child(div().text_size(px(64.)).line_height(px(64.)).text_color(theme.accent).child("τ"))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(div().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(folder))
-                    .child(div().text_sm().text_color(theme.dim).child(self.model.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .text_sm()
-                    .child(hint("Enter", "send"))
-                    .child(hint("/", "commands: /model, /clear, /copy, /jobs"))
-                    .child(hint("⌥Enter", "queue a message while it works"))
-                    .child(hint("Esc", "stop"))
-                    .child(hint("⇧-select", "quote a reply into the prompt")),
-            )
+            .gap_1()
+            .child(div().text_size(px(40.)).line_height(px(40.)).text_color(theme.dim.opacity(0.5)).child("τ"))
+            .child(div().text_sm().text_color(theme.dim).child(name))
     }
 
     /// A reply, typeset: as much as is, then what's come since as it is, and if it
