@@ -28,6 +28,7 @@ fn main() {
     let cwd = cwd.canonicalize().unwrap_or(cwd);
 
     Application::new().run(move |cx| {
+        dock_icon();
         theme::install(cx.window_appearance(), cx);
         ui::text_field::bind_keys(cx);
         zoom::load();
@@ -82,3 +83,28 @@ fn main() {
         cx.activate(true);
     });
 }
+
+/// The Dock's icon: τ (`assets/icon.png`, drawn by `script/icon.swift`). In the app bundle
+/// it's the bundle's; run as it is (`cargo run`), it's set here.
+#[cfg(target_os = "macos")]
+// objc 0.2's macros test a `cargo-clippy` feature of their own.
+#[allow(unexpected_cfgs)]
+fn dock_icon() {
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+    const ICON: &[u8] = include_bytes!("../assets/icon.png");
+    // SAFETY: plain AppKit calls on the main thread, with the image's bytes alive throughout.
+    unsafe {
+        let data: *mut Object = msg_send![class!(NSData), dataWithBytes: ICON.as_ptr() length: ICON.len()];
+        let image: *mut Object = msg_send![class!(NSImage), alloc];
+        let image: *mut Object = msg_send![image, initWithData: data];
+        if image.is_null() {
+            return;
+        }
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, setApplicationIconImage: image];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dock_icon() {}

@@ -206,14 +206,19 @@ fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> std::io::Result<()> {
 /// The sidecar script, ready to run, from the first place that has one:
 ///
 /// 1. `TAU_SIDECAR`, a path to it
-/// 2. the source tree tau was built from, once `npm install` has been run in `agent/`
-/// 3. `~/.tau/agent/`: the built-in copy, written out, its packages installed with npm
+/// 2. the app bundle: `Tau.app/Contents/Resources/agent/`, with its packages
+/// 3. the source tree tau was built from, once `npm install` has been run in `agent/`
+/// 4. `~/.tau/agent/`: the built-in copy, written out, its packages installed with npm
 ///    the first time (slow, and it blocks)
 pub fn prepare() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("TAU_SIDECAR") {
         return Ok(PathBuf::from(path));
     }
     let installed = |dir: &Path| dir.join("node_modules/@anthropic-ai/claude-agent-sdk").is_dir();
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok();
+    if let Some(bundled) = exe.as_ref().and_then(|e| Some(e.parent()?.parent()?.join("Resources/agent"))).filter(|d| installed(d)) {
+        return Ok(bundled.join("sidecar.mjs"));
+    }
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent");
     if installed(&source) {
         return Ok(source.join("sidecar.mjs"));

@@ -19,4 +19,6 @@ ANTHROPIC_API_KEY=… cargo run                # adds the `anthropic` provider (
 TAU_DEBUG=1 cargo run              # the sidecar's traffic, on stderr
 ```
 
+`script/bundle` builds `target/release/Tau.app`, with its icon (τ, drawn by `script/icon.swift`).
+
 Tests: `cargo test`; live, under your login: `cargo test -p tau-agent -- --ignored`.

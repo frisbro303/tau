@@ -6248,6 +6248,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "gpui",
+ "objc",
  "serde_json",
  "syntect",
  "tau-agent",
