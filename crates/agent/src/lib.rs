@@ -302,6 +302,17 @@ mod tests {
     }
 
     #[test]
+    fn a_steer_can_be_taken_back_before_it_is_handed_over() {
+        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        inbox::take();
+        inbox::steer("one");
+        inbox::steer("two");
+        inbox::note("a job ended");
+        assert!(inbox::withdraw("one") && !inbox::withdraw("one"));
+        assert_eq!(inbox::take(), [inbox::Waiting::User("two".into()), inbox::Waiting::Note("a job ended".into())]);
+    }
+
+    #[test]
     fn a_background_job_runs_on_and_its_end_is_told() {
         let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         inbox::take();

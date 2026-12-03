@@ -1,12 +1,17 @@
 //! The window: the conversation so far, the prompt under it, and a status bar.
 //! The agent runs on a thread of its own; its events come back over a channel.
 //!
-//! While it works, what's typed steers it: Enter queues a message, handed over at
-//! the model's next step (with the result of the tool it called), and what's still
-//! queued when the turn ends is the next turn. ⌘Enter (or "send now" on a queued
-//! message) interrupts the turn to send at once. Esc stops it, and gives back what
-//! was queued. A background job finishing is told to the model the same way; if
-//! it's idle, that starts a turn.
+//! While it works, what's typed waits, in a queue shown over the prompt:
+//! - Enter steers: the message is handed over at the model's next step (with the result
+//!   of the tool it called); what's not been when the turn ends is the next turn.
+//! - ⌥Enter follows up: the message waits for the turn to end, and is a turn of its
+//!   own; follow-ups go one after another, in order.
+//! - ⌘Enter (or "send now" on a waiting message) interrupts the turn to send at once;
+//!   "×" takes a message out of the queue.
+//! - Esc stops the turn, and gives back everything waiting, into the prompt.
+//!
+//! A background job finishing is told to the model as a steer is; if it's idle, that
+//! starts a turn.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +30,7 @@ actions!(chat, [Stop, CopySelected]);
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
 const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, / for commands)";
-const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌘Enter: send now · Esc: stop)";
+const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat")), KeyBinding::new("cmd-c", CopySelected, Some("Chat"))]);
@@ -77,6 +82,8 @@ pub struct Chat {
     after: AfterTurn,
     /// What the user wrote while it works, not yet handed over (the inbox has them too).
     queued: Vec<String>,
+    /// Follow-ups (⌥Enter): turns of their own, after this one, in order.
+    followups: std::collections::VecDeque<String>,
     scroll: ScrollHandle,
     /// Tokens in the context, and written in all.
     usage: Option<(u64, u64)>,
@@ -91,6 +98,7 @@ impl Chat {
         let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
             TextFieldEvent::Submit => this.submit(false, cx),
             TextFieldEvent::SubmitNow => this.submit(true, cx),
+            TextFieldEvent::SubmitLater => this.follow_up(cx),
             // Esc: closes the commands' list if it's open; else stops.
             TextFieldEvent::Cancel if !this.suggestions(cx).is_empty() => {
                 this.dismissed = true;
@@ -171,6 +179,7 @@ impl Chat {
             working: None,
             after: AfterTurn::Send,
             queued: vec![],
+            followups: Default::default(),
             scroll: ScrollHandle::new(),
             usage: None,
             _subscription: subscription,
@@ -309,6 +318,41 @@ impl Chat {
         cx.notify();
     }
 
+    /// ⌥Enter: a turn of its own once this one's done (now, if none is running).
+    fn follow_up(&mut self, cx: &mut Context<Self>) {
+        if self.working.is_none() {
+            return self.submit(false, cx);
+        }
+        let text = self.input.read(cx).text().trim().to_string();
+        if !text.is_empty() {
+            self.input.update(cx, |field, cx| field.set_text("", cx));
+            self.followups.push_back(text);
+            cx.notify();
+        }
+    }
+
+    /// "×": a waiting message out of the queue (a steer, or the `ix`th follow-up).
+    fn withdraw(&mut self, steer: Option<String>, followup: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(text) = steer
+            && inbox::withdraw(&text)
+        {
+            self.queued.retain(|q| *q != text);
+        }
+        if let Some(ix) = followup {
+            self.followups.remove(ix);
+        }
+        cx.notify();
+    }
+
+    /// "send now" on a follow-up: it goes first, and the turn's interrupted for it.
+    fn send_followup_now(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(text) = self.followups.remove(ix) {
+            inbox::steer(text.clone());
+            self.queued.push(text);
+            self.send_now(cx);
+        }
+    }
+
     /// Esc: stop, and give back what was queued.
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.interrupt(AfterTurn::GiveBack, cx);
@@ -382,9 +426,11 @@ impl Chat {
         self.queued.clear();
         if stopped && self.after == AfterTurn::GiveBack {
             self.items.push(Item::Note("Stopped.".into()));
-            if !left.is_empty() {
+            // Everything waiting goes back in the prompt, steers and follow-ups alike.
+            let waiting: Vec<String> = left.into_iter().chain(self.followups.drain(..)).collect();
+            if !waiting.is_empty() {
                 let typed = self.input.read(cx).text().to_string();
-                let back = left.into_iter().chain((!typed.is_empty()).then_some(typed)).collect::<Vec<_>>().join(" ");
+                let back = waiting.into_iter().chain((!typed.is_empty()).then_some(typed)).collect::<Vec<_>>().join(" ");
                 self.input.update(cx, |field, cx| field.set_text(back, cx));
             }
             return;
@@ -392,8 +438,11 @@ impl Chat {
         if stopped {
             self.items.push(Item::Note("Interrupted.".into()));
         }
+        // What steered and wasn't handed over goes first; then the next follow-up.
         if !left.is_empty() {
             self.start_turn(left.join("\n\n"), cx);
+        } else if let Some(next) = self.followups.pop_front() {
+            self.start_turn(next, cx);
         }
     }
 
@@ -500,29 +549,31 @@ impl Render for Chat {
         crate::pick::frame();
         let theme = theme(cx).clone();
         let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, window, cx)).collect();
-        let queued: Vec<AnyElement> = self
-            .queued
-            .iter()
+        // What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
+        let waiting = self.queued.iter().map(|text| (text.clone(), None)).chain(self.followups.iter().enumerate().map(|(ix, text)| (text.clone(), Some(ix))));
+        let queued: Vec<AnyElement> = waiting
             .enumerate()
-            .map(|(ix, text)| {
+            .map(|(row, (text, followup))| {
+                let label = match followup {
+                    None => "next step".to_string(),
+                    Some(ix) => format!("queued {}", ix + 1),
+                };
+                let button = |id: &'static str, what: &'static str| {
+                    div().id((id, row)).px_2().rounded_sm().text_color(theme.accent).cursor_pointer().hover(|style| style.bg(theme.user_message)).child(what)
+                };
+                let steer = followup.is_none().then(|| text.clone());
                 div()
                     .flex()
                     .gap_3()
                     .items_center()
                     .text_sm()
-                    .child(div().text_color(theme.dim).child("queued"))
-                    .child(div().flex_1().text_color(theme.muted_foreground).child(text.clone()))
-                    .child(
-                        div()
-                            .id(("send-now", ix))
-                            .px_2()
-                            .rounded_sm()
-                            .text_color(theme.accent)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.user_message))
-                            .on_click(cx.listener(|this, _, _, cx| this.send_now(cx)))
-                            .child("send now"),
-                    )
+                    .child(div().w(px(76.)).flex_none().text_color(theme.dim).child(label))
+                    .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(text))
+                    .child(button("send-now", "send now").on_click(cx.listener(move |this, _, _, cx| match followup {
+                        Some(ix) => this.send_followup_now(ix, cx),
+                        None => this.send_now(cx),
+                    })))
+                    .child(button("withdraw", "×").on_click(cx.listener(move |this, _, _, cx| this.withdraw(steer.clone(), followup, cx))))
                     .into_any_element()
             })
             .collect();

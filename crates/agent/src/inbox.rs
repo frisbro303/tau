@@ -55,6 +55,18 @@ pub fn note(text: impl Into<String>) {
     inbox().push(Waiting::Note(text.into()));
 }
 
+/// Take back what the user wrote, before it's handed over. Whether it was still waiting.
+pub fn withdraw(text: &str) -> bool {
+    let mut inbox = inbox();
+    match inbox.iter().position(|w| *w == Waiting::User(text.to_string())) {
+        Some(ix) => {
+            inbox.remove(ix);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Everything waiting, taken.
 pub fn take() -> Vec<Waiting> {
     std::mem::take(&mut *inbox())
