@@ -13,13 +13,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
-use gpui::{AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img,
+    prelude::*, px,
+};
 use tau_agent::{Agent, Event, api, inbox, jobs};
 
 use crate::theme::{Theme, theme};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 
-actions!(chat, [Stop, CopySelected]);
+actions!(chat, [Stop]);
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
@@ -27,13 +30,23 @@ const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, /clear to start over)
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌘Enter: send now · Esc: stop)";
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat")), KeyBinding::new("cmd-c", CopySelected, Some("Chat"))]);
+    cx.bind_keys([KeyBinding::new("escape", Stop, Some("Chat"))]);
 }
 
 enum Item {
     User(String),
-    Assistant(String),
-    Tool { id: String, name: String, summary: String, output: Option<(String, bool)>, open: bool },
+    /// What the model said, in Typst; `slot` names it for the typesetter.
+    Assistant {
+        text: String,
+        slot: u64,
+    },
+    Tool {
+        id: String,
+        name: String,
+        summary: String,
+        output: Option<(String, bool)>,
+        open: bool,
+    },
     Error(String),
     Note(String),
 }
@@ -51,9 +64,9 @@ pub struct Chat {
     /// None without a way to reach Claude.
     agent: Option<Arc<Mutex<Agent>>>,
     model: String,
-    /// The project: where figures' paths are from.
-    cwd: PathBuf,
     items: Vec<Item>,
+    /// Replies so far: the next one's slot.
+    slots: u64,
     input: Entity<TextField>,
     /// While a turn runs: what stops it.
     working: Option<Arc<AtomicBool>>,
@@ -105,8 +118,8 @@ impl Chat {
         Self {
             agent,
             model,
-            cwd,
             items,
+            slots: 0,
             input,
             working: None,
             after: AfterTurn::Send,
@@ -213,8 +226,11 @@ impl Chat {
         for event in events {
             match event {
                 Event::Text(text) => match self.items.last_mut() {
-                    Some(Item::Assistant(said)) => said.push_str(&text),
-                    _ => self.items.push(Item::Assistant(text)),
+                    Some(Item::Assistant { text: said, .. }) => said.push_str(&text),
+                    _ => {
+                        self.slots += 1;
+                        self.items.push(Item::Assistant { text, slot: self.slots });
+                    }
                 },
                 Event::Steered(said) => {
                     for text in said {
@@ -271,10 +287,13 @@ impl Chat {
         }
     }
 
-    fn render_item(&self, ix: usize, item: &Item, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&self, ix: usize, item: &Item, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match item {
             Item::User(text) => div().px_3().py_2().rounded_md().bg(theme.user_message).child(text.clone()).into_any_element(),
-            Item::Assistant(text) => div().px_1().child(crate::md::render(text.trim(), theme, &format!("said-{ix}"), &self.cwd)).into_any_element(),
+            Item::Assistant { text, slot } => {
+                let streaming = self.working.is_some() && ix + 1 == self.items.len();
+                self.render_reply(*slot, text, streaming, theme, window)
+            }
             Item::Error(text) => div().px_1().text_color(theme.danger).child(text.clone()).into_any_element(),
             Item::Note(text) => div().px_1().text_sm().text_color(theme.dim).child(text.clone()).into_any_element(),
             Item::Tool { name, summary, output, open, .. } => {
@@ -322,6 +341,41 @@ fn tokens(n: u64) -> String {
     }
 }
 
+impl Chat {
+    /// A reply, typeset: as much as is, then what's come since as it is, and if it
+    /// didn't compile, its source and why.
+    fn render_reply(&self, slot: u64, text: &str, streaming: bool, theme: &Theme, window: &Window) -> AnyElement {
+        // The transcript's width, inside its padding and the reply's.
+        let width = f32::from(window.viewport_size().width) - 2. * 16. - 2. * 4.;
+        let shown = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), theme);
+        let rest = text.get(shown.covers..).unwrap_or_default().trim();
+        let page = shown.page.map(|page| img(page.image).flex_none().w(px(page.width)).h(px(page.height)));
+        let plain = (!rest.is_empty()).then(|| div().whitespace_normal().child(rest.to_string()));
+        let error = shown.error.map(|why| div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")));
+        let source = text.to_string();
+        let copy = (!streaming).then(|| {
+            div()
+                .id(("copy", slot as usize))
+                .text_xs()
+                .text_color(theme.faint)
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.accent))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(source.clone())))
+                .child("copy")
+        });
+        div()
+            .px_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(page)
+            .children(plain)
+            .children(error)
+            .child(div().flex().justify_end().children(copy))
+            .into_any_element()
+    }
+}
+
 fn first_line(text: &str) -> SharedString {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
@@ -330,9 +384,8 @@ fn first_line(text: &str) -> SharedString {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::select::frame(window);
         let theme = theme(cx).clone();
-        let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, cx)).collect();
+        let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, window, cx)).collect();
         let queued: Vec<AnyElement> = self
             .queued
             .iter()
@@ -371,15 +424,6 @@ impl Render for Chat {
         div()
             .key_context("Chat")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
-            .on_action(|_: &CopySelected, _, cx| {
-                crate::select::copy(cx);
-            })
-            // A click anywhere drops what's selected (a click on text then selects anew).
-            .capture_any_mouse_down(|_, window, _| {
-                if crate::select::clear() {
-                    window.refresh();
-                }
-            })
             .size_full()
             .flex()
             .flex_col()

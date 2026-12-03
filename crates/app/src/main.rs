@@ -1,17 +1,13 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
 //! - [`chat`]: the window: the conversation, the prompt, and the status bar
-//! - [`md`]: the agent's Markdown, rendered, with [`math`] typeset by Typst and code highlighted by [`syntax`]
-//! - [`select`]: selecting text in the conversation
+//! - [`typeset`]: the agent's replies, written in Typst, typeset
 //! - [`ui`]: shared widgets
 //! - [`theme`]: colors and fonts
 
 mod chat;
-mod math;
-mod md;
-mod select;
-mod syntax;
 mod theme;
+mod typeset;
 mod ui;
 
 use std::path::PathBuf;
@@ -55,11 +51,11 @@ fn main() {
             cx.new(|cx| chat::Chat::new(cwd.clone(), window, cx))
         })
         .expect("the window opens");
-        // Math is typeset in the background: when some is ready, the windows redraw to show it.
+        // Replies are typeset in the background: when one is ready, the windows redraw to show it.
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-                if math::take_dirty() && cx.update(|cx| cx.refresh_windows()).is_err() {
+                if typeset::take_dirty() && cx.update(|cx| cx.refresh_windows()).is_err() {
                     break;
                 }
             }

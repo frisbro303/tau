@@ -1,0 +1,321 @@
+//! The agent's replies, written in Typst, typeset by Typst in tau itself: each one a
+//! document as wide as the conversation, as tall as it needs, in pi's colors, drawn as
+//! a picture at the screen's resolution.
+//!
+//! Typesetting is in the background, on a thread of its own with the fonts loaded once:
+//! until a reply's ready, the last version of it that was is shown, and what's come
+//! since as plain text. While it streams, only whole paragraphs are typeset (up to the
+//! last blank line), so a half-written one doesn't fail. A reply that doesn't compile
+//! when it's done shows its source, and why.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use gpui::{Hsla, Image};
+
+use crate::theme::Theme;
+
+/// The reply's text size, in points (shown a point to a pixel).
+const SIZE: f32 = 14.;
+const MONO_SIZE: f32 = 12.;
+
+/// A reply typeset: the picture, and its size in (logical) pixels.
+#[derive(Clone)]
+pub struct Page {
+    pub image: Arc<Image>,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What to show of a reply: the picture of as much of it as has been typeset (`covers`
+/// bytes of its source), and if it failed, why.
+pub struct Shown {
+    pub page: Option<Page>,
+    pub covers: usize,
+    pub error: Option<String>,
+}
+
+/// What's needed to typeset: what changes the picture.
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Look {
+    width: u32,
+    /// Pixels to a point.
+    scale_x100: u32,
+    colors: Vec<String>,
+}
+
+struct Job {
+    key: u64,
+    slot: String,
+    source: String,
+    look: Look,
+}
+
+#[derive(Default)]
+struct State {
+    done: HashMap<u64, Result<Page, String>>,
+    /// Each reply's last picture: what it covers.
+    last: HashMap<String, (Page, usize)>,
+    asked: HashMap<u64, ()>,
+    send: Option<Sender<Job>>,
+}
+
+static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+static DIRTY: AtomicBool = AtomicBool::new(false);
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether something's been typeset since this was last asked: the windows should redraw.
+pub fn take_dirty() -> bool {
+    DIRTY.swap(false, Ordering::Relaxed)
+}
+
+fn hex(color: Hsla) -> String {
+    let c = gpui::Rgba::from(color);
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    format!("{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+fn look(width: f32, scale: f32, t: &Theme) -> Look {
+    let colors =
+        [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent].into_iter().chain(t.syntax).map(hex).collect();
+    Look { width: width.max(100.).round() as u32, scale_x100: (scale * 100.).round() as u32, colors }
+}
+
+/// Reply `slot`'s `source` (`streaming`: still coming), typeset `width` pixels wide at
+/// `scale` pixels to a pixel, in `t`'s colors: as much of it as there is.
+pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, t: &Theme) -> Shown {
+    let look = look(width, scale, t);
+    // Streaming, whole paragraphs only.
+    let upto = if streaming { source.rfind("\n\n").unwrap_or(0) } else { source.len() };
+    let wanted = &source[..upto];
+    let mut state = state();
+    let last = state.last.get(slot).cloned();
+    let stale = |last: Option<(Page, usize)>| match last {
+        Some((page, covers)) if covers <= source.len() => Shown { page: Some(page), covers, error: None },
+        _ => Shown { page: None, covers: 0, error: None },
+    };
+    if wanted.trim().is_empty() {
+        return stale(None);
+    }
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (wanted, &look).hash(&mut h);
+        h.finish()
+    };
+    match state.done.get(&key).cloned() {
+        Some(Ok(page)) => {
+            state.last.insert(slot.to_string(), (page.clone(), upto));
+            Shown { page: Some(page), covers: upto, error: None }
+        }
+        Some(Err(why)) if !streaming => Shown { error: Some(why), ..stale(last) },
+        // Streaming, a failure's only for now: what's come before still shows.
+        Some(Err(_)) => stale(last),
+        None => {
+            if state.asked.insert(key, ()).is_none() {
+                let job = Job { key, slot: slot.to_string(), source: wanted.to_string(), look };
+                state.send.get_or_insert_with(start).send(job).ok();
+            }
+            stale(last)
+        }
+    }
+}
+
+/// The typesetter: a thread of its own, the fonts loaded once. Of the jobs waiting for
+/// a reply, only the newest is done.
+fn start() -> Sender<Job> {
+    let (send, receive) = channel::<Job>();
+    std::thread::spawn(move || {
+        let mut world = world::Doc::new();
+        while let Some(jobs) = next(&receive) {
+            for job in jobs {
+                let done = world.typeset(&job.source, &job.look);
+                let mut state = state();
+                state.asked.remove(&job.key);
+                if state.done.len() > 500 {
+                    state.done.clear();
+                }
+                state.done.insert(job.key, done);
+                DIRTY.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    send
+}
+
+/// Everything waiting, the newest for each reply.
+fn next(receive: &Receiver<Job>) -> Option<Vec<Job>> {
+    let first = receive.recv().ok()?;
+    let mut newest: Vec<Job> = vec![first];
+    while let Ok(job) = receive.try_recv() {
+        match newest.iter_mut().find(|j| j.slot == job.slot) {
+            Some(older) => {
+                state().asked.remove(&older.key);
+                *older = job;
+            }
+            None => newest.push(job),
+        }
+    }
+    Some(newest)
+}
+
+/// What the reply's Typst is set in: pi's look.
+fn preamble(look: &Look) -> String {
+    let c = |i: usize| format!("rgb(\"#{}\")", look.colors[i]);
+    let (fg, muted, heading, link, code, code_bg, border) = (c(0), c(1), c(2), c(3), c(4), c(5), c(6));
+    format!(
+        "#set page(width: {width}pt, height: auto, margin: (x: 0pt, y: 2pt), fill: none)\n\
+         #set text(font: (\"Helvetica Neue\", \"Libertinus Serif\"), size: {SIZE}pt, fill: {fg})\n\
+         #set par(leading: 0.62em, spacing: 1.1em, justify: false)\n\
+         #show heading: set text(fill: {heading}, weight: \"semibold\")\n\
+         #show heading.where(level: 1): set text(size: 1.3em)\n\
+         #show heading.where(level: 2): set text(size: 1.15em)\n\
+         #show heading: set block(above: 1.2em, below: 0.7em)\n\
+         #show link: set text(fill: {link})\n\
+         #show quote: set text(fill: {muted})\n\
+         #set raw(theme: \"/pi.tmTheme\")\n\
+         #show raw: set text(font: (\"Menlo\", \"DejaVu Sans Mono\"), size: {MONO_SIZE}pt)\n\
+         #show raw.where(block: false): it => box(fill: {code_bg}, inset: (x: 3pt), outset: (y: 3pt), radius: 3pt, text(fill: {code}, it))\n\
+         #show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)\n\
+         #set table(stroke: 0.5pt + {border}, inset: 7pt)\n\
+         #set list(marker: text(fill: {accent})[•])\n\
+         #set enum(numbering: n => text(fill: {accent})[#n.])\n",
+        width = look.width,
+        accent = c(7),
+    )
+}
+
+/// The code's colors, pi's, as the theme Typst highlights raw blocks with.
+fn tm_theme(look: &Look) -> String {
+    let fg = &look.colors[0];
+    let s = &look.colors[8..];
+    let rule = |scope: &str, color: &str| {
+        format!("<dict><key>scope</key><string>{scope}</string><key>settings</key><dict><key>foreground</key><string>#{color}</string></dict></dict>")
+    };
+    let rules = [
+        rule("comment", &s[0]),
+        rule("keyword, storage, keyword.operator.word", &s[1]),
+        rule("entity.name.function, support.function, variable.function, meta.function-call.generic", &s[2]),
+        rule("string, constant.character.escape", &s[3]),
+        rule("constant.numeric, constant.language, constant.character, constant.other", &s[4]),
+        rule("entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, support.type, support.class, storage.type", &s[5]),
+    ]
+    .join("");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>name</key><string>pi</string><key>settings</key><array>\
+         <dict><key>settings</key><dict><key>foreground</key><string>#{fg}</string></dict></dict>{rules}</array></dict></plist>"
+    )
+}
+
+/// Typst, set up for one reply at a time: its fonts (the system's Helvetica Neue and
+/// Menlo, and Typst's own, for math), and nothing else to read.
+mod world {
+    use typst::diag::{FileError, FileResult};
+    use typst::foundations::{Bytes, Datetime, Duration};
+    use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+    use typst::text::{Font, FontBook};
+    use typst::utils::LazyHash;
+    use typst::{Library, LibraryExt, World};
+    use typst_layout::PagedDocument;
+
+    use super::{Look, Page, preamble, tm_theme};
+
+    const SYSTEM_FONTS: &[&str] = &["/System/Library/Fonts/HelveticaNeue.ttc", "/System/Library/Fonts/Menlo.ttc"];
+
+    pub struct Doc {
+        library: LazyHash<Library>,
+        book: LazyHash<FontBook>,
+        fonts: Vec<Font>,
+        main: Source,
+        theme: (FileId, Bytes),
+    }
+
+    fn id(path: &str) -> FileId {
+        FileId::new(RootedPath::new(VirtualRoot::Project, VirtualPath::new(path).expect("a path")))
+    }
+
+    impl Doc {
+        pub fn new() -> Self {
+            let system = SYSTEM_FONTS.iter().filter_map(|path| std::fs::read(path).ok());
+            let fonts: Vec<Font> = typst_assets::fonts().map(|data| data.to_vec()).chain(system).flat_map(|data| Font::iter(Bytes::new(data))).collect();
+            let book = FontBook::from_fonts(&fonts);
+            Doc {
+                library: LazyHash::new(Library::default()),
+                book: LazyHash::new(book),
+                fonts,
+                main: Source::new(id("/main.typ"), String::new()),
+                theme: (id("/pi.tmTheme"), Bytes::new(Vec::new())),
+            }
+        }
+
+        /// `source`, typeset as `look` says, or why not.
+        pub fn typeset(&mut self, source: &str, look: &Look) -> Result<Page, String> {
+            self.main = Source::new(id("/main.typ"), format!("{}{source}\n", preamble(look)));
+            self.theme.1 = Bytes::new(tm_theme(look).into_bytes());
+            let compiled = typst::compile::<PagedDocument>(&*self).output;
+            let document = compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))?;
+            let page = document.pages().first().ok_or("nothing typeset")?;
+            let scale = look.scale_x100 as f32 / 100.;
+            let options = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(scale as f64), ..Default::default() };
+            let png = typst_render::render(page, &options).encode_png().map_err(|e| e.to_string())?;
+            let size = page.frame.size();
+            Ok(Page {
+                image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
+                width: size.x.to_pt() as f32,
+                height: size.y.to_pt() as f32,
+            })
+        }
+    }
+
+    impl World for Doc {
+        fn library(&self) -> &LazyHash<Library> {
+            &self.library
+        }
+        fn book(&self) -> &LazyHash<FontBook> {
+            &self.book
+        }
+        fn main(&self) -> FileId {
+            self.main.id()
+        }
+        fn source(&self, id: FileId) -> FileResult<Source> {
+            if id == self.main.id() { Ok(self.main.clone()) } else { Err(FileError::NotFound(id.vpath().get_without_slash().into())) }
+        }
+        fn file(&self, id: FileId) -> FileResult<Bytes> {
+            if id == self.theme.0 { Ok(self.theme.1.clone()) } else { self.source(id).map(|s| Bytes::from_string(s.text().to_string())) }
+        }
+        fn font(&self, index: usize) -> Option<Font> {
+            self.fonts.get(index).cloned()
+        }
+        fn today(&self, _: Option<Duration>) -> Option<Datetime> {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_is_typeset_in_pis_look() {
+        let t = crate::theme::dark();
+        let look = look(600., 2., &t);
+        let mut doc = world::Doc::new();
+        let source = "= Mean\n\nThe *sample mean* is $overline(x) = 1/n sum_(i=1)^n x_i$, with `xs`:\n\n```rust\nfn mean(xs: &[f64]) -> f64 { xs.iter().sum::<f64>() / xs.len() as f64 }\n```\n\n- one\n- two\n\n#table(columns: 2, [a], [b])\n";
+        let page = doc.typeset(source, &look).unwrap();
+        assert!((page.width - 600.).abs() < 1. && page.height > 100., "{} x {}", page.width, page.height);
+        assert!(doc.typeset("an unclosed $x", &look).is_err());
+    }
+
+    #[test]
+    fn the_theme_is_a_tm_theme() {
+        let theme = tm_theme(&look(600., 2., &crate::theme::dark()));
+        assert!(theme.contains("<string>comment</string>") && theme.matches("<dict><key>scope</key>").count() == 6);
+    }
+}

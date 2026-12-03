@@ -69,9 +69,11 @@ pub fn system(cwd: &Path) -> String {
          - Look before you change: read files, use bash for ls, rg, find, git.\n\
          - Use edit for targeted changes, write for new files or full rewrites.\n\
          - Be concise; show file paths clearly.\n\
-         - Your replies are shown as Markdown. Write math in Typst's math syntax, not LaTeX: $x_i^2$ in a line, \
-         and $$sum_(i=1)^n x_i$$ on a line of its own (Typst: frac(a, b) or a/b, sqrt(x), overline(x) or hat(x) for accents, alpha, RR, vec(x), \
-         \"text\" for words).\n\n\
+         - Write your replies in Typst markup, not Markdown: tau typesets them with Typst. \
+         = Heading, == Subheading; *bold*, _italic_; - bullets, + numbered; `code` and ```rust fenced blocks```; \
+         #link(\"https://…\")[text]; math as $x_i^2$ in a line and $ sum_(i=1)^n x_i $ (spaces inside) on its own line, \
+         in Typst's math (frac(a, b), sqrt(x), overline(x), alpha, RR); tables as #table(columns: 2, [a], [b]). \
+         Escape a literal * _ $ # @ or < with a backslash. Keep to markup: no #set, #show, #import or loops.\n\n\
          {}\n\n\
          Working directory: {}\nPlatform: {}",
         inbox::explained(),

@@ -2,9 +2,7 @@
 //! Pi gives them in OKHSL (`dist/modes/interactive/theme/{dark,light}.json`); these
 //! are the same colors in sRGB.
 
-use gpui::{App, Global, Hsla, Pixels, SharedString, Window, WindowAppearance, px, rgb};
-
-use crate::syntax::Kind;
+use gpui::{App, Global, Hsla, SharedString, Window, WindowAppearance, rgb};
 
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -27,7 +25,6 @@ pub struct Theme {
     pub selection: Hsla,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
-    pub mono_size: Pixels,
     /// Quieter than muted: list marks, notes.
     pub faint: Hsla,
     /// Behind code blocks and inline code.
@@ -37,20 +34,6 @@ pub struct Theme {
     pub inline_code: Hsla,
     /// Code's colors: comment, keyword, function, string, number (constant), type.
     pub syntax: [Hsla; 6],
-}
-
-impl Theme {
-    /// The color of code of `kind`.
-    pub fn code(&self, kind: Kind) -> Hsla {
-        self.syntax[match kind {
-            Kind::Comment => 0,
-            Kind::Keyword => 1,
-            Kind::Function => 2,
-            Kind::String => 3,
-            Kind::Constant => 4,
-            Kind::Type => 5,
-        }]
-    }
 }
 
 impl Global for Theme {}
@@ -64,8 +47,8 @@ fn c(hex: u32) -> Hsla {
 }
 
 /// What both halves share.
-fn fonts() -> (SharedString, SharedString, Pixels) {
-    (".SystemUIFont".into(), "Menlo".into(), px(12.5))
+fn fonts() -> (SharedString, SharedString) {
+    (".SystemUIFont".into(), "Menlo".into())
 }
 
 pub fn dark() -> Theme {
@@ -92,7 +75,6 @@ pub fn dark() -> Theme {
         syntax: [c(0x9da5a9), c(0x6aadd0), c(0xcd9a1f), c(0xde8d59), c(0x62b88b), c(0xa798d7)],
         ui_font: fonts().0,
         mono_font: fonts().1,
-        mono_size: fonts().2,
     }
 }
 
@@ -120,7 +102,6 @@ fn light() -> Theme {
         syntax: [c(0x677176), c(0x2f7899), c(0x8f6801), c(0xa55416), c(0x277f56), c(0x7556bb)],
         ui_font: fonts().0,
         mono_font: fonts().1,
-        mono_size: fonts().2,
     }
 }
 
