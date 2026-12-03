@@ -1,0 +1,130 @@
+// tau's sidecar: Claude through the Agent SDK, under the user's Claude login.
+//
+// Claude Code's own tools are all off, and so are the user's settings, hooks and MCP
+// servers: the only tools are tau's, and calling one asks tau (in Rust) to run it. Tau
+// sees and decides every side effect.
+//
+// JSON lines (see crates/agent/src/sdk.rs). In, on stdin:
+//   { type: "turn", prompt, cwd, model, system, tools: [{ name, description, input_schema }], resume }
+//   { type: "tool_result", id, output, error }
+//   { type: "interrupt" }
+// Out, on stdout:
+//   { type: "session", session }  { type: "text", text }  { type: "tool_call", id, name, input }
+//   { type: "usage", context, written }  { type: "done", error }
+// Anything else it has to say goes to stderr.
+
+import { createInterface } from "node:readline";
+import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+
+const SERVER = "tau";
+const emit = (event) => {
+  if (process.env.TAU_DEBUG) console.error("→", JSON.stringify(event).slice(0, 200));
+  process.stdout.write(JSON.stringify(event) + "\n");
+};
+
+const waiting = new Map(); // tool call id → resolve
+let nextCall = 0;
+let running = null; // the turn's Query
+let stopping = false;
+
+/// Tau's tools, as the SDK has them: each call is handed to tau, and its answer awaited.
+function server(tools) {
+  const defined = tools.map((t) =>
+    tool(
+      t.name,
+      t.description,
+      z.fromJSONSchema(t.input_schema).shape,
+      async (input) => {
+        const id = String(++nextCall);
+        emit({ type: "tool_call", id, name: t.name, input });
+        const { output, error } = await new Promise((resolve) => waiting.set(id, resolve));
+        return { content: [{ type: "text", text: output }], isError: !!error };
+      },
+      { alwaysLoad: true },
+    ),
+  );
+  return createSdkMcpServer({ name: SERVER, version: "1.0.0", tools: defined });
+}
+
+async function turn({ prompt, cwd, model, system, tools, resume }) {
+  stopping = false;
+  const ours = (name) => name.startsWith(`mcp__${SERVER}__`);
+  const options = {
+    cwd,
+    model,
+    resume: resume ?? undefined,
+    systemPrompt: system,
+    // None of Claude Code's tools, and nothing of the user's: no settings, hooks, CLAUDE.md or MCP servers.
+    tools: [],
+    settingSources: [],
+    strictMcpConfig: true,
+    mcpServers: { [SERVER]: server(tools) },
+    // Tau's tools are allowed here, not in allowedTools, which would skip this.
+    canUseTool: async (name, input) => (ours(name) ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "Only tau's tools." }),
+    includePartialMessages: true,
+    env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "tau/0.1.0" },
+  };
+  // Tools of our own need the prompt as a stream.
+  async function* asked() {
+    yield { type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null, session_id: resume ?? "" };
+  }
+  let context = 0;
+  let ended = false;
+  const done = (error) => {
+    if (ended) return;
+    ended = true;
+    emit({ type: "done", error: stopping ? null : error });
+  };
+  try {
+    running = query({ prompt: asked(), options });
+    let told = false;
+    for await (const m of running) {
+      if (m.session_id && !told) {
+        told = true;
+        emit({ type: "session", session: m.session_id });
+      }
+      if (m.type === "stream_event") {
+        const e = m.event;
+        if (e.type === "message_start") {
+          const u = e.message?.usage ?? {};
+          context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        } else if (e.type === "content_block_delta" && e.delta?.type === "text_delta") {
+          emit({ type: "text", text: e.delta.text });
+        }
+      } else if (m.type === "result") {
+        emit({ type: "usage", context, written: m.usage?.output_tokens ?? 0 });
+        done(m.subtype === "success" ? null : (m.errors ?? []).join("\n") || m.subtype);
+      }
+    }
+  } catch (e) {
+    done(String(e?.message ?? e));
+  } finally {
+    done(null);
+    running = null;
+    // Calls still waiting won't be answered.
+    for (const resolve of waiting.values()) resolve({ output: "stopped", error: true });
+    waiting.clear();
+  }
+}
+
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  if (!line.trim()) return;
+  let req;
+  try {
+    req = JSON.parse(line);
+  } catch {
+    return console.error(`unreadable request: ${line}`);
+  }
+  if (process.env.TAU_DEBUG) console.error("←", line.slice(0, 200));
+  if (req.type === "turn") turn(req);
+  else if (req.type === "tool_result") {
+    waiting.get(req.id)?.({ output: req.output, error: req.error });
+    waiting.delete(req.id);
+  } else if (req.type === "interrupt" && running) {
+    stopping = true;
+    running.interrupt().catch(() => {});
+  }
+});
+lines.on("close", () => process.exit(0));

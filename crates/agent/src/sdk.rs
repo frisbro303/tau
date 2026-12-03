@@ -1,0 +1,251 @@
+//! Claude through the Agent SDK, under the user's Claude login: a Node process of its
+//! own (`agent/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off;
+//! the model calls tau's, and the sidecar hands each call back here to run.
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::{Event, tools};
+
+/// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
+const SIDECAR: &str = include_str!("../../../agent/sidecar.mjs");
+const PACKAGE: &str = include_str!("../../../agent/package.json");
+
+pub struct Sdk {
+    pub model: String,
+    cwd: PathBuf,
+    system: String,
+    process: Option<Sidecar>,
+    session: Option<String>,
+    written: u64,
+}
+
+struct Sidecar {
+    child: Child,
+    stdin: Arc<Mutex<ChildStdin>>,
+    lines: std::io::Lines<BufReader<ChildStdout>>,
+}
+
+impl Sdk {
+    pub fn new(model: &str, cwd: &Path, system: String) -> Self {
+        Self { model: model.to_string(), cwd: cwd.to_path_buf(), system, process: None, session: None, written: 0 }
+    }
+
+    /// Forget the conversation: the next turn starts a new session.
+    pub fn clear(&mut self) {
+        self.session = None;
+    }
+
+    fn start(&mut self) -> Result<&mut Sidecar, String> {
+        if let Some(sidecar) = &mut self.process
+            && sidecar.child.try_wait().ok().flatten().is_some()
+        {
+            self.process = None;
+        }
+        if self.process.is_none() {
+            let script = prepare()?;
+            let mut child = Command::new(node().ok_or("couldn't find node: install Node.js")?)
+                .arg(&script)
+                .current_dir(&self.cwd)
+                .env("PATH", login_path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .map_err(|e| format!("couldn't start node: {e}"))?;
+            let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or("no stdin")?));
+            let lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
+            self.process = Some(Sidecar { child, stdin, lines });
+        }
+        Ok(self.process.as_mut().expect("started"))
+    }
+
+    pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+        let turn = json!({
+            "type": "turn",
+            "prompt": prompt,
+            "cwd": self.cwd,
+            "model": self.model,
+            "system": self.system,
+            "tools": tools::schema(),
+            "resume": self.session,
+        });
+        let cwd = self.cwd.clone();
+        let sidecar = match self.start() {
+            Ok(sidecar) => sidecar,
+            Err(e) => return emit(Event::Error(e)),
+        };
+        if let Err(e) = send(&sidecar.stdin, &turn) {
+            self.process = None;
+            return emit(Event::Error(format!("couldn't reach the agent: {e}")));
+        }
+        // Stopped: the sidecar is told at once, not when it next says something.
+        let done = AtomicBool::new(false);
+        let stdin = sidecar.stdin.clone();
+        let (mut session, mut written) = (None, 0);
+        let finished = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) {
+                        send(&stdin, &json!({ "type": "interrupt" })).ok();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            let finished = read_turn(&mut sidecar.lines, &sidecar.stdin, &cwd, cancel, &mut session, &mut written, emit);
+            done.store(true, Ordering::SeqCst);
+            finished
+        });
+        if session.is_some() {
+            self.session = session;
+        }
+        self.written += written;
+        if !finished {
+            self.process = None;
+            emit(Event::Error("the agent exited (its errors are on tau's stderr)".into()));
+        }
+    }
+}
+
+/// Read one turn, running the tools it calls, up to `done`. False if the sidecar went away.
+fn read_turn(
+    lines: &mut impl Iterator<Item = std::io::Result<String>>,
+    stdin: &Mutex<ChildStdin>,
+    cwd: &Path,
+    cancel: &AtomicBool,
+    session: &mut Option<String>,
+    written: &mut u64,
+    emit: &mut dyn FnMut(Event),
+) -> bool {
+    for line in lines {
+        let Ok(line) = line else { return false };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        let s = |k: &str| message[k].as_str().unwrap_or_default().to_string();
+        match message["type"].as_str().unwrap_or_default() {
+            "session" => *session = Some(s("session")),
+            "text" => emit(Event::Text(s("text"))),
+            "tool_call" => {
+                let (id, name, input) = (s("id"), s("name"), &message["input"]);
+                emit(Event::ToolCall { id: id.clone(), name: name.clone(), summary: tools::describe(&name, input) });
+                let (output, error) = if cancel.load(Ordering::SeqCst) {
+                    ("stopped by the user".to_string(), true)
+                } else {
+                    match tools::run(&name, input, cwd, cancel) {
+                        Ok(out) => (out, false),
+                        Err(out) => (out, true),
+                    }
+                };
+                emit(Event::ToolResult { id: id.clone(), output: output.clone(), error });
+                if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "error": error })).is_err() {
+                    return false;
+                }
+            }
+            "usage" => {
+                *written += message["written"].as_u64().unwrap_or(0);
+                emit(Event::Usage { context: message["context"].as_u64().unwrap_or(0), written: *written });
+            }
+            "done" => {
+                if let Some(error) = message["error"].as_str().filter(|e| !e.is_empty()) {
+                    emit(Event::Error(error.to_string()));
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> std::io::Result<()> {
+    let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+    writeln!(stdin, "{message}").and_then(|()| stdin.flush())
+}
+
+/// The sidecar script, ready to run, from the first place that has one:
+///
+/// 1. `TAU_SIDECAR`, a path to it
+/// 2. the source tree tau was built from, once `npm install` has been run in `agent/`
+/// 3. `~/.tau/agent/`: the built-in copy, written out, its packages installed with npm
+///    the first time (slow, and it blocks)
+pub fn prepare() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("TAU_SIDECAR") {
+        return Ok(PathBuf::from(path));
+    }
+    let installed = |dir: &Path| dir.join("node_modules/@anthropic-ai/claude-agent-sdk").is_dir();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent");
+    if installed(&source) {
+        return Ok(source.join("sidecar.mjs"));
+    }
+    let dir = std::env::home_dir().ok_or("no home folder to keep the agent in")?.join(".tau/agent");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, text) in [("sidecar.mjs", SIDECAR), ("package.json", PACKAGE)] {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    if !installed(&dir) {
+        let out = Command::new("npm")
+            .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"])
+            .current_dir(&dir)
+            .env("PATH", login_path())
+            .output()
+            .map_err(|e| format!("couldn't run npm to install the agent ({e}): install Node.js"))?;
+        if !out.status.success() {
+            return Err(format!("npm couldn't install the agent: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+    }
+    Ok(dir.join("sidecar.mjs"))
+}
+
+/// The login shell's PATH, as a terminal would have it: an app opened from the Finder
+/// has a short one, without node or claude.
+fn login_path() -> String {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let asked = Command::new(shell).args(["-l", "-c", "printf %s \"$PATH\""]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let path = asked.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let ours = std::env::var("PATH").unwrap_or_default();
+        [path, ours].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(":")
+    })
+    .clone()
+}
+
+fn node() -> Option<PathBuf> {
+    std::env::split_paths(&login_path()).map(|dir| dir.join("node")).find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Live, under the user's Claude login: `cargo test -p tau-agent -- --ignored`.
+
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn claude_calls_taus_tools_and_remembers() {
+        let dir = std::env::temp_dir().join(format!("tau-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sdk = Sdk::new("claude-haiku-5-5", &dir, crate::system(&dir));
+        let mut events = vec![];
+        sdk.run("Use bash to run `echo tau-ok`, then tell me in one line what it printed.", &AtomicBool::new(false), &mut |e| events.push(e));
+        println!("{events:#?}");
+        assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, .. } if name == "bash")), "it used tau's bash");
+        assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "tau-ok")));
+        assert!(!events.iter().any(|e| matches!(e, Event::Error(_))));
+
+        let mut again = vec![];
+        sdk.run("What command did you just run? Answer with the command only.", &AtomicBool::new(false), &mut |e| again.push(e));
+        let said: String = again.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
+        println!("{said}");
+        assert!(said.contains("echo tau-ok"), "the session goes on: {said}");
+    }
+}

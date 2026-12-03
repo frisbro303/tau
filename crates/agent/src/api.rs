@@ -150,7 +150,7 @@ fn into_json(block: Block) -> Option<Value> {
 }
 
 /// All the prompt's tokens: those read fresh, from the cache, and written to it.
-fn tokens_in(usage: &Value) -> u64 {
+pub(crate) fn tokens_in(usage: &Value) -> u64 {
     ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| usage[k].as_u64()).sum()
 }
 

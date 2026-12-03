@@ -54,11 +54,18 @@ impl Chat {
             TextFieldEvent::Cancel => this.stop(cx),
             _ => {}
         });
-        let agent = api::key().map(|key| Arc::new(Mutex::new(Agent::new(api::Client::new(&key, &model), cwd.clone()))));
+        // Under the user's Claude login, through the Agent SDK; with TAU_BACKEND=api, an API key.
         let mut items = vec![];
-        if agent.is_none() {
-            items.push(Item::Error("No API key: set ANTHROPIC_API_KEY (or save one in ghostwrite with :api-key) and start tau again.".into()));
-        }
+        let agent = if std::env::var("TAU_BACKEND").as_deref() == Ok("api") {
+            let agent = api::key().map(|key| Agent::with_api(api::Client::new(&key, &model), cwd.clone()));
+            if agent.is_none() {
+                items.push(Item::Error("No API key: set ANTHROPIC_API_KEY, or leave TAU_BACKEND unset to use your Claude login.".into()));
+            }
+            agent
+        } else {
+            Some(Agent::with_login(&model, cwd.clone()))
+        };
+        let agent = agent.map(|agent| Arc::new(Mutex::new(agent)));
         Self { agent, model, cwd, items, input, working: None, scroll: ScrollHandle::new(), usage: None, _subscription: subscription }
     }
 

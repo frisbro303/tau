@@ -1,15 +1,17 @@
 //! The agent: a conversation with the model, which asks for tools, has them
 //! run, and goes on until it answers without asking for any.
 //!
-//! - [`api`]: Claude's Messages API, streamed
-//! - [`tools`]: read, write, edit, bash
+//! - [`sdk`]: Claude through the Agent SDK, under the user's Claude login (the default)
+//! - [`api`]: Claude's Messages API, streamed, with an API key
+//! - [`tools`]: read, write, edit, bash: the only tools, whichever way Claude is reached
 //!
 //! It blocks: run it on a thread of its own, and hear what happens through [`Event`]s.
 
 pub mod api;
+pub mod sdk;
 pub mod tools;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
@@ -43,101 +45,124 @@ pub enum Event {
     Done,
 }
 
+/// How Claude is reached.
+enum Backend {
+    Sdk(sdk::Sdk),
+    Api { client: api::Client, messages: Vec<Value>, written: u64 },
+}
+
 pub struct Agent {
-    client: api::Client,
+    backend: Backend,
     pub cwd: PathBuf,
-    messages: Vec<Value>,
-    written: u64,
+}
+
+/// What tau tells the model about itself and where it is.
+pub fn system(cwd: &Path) -> String {
+    format!(
+        "You are tau, a coding agent working in the user's project, through tools: read, write, edit, and bash.\n\
+         - Look before you change: read files, use bash for ls, rg, find, git.\n\
+         - Use edit for targeted changes, write for new files or full rewrites.\n\
+         - Be concise; show file paths clearly.\n\n\
+         Working directory: {}\nPlatform: {}",
+        cwd.display(),
+        std::env::consts::OS
+    )
 }
 
 impl Agent {
-    pub fn new(client: api::Client, cwd: PathBuf) -> Self {
-        Self { client, cwd, messages: vec![], written: 0 }
+    /// Claude under the user's Claude login, through the Agent SDK.
+    pub fn with_login(model: &str, cwd: PathBuf) -> Self {
+        Self { backend: Backend::Sdk(sdk::Sdk::new(model, &cwd, system(&cwd))), cwd }
+    }
+
+    /// Claude's API, with a key.
+    pub fn with_api(client: api::Client, cwd: PathBuf) -> Self {
+        Self { backend: Backend::Api { client, messages: vec![], written: 0 }, cwd }
     }
 
     pub fn model(&self) -> &str {
-        &self.client.model
+        match &self.backend {
+            Backend::Sdk(sdk) => &sdk.model,
+            Backend::Api { client, .. } => &client.model,
+        }
     }
 
     /// Forget the conversation.
     pub fn clear(&mut self) {
-        self.messages.clear();
-    }
-
-    fn system(&self) -> String {
-        format!(
-            "You are a coding agent working in the user's project, through tools: read, write, edit, and bash.\n\
-             - Look before you change: read files, use bash for ls, rg, find, git.\n\
-             - Use edit for targeted changes, write for new files or full rewrites.\n\
-             - Be concise; show file paths clearly.\n\n\
-             Working directory: {}\nPlatform: {}",
-            self.cwd.display(),
-            std::env::consts::OS
-        )
-    }
-
-    /// Add to the user's side: after a stop the conversation may already end on it.
-    fn push_user(&mut self, mut content: Vec<Value>) {
-        match self.messages.last_mut() {
-            Some(last) if last["role"] == "user" => {
-                if let Some(blocks) = last["content"].as_array_mut() {
-                    blocks.append(&mut content);
-                }
-            }
-            _ => self.messages.push(json!({ "role": "user", "content": content })),
+        match &mut self.backend {
+            Backend::Sdk(sdk) => sdk.clear(),
+            Backend::Api { messages, .. } => messages.clear(),
         }
     }
 
     /// One turn: `prompt`, then as many rounds of tools as the model wants.
     pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
-        self.push_user(vec![json!({ "type": "text", "text": prompt })]);
-        let system = self.system();
-        let tools = tools::schema();
-        loop {
-            let reply = match self.client.ask(&system, &tools, &self.messages, cancel, &mut |text| emit(Event::Text(text.to_string()))) {
-                Ok(reply) => reply,
-                Err(e) => {
-                    emit(Event::Error(e));
-                    break;
-                }
-            };
-            self.written += reply.usage.1;
-            emit(Event::Usage { context: reply.usage.0 + reply.usage.1, written: self.written });
-            // A reply cut short is dropped: its tool calls would have no results.
-            if reply.stop_reason == "cancelled" {
-                break;
-            }
-            let calls: Vec<Value> = reply.content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
-            if !reply.content.is_empty() {
-                self.messages.push(json!({ "role": "assistant", "content": reply.content }));
-            }
-            if calls.is_empty() {
-                if reply.stop_reason == "max_tokens" {
-                    emit(Event::Error("the reply hit the token limit".into()));
-                }
-                break;
-            }
-            let mut results = vec![];
-            for call in &calls {
-                let (id, name) = (call["id"].as_str().unwrap_or_default(), call["name"].as_str().unwrap_or_default());
-                emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, &call["input"]) });
-                let (output, error) = if cancel.load(Ordering::SeqCst) {
-                    ("stopped by the user".to_string(), true)
-                } else {
-                    match tools::run(name, &call["input"], &self.cwd, cancel) {
-                        Ok(out) => (out, false),
-                        Err(out) => (out, true),
-                    }
-                };
-                emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
-                results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output, "is_error": error }));
-            }
-            self.push_user(results);
-            if cancel.load(Ordering::SeqCst) {
-                break;
-            }
+        let cwd = self.cwd.clone();
+        match &mut self.backend {
+            Backend::Sdk(sdk) => sdk.run(prompt, cancel, emit),
+            Backend::Api { client, messages, written } => run_api(client, messages, written, &cwd, prompt, cancel, emit),
         }
         emit(Event::Done);
+    }
+}
+
+/// Add to the user's side: after a stop the conversation may already end on it.
+fn push_user(messages: &mut Vec<Value>, mut content: Vec<Value>) {
+    match messages.last_mut() {
+        Some(last) if last["role"] == "user" => {
+            if let Some(blocks) = last["content"].as_array_mut() {
+                blocks.append(&mut content);
+            }
+        }
+        _ => messages.push(json!({ "role": "user", "content": content })),
+    }
+}
+
+/// The loop, with the API: ask, run the tools it calls, ask again.
+fn run_api(client: &api::Client, messages: &mut Vec<Value>, written: &mut u64, cwd: &Path, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+    push_user(messages, vec![json!({ "type": "text", "text": prompt })]);
+    let system = system(cwd);
+    let tools = tools::schema();
+    loop {
+        let reply = match client.ask(&system, &tools, messages, cancel, &mut |text| emit(Event::Text(text.to_string()))) {
+            Ok(reply) => reply,
+            Err(e) => return emit(Event::Error(e)),
+        };
+        *written += reply.usage.1;
+        emit(Event::Usage { context: reply.usage.0 + reply.usage.1, written: *written });
+        // A reply cut short is dropped: its tool calls would have no results.
+        if reply.stop_reason == "cancelled" {
+            return;
+        }
+        let calls: Vec<Value> = reply.content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
+        if !reply.content.is_empty() {
+            messages.push(json!({ "role": "assistant", "content": reply.content }));
+        }
+        if calls.is_empty() {
+            if reply.stop_reason == "max_tokens" {
+                emit(Event::Error("the reply hit the token limit".into()));
+            }
+            return;
+        }
+        let mut results = vec![];
+        for call in &calls {
+            let (id, name) = (call["id"].as_str().unwrap_or_default(), call["name"].as_str().unwrap_or_default());
+            emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, &call["input"]) });
+            let (output, error) = if cancel.load(Ordering::SeqCst) {
+                ("stopped by the user".to_string(), true)
+            } else {
+                match tools::run(name, &call["input"], cwd, cancel) {
+                    Ok(out) => (out, false),
+                    Err(out) => (out, true),
+                }
+            };
+            emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
+            results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output, "is_error": error }));
+        }
+        push_user(messages, results);
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
     }
 }
 
@@ -196,7 +221,7 @@ mod tests {
                 r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}"#,
             ],
         ]);
-        let mut agent = Agent::new(api::Client::at("key", "a model", &url), std::env::temp_dir());
+        let mut agent = Agent::with_api(api::Client::at("key", "a model", &url), std::env::temp_dir());
         let mut events = vec![];
         agent.run("what does echo say?", &AtomicBool::new(false), &mut |e| events.push(e));
         let bodies = served.join().unwrap();
@@ -212,6 +237,7 @@ mod tests {
         assert_eq!(second[1]["content"][1]["input"]["command"], "echo hello");
         assert_eq!(second[2]["content"][0]["type"], "tool_result");
         assert_eq!(second[2]["content"][0]["content"], "hello");
-        assert_eq!(agent.messages.len(), 4, "and the answer is kept");
+        let Backend::Api { messages, .. } = &agent.backend else { unreachable!() };
+        assert_eq!(messages.len(), 4, "and the answer is kept");
     }
 }

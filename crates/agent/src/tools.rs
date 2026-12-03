@@ -166,12 +166,19 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
         .spawn()
         .map_err(|e| format!("couldn't start bash: {e}"))?;
     let mut stdout = child.stdout.take().expect("piped");
-    let reading = std::thread::spawn(move || {
-        let mut out = vec![];
-        stdout.read_to_end(&mut out).ok();
-        out
+    // Read as it comes, into what's kept even if something it started holds the pipe open.
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (read_all, all_read) = std::sync::mpsc::channel::<()>();
+    let sink = out.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        while let Ok(n @ 1..) = stdout.read(&mut chunk) {
+            sink.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+        }
+        read_all.send(()).ok();
     });
     let start = Instant::now();
+    // While the group has members, its id is still its.
     let pgid = child.id() as i32;
     let kill = || unsafe {
         libc::kill(-pgid, libc::SIGKILL);
@@ -190,9 +197,10 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // What it left running in the background holds the pipe open: not waited for.
+    // What it left running in the background may hold the pipe open: it goes, and isn't waited for long.
     kill();
-    let out = String::from_utf8_lossy(&reading.join().unwrap_or_default()).into_owned();
+    all_read.recv_timeout(Duration::from_millis(300)).ok();
+    let out = String::from_utf8_lossy(&out.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
     let mut out = tail(&out);
     if out.is_empty() {
         out = "(no output)".into();
