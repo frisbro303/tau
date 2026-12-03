@@ -524,7 +524,8 @@ impl Chat {
             .items_center()
             .justify_center()
             .gap_1()
-            .child(div().text_size(px(40.)).line_height(px(40.)).text_color(theme.dim.opacity(0.5)).child("τ"))
+            // The mathematical tau, as on the icon.
+            .child(div().font_family("STIX Two Math").text_size(px(44.)).line_height(px(48.)).text_color(theme.dim.opacity(0.5)).child("\u{1D70F}"))
             .child(div().text_sm().text_color(theme.dim).child(name))
     }
 
