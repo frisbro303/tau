@@ -1,5 +1,6 @@
 //! Shared widgets.
 
+pub mod scrollbar;
 pub mod text_field;
 
 /// Where the char before byte `at` starts.

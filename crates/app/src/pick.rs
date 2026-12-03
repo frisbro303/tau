@@ -1,10 +1,15 @@
-//! Selecting text in a typeset reply, as on a web page: drag across it, double-click a
-//! word, triple-click a line, shift-click to extend; ⌘C copies it. A reply is a picture,
-//! so this is drawn over it: where its glyphs are ([`Glyph`]s, from the typesetter) says
-//! what's under the mouse and what to highlight. A click on a link opens it, if it's a
-//! web page. One reply's text is selected at a time.
+//! Selecting text in the typeset replies, as on a web page: drag across it (from one block
+//! into the next, and from reply to reply), double-click a word, triple-click a line,
+//! shift-click to extend; ⌘C copies it. A block is a picture, so this is drawn over it:
+//! where its glyphs are ([`Glyph`]s, from the typesetter) says what's under the mouse and
+//! what to highlight. A click on a link opens it, if it's a web page.
+//!
+//! Blocks are known by numbers that grow down the conversation, so a selection is from
+//! a place in one to a place in another, and takes in the ones between. Each says where
+//! it is when it's painted, so a drag knows which block the mouse is over.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gpui::{
@@ -14,42 +19,104 @@ use gpui::{
 
 use crate::typeset::{Glyph, Link};
 
+/// A place in the conversation's text: a block, and a place between its glyphs (0 is before the first).
+type Place = (u64, usize);
+
 #[derive(Default)]
 struct State {
-    /// The reply selected in, its glyphs, and the selection: from the anchor to the head,
-    /// as places between glyphs (0 is before the first).
-    slot: Option<u64>,
-    glyphs: Arc<Vec<Glyph>>,
-    anchor: usize,
-    head: usize,
+    /// Every block's glyphs, by number: what's copied, even of blocks scrolled away.
+    glyphs: BTreeMap<u64, Arc<Vec<Glyph>>>,
+    /// Where each block was painted this frame.
+    painted: BTreeMap<u64, Bounds<Pixels>>,
+    /// The selection: from the anchor to the head.
+    anchor: Option<Place>,
+    head: Place,
     dragging: bool,
     /// Where the mouse went down: a click (not a drag) on a link opens it.
     down_at: Option<Point<Pixels>>,
+}
+
+impl State {
+    /// The selection, in order, if there's any.
+    fn range(&self) -> Option<(Place, Place)> {
+        let anchor = self.anchor?;
+        let (from, to) = if anchor <= self.head { (anchor, self.head) } else { (self.head, anchor) };
+        (from != to).then_some((from, to))
+    }
+
+    /// What's selected of block `id`.
+    fn chosen(&self, id: u64, len: usize) -> Option<(usize, usize)> {
+        let ((a, i), (b, j)) = self.range()?;
+        if id < a || id > b {
+            return None;
+        }
+        let (from, to) = (if id == a { i } else { 0 }, if id == b { j.min(len) } else { len });
+        (from < to).then_some((from, to))
+    }
+
+    /// The place nearest `at` (in the window): in the block it's over, or the nearest painted.
+    fn place_at(&self, at: Point<Pixels>) -> Option<Place> {
+        let away = |b: &Bounds<Pixels>| {
+            let dy = if at.y < b.top() {
+                b.top() - at.y
+            } else if at.y > b.bottom() {
+                at.y - b.bottom()
+            } else {
+                px(0.)
+            };
+            f32::from(dy)
+        };
+        let (&id, bounds) = self.painted.iter().min_by(|a, b| away(a.1).total_cmp(&away(b.1)))?;
+        let glyphs = self.glyphs.get(&id)?;
+        // Above a block, its start; below, its end.
+        let place = if at.y < bounds.top() {
+            0
+        } else if at.y > bounds.bottom() {
+            glyphs.len()
+        } else {
+            place(glyphs, point(f32::from(at.x - bounds.origin.x), f32::from(at.y - bounds.origin.y)))
+        };
+        Some((id, place))
+    }
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
+/// A new frame: where blocks were painted before is gone.
+pub fn frame() {
+    STATE.with(|s| s.borrow_mut().painted.clear());
+}
+
 /// Nothing selected any more. Whether something was.
 pub fn clear() -> bool {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let had = s.slot.is_some() && s.anchor != s.head;
-        s.slot = None;
+        let had = s.range().is_some();
+        s.anchor = None;
         s.dragging = false;
         had
     })
 }
 
-/// The selected text, if there's any.
+/// Forget every block's glyphs: the conversation's started over.
+pub fn forget() {
+    STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
+/// The selected text, if there's any: blocks apart by a blank line.
 pub fn selected() -> Option<String> {
     STATE.with(|s| {
         let s = s.borrow();
-        s.slot?;
-        let (from, to) = (s.anchor.min(s.head), s.anchor.max(s.head));
-        let text = text_of(&s.glyphs[from..to.min(s.glyphs.len())]);
-        (!text.is_empty()).then_some(text)
+        let ((a, _), (b, _)) = s.range()?;
+        let parts: Vec<String> = s
+            .glyphs
+            .range(a..=b)
+            .filter_map(|(&id, glyphs)| s.chosen(id, glyphs.len()).map(|(from, to)| text_of(&glyphs[from..to])))
+            .filter(|t| !t.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     })
 }
 
@@ -64,14 +131,17 @@ pub fn copy(cx: &mut App) -> bool {
     }
 }
 
-/// `glyphs`' text: a line break between lines, a space where there's a gap.
+/// `glyphs`' text: a line break between lines (but where a line was wrapped, at a space,
+/// just that space), and a space where there's a gap.
 fn text_of(glyphs: &[Glyph]) -> String {
     let mut out = String::new();
     let mut before: Option<&Glyph> = None;
     for g in glyphs {
         if let Some(b) = before {
             if g.line != b.line {
-                out.push('\n');
+                if !out.ends_with(' ') {
+                    out.push('\n');
+                }
             } else if g.x - (b.x + b.w) > g.h * 0.2 && !out.ends_with(' ') && !g.text.starts_with(' ') {
                 out.push(' ');
             }
@@ -129,8 +199,8 @@ fn line(glyphs: &[Glyph], i: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// What's drawn over reply `slot`'s picture: the selection, and what makes it.
-pub fn overlay(slot: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla) -> impl IntoElement {
+/// What's drawn over block `id`'s picture: the selection, and what makes it.
+pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla) -> impl IntoElement {
     let boxes = links.clone();
     canvas(
         move |bounds, window, _| {
@@ -144,13 +214,15 @@ pub fn overlay(slot: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color:
             for hitbox in &on_links {
                 window.set_cursor_style(CursorStyle::PointingHand, hitbox);
             }
-            // The selection, a band a line.
+            // Where it is, for a drag to find; and what's selected of it, a band a line.
             let chosen = STATE.with(|s| {
-                let s = s.borrow();
-                (s.slot == Some(slot) && s.anchor != s.head).then(|| (s.anchor.min(s.head), s.anchor.max(s.head)))
+                let mut s = s.borrow_mut();
+                s.painted.insert(id, bounds);
+                s.glyphs.insert(id, glyphs.clone());
+                s.chosen(id, glyphs.len())
             });
             if let Some((from, to)) = chosen {
-                let selected = &glyphs[from..to.min(glyphs.len())];
+                let selected = &glyphs[from..to];
                 let mut at = 0;
                 while at < selected.len() {
                     let row = selected[at].line;
@@ -171,62 +243,54 @@ pub fn overlay(slot: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color:
                     let at = place(&glyphs, local(e.position));
                     STATE.with(|s| {
                         let mut s = s.borrow_mut();
-                        let extending = e.modifiers.shift && s.slot == Some(slot);
-                        if s.slot != Some(slot) {
-                            (s.slot, s.glyphs) = (Some(slot), glyphs.clone());
-                        }
+                        let extending = e.modifiers.shift && s.anchor.is_some();
                         let (from, to) = match e.click_count {
                             1 => (at, at),
                             2 => word(&glyphs, at),
                             _ => line(&glyphs, at),
                         };
                         if !extending {
-                            s.anchor = from;
+                            s.anchor = Some((id, from));
                         }
-                        s.head = to;
+                        s.head = (id, to);
                         s.dragging = e.click_count == 1;
                         s.down_at = Some(e.position);
                     });
                     window.refresh();
                 });
             }
-            {
-                let glyphs = glyphs.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
-                    if phase != DispatchPhase::Bubble || e.pressed_button != Some(MouseButton::Left) {
-                        return;
+            // Every block hears a drag; the first to does it, for all.
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                if phase != DispatchPhase::Bubble || e.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let moved = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if !s.dragging {
+                        return false;
                     }
-                    let moved = STATE.with(|s| {
-                        let mut s = s.borrow_mut();
-                        if !(s.dragging && s.slot == Some(slot)) {
-                            return false;
-                        }
-                        let head = place(&glyphs, local(e.position));
-                        std::mem::replace(&mut s.head, head) != head
-                    });
-                    if moved {
-                        window.refresh();
-                    }
+                    let Some(head) = s.place_at(e.position) else { return false };
+                    std::mem::replace(&mut s.head, head) != head
                 });
-            }
+                if moved {
+                    window.refresh();
+                }
+            });
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                     return;
                 }
                 let clicked = STATE.with(|s| {
                     let mut s = s.borrow_mut();
-                    let ours = s.slot == Some(slot) && s.dragging;
-                    s.dragging = false;
-                    ours && s.anchor == s.head && s.down_at.is_some_and(|d| (d.x - e.position.x).abs() < px(3.) && (d.y - e.position.y).abs() < px(3.))
+                    let was = std::mem::replace(&mut s.dragging, false);
+                    was && s.range().is_none()
+                        && s.head.0 == id
+                        && s.down_at.is_some_and(|d| (d.x - e.position.x).abs() < px(3.) && (d.y - e.position.y).abs() < px(3.))
                 });
                 if !clicked {
                     return;
                 }
-                let at = local(e.position);
-                let link = links
-                    .iter()
-                    .zip(&on_links)
-                    .find(|(l, hitbox)| hitbox.is_hovered(window) || (at.x >= l.x && at.x <= l.x + l.w && at.y >= l.y && at.y <= l.y + l.h));
+                let link = links.iter().zip(&on_links).find(|(_, hitbox)| hitbox.is_hovered(window));
                 if let Some((link, _)) = link
                     && openable(&link.url)
                 {
@@ -267,5 +331,24 @@ mod tests {
         assert_eq!(word(&glyphs, 1), (0, 2));
         assert_eq!(line(&glyphs, 5), (4, 7));
         assert_eq!(text_of(&glyphs), "ab c\nde f", "a line break between lines, a space at a gap");
+    }
+
+    #[test]
+    fn a_selection_runs_from_block_to_block() {
+        let block = |text: &str| Arc::new(text.chars().enumerate().map(|(i, c)| g(i as f32 * 8., 1, &c.to_string())).collect::<Vec<_>>());
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            *s = State::default();
+            for (id, text) in [(10, "first"), (11, "second"), (20, "third")] {
+                s.glyphs.insert(id, block(text));
+            }
+            s.anchor = Some((10, 2));
+            s.head = (20, 3);
+            assert_eq!(s.chosen(11, 6), Some((0, 6)), "a block between is all selected");
+        });
+        assert_eq!(selected().as_deref(), Some("rst\n\nsecond\n\nthi"));
+        STATE.with(|s| s.borrow_mut().head = (10, 0));
+        assert_eq!(selected().as_deref(), Some("fi"), "backwards, the same");
+        forget();
     }
 }

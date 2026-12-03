@@ -152,6 +152,7 @@ impl Chat {
                 agent.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
             self.items.clear();
+            crate::pick::forget();
             self.usage = None;
             self.items.push(Item::Note("Started over.".into()));
             return cx.notify();
@@ -389,6 +390,7 @@ fn first_line(text: &str) -> SharedString {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::pick::frame();
         let theme = theme(cx).clone();
         let items: Vec<AnyElement> = (0..self.items.len()).map(|ix| self.render_item(ix, &self.items[ix], &theme, window, cx)).collect();
         let queued: Vec<AnyElement> = self
@@ -445,7 +447,14 @@ impl Render for Chat {
             .text_color(theme.foreground)
             .font_family(theme.ui_font.clone())
             .text_size(px(14.))
-            .child(div().id("transcript").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).p_4().flex().flex_col().gap_3().children(items))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().id("transcript").size_full().overflow_y_scroll().track_scroll(&self.scroll).p_4().flex().flex_col().gap_3().children(items))
+                    .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground)),
+            )
             .child(
                 div()
                     .border_t_1()
