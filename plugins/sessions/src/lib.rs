@@ -331,11 +331,11 @@ fn waiting_said(waiting: &[String]) -> Option<String> {
     match waiting {
         [] => None,
         [one] => {
-            let short: String = one.chars().take(40).collect();
+            let short: String = one.chars().take(24).collect();
             let cut = if short.len() < one.len() { "…" } else { "" };
-            Some(format!("● {short}{cut} is waiting for you"))
+            Some(format!("● {short}{cut} is waiting"))
         }
-        many => Some(format!("● {} sessions are waiting for you", many.len())),
+        many => Some(format!("● {} sessions are waiting", many.len())),
     }
 }
 
@@ -424,9 +424,9 @@ mod tests {
     #[test]
     fn whats_waiting_is_named_or_counted() {
         assert_eq!(waiting_said(&[]), None);
-        assert_eq!(waiting_said(&["Fix the build".into()]).as_deref(), Some("● Fix the build is waiting for you"));
-        assert_eq!(waiting_said(&["é".repeat(41)]), Some(format!("● {}… is waiting for you", "é".repeat(40))));
-        assert_eq!(waiting_said(&["a".into(), "b".into()]).as_deref(), Some("● 2 sessions are waiting for you"));
+        assert_eq!(waiting_said(&["Fix the build".into()]).as_deref(), Some("● Fix the build is waiting"));
+        assert_eq!(waiting_said(&["é".repeat(41)]), Some(format!("● {}… is waiting", "é".repeat(24))));
+        assert_eq!(waiting_said(&["a".into(), "b".into()]).as_deref(), Some("● 2 sessions are waiting"));
     }
 
     #[test]
