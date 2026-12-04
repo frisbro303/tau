@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::provider::{Model, Provider, Turn};
 use crate::Event;
+use crate::provider::{Model, Provider, Turn};
 
 /// What Claude Code says of a session it no longer has.
 pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";

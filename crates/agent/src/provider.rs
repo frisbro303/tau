@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
-use crate::{Event, inbox, tools};
+use crate::{Event, Setup, inbox, tools};
 
 /// A model a provider has: its id there, the model it stands for (an alias's), and what
 /// it's called and for.
@@ -32,21 +32,6 @@ impl Model {
     pub fn full(&self) -> String {
         format!("{}/{}", self.provider, self.id)
     }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Setup {
-    pub instructions: String,
-    pub tools: Option<Vec<String>>,
-    pub offered: Vec<Offered>,
-    pub approve: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct Offered {
-    pub name: String,
-    pub description: String,
-    pub schema: Value,
 }
 
 #[derive(Debug)]
@@ -79,7 +64,7 @@ impl<'a> Turn<'a> {
                     .offered
                     .iter()
                     .filter(|tool| !tools::builtin_names().contains(&tool.name.as_str()))
-                    .map(|tool| serde_json::json!({ "name": tool.name, "description": tool.description, "input_schema": tool.schema })),
+                    .map(|tool| serde_json::json!({ "name": tool.name, "description": tool.description, "input_schema": serde_json::from_str::<Value>(&tool.schema).unwrap_or_default() })),
             );
         }
         all

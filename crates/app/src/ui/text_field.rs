@@ -133,7 +133,7 @@ pub struct TextField {
 
 fn word_at(text: &str, at: usize) -> Range<usize> {
     let kind = |c: char| match c {
-        c if c.is_alphanumeric() || c == '_' => 0,
+        c if super::is_word(c) => 0,
         c if c.is_whitespace() => 1,
         _ => 2,
     };
@@ -262,21 +262,21 @@ impl TextField {
     }
 
     fn prev(&self, at: usize) -> usize {
-        super::prev_char(&self.text, at)
+        self.text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
     }
 
     fn next(&self, at: usize) -> usize {
-        super::next_char(&self.text, at)
+        self.text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
     }
 
     fn word_start(&self, at: usize) -> usize {
         let before = self.text[..at].trim_end();
-        before.rfind(|c: char| !c.is_alphanumeric() && c != '_').map_or(0, |i| i + 1).min(at)
+        before.rfind(|c: char| !super::is_word(c)).map_or(0, |i| i + 1).min(at)
     }
 
     fn word_end(&self, at: usize) -> usize {
         let skipped = at + (self.text[at..].len() - self.text[at..].trim_start().len());
-        self.text[skipped..].find(|c: char| !c.is_alphanumeric() && c != '_').map_or(self.text.len(), |i| skipped + i)
+        self.text[skipped..].find(|c: char| !super::is_word(c)).map_or(self.text.len(), |i| skipped + i)
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -289,90 +289,19 @@ impl TextField {
         cx.notify();
     }
 
-    fn delete_back_to(&mut self, to: usize, cx: &mut Context<Self>) {
-        let range = if self.selected.is_empty() { to..self.cursor() } else { self.selected.clone() };
+    fn delete_to(&mut self, to: usize, cx: &mut Context<Self>) {
+        let at = self.cursor();
+        let range = if !self.selected.is_empty() { self.selected.clone() } else { at.min(to)..at.max(to) };
         self.replace(range, "", cx);
     }
 
-    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        let to = self.prev(self.cursor());
-        self.delete_back_to(to, cx);
-    }
-
-    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
-        let range = if self.selected.is_empty() { self.cursor()..self.next(self.cursor()) } else { self.selected.clone() };
-        self.replace(range, "", cx);
-    }
-
-    fn delete_word(&mut self, _: &DeleteWord, _: &mut Window, cx: &mut Context<Self>) {
-        let to = self.word_start(self.cursor());
-        self.delete_back_to(to, cx);
-    }
-
-    fn delete_to_start(&mut self, _: &DeleteToStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.delete_back_to(0, cx);
-    }
-
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        let at = if self.selected.is_empty() { self.prev(self.cursor()) } else { self.selected.start };
-        self.move_to(at, cx);
-    }
-
-    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        let at = if self.selected.is_empty() { self.next(self.cursor()) } else { self.selected.end };
-        self.move_to(at, cx);
-    }
-
-    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let at = self.word_start(self.cursor());
-        self.move_to(at, cx);
-    }
-
-    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        let at = self.word_end(self.cursor());
-        self.move_to(at, cx);
-    }
-
-    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let at = self.prev(self.cursor());
-        self.select_to(at, cx);
-    }
-
-    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        let at = self.next(self.cursor());
-        self.select_to(at, cx);
-    }
-
-    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let at = self.word_start(self.cursor());
-        self.select_to(at, cx);
-    }
-
-    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        let at = self.word_end(self.cursor());
-        self.select_to(at, cx);
-    }
-
-    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(0, cx);
-    }
-
-    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.text.len(), cx);
-    }
-
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = 0..self.text.len();
-        self.reversed = false;
-        cx.notify();
-    }
-
-    fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-    }
-
-    fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.text.len(), cx);
+    fn go(&mut self, to: usize, back: bool, cx: &mut Context<Self>) {
+        let to = match self.selected.clone() {
+            sel if sel.is_empty() => to,
+            sel if back => sel.start,
+            sel => sel.end,
+        };
+        self.move_to(to, cx);
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -554,23 +483,26 @@ impl Render for TextField {
             .key_context("TextField")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word))
-            .on_action(cx.listener(Self::delete_to_start))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::word_left))
-            .on_action(cx.listener(Self::word_right))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::select_word_left))
-            .on_action(cx.listener(Self::select_word_right))
-            .on_action(cx.listener(Self::select_home))
-            .on_action(cx.listener(Self::select_end))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(|f, _: &Backspace, _, cx| f.delete_to(f.prev(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &Delete, _, cx| f.delete_to(f.next(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &DeleteWord, _, cx| f.delete_to(f.word_start(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &DeleteToStart, _, cx| f.delete_to(0, cx)))
+            .on_action(cx.listener(|f, _: &Left, _, cx| f.go(f.prev(f.cursor()), true, cx)))
+            .on_action(cx.listener(|f, _: &Right, _, cx| f.go(f.next(f.cursor()), false, cx)))
+            .on_action(cx.listener(|f, _: &WordLeft, _, cx| f.move_to(f.word_start(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &WordRight, _, cx| f.move_to(f.word_end(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &Home, _, cx| f.move_to(0, cx)))
+            .on_action(cx.listener(|f, _: &End, _, cx| f.move_to(f.text.len(), cx)))
+            .on_action(cx.listener(|f, _: &SelectLeft, _, cx| f.select_to(f.prev(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &SelectRight, _, cx| f.select_to(f.next(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &SelectWordLeft, _, cx| f.select_to(f.word_start(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &SelectWordRight, _, cx| f.select_to(f.word_end(f.cursor()), cx)))
+            .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.select_to(0, cx)))
+            .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.select_to(f.text.len(), cx)))
+            .on_action(cx.listener(|f, _: &SelectAll, _, cx| {
+                (f.selected, f.reversed) = (0..f.text.len(), false);
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))

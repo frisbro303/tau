@@ -43,7 +43,9 @@ pub fn explained() -> String {
 
 pub fn renewed() -> String {
     let tag = tag();
-    format!("[From tau, not the user: it has been restarted, so what it hands over mid-turn now comes inside <{tag}>…</{tag}>, in place of any id you were given before.]")
+    format!(
+        "[From tau, not the user: it has been restarted, so what it hands over mid-turn now comes inside <{tag}>…</{tag}>, in place of any id you were given before.]"
+    )
 }
 
 /// A conversation's inbox: a handle, its clones all the same one.

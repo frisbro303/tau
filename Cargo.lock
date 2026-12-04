@@ -6625,6 +6625,7 @@ dependencies = [
  "libc",
  "serde_json",
  "similar",
+ "tau-protocol",
  "ureq",
  "wasmtime",
  "wit-component",

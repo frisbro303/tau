@@ -33,7 +33,6 @@ struct Inner {
     zoom: f32,
     slots: Vec<Slot>,
     anchor: Option<Anchor>,
-    moved: Pixels,
 }
 
 #[derive(Default)]
@@ -56,10 +55,6 @@ impl Layout {
             (slot.top, slot.height) = (slot.top * ratio, slot.height * ratio);
         }
         Some(ratio)
-    }
-
-    pub fn take_moved(&self) -> Pixels {
-        std::mem::take(&mut self.0.borrow_mut().moved)
     }
 
     pub fn hold(&self, from: Option<Pixels>) {
@@ -162,15 +157,15 @@ impl Element for Column {
                     correction = to - offset.y;
                     offset.y = to;
                     self.scroll.set_offset(offset);
-                    inner.moved += correction;
                 }
             }
             inner.slots = slots;
         }
         let view = self.scroll.bounds();
-        let blank = places.iter().zip(&self.items).any(|(place, item)| {
-            item.skipped && place.bottom() + correction >= view.top() && place.top() + correction <= view.bottom()
-        });
+        let blank = places
+            .iter()
+            .zip(&self.items)
+            .any(|(place, item)| item.skipped && place.bottom() + correction >= view.top() && place.top() + correction <= view.bottom());
         if blank {
             window.request_animation_frame();
         }

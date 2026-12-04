@@ -21,11 +21,11 @@ mod items;
 use std::collections::VecDeque;
 
 use serde_json::{Value, json};
-use tau_protocol::{AgentId, Command, Effect, Event, Heard, Model, Node, Plugin, Setup, Suggestion, Text, Tone, When};
+use tau_protocol::{Command, Effect, Event, Heard, Model, Node, Plugin, Setup, Suggestion, Text, Tone, When};
 
 use items::{Item, Tool};
 
-pub const MAIN: AgentId = 0;
+pub use tau_protocol::MAIN;
 
 pub const TYPST: &str = include_str!("typst.md");
 
@@ -121,6 +121,7 @@ impl Plugin for Chat {
                 self.followups.clear();
                 self.interrupt(AfterTurn::GiveBack, &mut out);
             }
+            _ => {}
         }
         self.refresh(&mut out);
         out

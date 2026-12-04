@@ -15,11 +15,11 @@
 //! Each picture comes with where its glyphs and links are, so its text can be selected
 //! and its links clicked ([`crate::pick`]).
 
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{Hsla, RenderImage};

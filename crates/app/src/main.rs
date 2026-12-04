@@ -3,15 +3,15 @@
 //! - [`workspace`]: the window: the open sessions, and switching between them
 //! - [`session`]: a session: hosts its plugin, and draws the conversation, the prompt and
 //!   the status bar. What passes between is `tau-protocol`.
-//! - [`sandboxed`]: session plugins, in WebAssembly, chat (`plugins/chat`) among them
+//! - `tau_agent::sandboxed`: session plugins, in WebAssembly, chat (`plugins/chat`) among them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
 //! - [`ui`]: shared widgets
 //! - [`theme`]: colors and fonts
 //! - [`zoom`]: everything bigger or smaller
 
+mod nodes;
 mod pick;
-mod sandboxed;
 mod session;
 mod theme;
 mod transcript;
@@ -30,8 +30,10 @@ fn main() {
     }
     // Compiled ahead, so the first session needn't wait for it.
     std::thread::spawn(|| {
-        if let Ok(wasm) = std::fs::read(sandboxed::chat().file) {
-            drop(tau_agent::plugins::Resident::open(&wasm));
+        for name in tau_agent::sandboxed::SHIPPED {
+            if let Ok(wasm) = std::fs::read(tau_agent::sandboxed::ours(name).file) {
+                drop(tau_agent::plugins::Resident::open(&wasm));
+            }
         }
     });
 

@@ -24,6 +24,60 @@ pub struct Suggestion {
     pub complete: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Target {
+    Open(u64),
+    Saved(u64),
+    New(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub target: Target,
+    pub description: String,
+    pub about: String,
+}
+
+/// An open session, as the sessions plugin sees it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Open {
+    pub key: u64,
+    pub description: String,
+    pub plugin: String,
+    pub working: bool,
+    /// Its turn ended while it wasn't shown.
+    pub waiting: bool,
+    /// Working, or with jobs running.
+    pub busy: bool,
+    /// Nothing said, typed or going on.
+    pub blank: bool,
+}
+
+/// What a session asks of the sessions plugin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    Find,
+    Go(Target),
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Key {
+    New,
+    Close,
+    Find,
+    Earlier,
+    Later,
+    Up,
+    Down,
+    FastUp,
+    FastDown,
+    Enter,
+    Escape,
+    /// ⌃ and ⌥ let go.
+    LetGo,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum When {
     Next,
@@ -32,6 +86,8 @@ pub enum When {
 }
 
 pub type AgentId = u32;
+
+pub const MAIN: AgentId = 0;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Setup {
@@ -140,12 +196,44 @@ pub struct Frame {
 pub enum Node {
     Text(Text),
     Typst(String),
-    Code { text: String, lang: Option<String>, tone: Tone },
-    Diff { text: String, lang: Option<String> },
-    Since { before: String, at: u64, tone: Tone },
-    Button { label: String, press: String },
-    Row { children: Vec<Node>, gap: u8, center: bool },
+    Code {
+        text: String,
+        lang: Option<String>,
+        tone: Tone,
+    },
+    Diff {
+        text: String,
+        lang: Option<String>,
+    },
+    Since {
+        before: String,
+        at: u64,
+        tone: Tone,
+    },
+    Button {
+        label: String,
+        press: String,
+    },
+    Row {
+        children: Vec<Node>,
+        gap: u8,
+        center: bool,
+    },
     Frame(Frame),
+    /// Session `key`, with `beside` in its status bar.
+    Session {
+        key: u64,
+        beside: Vec<Node>,
+    },
+    /// `over` floating on top of `under`.
+    Over {
+        under: Box<Node>,
+        over: Box<Node>,
+    },
+    /// What's typed in it is told as it changes.
+    Field {
+        placeholder: String,
+    },
 }
 
 pub fn elapsed(ms: u64, done: bool) -> String {
@@ -168,7 +256,13 @@ pub enum Event {
     Plugins(String),
     Notice(String),
     Failed(String),
+    Sessions(Vec<Listed>),
     Closing,
+    Open(Vec<Open>),
+    Key(Key),
+    Typed(String),
+    Request { from: u64, request: Request },
+    Started(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,7 +283,15 @@ pub enum Effect {
     Copy(String),
     ListPlugins,
     FindSession,
+    ListSessions,
+    Go(Target),
+    Close,
     YourTurn,
+    Layout(Node),
+    Start(Target),
+    Focus(u64),
+    CloseSession(u64),
+    Say { to: u64, text: String },
 }
 
 pub trait Plugin {

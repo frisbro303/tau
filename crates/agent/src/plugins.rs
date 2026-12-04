@@ -13,6 +13,7 @@
 //! Each call gets a fresh instance, with a gigabyte of memory at most, and is stopped
 //! when the user stops the turn or after [`TIMEOUT`].
 
+use crate::sandboxed::Available;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,7 +52,8 @@ impl Resident {
         let component = compiled_bytes(wasm.to_vec())?;
         let mut store = store(Arc::new(AtomicBool::new(false)));
         store.data_mut().deadline = Instant::now() + ANSWER;
-        let session = session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|e| format!("not a tau session plugin: {e}"))?;
+        let session =
+            session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|e| format!("not a tau session plugin: {e}"))?;
         Ok(Self { store, session })
     }
 
@@ -105,15 +107,8 @@ pub struct Tool {
 #[derive(Default)]
 pub struct Loaded {
     pub plugins: Vec<Plugin>,
-    pub sessions: Vec<SessionPlugin>,
+    pub sessions: Vec<Available>,
     pub problems: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct SessionPlugin {
-    pub name: String,
-    pub file: PathBuf,
-    pub fingerprint: String,
 }
 
 pub fn fingerprint(bytes: &[u8]) -> String {
@@ -121,7 +116,7 @@ pub fn fingerprint(bytes: &[u8]) -> String {
     format!("{hash:016x}-{}", bytes.len())
 }
 
-pub fn sessions() -> Vec<SessionPlugin> {
+pub fn sessions() -> Vec<Available> {
     let Some(dir) = home().map(|home| home.join("plugins")) else { return vec![] };
     let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wasm")).collect();
@@ -131,7 +126,7 @@ pub fn sessions() -> Vec<SessionPlugin> {
         .filter_map(|file| {
             let name = file.file_stem()?.to_string_lossy().to_string();
             let fingerprint = session_plugin(&file).ok().flatten().filter(|_| valid(&name))?;
-            Some(SessionPlugin { name, file, fingerprint })
+            Some(Available { name, file, fingerprint })
         })
         .collect()
 }
@@ -283,12 +278,7 @@ fn engine() -> &'static Engine {
 
 /// A store for one call, with the checks that stop it.
 fn store(stop: Arc<AtomicBool>) -> Store<State> {
-    let state = State {
-        limits: StoreLimitsBuilder::new().memory_size(MEMORY).build(),
-        stop,
-        deadline: Instant::now() + TIMEOUT,
-        why: None,
-    };
+    let state = State { limits: StoreLimitsBuilder::new().memory_size(MEMORY).build(), stop, deadline: Instant::now() + TIMEOUT, why: None };
     let mut store = Store::new(engine(), state);
     store.limiter(|state| &mut state.limits);
     store.set_epoch_deadline(1);
@@ -337,7 +327,7 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
             match session_plugin(&file) {
                 Ok(Some(fingerprint)) if valid(&name) => {
-                    loaded.sessions.push(SessionPlugin { name, file, fingerprint });
+                    loaded.sessions.push(Available { name, file, fingerprint });
                     continue;
                 }
                 Ok(Some(_)) => {
@@ -415,10 +405,9 @@ fn compiled_bytes(bytes: Vec<u8>) -> Result<Component, String> {
     }
     // A module, as the compiler leaves it, is made a component first.
     let bytes = match bytes.get(4..8) {
-        Some([1, 0, 0, 0]) => ComponentEncoder::default()
-            .module(&bytes)
-            .and_then(|encoder| encoder.validate(true).encode())
-            .map_err(|e| format!("not a tau plugin: {e:#}"))?,
+        Some([1, 0, 0, 0]) => {
+            ComponentEncoder::default().module(&bytes).and_then(|encoder| encoder.validate(true).encode()).map_err(|e| format!("not a tau plugin: {e:#}"))?
+        }
         _ => bytes,
     };
     let component = Component::from_binary(engine(), &bytes).map_err(|e| format!("can't compile it: {e}"))?;

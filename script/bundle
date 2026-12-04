@@ -17,10 +17,12 @@ cp agent/sidecar.mjs agent/package.json "$app/Contents/Resources/agent/"
 [ -f agent/package-lock.json ] && cp agent/package-lock.json "$app/Contents/Resources/agent/"
 (cd "$app/Contents/Resources/agent" && npm install --omit=dev --no-audit --no-fund --loglevel=error)
 
-# Chat, built on its own: tau's session plugin, shipped in the app.
-(cd plugins/chat && cargo build --release --target wasm32-unknown-unknown)
+# Tau's own session plugins, each built on its own, shipped in the app.
 mkdir -p "$app/Contents/Resources/plugins"
-cp plugins/chat/target/wasm32-unknown-unknown/release/chat.wasm "$app/Contents/Resources/plugins/"
+for plugin in chat sessions; do
+    (cd plugins/$plugin && cargo build --release --target wasm32-unknown-unknown)
+    cp plugins/$plugin/target/wasm32-unknown-unknown/release/$plugin.wasm "$app/Contents/Resources/plugins/"
+done
 
 # The icon: crates/app/assets/icon.png, drawn by script/icon.swift.
 work=$(mktemp -d)

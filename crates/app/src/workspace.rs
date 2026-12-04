@@ -1,32 +1,31 @@
-//! The window: the open sessions, one of them shown. The others go on meanwhile.
+//! The window: the open sessions, hosted. Which are open, which is shown, what the keys
+//! below do, and how the window is put together around them is the sessions plugin's to say
+//! (`plugins/sessions`, which tau ships): it's told what the sessions are doing and what's
+//! pressed, and answers with a layout of [`Node`]s that places them.
 //!
-//! - ⌘T: a new session, ⌘W: close this one (it stays saved). While it's working, or has
-//!   jobs running, ⌘W asks to be pressed again.
-//! - ⌃Tab or ⌥Tab: the session used before. Hold ⌃ or ⌥ and press Tab again to go
-//!   further back (with ⇧, the other way); let go to take it.
-//! - ⌘P or `/resume`: find a session, open or saved by its description.
-//! - When another session's turn ends, the status bar says it's waiting; a click shows it.
-//!
-//! Which sessions are open is this run's own; the saved ones are everyone's. The open sessions are kept in the order they were last used, the shown one first.
+//! - ⌘T: a new session, ⌘W: close this one (it stays saved).
+//! - ⌃Tab or ⌥Tab: the sessions, the last used first, while the key is held.
+//! - ⌘P or `/resume`: find a session, open or saved, by its description.
 
-use std::time::{Duration, SystemTime};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::SystemTime;
 
-use gpui::{Animation, AnimationExt as _, App, Context, Entity, KeyBinding, ModifiersChangedEvent, SharedString, Subscription, Window, actions, div, prelude::*};
+use gpui::{AnyElement, App, Context, Entity, KeyBinding, ModifiersChangedEvent, Subscription, Window, actions, div, prelude::*};
 use tau_agent::jobs;
+use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
+use tau_protocol::{Effect, Event, Key, Listed, Node, Open, Plugin, Target};
 
-use crate::sandboxed::{Available, available};
-use crate::session::{Session, SessionEvent, ago};
+use crate::nodes::{Host, Place};
+use crate::session::{Session, SessionEvent, ago, changed};
 use crate::theme::theme;
-use crate::ui::text_field::{Down, FastDown, FastUp, TextField, TextFieldEvent, Up};
+use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
 use crate::zoom::px;
 
+/// The plugin that has the sessions.
+const MANAGER: &str = "sessions";
+
 actions!(workspace, [NewSession, CloseSession, FindSession, EarlierSession, LaterSession]);
-
-/// How many sessions a list shows at once.
-const ROWS: usize = 12;
-
-pub const JUMP: usize = ROWS / 2;
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Workspace");
@@ -41,60 +40,38 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// A session, open.
-struct Open {
+struct Hosted {
     view: Entity<Session>,
     _subscriptions: [Subscription; 2],
 }
 
-/// A session the finder offers: an open one (its place), or a saved one (its id).
-#[derive(Clone, Copy)]
-enum Target {
-    Open(usize),
-    Saved(u64),
-    New(usize),
-}
-
-/// A row of a list of sessions.
-#[derive(Clone)]
-struct Row {
-    description: String,
-    about: String,
-}
-
-/// ⌘P, while it's open.
-struct Finder {
-    plugins: Vec<Available>,
-    query: Entity<TextField>,
-    /// Everything there is to find; what's typed picks among them.
-    all: Vec<(Target, Row)>,
-    picked: usize,
-    _subscription: Subscription,
-}
-
 pub struct Workspace {
-    /// Never empty; the last used first, so the first is shown.
-    open: Vec<Open>,
-    /// Closed while working: kept until the turn's ended, and saved.
-    closing: Vec<Open>,
-    /// While ⌃ or ⌥ is held after Tab: the place that letting go takes.
-    switching: Option<usize>,
-    finder: Option<Finder>,
-    /// ⌘W was pressed on a busy session: pressed again, it closes.
-    confirming: bool,
+    sessions: BTreeMap<u64, Hosted>,
+    next: u64,
+    /// Closed while working: kept until the turn's ended.
+    closing: Vec<Hosted>,
+    manager: Box<dyn Plugin>,
+    from: Available,
+    loaded: Option<SystemTime>,
+    layout: Option<Node>,
+    focused: Option<u64>,
+    /// The sessions as the manager was last told them.
+    told: Vec<Open>,
+    field: Entity<TextField>,
+    slot: u64,
+    _field: Subscription,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Background jobs finishing: told to the session that started each.
         let (finished_tx, mut finished_rx) = futures::channel::mpsc::unbounded::<jobs::Job>();
         jobs::on_finished(move |job| drop(finished_tx.unbounded_send(job.clone())));
         cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
             while let Some(job) = finished_rx.next().await {
                 let told = this.update(cx, |this: &mut Self, cx| {
-                    if let Some(open) = this.open.iter().find(|open| open.view.read(cx).owns(&job)) {
-                        open.view.update(cx, |session, cx| session.job_finished(job, cx));
+                    if let Some(hosted) = this.sessions.values().chain(&this.closing).find(|hosted| hosted.view.read(cx).owns(&job)) {
+                        hosted.view.update(cx, |session, cx| session.job_finished(job, cx));
                     }
                 });
                 if told.is_err() {
@@ -103,17 +80,16 @@ impl Workspace {
             }
         })
         .detach();
-
-        let first = Self::session(crate::sandboxed::chat(), None, None, window, cx);
-        first.view.update(cx, |session, cx| session.show(window, cx));
-        // Plugins' files are looked at now and then: a session whose plugin's been rebuilt takes
-        // it up, once it's idle.
-        cx.spawn(async move |this, cx| {
+        // Plugins' files are looked at now and then: what's been rebuilt is taken up once it's idle.
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                let looked = this.update(cx, |this: &mut Self, cx| {
-                    for open in this.open.iter().chain(&this.closing) {
-                        open.view.update(cx, |session, cx| session.check_plugin(cx));
+                let looked = this.update_in(cx, |this: &mut Self, window, cx| {
+                    for hosted in this.sessions.values().chain(&this.closing) {
+                        hosted.view.update(cx, |session, cx| session.check_plugin(cx));
+                    }
+                    if changed(&this.from) != this.loaded {
+                        this.reload(window, cx);
                     }
                 });
                 if looked.is_err() {
@@ -122,407 +98,357 @@ impl Workspace {
             }
         })
         .detach();
-        Self { open: vec![first], closing: vec![], switching: None, finder: None, confirming: false }
-    }
 
-    /// A session, listened to.
-    fn session(plugin: Available, model: Option<String>, saved: Option<(u64, serde_json::Value)>, window: &mut Window, cx: &mut Context<Self>) -> Open {
-        let view = cx.new(|cx| Session::new(Box::new(plugin.open()), Some(plugin), model, saved, window, cx));
-        let events = cx.subscribe_in(&view, window, |this, session, event, window, cx| match event {
-            SessionEvent::Find => this.find(window, cx),
-            SessionEvent::ShowWaiting => {
-                if let Some(place) = this.open.iter().position(|open| open.view.read(cx).waiting()) {
-                    this.switch(place, window, cx);
-                }
-            }
-            SessionEvent::Close => {
-                if this.open[0].view == *session {
-                    this.close(window, cx);
-                }
-            }
-            SessionEvent::Idle => {
-                this.closing.retain(|open| open.view != *session);
-                // What was asked about is over: another turn's another question.
-                if this.open[0].view == *session {
-                    this.confirming = false;
-                }
-                cx.notify();
+        let field = cx.new(|cx| TextField::new("", "", cx));
+        let typed = cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+            if *event == TextFieldEvent::Changed {
+                let text = field.read(cx).text().to_string();
+                this.tell(Event::Typed(text), window, cx);
             }
         });
-        // The status bar says how the others are getting on.
-        let changes = cx.observe(&view, |_, _, cx| cx.notify());
-        Open { view, _subscriptions: [events, changes] }
+        let from = tau_agent::sandboxed::ours(MANAGER);
+        let mut this = Self {
+            sessions: BTreeMap::new(),
+            next: 0,
+            closing: vec![],
+            manager: Box::new(from.open()),
+            loaded: changed(&from),
+            from,
+            layout: None,
+            focused: None,
+            told: vec![],
+            field,
+            slot: crate::nodes::next_slot(),
+            _field: typed,
+        };
+        let first = this.create(tau_agent::sandboxed::chat(), None, None, window, cx);
+        this.focus(first, window, cx);
+        this.tell(Event::Opened { saved: None }, window, cx);
+        this.sync(window, cx);
+        this
     }
 
-    fn current(&self) -> &Entity<Session> {
-        &self.open[0].view
-    }
-
-    /// Show the session at `place`: it moves to the front.
-    fn switch(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if place < self.open.len() {
-            self.current().update(cx, |session, _| session.hide());
-            let open = self.open.remove(place);
-            self.open.insert(0, open);
+    fn tell(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        let mut events = VecDeque::from([event]);
+        while let Some(event) = events.pop_front() {
+            for effect in self.manager.handle(event, crate::nodes::now()) {
+                events.extend(self.perform(effect, window, cx));
+            }
         }
-        self.show(window, cx);
-    }
-
-    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.switching, self.finder, self.confirming) = (None, None, false);
-        self.current().update(cx, |session, cx| session.show(window, cx));
         cx.notify();
     }
 
-    /// `open`, shown: in the current one's place if that's blank.
-    fn add(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current().read(cx).blank(cx) {
-            self.open.remove(0);
-        } else {
-            self.current().update(cx, |session, _| session.hide());
-        }
-        self.open.insert(0, open);
-        self.show(window, cx);
-    }
-
-    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current().read(cx).blank(cx) {
-            return self.show(window, cx);
-        }
-        // On the same model as the one it's started from.
-        let model = Some(self.current().read(cx).model().to_string());
-        let open = Self::session(crate::sandboxed::chat(), model, None, window, cx);
-        self.add(open, window, cx);
-    }
-
-    /// Saved session `id`: switched to if it's open, else opened.
-    fn resume(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let is_it = |open: &Open| open.view.read(cx).session() == Some(id);
-        if let Some(place) = self.open.iter().position(is_it) {
-            return self.switch(place, window, cx);
-        }
-        // Closed a moment ago, and still stopping: it's back.
-        if let Some(ix) = self.closing.iter().position(is_it) {
-            let open = self.closing.remove(ix);
-            return self.add(open, window, cx);
-        }
-        let loaded = Store::new().ok_or("there's nowhere it's saved".to_string()).and_then(|store| store.load(id));
-        match loaded {
-            Ok(saved) => {
-                let name = saved["plugin"].as_str().unwrap_or("chat").to_string();
-                match crate::sandboxed::named(&name) {
-                    Some(plugin) => {
-                        let open = Self::session(plugin, None, Some((id, saved)), window, cx);
-                        self.add(open, window, cx);
-                    }
-                    None => self.current().update(cx, |session, cx| {
-                        session.say(format!("Couldn't resume: it's a session of the plugin “{name}”, which isn't in ~/.tau/plugins/."), cx)
-                    }),
+    fn perform(&mut self, effect: Effect, window: &mut Window, cx: &mut Context<Self>) -> Vec<Event> {
+        match effect {
+            Effect::Layout(node) => {
+                let (had, has) = (self.layout.as_ref().is_some_and(has_field), has_field(&node));
+                self.layout = Some(node);
+                if has && !had {
+                    self.field.update(cx, |field, cx| field.set_text("", cx));
+                    self.field.read(cx).focus(window);
+                } else if had
+                    && !has
+                    && let Some(key) = self.focused
+                {
+                    self.focus(key, window, cx);
                 }
             }
-            Err(why) => self.current().update(cx, |session, cx| session.say(format!("Couldn't resume: {why}."), cx)),
+            Effect::Start(target) => {
+                return match self.start(target, window, cx) {
+                    Ok(key) => vec![self.retold(cx), Event::Started(key)],
+                    Err(why) => vec![Event::Failed(why)],
+                };
+            }
+            Effect::Focus(key) => self.focus(key, window, cx),
+            Effect::CloseSession(key) => {
+                self.close(key, cx);
+                return vec![self.retold(cx)];
+            }
+            Effect::Say { to, text } => {
+                if let Some(hosted) = self.sessions.get(&to) {
+                    hosted.view.update(cx, |session, cx| session.say(text, cx));
+                }
+            }
+            Effect::ListSessions => return vec![Event::Sessions(self.listed(cx))],
+            _ => {}
+        }
+        vec![]
+    }
+
+    /// A session of `plugin`, hosted: its key.
+    fn create(
+        &mut self,
+        plugin: Available,
+        model: Option<String>,
+        saved: Option<(u64, serde_json::Value)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let view = cx.new(|cx| Session::new(Box::new(plugin.open()), Some(plugin), model, saved, window, cx));
+        self.host(view, window, cx)
+    }
+
+    fn host(&mut self, view: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> u64 {
+        let key = self.next;
+        self.next += 1;
+        let events = cx.subscribe_in(&view, window, move |this, session, event, window, cx| match event {
+            SessionEvent::Idle => {
+                this.closing.retain(|hosted| hosted.view != *session);
+                this.sync(window, cx);
+            }
+            SessionEvent::Ask(request) => this.tell(Event::Request { from: key, request: request.clone() }, window, cx),
+            SessionEvent::Pressed(what) => this.tell(Event::Pressed(what.clone()), window, cx),
+        });
+        let changes = cx.observe_in(&view, window, |this, _, window, cx| this.sync(window, cx));
+        self.sessions.insert(key, Hosted { view, _subscriptions: [events, changes] });
+        key
+    }
+
+    fn start(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Result<u64, String> {
+        match target {
+            Target::Open(key) => self.sessions.contains_key(&key).then_some(key).ok_or_else(|| "that session's closed".into()),
+            Target::Saved(id) => {
+                let is_it = |hosted: &Hosted| hosted.view.read(cx).session() == Some(id);
+                if let Some((&key, _)) = self.sessions.iter().find(|(_, hosted)| is_it(hosted)) {
+                    return Ok(key);
+                }
+                // Closed a moment ago, and still stopping: it's back.
+                if let Some(ix) = self.closing.iter().position(is_it) {
+                    let hosted = self.closing.remove(ix);
+                    return Ok(self.host(hosted.view, window, cx));
+                }
+                let saved = Store::new().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?;
+                let name = saved["plugin"].as_str().unwrap_or("chat").to_string();
+                let plugin =
+                    tau_agent::sandboxed::named(&name).ok_or(format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."))?;
+                Ok(self.create(plugin, None, Some((id, saved)), window, cx))
+            }
+            Target::New(name) => {
+                let plugin = tau_agent::sandboxed::named(&name).filter(|_| name != MANAGER).ok_or(format!("There's no plugin “{name}”."))?;
+                let model = self.focused.and_then(|key| self.sessions.get(&key)).map(|hosted| hosted.view.read(cx).model().to_string());
+                Ok(self.create(plugin, model.filter(|m| !m.is_empty()), None, window, cx))
+            }
         }
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finder.is_some() {
-            return self.show(window, cx);
-        }
-        if self.current().read(cx).busy() && !self.confirming {
-            self.confirming = true;
-            self.current().update(cx, |session, cx| session.say("Still working: ⌘W again to stop it and close.".into(), cx));
+    fn focus(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sessions.contains_key(&key) {
             return;
         }
-        let open = self.open.remove(0);
-        let working = open.view.read(cx).working();
-        open.view.update(cx, |session, cx| {
+        for (&other, hosted) in &self.sessions {
+            if other != key {
+                hosted.view.update(cx, |session, _| session.hide());
+            }
+        }
+        self.focused = Some(key);
+        self.sessions[&key].view.update(cx, |session, cx| session.show(window, cx));
+    }
+
+    fn close(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(hosted) = self.sessions.remove(&key) else { return };
+        let working = hosted.view.read(cx).working();
+        hosted.view.update(cx, |session, cx| {
             session.hide();
             session.close(cx);
         });
         if working {
-            self.closing.push(open);
+            self.closing.push(hosted);
         }
-        if self.open.is_empty() {
-            let new = Self::session(crate::sandboxed::chat(), None, None, window, cx);
-            self.open.push(new);
-        }
-        self.show(window, cx);
-    }
-
-    /// ⌃Tab (`by` 1) or with ⇧ (-1), while the key's held.
-    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.open.len() as isize;
-        if count < 2 {
-            return;
-        }
-        if self.finder.is_some() {
-            self.show(window, cx);
-        }
-        let from = self.switching.unwrap_or(0) as isize;
-        self.switching = Some((from + by).rem_euclid(count) as usize);
-        // From the menu, say, with nothing held to let go of.
-        let held = window.modifiers();
-        if !held.control && !held.alt {
-            return self.take(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn jump(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picked) = self.switching {
-            let to = picked.saturating_add_signed(by * JUMP as isize).min(self.open.len() - 1);
-            self.step(to as isize - picked as isize, window, cx);
+        if self.focused == Some(key) {
+            self.focused = None;
         }
     }
 
-    /// ⌃ or ⌥ let go: the session picked is the one.
-    fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(place) = self.switching.take() {
-            self.switch(place, window, cx);
+    fn snapshot(&self, cx: &App) -> Vec<Open> {
+        let snapshot = |(&key, hosted): (&u64, &Hosted)| {
+            let session = hosted.view.read(cx);
+            Open {
+                key,
+                description: session.description(),
+                plugin: session.plugin().to_string(),
+                working: session.working(),
+                waiting: session.waiting(),
+                busy: session.busy(),
+                blank: session.blank(cx),
+            }
+        };
+        self.sessions.iter().map(snapshot).collect()
+    }
+
+    fn retold(&mut self, cx: &App) -> Event {
+        self.told = self.snapshot(cx);
+        Event::Open(self.told.clone())
+    }
+
+    /// The manager's told of the sessions when they've changed.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.snapshot(cx);
+        if now != self.told {
+            self.told = now.clone();
+            self.tell(Event::Open(now), window, cx);
         }
     }
 
-    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !event.modifiers.control && !event.modifiers.alt {
-            self.take(window, cx);
-        }
-    }
-
-    /// How an open session is, in a word.
-    fn state(session: &Session) -> &'static str {
-        if session.working() {
-            "working…"
-        } else if session.waiting() {
-            "waiting for you"
-        } else {
-            "open"
-        }
-    }
-
-    fn row(&self, place: usize, cx: &App) -> Row {
-        let session = self.open[place].view.read(cx);
-        let about = if place == 0 { "this one" } else { Self::state(session) };
-        Row { description: session.description(), about: about.into() }
-    }
-
-    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finder.is_some() {
-            return self.show(window, cx);
-        }
-        self.switching = None;
-        // The others open, then this one, then what's saved and not open.
-        let places = (1..self.open.len()).chain([0]);
-        let mut all: Vec<(Target, Row)> = places.map(|place| (Target::Open(place), self.row(place, cx))).collect();
-        let open: Vec<u64> = self.open.iter().filter_map(|open| open.view.read(cx).session()).collect();
+    /// What's saved and not open, then a new session of each plugin.
+    fn listed(&self, cx: &App) -> Vec<Listed> {
+        let open: Vec<u64> = self.sessions.values().filter_map(|hosted| hosted.view.read(cx).session()).collect();
+        let mut all = vec![];
         if let Some(store) = Store::new() {
             let now = SystemTime::now();
             all.extend(store.list().into_iter().filter(|s| !open.contains(&s.id)).map(|s| {
                 let about = ago(now.duration_since(s.saved).unwrap_or_default());
-                (Target::Saved(s.id), Row { description: s.description, about })
+                Listed { target: Target::Saved(s.id), description: s.description, about }
             }));
         }
-        let plugins = available();
-        all.extend(plugins.iter().enumerate().map(|(ix, plugin)| {
+        all.extend(available().into_iter().filter(|plugin| plugin.name != MANAGER).map(|plugin| {
             let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
-            (Target::New(ix), Row { description: format!("New {} session", plugin.name), about: about.into() })
+            Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
         }));
-        let query = cx.new(|cx| TextField::new("", "Find a session…", cx));
-        query.read(cx).focus(window);
-        let subscription = cx.subscribe_in(&query, window, |this, _, event, window, cx| {
-            let Some(finder) = &mut this.finder else { return };
-            let count = matching(&finder.all, finder.query.read(cx).text()).len();
-            match event {
-                TextFieldEvent::Changed => finder.picked = 0,
-                TextFieldEvent::Up if count > 0 => finder.picked = (finder.picked + count - 1) % count,
-                TextFieldEvent::Down if count > 0 => finder.picked = (finder.picked + 1) % count,
-                TextFieldEvent::FastUp => finder.picked = finder.picked.saturating_sub(JUMP),
-                TextFieldEvent::FastDown if count > 0 => finder.picked = (finder.picked + JUMP).min(count - 1),
-                TextFieldEvent::Submit | TextFieldEvent::SubmitNow => {
-                    let picked = finder.picked;
-                    return this.choose(picked, window, cx);
-                }
-                TextFieldEvent::Cancel => return this.show(window, cx),
-                _ => {}
-            }
-            cx.notify();
-        });
-        self.finder = Some(Finder { plugins, query, all, picked: 0, _subscription: subscription });
-        cx.notify();
+        all
     }
 
-    /// The finder's `picked`th match.
-    fn choose(&mut self, picked: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(finder) = &self.finder else { return };
-        let Some(&at) = matching(&finder.all, finder.query.read(cx).text()).get(picked) else { return };
-        match finder.all[at].0 {
-            Target::Open(place) => self.switch(place, window, cx),
-            Target::New(ix) => {
-                let plugin = finder.plugins[ix].clone();
-                self.finder = None;
-                let open = Self::session(plugin, None, None, window, cx);
-                self.add(open, window, cx);
+    /// The manager, anew from its file: what it had is handed to the new one.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = tau_agent::sandboxed::ours(MANAGER);
+        let saved = self.manager.save();
+        (self.manager, self.loaded, self.from) = (Box::new(from.open()), changed(&from), from);
+        self.told.clear();
+        self.tell(Event::Opened { saved }, window, cx);
+        self.sync(window, cx);
+    }
+
+    fn overlaid(&self) -> bool {
+        fn over(node: &Node) -> bool {
+            match node {
+                Node::Over { .. } => true,
+                Node::Row { children, .. } => children.iter().any(over),
+                Node::Frame(frame) => frame.children.iter().any(over),
+                _ => false,
             }
-            Target::Saved(id) => {
-                self.finder = None;
-                self.resume(id, window, cx);
-            }
+        }
+        self.layout.as_ref().is_some_and(over)
+    }
+
+    fn key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(Event::Key(key), window, cx);
+    }
+
+    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlaid() && !event.modifiers.control && !event.modifiers.alt {
+            self.key(Key::LetGo, window, cx);
         }
     }
 
-    /// The open sessions, in a few words.
-    fn elsewhere(&self, cx: &App) -> String {
-        if self.open.len() < 2 {
-            return String::new();
+    /// ⌃Tab, and with nothing held to let go of (from the menu, say), taken at once.
+    fn step(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.key(key, window, cx);
+        let held = window.modifiers();
+        if !held.control && !held.alt {
+            self.key(Key::LetGo, window, cx);
         }
-        let working = self.open.iter().filter(|open| open.view.read(cx).working()).count();
-        let mut said = format!("{} sessions", self.open.len());
-        if working > 0 {
-            said.push_str(&format!(" · {working} working"));
-        }
-        said
-    }
-
-    /// Which of the other sessions are waiting for the user.
-    fn waiting(&self, cx: &App) -> Option<String> {
-        let others = self.open.iter().skip(1).map(|open| open.view.read(cx));
-        waiting_said(&others.filter(|session| session.waiting()).map(|session| session.description()).collect::<Vec<_>>())
-    }
-
-    /// A list of sessions over the conversation, `picked` marked; a click takes one.
-    fn list(&self, rows: Vec<Row>, picked: usize, head: Option<Entity<TextField>>, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx).clone();
-        // As many as fit, the picked one among them.
-        let from = picked.saturating_sub(ROWS - 1);
-        let finding = head.is_some();
-        let none = rows.is_empty().then(|| div().px_2().text_color(theme.dim).child("No session matches."));
-        let rows: Vec<_> = rows
-            .into_iter()
-            .enumerate()
-            .skip(from)
-            .take(ROWS)
-            .map(|(ix, row)| {
-                div()
-                    .id(("session", ix))
-                    .flex()
-                    .gap_3()
-                    .px_2()
-                    .py(px(3.))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(ix == picked, |d| d.bg(theme.user_message))
-                    .on_click(cx.listener(move |this, _, window, cx| match finding {
-                        true => this.choose(ix, window, cx),
-                        false => this.switch(ix, window, cx),
-                    }))
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.description)))
-                    .child(div().flex_none().text_color(theme.dim).child(row.about))
-            })
-            .collect();
-        div().absolute().top(px(40.)).left_0().w_full().flex().justify_center().child(
-            div()
-                .occlude()
-                .w(px(520.))
-                .max_w_full()
-                .p_2()
-                .flex()
-                .flex_col()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .shadow_lg()
-                .text_color(theme.foreground)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(13.))
-                .children(head.map(|query| div().px_2().pb_2().mb_1().border_b_1().border_color(theme.border).child(query)))
-                .children(rows)
-                .children(none),
-        )
-        .with_animation("sessions", Animation::new(Duration::from_millis(100)), |list, done| list.opacity(done))
     }
 }
 
-/// What's said of the sessions waiting, by their descriptions; nothing if none are.
-fn waiting_said(waiting: &[String]) -> Option<String> {
-    match waiting {
-        [] => None,
-        [one] => {
-            let short: String = one.chars().take(40).collect();
-            let cut = if short.len() < one.len() { "…" } else { "" };
-            Some(format!("● {short}{cut} is waiting for you"))
+fn has_field(node: &Node) -> bool {
+    match node {
+        Node::Field { .. } => true,
+        Node::Row { children, .. } => children.iter().any(has_field),
+        Node::Frame(frame) => frame.children.iter().any(has_field),
+        Node::Over { under, over } => has_field(under) || has_field(over),
+        _ => false,
+    }
+}
+
+/// Each session the layout places, with what goes beside it.
+fn placed(node: &Node, out: &mut Vec<(u64, Vec<Node>)>) {
+    match node {
+        Node::Session { key, beside } => out.push((*key, beside.clone())),
+        Node::Row { children, .. } => children.iter().for_each(|child| placed(child, out)),
+        Node::Frame(frame) => frame.children.iter().for_each(|child| placed(child, out)),
+        Node::Over { under, over } => {
+            placed(under, out);
+            placed(over, out);
         }
-        many => Some(format!("● {} sessions are waiting for you", many.len())),
+        _ => {}
     }
 }
 
-/// Which of `all` have what's `typed` in their description: as it is first, then its letters
-/// in order; each group as `all` has them.
-fn matching(all: &[(Target, Row)], typed: &str) -> Vec<usize> {
-    let typed = typed.to_lowercase();
-    let mut found: Vec<(u8, usize)> = all.iter().enumerate().filter_map(|(ix, (_, row))| Some((rank(&row.description.to_lowercase(), &typed)?, ix))).collect();
-    found.sort();
-    found.into_iter().map(|(_, ix)| ix).collect()
-}
-
-/// How well `description` matches `typed`, the lower the better; none if it doesn't.
-fn rank(description: &str, typed: &str) -> Option<u8> {
-    if description.contains(typed) {
-        return Some(0);
+impl Host for Workspace {
+    fn press(&mut self, what: String, _: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(Event::Pressed(what), window, cx);
     }
-    let mut letters = description.chars();
-    typed.chars().filter(|c| !c.is_whitespace()).all(|c| letters.any(|l| l == c)).then_some(1)
+
+    fn session(&self, key: u64, _: &[Node]) -> AnyElement {
+        match self.sessions.get(&key) {
+            Some(hosted) => div().flex_1().min_h_0().child(hosted.view.clone()).into_any_element(),
+            None => div().flex_1().into_any_element(),
+        }
+    }
+
+    fn field(&self) -> AnyElement {
+        div().w_full().child(self.field.clone()).into_any_element()
+    }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (elsewhere, waiting) = (self.elsewhere(cx), self.waiting(cx));
-        self.current().update(cx, |session, _| (session.elsewhere, session.waiting) = (elsewhere, waiting));
-        let switcher = self.switching.map(|picked| {
-            let rows = (0..self.open.len()).map(|place| self.row(place, cx)).collect();
-            self.list(rows, picked, None, cx).into_any_element()
-        });
-        let finder = self.finder.as_ref().map(|finder| {
-            let rows = matching(&finder.all, finder.query.read(cx).text()).into_iter().map(|ix| finder.all[ix].1.clone()).collect();
-            (rows, finder.picked, finder.query.clone())
-        });
-        let finder = finder.map(|(rows, picked, query)| self.list(rows, picked, Some(query), cx).into_any_element());
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Until the manager's said how, the session focused, alone.
+        let fallback = self.focused.or(self.sessions.keys().next().copied()).map(|key| Node::Session { key, beside: vec![] });
+        let layout = self.layout.clone().or(fallback);
+        let mut sessions = vec![];
+        if let Some(layout) = &layout {
+            placed(layout, &mut sessions);
+        }
+        for (key, beside) in sessions {
+            if let Some(hosted) = self.sessions.get(&key) {
+                hosted.view.update(cx, |session, cx| {
+                    if session.beside != beside {
+                        session.beside = beside;
+                        cx.notify();
+                    }
+                });
+            }
+        }
+        let theme = theme(cx).clone();
+        let width = f32::from(window.viewport_size().width);
+        let drawn = layout.map(|layout| crate::nodes::draw(self, &layout, &mut Place::new(self.slot, false), width, &theme, window, cx));
+        let overlaid = self.overlaid();
+        let capture = move |key: Key| {
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if overlaid {
+                    this.key(key, window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        };
+        let up = capture(Key::Up);
+        let down = capture(Key::Down);
+        let fast_up = capture(Key::FastUp);
+        let fast_down = capture(Key::FastDown);
+        let enter = capture(Key::Enter);
+        let escape = capture(Key::Escape);
         div()
             .key_context("Workspace")
-            .relative()
             .size_full()
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseSession, window, cx| this.close(window, cx)))
-            .on_action(cx.listener(|this, _: &FindSession, window, cx| this.find(window, cx)))
-            .on_action(cx.listener(|this, _: &EarlierSession, window, cx| this.step(1, window, cx)))
-            .on_action(cx.listener(|this, _: &LaterSession, window, cx| this.step(-1, window, cx)))
-            .capture_action(cx.listener(|this, _: &Down, window, cx| {
-                if this.switching.is_some() {
-                    this.step(1, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &Up, window, cx| {
-                if this.switching.is_some() {
-                    this.step(-1, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &FastDown, window, cx| {
-                if this.switching.is_some() {
-                    this.jump(1, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &FastUp, window, cx| {
-                if this.switching.is_some() {
-                    this.jump(-1, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.ui_font.clone())
+            .text_size(px(14.))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.key(Key::New, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseSession, window, cx| this.key(Key::Close, window, cx)))
+            .on_action(cx.listener(|this, _: &FindSession, window, cx| this.key(Key::Find, window, cx)))
+            .on_action(cx.listener(|this, _: &EarlierSession, window, cx| this.step(Key::Earlier, window, cx)))
+            .on_action(cx.listener(|this, _: &LaterSession, window, cx| this.step(Key::Later, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Up, window, cx| up(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Down, window, cx| down(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &FastUp, window, cx| fast_up(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &FastDown, window, cx| fast_down(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Submit, window, cx| enter(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Cancel, window, cx| escape(this, window, cx)))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
-            .child(self.current().clone())
-            .children(switcher)
-            .children(finder)
+            .children(drawn)
     }
 }
 
@@ -530,26 +456,24 @@ impl Render for Workspace {
 mod tests {
     use super::*;
 
-    #[test]
-    fn sessions_are_found_by_their_descriptions_the_closest_first() {
-        let all: Vec<(Target, Row)> = ["Fix the build", "Buffers in tau", "bundle the app"]
-            .iter()
-            .enumerate()
-            .map(|(i, text)| (Target::Open(i), Row { description: text.to_string(), about: String::new() }))
-            .collect();
-        assert_eq!(matching(&all, ""), [0, 1, 2]);
-        assert_eq!(matching(&all, "BU"), [0, 1, 2]);
-        assert_eq!(matching(&all, "buf"), [1], "Buffers");
-        assert_eq!(matching(&all, "bde"), [2], "letters in order");
-        assert_eq!(matching(&all, "tau"), [1]);
-        assert!(matching(&all, "zzz").is_empty());
-    }
-
-    #[test]
-    fn whats_waiting_is_named_or_counted() {
-        assert_eq!(waiting_said(&[]), None);
-        assert_eq!(waiting_said(&["Fix the build".into()]).as_deref(), Some("● Fix the build is waiting for you"));
-        assert_eq!(waiting_said(&["é".repeat(41)]), Some(format!("● {}… is waiting for you", "é".repeat(40))));
-        assert_eq!(waiting_said(&["a".into(), "b".into()]).as_deref(), Some("● 2 sessions are waiting for you"));
+    #[gpui::test]
+    fn the_sessions_plugin_lays_out_the_window(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+        let (workspace, cx) = cx.add_window_view(Workspace::new);
+        cx.run_until_parked();
+        workspace.update_in(cx, |this, window, cx| {
+            assert!(matches!(this.layout, Some(Node::Session { key: 0, .. })), "{:?}", this.layout);
+            this.key(Key::Find, window, cx);
+            assert!(this.overlaid() && this.layout.as_ref().is_some_and(has_field));
+            this.key(Key::Escape, window, cx);
+            assert!(!this.overlaid());
+            this.key(Key::Close, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |this, _| {
+            assert_eq!(this.sessions.keys().copied().collect::<Vec<_>>(), [1], "the last closed, a new one's started");
+            assert!(matches!(this.layout, Some(Node::Session { key: 1, .. })));
+            assert_eq!(this.focused, Some(1));
+        });
     }
 }

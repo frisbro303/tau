@@ -43,8 +43,13 @@ to go to it.
 - ⌃Tab or ⌥Tab: the session used before. Keep ⌃ or ⌥ held to go further back (⇧: the other way).
 - ⌃J / ⌃K: down and up in a list of sessions or commands; with no list open, scroll the conversation.
 - ⌃U / ⌃D: the same, faster: six rows in a list, half a screen in the conversation.
-- ⌘P: find a session, open or saved, by its description. Which are open is each
-  run of tau's own.
+- ⌘P: find a session, open or saved, by its description, or start one of a plugin's. Which are
+  open is each run of tau's own.
+
+Which sessions are open, which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is
+put together is the `sessions` plugin's (`plugins/sessions`): tau tells it what the sessions are
+doing and what's pressed, and it answers with a layout that places them, its own lists on top and
+what it says in their status bars.
 
 ## Sessions and what runs in them
 
@@ -54,7 +59,8 @@ data (`crates/protocol`). It describes what's shown in tau's blocks (text, Typst
 frames, buttons), sets up and drives its agents, and gives what's to be saved. Chat
 (`plugins/chat`) is the default: new sessions are chat sessions. It's WebAssembly
 (`wit/session.wit`), with nothing linked into it, built on its own; `script/bundle` ships it in
-`Tau.app`.
+`Tau.app`, with `sessions`. A session's plugin can ask for the finder, for another session, or
+to be closed; the sessions plugin decides.
 
 ## Plugins
 
@@ -62,7 +68,8 @@ The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
 (`wit/plugin.wit`) gives the model tools, whichever provider runs. A session plugin
 (`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
 one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
-file changes; what's allowed is kept in `~/.tau/allowed.json`. Chat is allowed from the start.
+file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat and sessions) are
+allowed from the start.
 
 They're loaded in the background as tau starts (`crates/agent/src/plugins.rs`). Each is compiled
 once, the machine code kept in `~/.tau/cache/plugins/`. `/plugins` lists them.
@@ -80,7 +87,7 @@ mkdir -p ~/.tau/plugins && cp plugins/count/target/wasm32-unknown-unknown/releas
 
 To work on a session plugin, `script/plugin <name>` builds `plugins/<name>` into `~/.tau/plugins/`
 (alone, it builds chat, whose `chat.wasm` there then stands in for the one `Tau.app` ships; delete it
-to go back). Chat is always allowed.
+to go back). Tau's own are always allowed.
 Sessions using it reload it by themselves once idle, keeping what was said and their agents; ⌘R
 reloads it at once. Allow it with “Always allow this file” and rebuilds don't ask.
 

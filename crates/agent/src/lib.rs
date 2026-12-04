@@ -14,11 +14,13 @@
 
 pub mod anthropic;
 pub mod api;
+pub mod host;
 pub mod inbox;
 pub mod jobs;
 pub mod openai;
 pub mod plugins;
 pub mod provider;
+pub mod sandboxed;
 pub mod sdk;
 pub mod session;
 pub mod tools;
@@ -29,48 +31,15 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Value, json};
 
 use provider::Transcript;
-pub use provider::{Gate, Model, Offered, Provider, Setup, Turn, Verdict};
+pub use provider::{Gate, Model, Provider, Turn, Verdict};
+pub use tau_protocol::{Heard as Event, Setup, Tool};
 
 /// The model turns run on to begin with: Claude's, under the login.
 pub const DEFAULT_MODEL: &str = "claude/claude-opus-5-5";
 
 /// Claude's models under the login, until its own list comes.
-const CLAUDE: &[(&str, &str)] = &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")];
-
-/// What happens while the agent works, as it happens.
-#[derive(Debug, Clone)]
-pub enum Event {
-    /// More of the model's text.
-    Text(String),
-    /// What the user wrote while the model worked, handed over to it.
-    Steered(Vec<String>),
-    /// The model asked for a tool.
-    ToolCall {
-        id: String,
-        name: String,
-        summary: String,
-    },
-    Diff {
-        id: String,
-        diff: String,
-    },
-    /// The model described the session anew.
-    Described(String),
-    /// What the tool said.
-    ToolResult {
-        id: String,
-        output: String,
-        error: bool,
-    },
-    /// Tokens: the last request's prompt (the context so far), and all written.
-    Usage {
-        context: u64,
-        written: u64,
-    },
-    Error(String),
-    /// The turn is over: the model answered, was stopped, or failed.
-    Done,
-}
+const CLAUDE: &[(&str, &str)] =
+    &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")];
 
 pub struct Agent {
     providers: Vec<Box<dyn Provider>>,
@@ -117,7 +86,17 @@ impl Agent {
             Some("claude") | None => first.to_string(),
             Some(_) => String::new(),
         };
-        Self { providers, current: (0, current), last: None, transcript: Transcript::default(), models: vec![], inbox: Default::default(), setup: Setup::default(), told: None, cwd }
+        Self {
+            providers,
+            current: (0, current),
+            last: None,
+            transcript: Transcript::default(),
+            models: vec![],
+            inbox: Default::default(),
+            setup: Setup::default(),
+            told: None,
+            cwd,
+        }
     }
 
     pub fn set_up(&mut self, setup: Setup) {
@@ -270,7 +249,7 @@ impl Agent {
         };
         let Some(provider) = self.providers.get_mut(self.current.0) else {
             emit(Event::Error("there's no provider to run turns on".into()));
-            return emit(Event::Done);
+            return emit(Event::Done { left: self.inbox.take_back() });
         };
         // On another provider than the last turn's: the conversation so far, from the start.
         let moved = self.last.is_some_and(|last| last != self.current.0) && !self.transcript.is_empty();
@@ -309,7 +288,7 @@ impl Agent {
         self.transcript.push(&said, replied.trim());
         self.told = Some(inbox::tag().to_string());
         self.last = Some(self.current.0);
-        emit(Event::Done);
+        emit(Event::Done { left: self.inbox.take_back() });
     }
 }
 
@@ -411,7 +390,7 @@ mod tests {
         });
         served.join().unwrap();
         assert!(!events.iter().any(|e| matches!(e, Event::Steered(_))), "a stopped turn is handed nothing");
-        assert_eq!(mine.take_back(), ["do this instead"]);
+        assert!(matches!(events.last(), Some(Event::Done { left }) if left == &["do this instead"]), "{events:?}");
     }
 
     #[test]
@@ -517,7 +496,8 @@ mod tests {
         turn.gate = &|_, _, _| Verdict::Refuse("not now".into());
         assert_eq!((call(&turn, "bash").0.as_str(), call(&turn, "bash").2), ("not now", true));
 
-        turn.setup = Setup { offered: vec![Offered { name: "ask".into(), description: String::new(), schema: json!({"type": "object"}) }], ..Setup::default() };
+        turn.setup =
+            Setup { offered: vec![Tool { name: "ask".into(), description: String::new(), schema: r#"{"type": "object"}"#.into() }], ..Setup::default() };
         turn.gate = &|_, _, _| Verdict::Answer(Ok("42".into()));
         assert_eq!(call(&turn, "ask").0, "42");
         assert_eq!(call(&turn, "bash").0, "hi");
@@ -542,7 +522,8 @@ mod tests {
         second.restore(&saved);
         second.run("b", &no, &mut |_| {});
         second.run("c", &no, &mut |_| {});
-        let asked: Vec<String> = served.join().unwrap().iter().map(|body| body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string()).collect();
+        let asked: Vec<String> =
+            served.join().unwrap().iter().map(|body| body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string()).collect();
         assert_eq!((asked[0].as_str(), asked[2].as_str()), ("a", "c"));
         assert!(asked[1].contains(inbox::tag()) && asked[1].ends_with("b"), "{}", asked[1]);
     }
@@ -576,7 +557,7 @@ mod tests {
         assert_eq!(text, "Let me look.It says hello.");
         assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, summary, .. } if name == "bash" && summary == "echo hello")));
         assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "hello")));
-        assert!(matches!(events.last(), Some(Event::Done)));
+        assert!(matches!(events.last(), Some(Event::Done { .. })));
 
         let second = bodies[1]["messages"].as_array().unwrap();
         assert_eq!(second.len(), 3);

@@ -97,7 +97,7 @@ impl State {
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     /// What was done with a selection, where, and when: it's said there for a moment.
-    static NOTICE: std::cell::Cell<Option<(std::time::Instant, Point<Pixels>, &'static str)>> = const { std::cell::Cell::new(None) };
+    static NOTICE: std::cell::Cell<Option<(std::time::Instant, &'static str)>> = const { std::cell::Cell::new(None) };
     /// What puts text into the prompt: the conversation's.
     static INTO_PROMPT: RefCell<Option<IntoPrompt>> = RefCell::new(None);
 }
@@ -108,10 +108,8 @@ type IntoPrompt = Box<dyn Fn(String, &mut gpui::Window, &mut App)>;
 /// How long the notice shows.
 const NOTICE_FOR: std::time::Duration = std::time::Duration::from_millis(1400);
 
-/// What to say about a selection just taken ("Copied", "Added to prompt"), when it was
-/// taken (to tell one notice from the next), and how long it shows.
-pub fn notice() -> Option<(&'static str, std::time::Instant, std::time::Duration)> {
-    NOTICE.get().filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(when, _, what)| (what, when, NOTICE_FOR))
+pub fn notice() -> Option<&'static str> {
+    NOTICE.get().filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(_, what)| what)
 }
 
 /// What a selection made with shift held goes to.
@@ -217,7 +215,7 @@ fn distance_y(g: &Glyph, y: f32) -> f32 {
 fn word(glyphs: &[Glyph], i: usize) -> (usize, usize) {
     let i = i.min(glyphs.len().saturating_sub(1));
     let Some(line) = glyphs.get(i).map(|g| g.line) else { return (0, 0) };
-    let is_word = |g: &Glyph| g.line == line && g.text.chars().all(|c| c.is_alphanumeric() || c == '_') && !g.text.is_empty();
+    let is_word = |g: &Glyph| g.line == line && g.text.chars().all(crate::ui::is_word) && !g.text.is_empty();
     if !is_word(&glyphs[i]) {
         return (i, i + 1);
     }
@@ -328,7 +326,7 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                     }),
                 };
                 if let Some(what) = done {
-                    NOTICE.set(Some((std::time::Instant::now(), e.position, what)));
+                    NOTICE.set(Some((std::time::Instant::now(), what)));
                     window.refresh();
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(NOTICE_FOR).await;

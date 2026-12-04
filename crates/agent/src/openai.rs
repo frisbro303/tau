@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::provider::{Model, Provider, Turn, call_tool};
 use crate::Event;
+use crate::provider::{Model, Provider, Turn, call_tool};
 
 pub struct OpenAi {
     name: String,

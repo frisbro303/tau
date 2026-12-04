@@ -1,12 +1,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+use crate::plugins::Resident;
 use serde_json::{Value, json};
-use tau_agent::plugins::Resident;
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Node, Plugin, Suggestion, Text, Tone};
-
-
-const MAIN: u32 = 0;
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, MAIN, Node, Plugin, Suggestion, Text, Tone};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Available {
@@ -16,20 +13,20 @@ pub struct Available {
 }
 
 impl Available {
-    /// Chat is tau's own: it's always allowed.
+    /// Tau's own are always allowed.
     pub fn allowed(&self) -> bool {
         let allowed = &allowed()[&self.name];
-        self.name == "chat" || *allowed == *self.fingerprint || allowed.as_str() == Some(&always(&self.file))
+        self.ours() || *allowed == *self.fingerprint || allowed.as_str() == Some(&always(&self.file))
     }
 
     /// Whatever its file holds runs, not only the build that was allowed.
     fn trusted(&self) -> bool {
-        self.name == "chat" || allowed()[&self.name].as_str() == Some(&always(&self.file))
+        self.ours() || allowed()[&self.name].as_str() == Some(&always(&self.file))
     }
 
     /// Let it run: this build of it, or (`always_`) whatever its file holds.
     pub fn allow(&self, always_: bool) -> Result<(), String> {
-        if self.name == "chat" {
+        if self.ours() {
             return Ok(());
         }
         let file = allowed_file().ok_or("there's no home to keep it in")?;
@@ -37,6 +34,10 @@ impl Available {
         all[&self.name] = if always_ { json!(always(&self.file)) } else { json!(self.fingerprint) };
         let new = file.with_extension("new");
         std::fs::write(&new, all.to_string()).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| e.to_string())
+    }
+
+    fn ours(&self) -> bool {
+        SHIPPED.contains(&self.name.as_str())
     }
 
     pub fn open(&self) -> Sandboxed {
@@ -49,35 +50,44 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
+/// The plugins tau ships: chat, and finding sessions.
+pub const SHIPPED: [&str; 2] = ["chat", "sessions"];
+
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
-/// chat as tau ships it, if the user has none of their own.
+/// those tau ships, where the user has none of their own.
 pub fn available() -> Vec<Available> {
-    let mut all: Vec<Available> =
-        tau_agent::plugins::sessions().into_iter().map(|s| Available { name: s.name, file: s.file, fingerprint: s.fingerprint }).collect();
-    if !all.iter().any(|plugin| plugin.name == "chat")
-        && let Some(file) = shipped()
-    {
-        let fingerprint = std::fs::read(&file).map(|wasm| tau_agent::plugins::fingerprint(&wasm)).unwrap_or_default();
-        all.push(Available { name: "chat".into(), file, fingerprint });
+    let mut all: Vec<Available> = crate::plugins::sessions();
+    for name in SHIPPED {
+        if !all.iter().any(|plugin| plugin.name == name)
+            && let Some(file) = shipped(name)
+        {
+            let fingerprint = std::fs::read(&file).map(|wasm| crate::plugins::fingerprint(&wasm)).unwrap_or_default();
+            all.push(Available { name: name.into(), file, fingerprint });
+        }
     }
     all
 }
 
-/// Chat as tau ships it: in the app, or for `cargo run`, as `script/plugin` builds it.
-fn shipped() -> Option<PathBuf> {
+/// A plugin as tau ships it: in the app, or for `cargo run`, as `script/plugin` builds it.
+fn shipped(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok()?;
-    let bundled = exe.parent()?.parent()?.join("Resources/plugins/chat.wasm");
-    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chat/target/wasm32-unknown-unknown/release/chat.wasm");
+    let bundled = exe.parent()?.parent()?.join(format!("Resources/plugins/{name}.wasm"));
+    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/{name}/target/wasm32-unknown-unknown/release/{name}.wasm"));
     [bundled, built].into_iter().find(|file| file.is_file())
 }
 
-/// Chat, the session new sessions are. If there's none, opening it says so.
-pub fn chat() -> Available {
-    named("chat").unwrap_or_else(|| Available {
-        name: "chat".into(),
-        file: std::env::home_dir().unwrap_or_default().join(".tau/plugins/chat.wasm"),
+/// One of tau's own, `name`. If there's none, opening it says so.
+pub fn ours(name: &str) -> Available {
+    named(name).unwrap_or_else(|| Available {
+        name: name.into(),
+        file: std::env::home_dir().unwrap_or_default().join(format!(".tau/plugins/{name}.wasm")),
         fingerprint: String::new(),
     })
+}
+
+/// Chat, the session new sessions are.
+pub fn chat() -> Available {
+    ours("chat")
 }
 
 pub fn named(name: &str) -> Option<Available> {
@@ -111,7 +121,7 @@ impl Sandboxed {
             _ => format!("can't read {}: {e}", self.file.display()),
         })?;
         if let Some(fingerprint) = &self.check
-            && tau_agent::plugins::fingerprint(&wasm) != *fingerprint
+            && crate::plugins::fingerprint(&wasm) != *fingerprint
         {
             return Err(format!("{} has changed since it was allowed: reload it (⌘R) to be asked about it", self.file.display()));
         }
@@ -198,11 +208,11 @@ mod tests {
     }
 
     fn scratch(name: &str, wasm: &[u8]) -> (PathBuf, Available) {
-        let dir = std::env::temp_dir().join(format!("tau-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tau-plugin-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("chat.wasm");
         std::fs::write(&file, wasm).unwrap();
-        (dir, Available { name: "chat".into(), file, fingerprint: tau_agent::plugins::fingerprint(wasm) })
+        (dir, Available { name: "chat".into(), file, fingerprint: crate::plugins::fingerprint(wasm) })
     }
 
     #[test]
@@ -248,7 +258,7 @@ mod tests {
     fn a_session_plugin_on_disk_is_known_as_one() {
         let (dir, plugin) = scratch("sessions", &chat());
         std::fs::copy(&plugin.file, dir.join("notes.wasm")).unwrap();
-        let loaded = tau_agent::plugins::load(std::slice::from_ref(&dir));
+        let loaded = crate::plugins::load(std::slice::from_ref(&dir));
         let names: Vec<&str> = loaded.sessions.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["chat", "notes"]);
         assert!(loaded.plugins.is_empty() && loaded.problems.is_empty(), "{:?}", loaded.problems);

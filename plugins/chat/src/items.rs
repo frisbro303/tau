@@ -78,7 +78,8 @@ impl Tool {
         };
         let name = Text { text: self.name.clone(), tone: Some(Tone::Foreground), bold: true, ..Text::default() };
         let lang = (self.name == "bash").then(|| "bash".to_string());
-        let mut children = vec![Node::Row { children: vec![Node::Text(name), Node::Code { text: command, lang, tone: Tone::Accent }, clock], gap: 8, center: false }];
+        let mut children =
+            vec![Node::Row { children: vec![Node::Text(name), Node::Code { text: command, lang, tone: Tone::Accent }, clock], gap: 8, center: false }];
         if let Some(diff) = &self.diff {
             let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str()).map(str::to_string);
             let (text, more) = self.folded(diff, FOLDED_DIFF);
