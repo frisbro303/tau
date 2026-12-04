@@ -613,6 +613,13 @@ impl Surface {
         })
     }
 
+    /// The first field it lays out, of whatever kind.
+    fn any_field(&self) -> Option<&Field> {
+        let mut all = vec![];
+        fields_in(self.layout.as_ref()?, &mut all);
+        all.iter().find_map(|(id, _)| self.fields.get(id))
+    }
+
     fn scroll_by(&mut self, by: gpui::Pixels) {
         self.pinned = false;
         let mut offset = self.scroll.offset();
@@ -635,6 +642,8 @@ impl Surface {
                 field.read(cx).focus(window);
                 surface.update(cx, |_, cx| cx.notify()).ok();
             });
+        } else if let Some(field) = self.any_field() {
+            field.view.focus(window, cx);
         }
         cx.notify();
     }
