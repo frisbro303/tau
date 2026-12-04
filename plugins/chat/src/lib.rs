@@ -1,0 +1,538 @@
+//! Chat: a conversation with an agent, all of it: what it shows, what the keys do, and
+//! what's saved.
+//!
+//! While the model works, what's typed waits, in a queue:
+//! - Enter steers: the message is handed over at the model's next step (with the result
+//!   of the tool it called); what's not been when the turn ends is the next turn.
+//! - ⌥Enter follows up: the message waits for the turn to end, and is a turn of its
+//!   own; follow-ups go one after another, in order.
+//! - ⌘Enter (or "send now" on a waiting message) interrupts the turn to send at once;
+//!   "×" takes a message out of the queue.
+//! - Esc stops the turn, and gives back everything waiting, into the prompt.
+//!
+//! A background job finishing is told to the model as a steer is; if it's idle, that
+//! starts a turn.
+
+mod commands;
+#[cfg(target_arch = "wasm32")]
+mod guest;
+mod items;
+
+use std::collections::VecDeque;
+
+use serde_json::{Value, json};
+use tau_protocol::{AgentId, Command, Effect, Event, Heard, Model, Node, Plugin, Setup, Suggestion, Text, Tone, When};
+
+use items::{Item, Tool};
+
+pub const MAIN: AgentId = 0;
+
+pub const TYPST: &str = include_str!("typst.md");
+
+pub fn instructions() -> String {
+    format!(
+        "You are tau, a coding agent working on the user's machine, through tools: read, write, edit, and bash.\n\
+         - Look before you change: read files, use bash for ls, rg, find, git.\n\
+         - Use edit for targeted changes, write for new files or full rewrites.\n\
+         - Be concise; show file paths clearly.\n\
+         - Keep the session described with `describe`, a few words on what it's about: once that's clear, \
+         and again when it changes. Don't mention doing so.\n\n\
+         {TYPST}\n"
+    )
+}
+
+fn agent(command: Command) -> Effect {
+    Effect::Agent(MAIN, command)
+}
+
+const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, / for commands)";
+const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
+
+/// What happens to what's still queued when the turn ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterTurn {
+    /// It's sent: the turn ended, or was interrupted to send now.
+    Send,
+    /// It goes back in the prompt: the user stopped the turn.
+    GiveBack,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    items: Vec<Item>,
+    working: bool,
+    /// The running turn's been told to stop, and what's to happen then.
+    stopping: Option<AfterTurn>,
+    /// What the user wrote while it works, not yet handed over.
+    queued: Vec<String>,
+    /// Follow-ups (⌥Enter): turns of their own, after this one, in order.
+    followups: VecDeque<String>,
+    model: String,
+    /// The models the login can use: what `/model` takes.
+    models: Vec<Model>,
+    now: u64,
+    turn_started: u64,
+    jobs: usize,
+    /// Tokens in the context, and written in all.
+    usage: Option<(u64, u64)>,
+    titled: bool,
+    footer: Option<(Vec<Node>, Node, bool)>,
+}
+
+impl Plugin for Chat {
+    fn name(&self) -> &str {
+        "chat"
+    }
+
+    fn suggestions(&self, typed: &str) -> Vec<Suggestion> {
+        // Working, what's typed steers.
+        if self.working { vec![] } else { commands::suggestions(typed, &self.models) }
+    }
+
+    fn save(&self) -> Option<String> {
+        self.items.iter().any(|item| matches!(item, Item::User(_) | Item::Reply(_))).then(|| {
+            let items: Vec<Value> = self.items.iter().map(Item::save).collect();
+            json!({ "usage": self.usage, "items": items }).to_string()
+        })
+    }
+
+    fn handle(&mut self, event: Event, now: u64) -> Vec<Effect> {
+        self.now = now;
+        let mut out = vec![];
+        match event {
+            Event::Opened { saved } => {
+                out.push(agent(Command::Create(Setup { instructions: instructions(), ..Setup::default() })));
+                // The mathematical tau, as on the icon.
+                out.extend([Effect::Welcome("\u{1D70F}".into()), Effect::Placeholder(IDLE_PLACEHOLDER.into())]);
+                if let Some(saved) = saved {
+                    self.load(&saved, &mut out);
+                }
+            }
+            Event::Agent(MAIN, heard) => self.heard(heard, &mut out),
+            Event::Agent(..) => {}
+            Event::Submitted { text, when } => self.submit(text, when, &mut out),
+            Event::Cancel => self.interrupt(AfterTurn::GiveBack, &mut out),
+            Event::Pressed(what) => self.pressed(&what, &mut out),
+            Event::Plugins(report) => self.say(report, &mut out),
+            Event::Notice(note) => self.say(note, &mut out),
+            Event::Failed(why) => self.push(Item::Error(why), &mut out),
+            Event::Closing => {
+                out.push(agent(Command::KillJobs));
+                self.followups.clear();
+                self.interrupt(AfterTurn::GiveBack, &mut out);
+            }
+        }
+        self.refresh(&mut out);
+        out
+    }
+}
+
+impl Chat {
+    fn heard(&mut self, heard: Heard, out: &mut Vec<Effect>) {
+        match heard {
+            Heard::Created { model } => self.model = model,
+            Heard::Models { models, current } => (self.models, self.model) = (models, current),
+            Heard::Withdrawn(text) => self.queued.retain(|q| *q != text),
+            Heard::ModelSet(Ok(model)) => {
+                self.say(format!("Going on with {model}."), out);
+                self.model = model;
+            }
+            Heard::ModelSet(Err(why)) => self.say(format!("Couldn't switch: {why}."), out),
+            Heard::Jobs(jobs) => self.say(jobs, out),
+            Heard::Running(jobs) => self.jobs = jobs,
+            Heard::JobFinished { id, ended, command } => {
+                let command = command.lines().next().unwrap_or_default();
+                self.push(Item::Note(format!("Background job {id} finished ({ended}): {command}")), out);
+                // Idle, the model hears of it now; working, at its next step.
+                if !self.working {
+                    self.start_turn(String::new(), out);
+                }
+            }
+            Heard::Asks { call, .. } => out.push(agent(Command::Allow { call })),
+            Heard::Text(text) => self.reply(text, out),
+            Heard::Steered(said) => {
+                for text in said {
+                    if let Some(ix) = self.queued.iter().position(|q| *q == text) {
+                        self.queued.remove(ix);
+                    }
+                    self.user(text, out);
+                }
+            }
+            Heard::ToolCall { id, name, summary } => {
+                self.push(Item::Tool(Tool { id, name, summary, output: None, diff: None, open: false, started: self.now, took: None }), out)
+            }
+            Heard::ToolResult { id, output, error } => {
+                let now = self.now;
+                self.change_tool(&id, out, |tool| (tool.output, tool.took) = (Some((output, error)), Some(now.saturating_sub(tool.started))));
+            }
+            Heard::Diff { id, diff } => self.change_tool(&id, out, |tool| tool.diff = Some(diff)),
+            Heard::Described(description) => {
+                self.titled = true;
+                out.push(Effect::Describe(description));
+                // The call isn't shown: what's said after it is still a paragraph of its own.
+                if matches!(self.items.last(), Some(Item::Reply(_))) {
+                    self.reply("\n\n".into(), out);
+                }
+            }
+            Heard::Usage { context, written } => self.usage = Some((context, written)),
+            Heard::Error(message) => self.push(Item::Error(message), out),
+            Heard::Done { left } => self.turn_ended(left, out),
+        }
+    }
+
+    fn load(&mut self, saved: &str, out: &mut Vec<Effect>) {
+        let saved: Value = serde_json::from_str(saved).unwrap_or_default();
+        self.items = saved["items"].as_array().into_iter().flatten().filter_map(Item::load).collect();
+        self.usage = saved["usage"][0].as_u64().zip(saved["usage"][1].as_u64());
+        self.titled = !self.items.is_empty();
+        out.extend((0..self.items.len()).map(|ix| self.show(ix)));
+    }
+
+    fn show(&self, ix: usize) -> Effect {
+        let item = &self.items[ix];
+        let growing = match item {
+            Item::Reply(_) => self.working && ix + 1 == self.items.len(),
+            Item::Tool(tool) => tool.output.is_none(),
+            _ => false,
+        };
+        Effect::Show { block: ix as u64, node: item.node(ix), growing }
+    }
+
+    fn push(&mut self, item: Item, out: &mut Vec<Effect>) {
+        let replied = matches!(self.items.last(), Some(Item::Reply(_)));
+        self.items.push(item);
+        let last = self.items.len() - 1;
+        if replied {
+            out.push(self.show(last - 1));
+        }
+        out.push(self.show(last));
+    }
+
+    fn say(&mut self, note: String, out: &mut Vec<Effect>) {
+        self.push(Item::Note(note), out);
+        out.push(Effect::ScrollToEnd);
+    }
+
+    fn user(&mut self, text: String, out: &mut Vec<Effect>) {
+        if !self.titled {
+            self.titled = true;
+            out.push(Effect::Describe(text.lines().next().unwrap_or_default().chars().take(60).collect()));
+        }
+        self.push(Item::User(text), out);
+    }
+
+    fn reply(&mut self, more: String, out: &mut Vec<Effect>) {
+        let block = self.items.len().saturating_sub(1) as u64;
+        match self.items.last_mut() {
+            Some(Item::Reply(text)) => {
+                text.push_str(&more);
+                out.push(Effect::Append { block, text: more });
+            }
+            _ => self.push(Item::Reply(more), out),
+        }
+    }
+
+    fn change_tool(&mut self, id: &str, out: &mut Vec<Effect>, change: impl FnOnce(&mut Tool)) {
+        let found = self.items.iter().rposition(|item| matches!(item, Item::Tool(tool) if tool.id == id));
+        if let Some(ix) = found
+            && let Item::Tool(tool) = &mut self.items[ix]
+        {
+            change(tool);
+            out.push(self.show(ix));
+        }
+    }
+
+    fn pressed(&mut self, what: &str, out: &mut Vec<Effect>) {
+        let (what, ix) = what.split_once(':').unwrap_or((what, ""));
+        match (what, ix.parse::<usize>().ok()) {
+            ("toggle", Some(ix)) => {
+                if let Some(Item::Tool(tool)) = self.items.get_mut(ix) {
+                    tool.open = !tool.open;
+                    out.push(self.show(ix));
+                }
+            }
+            ("send", None) => self.interrupt(AfterTurn::Send, out),
+            // It goes first, and the turn's interrupted for it.
+            ("send", Some(ix)) => {
+                if let Some(text) = self.followups.remove(ix) {
+                    self.interrupt(AfterTurn::Send, out);
+                    self.steer(text, out);
+                }
+            }
+            ("unsteer", Some(ix)) => out.extend(self.queued.get(ix).map(|text| agent(Command::Withdraw(text.clone())))),
+            ("drop", Some(ix)) => drop(self.followups.remove(ix)),
+            _ => {}
+        }
+    }
+
+    fn refresh(&mut self, out: &mut Vec<Effect>) {
+        let footer = (self.waiting(), self.status(), self.working);
+        let was = self.footer.as_ref();
+        if was.map(|f| &f.0) != Some(&footer.0) {
+            out.push(Effect::Above(footer.0.clone()));
+        }
+        if was.map(|f| &f.1) != Some(&footer.1) {
+            out.push(Effect::Status(footer.1.clone()));
+        }
+        if was.map(|f| f.2) != Some(footer.2) {
+            out.push(Effect::Accent(footer.2));
+        }
+        self.footer = Some(footer);
+    }
+
+    /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
+    fn waiting(&self) -> Vec<Node> {
+        let row = |label: String, text: &str, send: String, withdraw: String| {
+            let said = |text: &str, tone, width, grow| Node::Text(Text { text: text.into(), tone: Some(tone), small: true, width, grow, ..Text::default() });
+            let button = |label: &str, press| Node::Button { label: label.into(), press };
+            let children = vec![said(&label, Tone::Dim, Some(76), false), said(text, Tone::Muted, None, true), button("send now", send), button("×", withdraw)];
+            Node::Row { children, gap: 12, center: true }
+        };
+        let steers = self.queued.iter().enumerate().map(|(ix, text)| row("next step".into(), text, "send".into(), format!("unsteer:{ix}")));
+        let followups = self.followups.iter().enumerate().map(|(ix, text)| row(format!("queued {}", ix + 1), text, format!("send:{ix}"), format!("drop:{ix}")));
+        steers.chain(followups).collect()
+    }
+
+    fn status(&self) -> Node {
+        let said = |text: String, tone| Node::Text(Text { text, tone, ..Text::default() });
+        let jobs = (self.jobs > 0).then(|| said(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" }), Some(Tone::Accent)));
+        let status = match (self.working, self.usage) {
+            (true, _) if self.stopping.is_some() => Some(said("stopping…".into(), None)),
+            (true, _) => Some(Node::Since { before: "working… ".into(), at: self.turn_started, tone: Tone::Dim }),
+            (false, Some((context, written))) => Some(said(format!("context {} · written {}", tokens(context), tokens(written)), None)),
+            (false, None) => None,
+        };
+        let children = [jobs, status, Some(said(self.model.clone(), None))].into_iter().flatten().collect();
+        Node::Row { children, gap: 12, center: false }
+    }
+
+    fn submit(&mut self, text: String, when: When, out: &mut Vec<Effect>) {
+        if self.working {
+            if when == When::Later {
+                if !text.is_empty() {
+                    self.followups.push_back(text);
+                }
+                return;
+            }
+            // Stopped before the message is there, so the turn being stopped can't take it.
+            if when == When::Now && !(text.is_empty() && self.queued.is_empty()) {
+                self.interrupt(AfterTurn::Send, out);
+            }
+            if !text.is_empty() {
+                self.steer(text, out);
+            }
+            return;
+        }
+        if text.is_empty() {
+            return;
+        }
+        match commands::parse(&text) {
+            Some((name, arg)) => self.run_command(name, arg, out),
+            None => self.start_turn(text, out),
+        }
+    }
+
+    fn steer(&mut self, text: String, out: &mut Vec<Effect>) {
+        out.push(agent(Command::Steer(text.clone())));
+        self.queued.push(text);
+    }
+
+    fn interrupt(&mut self, after: AfterTurn, out: &mut Vec<Effect>) {
+        if self.working {
+            self.stopping = Some(after);
+            out.push(agent(Command::Cancel));
+        }
+    }
+
+    fn run_command(&mut self, name: &str, arg: String, out: &mut Vec<Effect>) {
+        match name {
+            "clear" => {
+                out.extend([agent(Command::Clear), Effect::Clear]);
+                self.items.clear();
+                (self.usage, self.titled) = (None, false);
+                self.say("Started over.".into(), out);
+            }
+            "resume" => out.push(Effect::FindSession),
+            "copy" => match self.items.iter().rev().find_map(|item| if let Item::Reply(text) = item { Some(text.clone()) } else { None }) {
+                Some(text) => {
+                    out.push(Effect::Copy(text));
+                    self.say("Copied the last reply's source.".into(), out);
+                }
+                None => self.say("There's no reply to copy yet.".into(), out),
+            },
+            "jobs" => out.push(agent(Command::Jobs)),
+            "plugins" => out.push(Effect::ListPlugins),
+            "model" if arg.is_empty() => {
+                let others: Vec<String> = self.models.iter().map(Model::full).collect();
+                self.say(format!("The model is {}. There are: {}.", self.model, others.join(", ")), out);
+            }
+            "model" => out.push(agent(Command::SetModel(arg))),
+            _ => {}
+        }
+    }
+
+    /// A turn with `prompt` (empty: only what's in the inbox, a job's end, say).
+    fn start_turn(&mut self, prompt: String, out: &mut Vec<Effect>) {
+        (self.working, self.stopping, self.turn_started) = (true, None, self.now);
+        // What the user sends is shown; what comes of it, they scroll to.
+        if !prompt.is_empty() {
+            self.user(prompt.clone(), out);
+            out.push(Effect::ScrollToEnd);
+        }
+        out.extend([Effect::Placeholder(WORKING_PLACEHOLDER.into()), agent(Command::Run(prompt))]);
+    }
+
+    fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Effect>) {
+        let stopped = self.stopping.take();
+        self.working = false;
+        self.queued.clear();
+        if let Some(ix) = self.items.len().checked_sub(1)
+            && matches!(self.items[ix], Item::Reply(_))
+        {
+            out.push(self.show(ix));
+        }
+        out.push(Effect::Placeholder(IDLE_PLACEHOLDER.into()));
+        if stopped == Some(AfterTurn::GiveBack) {
+            self.push(Item::Note("Stopped.".into()), out);
+            // Everything waiting goes back in the prompt, steers and follow-ups alike.
+            let waiting: Vec<String> = left.into_iter().chain(self.followups.drain(..)).collect();
+            if !waiting.is_empty() {
+                out.push(Effect::Prepend(waiting));
+            }
+            out.extend([Effect::Save, Effect::YourTurn]);
+            return;
+        }
+        if stopped.is_some() {
+            self.push(Item::Note("Interrupted.".into()), out);
+        }
+        // Before the next turn takes the agent.
+        out.push(Effect::Save);
+        // What steered and wasn't handed over goes first; then the next follow-up.
+        let next = if left.is_empty() { self.followups.pop_front() } else { Some(left.join("\n\n")) };
+        match next {
+            Some(prompt) => self.start_turn(prompt, out),
+            None => out.push(Effect::YourTurn),
+        }
+    }
+}
+
+/// A count of tokens, short: 850, 12.3k, 1.2M.
+fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..100_000 => format!("{:.1}k", n as f64 / 1000.),
+        100_000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(chat: &mut Chat, text: &str, when: When) -> Vec<Effect> {
+        chat.handle(Event::Submitted { text: text.into(), when }, 0)
+    }
+
+    fn hear(chat: &mut Chat, heard: Heard, now: u64) -> Vec<Effect> {
+        chat.handle(Event::Agent(MAIN, heard), now)
+    }
+
+    fn started(effects: &[Effect]) -> Option<&str> {
+        effects.iter().find_map(|e| if let Effect::Agent(MAIN, Command::Run(prompt)) = e { Some(prompt.as_str()) } else { None })
+    }
+
+    fn done(chat: &mut Chat, left: &[&str]) -> Vec<Effect> {
+        hear(chat, Heard::Done { left: left.iter().map(|s| s.to_string()).collect() }, 0)
+    }
+
+    fn shown(effects: &[Effect]) -> String {
+        format!("{:?}", effects.iter().filter(|e| matches!(e, Effect::Show { .. })).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn what_is_typed_while_working_waits_its_turn() {
+        let mut chat = Chat::default();
+        assert_eq!(started(&send(&mut chat, "go", When::Next)), Some("go"));
+        assert!(send(&mut chat, "also this", When::Next).contains(&agent(Command::Steer("also this".into()))));
+        send(&mut chat, "then that", When::Later);
+        let ended = done(&mut chat, &["also this"]);
+        assert_eq!(started(&ended), Some("also this"), "what wasn't handed over goes first");
+        assert!(ended.iter().position(|e| *e == Effect::Save) < ended.iter().position(|e| matches!(e, Effect::Agent(_, Command::Run(_)))));
+        assert_eq!(started(&done(&mut chat, &[])), Some("then that"));
+        let ended = done(&mut chat, &[]);
+        assert_eq!(started(&ended), None);
+        assert!(ended.contains(&Effect::YourTurn));
+    }
+
+    #[test]
+    fn stopping_gives_everything_back() {
+        let mut chat = Chat::default();
+        send(&mut chat, "go", When::Next);
+        send(&mut chat, "one", When::Next);
+        send(&mut chat, "two", When::Later);
+        assert_eq!(chat.handle(Event::Cancel, 0)[0], agent(Command::Cancel));
+        let ended = done(&mut chat, &["one"]);
+        assert!(ended.contains(&Effect::Prepend(vec!["one".into(), "two".into()])) && ended.contains(&Effect::Above(vec![])));
+        assert_eq!(started(&ended), None);
+    }
+
+    #[test]
+    fn sending_now_interrupts_before_it_steers() {
+        let mut chat = Chat::default();
+        send(&mut chat, "go", When::Next);
+        let now = send(&mut chat, "instead", When::Now);
+        assert_eq!(now[..2], [agent(Command::Cancel), agent(Command::Steer("instead".into()))]);
+        let ended = done(&mut chat, &["instead"]);
+        assert!(shown(&ended).contains("Interrupted."));
+        assert_eq!(started(&ended), Some("instead"));
+    }
+
+    #[test]
+    fn commands_are_for_when_it_is_idle() {
+        let mut chat = Chat::default();
+        assert_eq!(send(&mut chat, "/resume", When::Next)[0], Effect::FindSession);
+        assert!(!chat.suggestions("/").is_empty());
+        send(&mut chat, "go", When::Next);
+        assert!(chat.suggestions("/").is_empty());
+        assert!(send(&mut chat, "/resume", When::Next).contains(&agent(Command::Steer("/resume".into()))));
+    }
+
+    #[test]
+    fn a_saved_conversation_comes_back_as_it_was() {
+        let saved = json!({ "usage": [10, 5], "items": [
+            { "user": "fix it\nplease" },
+            { "assistant": "*done*" },
+            { "tool": "bash", "id": "1", "summary": "ls", "output": ["a", true], "diff": "@@ -1 +1 @@\n-a\n+b\n", "took_ms": 1500 },
+            { "error": "no" },
+            { "note": "Stopped." },
+        ] });
+        let mut chat = Chat::default();
+        let effects = chat.handle(Event::Opened { saved: Some(saved.to_string()) }, 0);
+        assert_eq!(effects.iter().filter(|e| matches!(e, Effect::Show { .. })).count(), 5);
+        assert_eq!(serde_json::from_str::<Value>(&chat.save().unwrap()).unwrap(), saved);
+        assert_eq!(Chat::default().save(), None, "nothing said: nothing to save");
+    }
+
+    #[test]
+    fn a_tool_shows_its_clock_and_unfolds_when_pressed() {
+        let mut chat = Chat::default();
+        send(&mut chat, "go", When::Next);
+        let call = hear(&mut chat, Heard::ToolCall { id: "t".into(), name: "bash".into(), summary: "seq 20".into() }, 1000);
+        assert!(shown(&call).contains("Since"));
+        let output = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        let result = hear(&mut chat, Heard::ToolResult { id: "t".into(), output, error: false }, 3500);
+        assert!(shown(&result).contains("2.5s") && shown(&result).contains("12 more lines"));
+        let open = chat.handle(Event::Pressed("toggle:1".into()), 4000);
+        assert!(!shown(&open).contains("more lines"));
+    }
+
+    #[test]
+    fn a_reply_grows_until_something_follows_it() {
+        let mut chat = Chat::default();
+        send(&mut chat, "go", When::Next);
+        assert!(shown(&hear(&mut chat, Heard::Text("Hel".into()), 0)).contains("growing: true"));
+        assert_eq!(hear(&mut chat, Heard::Text("lo".into()), 0), [Effect::Append { block: 1, text: "lo".into() }]);
+        assert!(shown(&done(&mut chat, &[])).contains("growing: false"));
+    }
+}

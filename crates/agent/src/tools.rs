@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 const MAX_LINES: usize = 2000;
 const MAX_BYTES: usize = 50 * 1024;
 const BASH_TIMEOUT: u64 = 120;
+const MAX_DIFFED: u64 = 1 << 20;
+/// The tool the model keeps its session's description with: no one's to run but tau's own.
+pub const DESCRIBE: &str = "describe";
 /// An image goes as it is up to this many pixels a side and this many bytes (the API
 /// takes 5MB of base64); a bigger one is made smaller.
 const MAX_SIDE: u32 = 2000;
@@ -38,7 +41,7 @@ pub fn schema() -> Value {
 
 /// The names of tau's own tools.
 pub fn builtin_names() -> Vec<&'static str> {
-    vec!["read", "write", "edit", "bash", "jobs"]
+    vec!["read", "write", "edit", "bash", "jobs", DESCRIBE]
 }
 
 /// Tau's own tools, described.
@@ -89,6 +92,13 @@ fn builtin() -> Value {
                 "action": { "type": "string", "enum": ["list", "output", "kill"] },
                 "id": { "type": "integer", "description": "The job, for output and kill" }
             }, "required": ["action"] }
+        },
+        {
+            "name": DESCRIBE,
+            "description": "Set this session's description: what the user sees when looking for it among their sessions.",
+            "input_schema": { "type": "object", "properties": {
+                "description": { "type": "string", "description": "What the session is about, in a few words (under 60 characters)" }
+            }, "required": ["description"] }
         }
     ])
 }
@@ -103,7 +113,7 @@ pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result
         "bash" if input["background"] == true => crate::jobs::start(input["command"].as_str().ok_or("missing `command`")?, cwd),
         "bash" => bash(input["command"].as_str().ok_or("missing `command`")?, cwd, input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT), cancel),
         "jobs" => crate::jobs::act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
-        _ => crate::plugins::call(name, input, cwd, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
+        _ => crate::plugins::call(name, input, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
     }
 }
 
@@ -196,6 +206,27 @@ pub fn describe(name: &str, input: &Value) -> String {
         },
         _ => crate::plugins::describe(name, input).unwrap_or_else(|| input.to_string()),
     }
+}
+
+pub fn changes(name: &str, input: &Value, cwd: &Path) -> Option<(PathBuf, String)> {
+    if !matches!(name, "edit" | "write") {
+        return None;
+    }
+    let path = resolve(cwd, input["path"].as_str()?);
+    let before = match std::fs::metadata(&path) {
+        Ok(file) if file.len() > MAX_DIFFED => return None,
+        Ok(_) => std::fs::read_to_string(&path).ok()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    Some((path, before))
+}
+
+pub fn diff(path: &Path, before: &str) -> Option<String> {
+    let after = std::fs::read_to_string(path).ok().filter(|after| after.len() as u64 <= MAX_DIFFED)?;
+    let lines = similar::TextDiff::from_lines(before, &after);
+    let diff = lines.unified_diff().context_radius(3).missing_newline_hint(false).to_string();
+    (!diff.is_empty()).then(|| head(&diff))
 }
 
 fn resolve(cwd: &Path, path: &str) -> PathBuf {

@@ -11,4 +11,5 @@ libc.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 wasmtime.workspace = true
-wasmtime-wasi.workspace = true
+similar.workspace = true
+wit-component.workspace = true

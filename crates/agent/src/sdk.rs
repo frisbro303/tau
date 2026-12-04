@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::provider::{Model, Provider};
-use crate::{Event, tools};
+use crate::provider::{Model, Provider, Turn};
+use crate::Event;
 
 /// What Claude Code says of a session it no longer has.
 pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
@@ -24,7 +24,6 @@ const PACKAGE: &str = include_str!("../../../agent/package.json");
 pub struct Sdk {
     model: String,
     cwd: PathBuf,
-    system: String,
     process: Option<Sidecar>,
     session: Option<String>,
     written: u64,
@@ -38,7 +37,7 @@ struct Sidecar {
 
 impl Sdk {
     pub fn new(cwd: &Path) -> Self {
-        Self { model: String::new(), cwd: cwd.to_path_buf(), system: String::new(), process: None, session: None, written: 0 }
+        Self { model: String::new(), cwd: cwd.to_path_buf(), process: None, session: None, written: 0 }
     }
 
     fn start(&mut self) -> Result<&mut Sidecar, String> {
@@ -93,17 +92,16 @@ impl Sdk {
         Err("the agent exited".into())
     }
 
-    fn turn(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+    fn turn(&mut self, prompt: &str, with: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         let turn = json!({
             "type": "turn",
             "prompt": prompt,
             "cwd": self.cwd,
             "model": self.model,
-            "system": self.system,
-            "tools": tools::schema(),
+            "system": with.system,
+            "tools": with.tools(),
             "resume": self.session,
         });
-        let cwd = self.cwd.clone();
         let sidecar = match self.start() {
             Ok(sidecar) => sidecar,
             Err(e) => return emit(Event::Error(e)),
@@ -126,7 +124,7 @@ impl Sdk {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let finished = read_turn(&mut sidecar.lines, &sidecar.stdin, &cwd, cancel, &mut session, &mut written, emit);
+            let finished = read_turn(&mut sidecar.lines, &sidecar.stdin, with, cancel, &mut session, &mut written, emit);
             done.store(true, Ordering::SeqCst);
             finished
         });
@@ -150,9 +148,9 @@ impl Provider for Sdk {
         self.listed()
     }
 
-    fn run(&mut self, model: &str, prompt: &str, system: &str, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
-        (self.model, self.system, self.cwd) = (model.to_string(), system.to_string(), cwd.to_path_buf());
-        self.turn(prompt, cancel, emit);
+    fn run(&mut self, model: &str, prompt: &str, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+        (self.model, self.cwd) = (model.to_string(), turn.cwd.clone());
+        self.turn(prompt, turn, cancel, emit);
     }
 
     /// The next turn starts a new session.
@@ -174,7 +172,7 @@ impl Provider for Sdk {
 fn read_turn(
     lines: &mut impl Iterator<Item = std::io::Result<String>>,
     stdin: &Mutex<ChildStdin>,
-    cwd: &Path,
+    with: &Turn,
     cancel: &AtomicBool,
     session: &mut Option<String>,
     written: &mut u64,
@@ -189,7 +187,7 @@ fn read_turn(
             "text" => emit(Event::Text(s("text"))),
             "tool_call" => {
                 let (id, name, input) = (s("id"), s("name"), &message["input"]);
-                let (output, picture, error) = crate::provider::call_tool(&id, &name, input, cwd, cancel, emit);
+                let (output, picture, error) = crate::provider::call_tool(&id, &name, input, with, cancel, emit);
                 let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
                 if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })).is_err() {
                     return false;
@@ -288,10 +286,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tau-live-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut sdk = Sdk::new(&dir);
-        let system = crate::system(&dir);
+        let turn = Turn::new(&crate::system("", &dir), &dir);
         let mut events = vec![];
         let ask = "Use bash to run `echo tau-ok`, then tell me in one line what it printed.";
-        sdk.run("claude-haiku-5-5", ask, &system, &dir, &AtomicBool::new(false), &mut |e| events.push(e));
+        sdk.run("claude-haiku-5-5", ask, &turn, &AtomicBool::new(false), &mut |e| events.push(e));
         println!("{events:#?}");
         assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, .. } if name == "bash")), "it used tau's bash");
         assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "tau-ok")));
@@ -299,7 +297,7 @@ mod tests {
 
         let mut again = vec![];
         let ask = "What command did you just run? Answer with the command only.";
-        sdk.run("claude-haiku-5-5", ask, &system, &dir, &AtomicBool::new(false), &mut |e| again.push(e));
+        sdk.run("claude-haiku-5-5", ask, &turn, &AtomicBool::new(false), &mut |e| again.push(e));
         let said: String = again.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
         println!("{said}");
         assert!(said.contains("echo tau-ok"), "the session goes on: {said}");

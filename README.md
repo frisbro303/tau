@@ -11,41 +11,81 @@ Node sidecar (`agent/sidecar.mjs`). Claude Code's own tools, settings, hooks and
 off: the model's only tools are tau's (`read`, `write`, `edit`, `bash`), and each call is run by tau,
 in Rust (`crates/agent/src/tools.rs`).
 
+A new session starts on the model last used (`~/.tau/model`), or Claude Opus if none has been.
+
 ```sh
 (cd agent && npm install)          # the Agent SDK, once
-cargo run -- path/to/project       # defaults to the current folder
+cargo run
 TAU_MODEL=claude/opus cargo run             # any provider's model: claude/…, anthropic/…, ollama/…
 ANTHROPIC_API_KEY=… cargo run                # adds the `anthropic` provider (the Messages API)
 TAU_DEBUG=1 cargo run              # the sidecar's traffic, on stderr
 ```
 
+Each `edit` and `write` shows a coloured diff, and replies can show images and plots with
+`#image("/path.png")`.
+
 `read` also shows the model an image (PNG, JPEG, GIF, WebP), so a screenshot dropped on the window
 can be looked at.
 
-Conversations are saved after each turn, per project, in `~/.tau/sessions/`; `/resume` goes on with
-one, and `/clear` starts a new one.
+Conversations are saved after each turn, as `~/.tau/sessions/<id>.json`. Each has a description,
+which the model keeps up to date as the work changes; `/resume` lists them by it. `/clear`
+starts over.
+
+Commands run in your home folder, and relative paths are from there.
+
+## Sessions
+
+Several can be open at once, and the hidden ones go on working. The status bar says how they're
+getting on, and when one is waiting for you (its turn ended while you were elsewhere); click that
+to go to it.
+
+- ⌘T: a new session. ⌘W: close it (it stays saved); while it's working, press twice.
+- ⌃Tab or ⌥Tab: the session used before. Keep ⌃ or ⌥ held to go further back (⇧: the other way).
+- ⌃J / ⌃K: down and up in a list of sessions or commands; with no list open, scroll the conversation.
+- ⌃U / ⌃D: the same, faster: six rows in a list, half a screen in the conversation.
+- ⌘P: find a session, open or saved, by its description. Which are open is each
+  run of tau's own.
+
+## Sessions and what runs in them
+
+A session is hosted by tau (`crates/app/src/session.rs`). What happens in it, and what's in it, is
+its plugin's to decide: it's told what happened, and answers with what it wants done, all in plain
+data (`crates/protocol`). It describes what's shown in tau's blocks (text, Typst, code, diffs, rows,
+frames, buttons), sets up and drives its agents, and gives what's to be saved. Chat
+(`plugins/chat`) is the default: new sessions are chat sessions. It's WebAssembly
+(`wit/session.wit`), with nothing linked into it, built on its own; `script/bundle` ships it in
+`Tau.app`.
 
 ## Plugins
 
-Plugins add tools, whichever provider runs. A plugin is a WebAssembly component against
-`wit/plugin.wit` (it lists its tools, and runs them): the `.wasm` files in `~/.tau/plugins/` and
-in the project's `.tau/plugins/`, loaded in the background as tau starts (`crates/agent/src/plugins.rs`).
-Each is compiled once, the machine code kept in `~/.tau/cache/plugins/`. `/plugins` lists them.
+The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
+(`wit/plugin.wit`) gives the model tools, whichever provider runs. A session plugin
+(`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
+one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
+file changes; what's allowed is kept in `~/.tau/allowed.json`. Chat is allowed from the start.
 
-A plugin runs sandboxed: it sees the project's folder, read-only, and nothing else. More is granted
-in `~/.tau/settings.json`:
+They're loaded in the background as tau starts (`crates/agent/src/plugins.rs`). Each is compiled
+once, the machine code kept in `~/.tau/cache/plugins/`. `/plugins` lists them.
 
-```json
-{ "plugins": { "count": { "write": true, "network": true } } }
-```
+A plugin can do nothing but what that interface has: tau links nothing else into it, not even
+WASI. It works on what it's given.
 
 `plugins/count` is an example, in Rust:
 
 ```sh
-rustup target add wasm32-wasip2    # once
-(cd plugins/count && cargo build --release --target wasm32-wasip2)
-mkdir -p ~/.tau/plugins && cp plugins/count/target/wasm32-wasip2/release/count.wasm ~/.tau/plugins/
+rustup target add wasm32-unknown-unknown    # once
+(cd plugins/count && cargo build --release --target wasm32-unknown-unknown)
+mkdir -p ~/.tau/plugins && cp plugins/count/target/wasm32-unknown-unknown/release/count.wasm ~/.tau/plugins/
 ```
+
+To work on a session plugin, `script/plugin <name>` builds `plugins/<name>` into `~/.tau/plugins/`
+(alone, it builds chat, whose `chat.wasm` there then stands in for the one `Tau.app` ships; delete it
+to go back). Chat is always allowed.
+Sessions using it reload it by themselves once idle, keeping what was said and their agents; ⌘R
+reloads it at once. Allow it with “Always allow this file” and rebuilds don't ask.
+
+`plugins/ask` is a session plugin: questions answered by an agent with no tools. It's built and
+installed the same way.
 
 `script/bundle` builds `target/release/Tau.app`, with its icon (τ, drawn by `script/icon.swift`).
 

@@ -2,14 +2,13 @@
 //! OpenAI itself. Streamed, with tau's tools as functions; the loop is tau's.
 
 use std::io::{BufRead as _, BufReader};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::provider::{Model, Provider, call_tool};
-use crate::{Event, tools};
+use crate::provider::{Model, Provider, Turn, call_tool};
+use crate::Event;
 
 pub struct OpenAi {
     name: String,
@@ -52,20 +51,22 @@ impl OpenAi {
     }
 
     /// One request: the reply's text (streamed to `emit`), the tools it calls, and why it stopped.
-    fn ask(&mut self, model: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Result<(String, Vec<Call>, String), String> {
-        let functions: Vec<Value> = tools::schema()
+    fn ask(&mut self, model: &str, tools: &Value, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Result<(String, Vec<Call>, String), String> {
+        let functions: Vec<Value> = tools
             .as_array()
             .into_iter()
             .flatten()
             .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
             .collect();
-        let body = json!({
+        let mut body = json!({
             "model": model,
             "messages": self.messages,
-            "tools": functions,
             "stream": true,
             "stream_options": { "include_usage": true },
         });
+        if !functions.is_empty() {
+            body["tools"] = json!(functions);
+        }
         let response = self.post("/chat/completions", &body)?;
         let status = response.status();
         let mut reader = BufReader::new(response.into_body().into_reader());
@@ -157,15 +158,16 @@ impl Provider for OpenAi {
         self.messages = saved.as_array().cloned().unwrap_or_default();
     }
 
-    fn run(&mut self, model: &str, prompt: &str, system: &str, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+    fn run(&mut self, model: &str, prompt: &str, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         // The system prompt leads, whatever's been said.
         match self.messages.first_mut() {
-            Some(first) if first["role"] == "system" => first["content"] = json!(system),
-            _ => self.messages.insert(0, json!({ "role": "system", "content": system })),
+            Some(first) if first["role"] == "system" => first["content"] = json!(turn.system),
+            _ => self.messages.insert(0, json!({ "role": "system", "content": turn.system })),
         }
         self.messages.push(json!({ "role": "user", "content": prompt }));
+        let tools = turn.tools();
         loop {
-            let (text, calls, stop) = match self.ask(model, cancel, emit) {
+            let (text, calls, stop) = match self.ask(model, &tools, cancel, emit) {
                 Ok(reply) => reply,
                 Err(e) => return emit(Event::Error(e)),
             };
@@ -189,7 +191,7 @@ impl Provider for OpenAi {
             let mut images = vec![];
             for call in &calls {
                 let input = serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_| json!({}));
-                let (output, picture, _) = call_tool(&call.id, &call.name, &input, cwd, cancel, emit);
+                let (output, picture, _) = call_tool(&call.id, &call.name, &input, turn, cancel, emit);
                 self.messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
                 if let Some(p) = picture {
                     images.push(json!({ "type": "text", "text": output }));

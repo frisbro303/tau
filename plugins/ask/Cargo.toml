@@ -1,0 +1,23 @@
+# An example session plugin: `ask`, questions answered by an agent with no tools.
+#
+#   cargo build --release --target wasm32-unknown-unknown
+#   cp target/wasm32-unknown-unknown/release/ask.wasm ~/.tau/plugins/
+[package]
+name = "ask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1"
+tau-protocol = { path = "../../crates/protocol" }
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

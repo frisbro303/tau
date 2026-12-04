@@ -1,7 +1,7 @@
-# An example plugin: `count`, the lines, words and bytes of the project's files.
+# An example plugin: `count`, the lines, words and bytes of a text.
 #
-#   cargo build --release --target wasm32-wasip2
-#   cp target/wasm32-wasip2/release/count.wasm ~/.tau/plugins/
+#   cargo build --release --target wasm32-unknown-unknown
+#   cp target/wasm32-unknown-unknown/release/count.wasm ~/.tau/plugins/
 [package]
 name = "count"
 version = "0.1.0"

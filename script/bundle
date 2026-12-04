@@ -17,6 +17,11 @@ cp agent/sidecar.mjs agent/package.json "$app/Contents/Resources/agent/"
 [ -f agent/package-lock.json ] && cp agent/package-lock.json "$app/Contents/Resources/agent/"
 (cd "$app/Contents/Resources/agent" && npm install --omit=dev --no-audit --no-fund --loglevel=error)
 
+# Chat, built on its own: tau's session plugin, shipped in the app.
+(cd plugins/chat && cargo build --release --target wasm32-unknown-unknown)
+mkdir -p "$app/Contents/Resources/plugins"
+cp plugins/chat/target/wasm32-unknown-unknown/release/chat.wasm "$app/Contents/Resources/plugins/"
+
 # The icon: crates/app/assets/icon.png, drawn by script/icon.swift.
 work=$(mktemp -d)
 mkdir "$work/tau.iconset"
@@ -47,6 +52,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Signed for this Mac only, so macOS will open it.
-codesign --force --deep --sign - "$app" 2>/dev/null || true
+# Signed with a Developer ID if there is one (or TAU_SIGN), so macOS knows each build as the same
+# app and keeps what it was allowed; else for this Mac only, so macOS will open it.
+identity=${TAU_SIGN:-$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / { print $2; exit }')}
+if [ -z "$identity" ] || ! codesign --force --deep --timestamp=none --sign "$identity" "$app"; then
+    echo "error: not signed with a Developer ID: macOS will ask for permissions again" >&2
+    codesign --force --deep --sign - "$app" 2>/dev/null || true
+fi
 echo "built $app"

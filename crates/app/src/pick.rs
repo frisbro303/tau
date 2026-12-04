@@ -58,6 +58,16 @@ impl State {
         (from < to).then_some((from, to))
     }
 
+    /// The mouse came up at `at`, as block `id` hears it: whether it was a click there,
+    /// whether the selection ends there, and whether that goes into the prompt. Every
+    /// block hears it; only the one the selection ends in answers, and ends the drag.
+    fn release(&mut self, id: u64, at: Point<Pixels>) -> (bool, bool, bool) {
+        let ours = self.head.0 == id && self.anchor.is_some();
+        let was = ours && std::mem::replace(&mut self.dragging, false);
+        let still = self.down_at.is_some_and(|d| (d.x - at.x).abs() < px(3.) && (d.y - at.y).abs() < px(3.));
+        (was && still && self.range().is_none(), ours && self.range().is_some(), self.into_prompt)
+    }
+
     /// The place nearest `at` (in the window): in the block it's over, or the nearest painted.
     fn place_at(&self, at: Point<Pixels>) -> Option<Place> {
         let away = |b: &Bounds<Pixels>| {
@@ -303,14 +313,7 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                     return;
                 }
-                let (clicked, chose, into_prompt) = STATE.with(|s| {
-                    let mut s = s.borrow_mut();
-                    let was = std::mem::replace(&mut s.dragging, false);
-                    // Every block hears it: the one the selection ends in answers.
-                    let ours = s.head.0 == id && s.anchor.is_some();
-                    let still = s.down_at.is_some_and(|d| (d.x - e.position.x).abs() < px(3.) && (d.y - e.position.y).abs() < px(3.));
-                    (was && ours && still && s.range().is_none(), ours && s.range().is_some(), s.into_prompt)
-                });
+                let (clicked, chose, into_prompt) = STATE.with(|s| s.borrow_mut().release(id, e.position));
                 // What's selected is copied as the mouse comes up (or with shift, put into the
                 // prompt), and that's said, for a moment.
                 let done = match (chose, into_prompt) {
@@ -377,6 +380,14 @@ mod tests {
         assert_eq!(word(&glyphs, 1), (0, 2));
         assert_eq!(line(&glyphs, 5), (4, 7));
         assert_eq!(text_of(&glyphs), "ab c\nde f", "a line break between lines, a space at a gap");
+    }
+
+    #[test]
+    fn a_click_is_its_own_blocks_whichever_hears_it_first() {
+        let at = point(px(5.), px(5.));
+        let mut s = State { anchor: Some((10, 1)), head: (10, 1), dragging: true, down_at: Some(at), ..State::default() };
+        assert_eq!(s.release(20, at), (false, false, false), "a later block hears it first");
+        assert_eq!(s.release(10, at), (true, false, false), "and it's still a click where it was made");
     }
 
     #[test]

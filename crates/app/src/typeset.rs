@@ -19,9 +19,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use gpui::{Hsla, Image};
+use gpui::{Hsla, RenderImage};
 
 use crate::theme::Theme;
 
@@ -33,9 +34,10 @@ const MONO_SIZE: f32 = 12.;
 /// and links are.
 #[derive(Clone)]
 pub struct Page {
-    pub image: Arc<Image>,
+    pub image: Arc<RenderImage>,
     pub width: f32,
     pub height: f32,
+    pub zoom_x100: u32,
     pub glyphs: Arc<Vec<Glyph>>,
     pub links: Arc<Vec<Link>>,
 }
@@ -68,6 +70,7 @@ pub enum Shown {
     Page(Page),
     /// Not typeset yet: its source, as it is.
     Plain(String),
+    Waiting(String),
     /// It didn't compile: its source, and why.
     Failed(String, String),
 }
@@ -98,11 +101,29 @@ struct State {
     /// Each reply's last picture.
     last: HashMap<String, Page>,
     asked: HashMap<u64, ()>,
+    current: HashMap<String, u64>,
+    parsed: HashMap<String, (String, Vec<std::ops::Range<usize>>)>,
     send: Option<Sender<Job>>,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static DIRTY: AtomicBool = AtomicBool::new(false);
+static WAKE: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
+
+thread_local! {
+    static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn ready() -> UnboundedReceiver<()> {
+    let (send, receive) = unbounded();
+    *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
+    DIRTY.store(false, Ordering::Relaxed);
+    receive
+}
+
+pub fn take_pending() -> bool {
+    PENDING.replace(false)
+}
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
@@ -135,9 +156,16 @@ fn look(width: f32, scale: f32, zoom: f32, t: &Theme) -> Look {
 /// `width` pixels wide at `scale` pixels to a pixel and `zoom`ed, in `t`'s colors.
 pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, zoom: f32, t: &Theme) -> Vec<Shown> {
     let look = look(width, scale, zoom, t);
-    let blocks = blocks(source);
-    let count = blocks.len();
     let mut state = state();
+    let blocks = match state.parsed.get(slot) {
+        Some((parsed, blocks)) if parsed == source => blocks.clone(),
+        _ => {
+            let blocks = blocks(source);
+            state.parsed.insert(slot.to_string(), (source.to_string(), blocks.clone()));
+            blocks
+        }
+    };
+    let count = blocks.len();
     let mut shown = vec![];
     for (i, block) in blocks.into_iter().enumerate() {
         let text = &source[block];
@@ -155,6 +183,40 @@ pub fn code(slot: &str, text: &str, lang: Option<&str>, color: Hsla, width: f32,
     let look = Look { bare: true, ..look(width, window.scale_factor(), crate::zoom::get(), t) };
     let text = text.trim_end();
     piece(&mut state(), slot.to_string(), code_source(text, lang, color), text, false, &look)
+}
+
+pub fn diff(slot: &str, diff: &str, lang: Option<&str>, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
+    let look = Look { bare: true, ..look(width, window.scale_factor(), crate::zoom::get(), t) };
+    piece(&mut state(), slot.to_string(), diff_source(diff, lang, t), diff, false, &look)
+}
+
+fn diff_source(diff: &str, lang: Option<&str>, t: &Theme) -> String {
+    let (mut marks, mut code) = (String::new(), Vec::new());
+    for line in diff.lines() {
+        let (mark, text) = match line.chars().next() {
+            Some('@') => ("@", "⋯"),
+            Some(mark @ ('+' | '-')) => (if mark == '+' { "+" } else { "-" }, &line[1..]),
+            Some(' ') => (" ", &line[1..]),
+            _ => (" ", line),
+        };
+        marks.push_str(&format!("\"{mark}\", "));
+        code.push(text);
+    }
+    let lang = lang.map(|lang| format!("lang: {}, ", typst_string(lang))).unwrap_or_default();
+    format!(
+        "#let marks = ({marks})\n\
+         #let band(mark) = if mark == \"+\" {{ rgb(\"#{added}\") }} else if mark == \"-\" {{ rgb(\"#{removed}\") }} else {{ none }}\n\
+         #let sign(mark) = text(fill: rgb(\"#{dim}\"), if mark == \"@\" {{ \" \" }} else {{ mark }})\n\
+         #show raw.where(block: true): it => grid(\n\
+         columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, default: \" \")),\n\
+         ..it.lines.map(line => (sign(marks.at(line.number - 1, default: \" \")), line)).flatten(),\n\
+         )\n\
+         #raw(block: true, {lang}{code})",
+        added = hex(t.tool_success),
+        removed = hex(t.tool_error),
+        dim = hex(t.dim),
+        code = typst_string(&code.join("\n")),
+    )
 }
 
 /// The Typst for [`code`].
@@ -192,7 +254,11 @@ fn piece(state: &mut State, name: String, typst: String, text: &str, writing: bo
         (&typst, look).hash(&mut h);
         h.finish()
     };
-    let last = state.last.get(&name).cloned();
+    let last = state.last.get(&name).cloned().map(|mut page| {
+        let ratio = look.zoom_x100 as f32 / page.zoom_x100 as f32;
+        (page.width, page.height) = (page.width * ratio, page.height * ratio);
+        page
+    });
     match state.done.get(&key).cloned() {
         Some(Ok(page)) => {
             state.last.insert(name, page.clone());
@@ -202,17 +268,31 @@ fn piece(state: &mut State, name: String, typst: String, text: &str, writing: bo
         Some(Err(_)) if writing => last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page),
         Some(Err(why)) => Shown::Failed(text.to_string(), why),
         None => {
+            PENDING.set(true);
             if state.asked.insert(key, ()).is_none() {
                 let job = Job { key, slot: name, source: typst, look: look.clone() };
                 state.send.get_or_insert_with(start).send(job).ok();
             }
-            last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page)
+            last.map_or_else(|| if writing { Shown::Plain(text.to_string()) } else { Shown::Waiting(text.to_string()) }, Shown::Page)
         }
     }
 }
 
-/// Where `source`'s blocks are: what's between blank lines, but a code fence whole.
+/// Where `source`'s blocks are: what's between blank lines, but a code fence whole, and
+/// so is anything else Typst reads as one (a `#quote[…]` of two paragraphs, say).
 pub fn blocks(source: &str) -> Vec<std::ops::Range<usize>> {
+    // What Typst reads as whole. Not what's broken: an unclosed `$` would take the rest with it.
+    let mut end = 0;
+    let whole: Vec<std::ops::Range<usize>> = typst::syntax::parse(source)
+        .children()
+        .filter_map(|node| {
+            let from = end;
+            end += node.len();
+            (!node.diagnosis().errors).then_some(from..end)
+        })
+        // The blank lines between paragraphs are nodes themselves: those are where to cut.
+        .filter(|r| !source[r.clone()].trim().is_empty())
+        .collect();
     let mut out = vec![];
     let (mut start, mut fence, mut at) = (None::<usize>, false, 0);
     for line in source.split_inclusive('\n') {
@@ -220,7 +300,8 @@ pub fn blocks(source: &str) -> Vec<std::ops::Range<usize>> {
         if line.trim_start().starts_with("```") {
             fence = !fence;
         }
-        match (blank && !fence, start) {
+        let inside = whole.iter().any(|r| r.start < at && at + line.len() < r.end);
+        match (blank && !fence && !inside, start) {
             (true, Some(from)) => {
                 out.push(from..at);
                 start = None;
@@ -338,17 +419,32 @@ fn start() -> Sender<Job> {
     let (send, receive) = channel::<Job>();
     std::thread::spawn(move || {
         let mut world = world::Doc::new();
+        let wake = || {
+            if !DIRTY.swap(true, Ordering::Relaxed)
+                && let Some(wake) = WAKE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            {
+                wake.unbounded_send(()).ok();
+            }
+        };
         while let Some(jobs) = next(&receive) {
-            for job in jobs {
+            let mut woken = std::time::Instant::now();
+            for job in jobs.into_iter().rev() {
                 let done = world.typeset(&job.source, &job.look);
                 let mut state = state();
                 state.asked.remove(&job.key);
-                if state.done.len() > 500 {
-                    state.done.clear();
+                if let Some(old) = state.current.insert(job.slot, job.key)
+                    && old != job.key
+                {
+                    state.done.remove(&old);
                 }
                 state.done.insert(job.key, done);
-                DIRTY.store(true, Ordering::Relaxed);
+                drop(state);
+                if woken.elapsed() > std::time::Duration::from_millis(120) {
+                    wake();
+                    woken = std::time::Instant::now();
+                }
             }
+            wake();
         }
     });
     send
@@ -482,7 +578,13 @@ mod world {
             let zoom = look.zoom_x100 as f32 / 100.;
             let scale = look.scale_x100 as f32 / 100. * zoom;
             let options = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(scale as f64), ..Default::default() };
-            let png = typst_render::render(page, &options).encode_png().map_err(|e| e.to_string())?;
+            let drawn = typst_render::render(page, &options);
+            let mut pixels = Vec::with_capacity(drawn.data().len());
+            for pixel in drawn.pixels() {
+                let color = pixel.demultiply();
+                pixels.extend([color.blue(), color.green(), color.red(), color.alpha()]);
+            }
+            let frame = image::RgbaImage::from_raw(drawn.width(), drawn.height(), pixels).ok_or("nothing drawn")?;
             let size = page.frame.size();
             let (mut glyphs, mut links) = (vec![], vec![]);
             walk(&page.frame, Transform::identity(), &mut glyphs, &mut links);
@@ -493,9 +595,10 @@ mod world {
                 (l.x, l.y, l.w, l.h) = (l.x * zoom, l.y * zoom, l.w * zoom, l.h * zoom);
             }
             Ok(Page {
-                image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
+                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])),
                 width: size.x.to_pt() as f32 * zoom,
                 height: size.y.to_pt() as f32 * zoom,
+                zoom_x100: (zoom * 100.).round() as u32,
                 glyphs: std::sync::Arc::new(in_reading_order(glyphs)),
                 links: std::sync::Arc::new(links),
             })
@@ -567,6 +670,21 @@ mod world {
         glyphs
     }
 
+    const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp"];
+    const MAX_PICTURE: u64 = 20 << 20;
+
+    fn picture(path: &str) -> Option<Vec<u8>> {
+        let home = std::env::home_dir();
+        let candidates = match path.strip_prefix("~/") {
+            Some(rest) => vec![home?.join(rest)],
+            None => std::iter::once(std::path::Path::new("/").join(path)).chain(home.map(|home| home.join(path))).collect(),
+        };
+        let found = candidates.into_iter().find(|file| file.is_file())?;
+        let kind = found.extension()?.to_str()?.to_ascii_lowercase();
+        let small = found.metadata().ok()?.len() <= MAX_PICTURE;
+        (PICTURES.contains(&kind.as_str()) && small).then(|| std::fs::read(found).ok()).flatten()
+    }
+
     impl World for Doc {
         fn library(&self) -> &LazyHash<Library> {
             &self.library
@@ -581,7 +699,13 @@ mod world {
             if id == self.main.id() { Ok(self.main.clone()) } else { Err(FileError::NotFound(id.vpath().get_without_slash().into())) }
         }
         fn file(&self, id: FileId) -> FileResult<Bytes> {
-            if id == self.theme.0 { Ok(self.theme.1.clone()) } else { self.source(id).map(|s| Bytes::from_string(s.text().to_string())) }
+            if id == self.theme.0 {
+                Ok(self.theme.1.clone())
+            } else if id == self.main.id() {
+                Ok(Bytes::from_string(self.main.text().to_string()))
+            } else {
+                picture(id.vpath().get_without_slash()).map(Bytes::new).ok_or_else(|| FileError::NotFound(id.vpath().get_without_slash().into()))
+            }
         }
         fn font(&self, index: usize) -> Option<Font> {
             self.fonts.get(index).cloned()
@@ -654,6 +778,14 @@ mod tests {
     }
 
     #[test]
+    fn a_block_with_a_blank_line_in_its_brackets_is_whole() {
+        let source = "Before\n\n#quote(block: true)[\nOne.\n\nTwo.\n]\n\nAfter $x\n\nlast";
+        let texts: Vec<&str> = blocks(source).into_iter().map(|r| &source[r]).collect();
+        assert_eq!(texts, ["Before", "#quote(block: true)[\nOne.\n\nTwo.\n]", "After $x", "last"]);
+        assert!(world::Doc::new().typeset(texts[1], &look(500., 1., 1., &crate::theme::dark())).is_ok());
+    }
+
+    #[test]
     fn what_is_open_is_closed_while_it_streams() {
         assert_eq!(repair("The *mean is $x_i"), "The *mean is $x_i$*");
         assert_eq!(repair("```rust\nfn a() {"), "```rust\nfn a() {\n```");
@@ -668,8 +800,50 @@ mod tests {
     }
 
     #[test]
+    fn what_the_prompt_advises_typesets_with_nothing_lost() {
+        let mut doc = world::Doc::new();
+        let look = look(500., 1., 1., &crate::theme::dark());
+        let mut shown = |source: &str| {
+            let page = doc.typeset(source, &look).unwrap_or_else(|why| panic!("{source}: {why}"));
+            page.glyphs.iter().map(|g| g.text.to_string()).collect::<String>()
+        };
+        for (source, text) in [(r"\$5", "$5"), (r"C\#12", "C#12"), (r"a\@b.com", "a@b.com"), (r"\<name>", "<name>"), (r"\~5", "~5"), (r"\_a\* \[b\]", "_a*[b]")]
+        {
+            assert_eq!(shown(source).replace(' ', ""), text, "{source}");
+        }
+        assert_eq!(shown("`src/**/*.rs`").replace(['\u{a0}', ' '], ""), "src/**/*.rs");
+        shown("#quote(block: true)[\nOne.\n\nTwo.\n]");
+        shown(r#"$frac(a, b) sqrt(x) overline(x) alpha bb(E) RR sum_(i=1)^n times dot <= != -> approx infinity a b dif x "loss" x_"max"$"#);
+    }
+
+    #[test]
     fn the_theme_is_a_tm_theme() {
         let theme = tm_theme(&look(600., 2., 1., &crate::theme::dark()));
         assert!(theme.contains("<string>comment</string>") && theme.matches("<dict><key>scope</key>").count() == 6);
+    }
+
+    #[test]
+    fn a_diff_is_typeset_with_its_marks_and_nothing_lost() {
+        let t = crate::theme::dark();
+        let look = Look { bare: true, ..look(500., 1., 1., &t) };
+        let diff = "@@ -1,2 +1,2 @@\n fn a() {}\n-let x = 1;\n+let x = \"two\";\n";
+        let page = world::Doc::new().typeset(&diff_source(diff, Some("rs"), &t), &look).unwrap();
+        let text: String = page.glyphs.iter().map(|g| g.text.as_str()).collect::<String>().replace([' ', '\u{a0}'], "");
+        assert_eq!(text, "⋯fna(){}-letx=1;+letx=\"two\";");
+    }
+
+    #[test]
+    fn pictures_are_shown_and_nothing_else_is_read() {
+        let dir = std::env::temp_dir().join(format!("tau-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (svg, secret) = (dir.join("a.svg"), dir.join("secret.txt"));
+        std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="1000"><rect width="4000" height="1000"/></svg>"#).unwrap();
+        std::fs::write(&secret, "secret").unwrap();
+        let look = look(500., 1., 1., &crate::theme::dark());
+        let mut doc = world::Doc::new();
+        let page = doc.typeset(&format!("#image(\"{}\")", svg.display()), &look).unwrap();
+        assert!((page.width - 500.).abs() < 1. && page.height > 100. && page.height < 160., "{} x {}", page.width, page.height);
+        assert!(doc.typeset(&format!("#read(\"{}\")", secret.display()), &look).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -2,10 +2,8 @@ package tau:plugin@0.1.0;
 
 /// A plugin for tau: tools the model can call, whichever provider runs it.
 ///
-/// It runs sandboxed, under WASI: it sees the project's folder (read-only unless
-/// it's granted `write` in `~/.tau/settings.json`), no network unless granted
-/// `network`, no environment, and nothing else of the machine. Each call gets a
-/// fresh instance: nothing's kept from one call to the next.
+/// It can do nothing but what's here: tau links nothing else into it, not even WASI.
+/// Each call gets a fresh instance: nothing's kept from one call to the next.
 world plugin {
   /// A tool, as the model's told of it.
   record tool {

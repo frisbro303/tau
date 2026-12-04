@@ -3,12 +3,13 @@
 # Layered like ghostwrite: the pure crate at the bottom, the gpui app on top.
 # Nothing below `app` knows about the UI.
 #
-#   agent  the model's API, the loop (ask, run tools, ask again), and the tools
-#   app    the gpui application (binary `tau`)
+#   agent     the model's API, the loop (ask, run tools, ask again), and the tools
+#   protocol  what passes between tau and what runs in a session
+#   app       the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
-members = ["crates/agent", "crates/app"]
-# Plugins build for wasm32-wasip2, on their own.
+members = ["crates/agent", "crates/app", "crates/protocol"]
+# Plugins build for wasm32-unknown-unknown, on their own.
 exclude = ["plugins", "crates/agent/tests/plugin", "vendor"]
 default-members = ["crates/app"]
 
@@ -19,6 +20,7 @@ publish = false
 
 [workspace.dependencies]
 tau-agent = { path = "crates/agent" }
+tau-protocol = { path = "crates/protocol" }
 
 futures = "0.3"
 # Images the model looks at, as the APIs take them.
@@ -29,15 +31,18 @@ libc = "0.2"
 # Code in replies, highlighted: Sublime Text's grammars, with pure-Rust regexes.
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 # Math in replies, typeset.
+image = { version = "0.25", default-features = false }
 typst = "0.15.1"
 typst-layout = "0.15.1"
 typst-render = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
 # Plugins: WebAssembly components, compiled by Cranelift, sandboxed by WASI.
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation"] }
-wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
+similar = "2"
+wit-component = "0.263"
 
 [profile.dev]
 debug = "line-tables-only"

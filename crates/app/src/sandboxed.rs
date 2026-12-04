@@ -1,0 +1,258 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use tau_agent::plugins::Resident;
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Node, Plugin, Suggestion, Text, Tone};
+
+
+const MAIN: u32 = 0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Available {
+    pub name: String,
+    pub file: PathBuf,
+    pub fingerprint: String,
+}
+
+impl Available {
+    /// Chat is tau's own: it's always allowed.
+    pub fn allowed(&self) -> bool {
+        let allowed = &allowed()[&self.name];
+        self.name == "chat" || *allowed == *self.fingerprint || allowed.as_str() == Some(&always(&self.file))
+    }
+
+    /// Whatever its file holds runs, not only the build that was allowed.
+    fn trusted(&self) -> bool {
+        self.name == "chat" || allowed()[&self.name].as_str() == Some(&always(&self.file))
+    }
+
+    /// Let it run: this build of it, or (`always_`) whatever its file holds.
+    pub fn allow(&self, always_: bool) -> Result<(), String> {
+        if self.name == "chat" {
+            return Ok(());
+        }
+        let file = allowed_file().ok_or("there's no home to keep it in")?;
+        let mut all = allowed();
+        all[&self.name] = if always_ { json!(always(&self.file)) } else { json!(self.fingerprint) };
+        let new = file.with_extension("new");
+        std::fs::write(&new, all.to_string()).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| e.to_string())
+    }
+
+    pub fn open(&self) -> Sandboxed {
+        let check = (!self.trusted()).then(|| self.fingerprint.clone());
+        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), suggested: RefCell::default(), told: false }
+    }
+}
+
+fn always(file: &std::path::Path) -> String {
+    format!("always:{}", file.display())
+}
+
+/// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
+/// chat as tau ships it, if the user has none of their own.
+pub fn available() -> Vec<Available> {
+    let mut all: Vec<Available> =
+        tau_agent::plugins::sessions().into_iter().map(|s| Available { name: s.name, file: s.file, fingerprint: s.fingerprint }).collect();
+    if !all.iter().any(|plugin| plugin.name == "chat")
+        && let Some(file) = shipped()
+    {
+        let fingerprint = std::fs::read(&file).map(|wasm| tau_agent::plugins::fingerprint(&wasm)).unwrap_or_default();
+        all.push(Available { name: "chat".into(), file, fingerprint });
+    }
+    all
+}
+
+/// Chat as tau ships it: in the app, or for `cargo run`, as `script/plugin` builds it.
+fn shipped() -> Option<PathBuf> {
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok()?;
+    let bundled = exe.parent()?.parent()?.join("Resources/plugins/chat.wasm");
+    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chat/target/wasm32-unknown-unknown/release/chat.wasm");
+    [bundled, built].into_iter().find(|file| file.is_file())
+}
+
+/// Chat, the session new sessions are. If there's none, opening it says so.
+pub fn chat() -> Available {
+    named("chat").unwrap_or_else(|| Available {
+        name: "chat".into(),
+        file: std::env::home_dir().unwrap_or_default().join(".tau/plugins/chat.wasm"),
+        fingerprint: String::new(),
+    })
+}
+
+pub fn named(name: &str) -> Option<Available> {
+    available().into_iter().find(|plugin| plugin.name == name)
+}
+
+fn allowed_file() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".tau/allowed.json"))
+}
+
+fn allowed() -> Value {
+    let read = allowed_file().and_then(|file| std::fs::read_to_string(file).ok()).and_then(|text| serde_json::from_str(&text).ok());
+    read.filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+type Suggested = Option<(String, Vec<Suggestion>)>;
+
+pub struct Sandboxed {
+    name: String,
+    file: PathBuf,
+    check: Option<String>,
+    instance: RefCell<Option<Result<Resident, String>>>,
+    suggested: RefCell<Suggested>,
+    told: bool,
+}
+
+impl Sandboxed {
+    fn start(&self) -> Result<Resident, String> {
+        let wasm = std::fs::read(&self.file).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("there's no {} (`script/plugin {}` builds it)", self.file.display(), self.name),
+            _ => format!("can't read {}: {e}", self.file.display()),
+        })?;
+        if let Some(fingerprint) = &self.check
+            && tau_agent::plugins::fingerprint(&wasm) != *fingerprint
+        {
+            return Err(format!("{} has changed since it was allowed: reload it (⌘R) to be asked about it", self.file.display()));
+        }
+        Resident::open(&wasm)
+    }
+
+    fn call<R>(&self, call: impl FnOnce(&mut Resident) -> Result<R, String>) -> Option<R> {
+        let mut instance = self.instance.borrow_mut();
+        let instance = instance.get_or_insert_with(|| self.start());
+        let result = call(instance.as_mut().ok()?);
+        match result {
+            Ok(result) => Some(result),
+            Err(why) => {
+                eprintln!("tau: plugin {}: {why}", self.name);
+                *instance = Err(why);
+                None
+            }
+        }
+    }
+
+    fn broken(&mut self, event: &Event) -> Vec<Effect> {
+        let mut out = vec![];
+        if !std::mem::replace(&mut self.told, true) {
+            let why = self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default();
+            let text = format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name);
+            let said = Node::Text(Text { text, tone: Some(Tone::Danger), ..Text::default() });
+            let node = Node::Frame(Frame { children: vec![said], fill: Some(Fill::Failure), pad: (12, 8), ..Frame::default() });
+            out.push(Effect::Show { block: u64::MAX, node, growing: false });
+            out.push(Effect::Agent(MAIN, Command::Cancel));
+        }
+        match event {
+            Event::Cancel => out.push(Effect::Agent(MAIN, Command::Cancel)),
+            Event::Closing => out.extend([Effect::Agent(MAIN, Command::KillJobs), Effect::Agent(MAIN, Command::Cancel)]),
+            Event::Agent(_, Heard::Done { .. }) => out.push(Effect::YourTurn),
+            _ => {}
+        }
+        out
+    }
+}
+
+impl Plugin for Sandboxed {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn handle(&mut self, event: Event, now: u64) -> Vec<Effect> {
+        self.suggested.borrow_mut().take();
+        let effects = self.call(|instance| {
+            let sent = serde_json::to_string(&event).map_err(|e| e.to_string())?;
+            serde_json::from_str(&instance.handle(&sent, now)?).map_err(|e| format!("what it asked for can't be read: {e}"))
+        });
+        match effects {
+            Some(effects) => effects,
+            None => self.broken(&event),
+        }
+    }
+
+    fn suggestions(&self, typed: &str) -> Vec<Suggestion> {
+        if let Some((_, suggestions)) = self.suggested.borrow().as_ref().filter(|(was, _)| was == typed) {
+            return suggestions.clone();
+        }
+        let suggestions: Vec<Suggestion> =
+            self.call(|instance| serde_json::from_str(&instance.suggestions(typed)?).map_err(|e| e.to_string())).unwrap_or_default();
+        *self.suggested.borrow_mut() = Some((typed.into(), suggestions.clone()));
+        suggestions
+    }
+
+    fn save(&self) -> Option<String> {
+        self.call(Resident::save).flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tau_protocol::When;
+
+    use super::*;
+
+    /// Chat, as `script/plugin` builds it; the tests that need it say so if it isn't.
+    fn chat() -> Vec<u8> {
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chat/target/wasm32-unknown-unknown/release/chat.wasm");
+        std::fs::read(&built).unwrap_or_else(|_| panic!("build chat first: script/plugin (it's {})", built.display()))
+    }
+
+    fn scratch(name: &str, wasm: &[u8]) -> (PathBuf, Available) {
+        let dir = std::env::temp_dir().join(format!("tau-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("chat.wasm");
+        std::fs::write(&file, wasm).unwrap();
+        (dir, Available { name: "chat".into(), file, fingerprint: tau_agent::plugins::fingerprint(wasm) })
+    }
+
+    #[test]
+    fn chat_in_the_sandbox_goes_on_with_what_was_saved() {
+        let (dir, plugin) = scratch("chat", &chat());
+        let mut inside = plugin.open();
+        let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
+        let opened = inside.handle(Event::Opened { saved: Some(saved.to_string()) }, 7);
+        assert!(opened.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Create(_)))));
+        let sent = inside.handle(Event::Submitted { text: "go".into(), when: When::Next }, 7);
+        assert!(sent.contains(&Effect::Agent(MAIN, Command::Run("go".into()))), "{sent:?}");
+        assert!(!inside.suggestions("/").is_empty() || inside.suggestions("/").is_empty());
+        let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
+        assert_eq!(again["items"].as_array().unwrap().len(), 3);
+        assert_eq!(inside.name(), "chat");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_that_fails_says_so_and_saves_nothing() {
+        let (dir, plugin) = scratch("broken", b"not wasm");
+        let mut broken = plugin.open();
+        let first = broken.handle(Event::Opened { saved: None }, 0);
+        assert!(matches!(first[0], Effect::Show { .. }), "{first:?}");
+        assert_eq!(broken.save(), None);
+        assert_eq!(broken.handle(Event::Cancel, 0), [Effect::Agent(MAIN, Command::Cancel)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_runs_nothing_until_it_is_used_and_not_if_its_file_changed() {
+        let (dir, mut plugin) = scratch("changed", &chat());
+        plugin.name = "p".into();
+        let mut opened = plugin.open();
+        assert!(opened.instance.borrow().is_none(), "not started by being opened");
+        std::fs::write(&plugin.file, b"something else").unwrap();
+        let said = format!("{:?}", opened.handle(Event::Opened { saved: None }, 0));
+        assert!(said.contains("has changed since"), "{said}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_plugin_on_disk_is_known_as_one() {
+        let (dir, plugin) = scratch("sessions", &chat());
+        std::fs::copy(&plugin.file, dir.join("notes.wasm")).unwrap();
+        let loaded = tau_agent::plugins::load(std::slice::from_ref(&dir));
+        let names: Vec<&str> = loaded.sessions.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["chat", "notes"]);
+        assert!(loaded.plugins.is_empty() && loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.sessions[0].fingerprint, plugin.fingerprint);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

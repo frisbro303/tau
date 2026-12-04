@@ -1,5 +1,5 @@
 # A plugin for the tests (`tests/plugins.rs`): one tool for each thing a plugin can do,
-# or try to. Built for wasm32-wasip2, outside the workspace.
+# or try to. Built for wasm32-unknown-unknown, outside the workspace.
 [package]
 name = "probe"
 version = "0.1.0"

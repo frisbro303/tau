@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use crate::inbox::{self, Inbox};
+
 /// What the end of a job's output shows at most, in lines.
 const TAIL_LINES: usize = 200;
 
@@ -22,6 +24,8 @@ pub struct Job {
     pgid: i32,
     /// How it ended, once it has.
     pub ended: Option<String>,
+    /// The conversation that started it: it hears of its end.
+    pub owner: Inbox,
 }
 
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
@@ -38,8 +42,13 @@ pub fn all() -> Vec<Job> {
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-pub fn running() -> usize {
-    all().iter().filter(|job| job.ended.is_none()).count()
+/// The jobs `owner`'s conversation started.
+pub fn of(owner: &Inbox) -> Vec<Job> {
+    all().into_iter().filter(|job| job.owner == *owner).collect()
+}
+
+pub fn running(owner: &Inbox) -> usize {
+    of(owner).iter().filter(|job| job.ended.is_none()).count()
 }
 
 /// Start `command` in the background: its id, and where its output goes.
@@ -61,7 +70,8 @@ pub fn start(command: &str, cwd: &Path) -> Result<String, String> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("couldn't start bash: {e}"))?;
-    let job = Job { id, command: command.to_string(), log: log.clone(), started: Instant::now(), pgid: child.id() as i32, ended: None };
+    let job =
+        Job { id, command: command.to_string(), log: log.clone(), started: Instant::now(), pgid: child.id() as i32, ended: None, owner: inbox::current() };
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(job);
     std::thread::spawn(move || {
         let how = match child.wait() {
@@ -78,7 +88,7 @@ pub fn start(command: &str, cwd: &Path) -> Result<String, String> {
             job.clone()
         };
         let took = finished.started.elapsed().as_secs();
-        crate::inbox::note(format!("Background job {id} (`{}`) finished after {took}s: {how}. Its output: jobs output {id}.", first_line(&finished.command)));
+        finished.owner.note(format!("Background job {id} (`{}`) finished after {took}s: {how}. Its output: jobs output {id}.", first_line(&finished.command)));
         if let Some(listener) = LISTENER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             listener(&finished);
         }
@@ -86,24 +96,14 @@ pub fn start(command: &str, cwd: &Path) -> Result<String, String> {
     Ok(format!("Started background job {id}. Its output goes to {}; read it with the jobs tool (output {id}).", log.display()))
 }
 
-/// The `jobs` tool.
+/// The `jobs` tool: on the current conversation's jobs.
 pub fn act(action: &str, id: Option<u64>) -> Result<String, String> {
     let find = |id: Option<u64>| -> Result<Job, String> {
         let id = id.ok_or("which job? give its `id`")?;
-        all().into_iter().find(|job| job.id == id).ok_or(format!("there's no job {id}"))
+        of(&inbox::current()).into_iter().find(|job| job.id == id).ok_or(format!("there's no job {id}"))
     };
     match action {
-        "list" => {
-            let jobs = all();
-            if jobs.is_empty() {
-                return Ok("No background jobs.".into());
-            }
-            Ok(jobs
-                .iter()
-                .map(|job| format!("{} [{}] {}s  {}", job.id, job.ended.as_deref().unwrap_or("running"), job.started.elapsed().as_secs(), job.command))
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }
+        "list" => Ok(list(&inbox::current())),
         "output" => {
             let job = find(id)?;
             let text = std::fs::read_to_string(&job.log).unwrap_or_default();
@@ -124,9 +124,30 @@ pub fn act(action: &str, id: Option<u64>) -> Result<String, String> {
     }
 }
 
+/// `owner`'s jobs, a line each.
+pub fn list(owner: &Inbox) -> String {
+    let jobs = of(owner);
+    if jobs.is_empty() {
+        return "No background jobs.".into();
+    }
+    jobs.iter()
+        .map(|job| format!("{} [{}] {}s  {}", job.id, job.ended.as_deref().unwrap_or("running"), job.started.elapsed().as_secs(), job.command))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Kill `owner`'s jobs still running: when its conversation's closed.
+pub fn kill_of(owner: &Inbox) {
+    kill(&of(owner));
+}
+
 /// Kill every job still running: when tau quits.
 pub fn kill_all() {
-    for job in all().iter().filter(|job| job.ended.is_none()) {
+    kill(&all());
+}
+
+fn kill(jobs: &[Job]) {
+    for job in jobs.iter().filter(|job| job.ended.is_none()) {
         unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
     }
 }

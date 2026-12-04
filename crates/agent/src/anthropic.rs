@@ -1,13 +1,12 @@
 //! `anthropic`: Claude's Messages API, with an API key. The loop is tau's: ask, run the
 //! tools the model calls, ask again.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::provider::{Model, Provider, call_tool};
-use crate::{Event, api, tools};
+use crate::provider::{Model, Provider, Turn, call_tool};
+use crate::{Event, api};
 
 /// Claude's models, as the API knows them.
 const MODELS: &[(&str, &str)] =
@@ -55,12 +54,12 @@ impl Provider for Anthropic {
         self.messages = saved.as_array().cloned().unwrap_or_default();
     }
 
-    fn run(&mut self, model: &str, prompt: &str, system: &str, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
+    fn run(&mut self, model: &str, prompt: &str, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         self.client.model = model.to_string();
         push_user(&mut self.messages, vec![json!({ "type": "text", "text": prompt })]);
-        let tools = tools::schema();
+        let tools = turn.tools();
         loop {
-            let reply = match self.client.ask(system, &tools, &self.messages, cancel, &mut |text| emit(Event::Text(text.to_string()))) {
+            let reply = match self.client.ask(&turn.system, &tools, &self.messages, cancel, &mut |text| emit(Event::Text(text.to_string()))) {
                 Ok(reply) => reply,
                 Err(e) => return emit(Event::Error(e)),
             };
@@ -83,7 +82,7 @@ impl Provider for Anthropic {
             let mut results = vec![];
             for call in &calls {
                 let id = call["id"].as_str().unwrap_or_default();
-                let (output, picture, error) = call_tool(id, call["name"].as_str().unwrap_or_default(), &call["input"], cwd, cancel, emit);
+                let (output, picture, error) = call_tool(id, call["name"].as_str().unwrap_or_default(), &call["input"], turn, cancel, emit);
                 let content = match picture {
                     Some(p) => json!([
                         { "type": "text", "text": output },

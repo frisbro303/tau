@@ -7,11 +7,13 @@ publish.workspace = true
 
 [dependencies]
 tau-agent.workspace = true
+tau-protocol.workspace = true
 
 futures.workspace = true
 gpui.workspace = true
 serde_json.workspace = true
 syntect.workspace = true
+image.workspace = true
 typst.workspace = true
 typst-layout.workspace = true
 typst-render.workspace = true
@@ -20,3 +22,6 @@ typst-assets.workspace = true
 # The Dock's icon, set when tau runs without its app bundle.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

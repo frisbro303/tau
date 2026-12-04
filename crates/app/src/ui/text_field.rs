@@ -31,6 +31,10 @@ actions!(
         WordRight,
         SelectLeft,
         SelectRight,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectHome,
+        SelectEnd,
         SelectAll,
         Home,
         End,
@@ -43,6 +47,8 @@ actions!(
         Cancel,
         Up,
         Down,
+        FastUp,
+        FastDown,
         Complete
     ]
 );
@@ -60,6 +66,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", WordRight, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
+        KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
+        KeyBinding::new("cmd-shift-left", SelectHome, ctx),
+        KeyBinding::new("cmd-shift-right", SelectEnd, ctx),
+        KeyBinding::new("shift-home", SelectHome, ctx),
+        KeyBinding::new("shift-end", SelectEnd, ctx),
         KeyBinding::new("cmd-a", SelectAll, ctx),
         KeyBinding::new("cmd-v", Paste, ctx),
         KeyBinding::new("cmd-c", Copy, ctx),
@@ -75,6 +87,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Cancel, ctx),
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
+        KeyBinding::new("ctrl-k", Up, ctx),
+        KeyBinding::new("ctrl-j", Down, ctx),
+        KeyBinding::new("ctrl-u", FastUp, ctx),
+        KeyBinding::new("ctrl-d", FastDown, ctx),
         KeyBinding::new("tab", Complete, ctx),
     ]);
     // On a Mac Ctrl+A goes to the start, as in Emacs. Elsewhere it's select all (`cmd-a` above),
@@ -94,6 +110,8 @@ pub enum TextFieldEvent {
     Cancel,
     Up,
     Down,
+    FastUp,
+    FastDown,
     Complete,
     Changed,
 }
@@ -108,13 +126,28 @@ pub struct TextField {
     /// As last drawn: the text's lines, where its top left was, and how tall a line is.
     last_layout: Option<(WrappedLine, Point<Pixels>, Pixels)>,
     selecting: bool,
+    word_picked: Option<Range<usize>>,
     /// What long pastes are shown as, and what they were.
     pastes: Vec<(String, String)>,
 }
 
+fn word_at(text: &str, at: usize) -> Range<usize> {
+    let kind = |c: char| match c {
+        c if c.is_alphanumeric() || c == '_' => 0,
+        c if c.is_whitespace() => 1,
+        _ => 2,
+    };
+    let (before, after) = (text[..at].chars().next_back(), text[at..].chars().next());
+    let Some(picked) = [after, before].into_iter().flatten().min_by_key(|&c| kind(c) != 0) else { return at..at };
+    let same = |c: &char| kind(*c) == kind(picked);
+    let back: usize = text[..at].chars().rev().take_while(same).map(char::len_utf8).sum();
+    let on: usize = text[at..].chars().take_while(same).map(char::len_utf8).sum();
+    at - back..at + on
+}
+
 /// Pasted text this long shows as a marker.
 const LONG_LINES: usize = 3;
-const LONG_CHARS: usize = 500;
+const LONG_CHARS: usize = 240;
 
 /// How long `text` is, if it's long enough to show as a marker: `33 lines`, `1240 chars`.
 fn long(text: &str) -> Option<String> {
@@ -151,6 +184,7 @@ impl TextField {
             marked: None,
             last_layout: None,
             selecting: false,
+            word_picked: None,
             pastes: vec![],
         }
     }
@@ -309,6 +343,24 @@ impl TextField {
         self.select_to(at, cx);
     }
 
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.word_start(self.cursor());
+        self.select_to(at, cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.word_end(self.cursor());
+        self.select_to(at, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.text.len(), cx);
+    }
+
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.selected = 0..self.text.len();
         self.reversed = false;
@@ -352,7 +404,22 @@ impl TextField {
         self.focus(window);
         self.selecting = true;
         let at = self.index_for_mouse(event.position);
-        if event.modifiers.shift { self.select_to(at, cx) } else { self.move_to(at, cx) }
+        self.word_picked = None;
+        match event.click_count {
+            _ if event.modifiers.shift => self.select_to(at, cx),
+            1 => self.move_to(at, cx),
+            2 => {
+                let word = word_at(&self.text, at);
+                (self.selected, self.reversed) = (word.clone(), false);
+                self.word_picked = Some(word);
+                cx.notify();
+            }
+            _ => {
+                self.selecting = false;
+                (self.selected, self.reversed) = (0..self.text.len(), false);
+                cx.notify();
+            }
+        }
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -362,7 +429,15 @@ impl TextField {
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting {
             let at = self.index_for_mouse(event.position);
-            self.select_to(at, cx);
+            match &self.word_picked {
+                Some(first) => {
+                    let word = word_at(&self.text, at);
+                    self.reversed = word.start < first.start;
+                    self.selected = first.start.min(word.start)..first.end.max(word.end);
+                    cx.notify();
+                }
+                None => self.select_to(at, cx),
+            }
         }
     }
 
@@ -489,6 +564,10 @@ impl Render for TextField {
             .on_action(cx.listener(Self::word_right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
@@ -501,6 +580,8 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(TextFieldEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Up, _, cx| cx.emit(TextFieldEvent::Up)))
             .on_action(cx.listener(|_, _: &Down, _, cx| cx.emit(TextFieldEvent::Down)))
+            .on_action(cx.listener(|_, _: &FastUp, _, cx| cx.emit(TextFieldEvent::FastUp)))
+            .on_action(cx.listener(|_, _: &FastDown, _, cx| cx.emit(TextFieldEvent::FastDown)))
             .on_action(cx.listener(|_, _: &Complete, _, cx| cx.emit(TextFieldEvent::Complete)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -656,6 +737,15 @@ impl Element for TextFieldElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_takes_the_word_or_run_there() {
+        let text = "fix my_file.rs  né";
+        let at = |at| &text[word_at(text, at)];
+        assert_eq!((at(0), at(3), at(5)), ("fix", "fix", "my_file"));
+        assert_eq!((at(11), at(12), at(15)), ("my_file", "rs", "  "));
+        assert_eq!((at(text.len()), word_at("", 0)), ("né", 0..0));
+    }
 
     #[test]
     fn long_pastes_show_as_markers_and_are_sent_whole() {

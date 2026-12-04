@@ -1,31 +1,39 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
-//! - [`chat`]: the window: the conversation, the prompt, and the status bar
-//! - [`commands`]: the prompt's commands, and completing them
+//! - [`workspace`]: the window: the open sessions, and switching between them
+//! - [`session`]: a session: hosts its plugin, and draws the conversation, the prompt and
+//!   the status bar. What passes between is `tau-protocol`.
+//! - [`sandboxed`]: session plugins, in WebAssembly, chat (`plugins/chat`) among them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
 //! - [`ui`]: shared widgets
 //! - [`theme`]: colors and fonts
 //! - [`zoom`]: everything bigger or smaller
 
-mod chat;
-mod commands;
 mod pick;
+mod sandboxed;
+mod session;
 mod theme;
+mod transcript;
 mod typeset;
 mod ui;
+mod workspace;
 mod zoom;
-
-use std::path::PathBuf;
 
 use gpui::{AppContext as _, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
 
 actions!(tau, [Quit]);
 
 fn main() {
-    // The project: the folder given, else where it's started from.
-    let cwd = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into());
-    let cwd = cwd.canonicalize().unwrap_or(cwd);
+    if let Some(store) = tau_agent::session::Store::new() {
+        store.adopt();
+    }
+    // Compiled ahead, so the first session needn't wait for it.
+    std::thread::spawn(|| {
+        if let Ok(wasm) = std::fs::read(sandboxed::chat().file) {
+            drop(tau_agent::plugins::Resident::open(&wasm));
+        }
+    });
 
     Application::new().run(move |cx| {
         dock_icon();
@@ -33,7 +41,8 @@ fn main() {
         ui::text_field::bind_keys(cx);
         zoom::load();
         zoom::bind_keys(cx);
-        chat::bind_keys(cx);
+        session::bind_keys(cx);
+        workspace::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| {
             tau_agent::jobs::kill_all();
             cx.quit();
@@ -41,6 +50,14 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![
             Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)] },
+            Menu {
+                name: "Session".into(),
+                items: vec![
+                    MenuItem::action("New Session", workspace::NewSession),
+                    MenuItem::action("Open Session…", workspace::FindSession),
+                    MenuItem::action("Close Session", workspace::CloseSession),
+                ],
+            },
             Menu {
                 name: "View".into(),
                 items: vec![
@@ -59,24 +76,25 @@ fn main() {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(860.), px(780.)), cx);
-        let title = format!("tau — {}", cwd.display());
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("tau".into()), ..Default::default() }),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
             theme::observe(window);
-            cx.new(|cx| chat::Chat::new(cwd.clone(), window, cx))
+            cx.new(|cx| workspace::Workspace::new(window, cx))
         })
         .expect("the window opens");
         // Replies are typeset in the background: when one is ready, the windows redraw to show it.
+        let mut ready = typeset::ready();
         cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            use futures::StreamExt as _;
+            while ready.next().await.is_some() {
                 if typeset::take_dirty() && cx.update(|cx| cx.refresh_windows()).is_err() {
                     break;
                 }
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
             }
         })
         .detach();

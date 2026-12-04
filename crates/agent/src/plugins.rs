@@ -1,23 +1,18 @@
-//! Plugins: WebAssembly components (`wit/plugin.wit`) that give the model more tools,
-//! whichever provider runs it.
+//! Plugins: WebAssembly (`wit/plugin.wit`) that gives the model more tools, whichever
+//! provider runs it.
 //!
-//! They're the `.wasm` files in `~/.tau/plugins/` and in the project's `.tau/plugins/`
-//! (a plugin's name is its file's), loaded in the background as the agent starts
-//! ([`start`]). Each is compiled once: the machine code's kept in `~/.tau/cache/plugins/`,
-//! keyed by the file and the engine, so later starts only map it in.
+//! They're the `.wasm` files in `~/.tau/plugins/` (a plugin's name is its file's), loaded in
+//! the background as the first agent starts ([`start`]). Each is compiled once: the machine
+//! code's kept in `~/.tau/cache/plugins/`, keyed by the file and the engine, so later starts
+//! only map it in.
 //!
-//! A plugin runs sandboxed. It sees the project's folder, read-only, and nothing else:
-//! no network, no environment, no other files. More is granted per plugin in
-//! `~/.tau/settings.json`, and only there (not in the project):
-//!
-//! ```json
-//! { "plugins": { "count": { "write": true, "network": true } } }
-//! ```
+//! A plugin can do nothing but what that interface of ours has: tau links nothing else into
+//! it, not even WASI. So it's built for `wasm32-unknown-unknown`, and tau makes a component
+//! of it; one that wants anything more isn't loaded.
 //!
 //! Each call gets a fresh instance, with a gigabyte of memory at most, and is stopped
 //! when the user stops the turn or after [`TIMEOUT`].
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,13 +20,16 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
+use wit_component::ComponentEncoder;
 
 mod wit {
     wasmtime::component::bindgen!({ path: "../../wit", world: "plugin" });
+}
+
+mod session_wit {
+    wasmtime::component::bindgen!({ path: "../../wit", world: "session" });
 }
 
 /// How long a call may run.
@@ -40,23 +38,54 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 const MEMORY: usize = 1 << 30;
 /// How often a running plugin's checked on: how soon it's stopped.
 const TICK: Duration = Duration::from_millis(50);
-/// How much of what a plugin writes to stderr is kept, to show when it fails.
-const STDERR: usize = 64 * 1024;
 
-/// What a plugin may do beyond reading the project.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Grants {
-    /// Write in the project's folder.
-    pub write: bool,
-    /// Reach the network: any address, and look names up.
-    pub network: bool,
+const ANSWER: Duration = Duration::from_secs(10);
+
+pub struct Resident {
+    store: Store<State>,
+    session: session_wit::Session,
+}
+
+impl Resident {
+    pub fn open(wasm: &[u8]) -> Result<Self, String> {
+        let component = compiled_bytes(wasm.to_vec())?;
+        let mut store = store(Arc::new(AtomicBool::new(false)));
+        store.data_mut().deadline = Instant::now() + ANSWER;
+        let session = session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|e| format!("not a tau session plugin: {e}"))?;
+        Ok(Self { store, session })
+    }
+
+    pub fn name(&mut self) -> Result<String, String> {
+        self.ask(|session, store| session.call_name(store))
+    }
+
+    pub fn handle(&mut self, event: &str, now: u64) -> Result<String, String> {
+        self.ask(|session, store| session.call_handle(store, event, now))
+    }
+
+    pub fn suggestions(&mut self, typed: &str) -> Result<String, String> {
+        self.ask(|session, store| session.call_suggestions(store, typed))
+    }
+
+    pub fn save(&mut self) -> Result<Option<String>, String> {
+        self.ask(|session, store| session.call_save(store))
+    }
+
+    fn ask<R>(&mut self, call: impl FnOnce(&session_wit::Session, &mut Store<State>) -> wasmtime::Result<R>) -> Result<R, String> {
+        self.store.data_mut().deadline = Instant::now() + ANSWER;
+        self.store.set_epoch_deadline(1);
+        call(&self.session, &mut self.store).map_err(|e| match (self.store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
+            (Some(why), _) => why.to_string(),
+            (None, Some(trap)) => format!("it crashed: {trap}"),
+            (None, None) => e.to_string(),
+        })
+    }
 }
 
 /// A plugin, loaded.
 pub struct Plugin {
     pub name: String,
     pub file: PathBuf,
-    pub grants: Grants,
     pub tools: Vec<Tool>,
     pre: wit::PluginPre<State>,
 }
@@ -76,17 +105,52 @@ pub struct Tool {
 #[derive(Default)]
 pub struct Loaded {
     pub plugins: Vec<Plugin>,
+    pub sessions: Vec<SessionPlugin>,
     pub problems: Vec<String>,
 }
 
-/// The project they're loaded for, once [`start`]ed.
-static PROJECT: OnceLock<PathBuf> = OnceLock::new();
-static LOADED: OnceLock<Loaded> = OnceLock::new();
-static NONE: Loaded = Loaded { plugins: Vec::new(), problems: Vec::new() };
+#[derive(Clone, Debug)]
+pub struct SessionPlugin {
+    pub name: String,
+    pub file: PathBuf,
+    pub fingerprint: String,
+}
 
-/// Load the plugins for the project at `cwd`, in the background. Only the first call counts.
-pub fn start(cwd: &Path) {
-    if PROJECT.set(cwd.to_path_buf()).is_ok() {
+pub fn fingerprint(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{hash:016x}-{}", bytes.len())
+}
+
+pub fn sessions() -> Vec<SessionPlugin> {
+    let Some(dir) = home().map(|home| home.join("plugins")) else { return vec![] };
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wasm")).collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let name = file.file_stem()?.to_string_lossy().to_string();
+            let fingerprint = session_plugin(&file).ok().flatten().filter(|_| valid(&name))?;
+            Some(SessionPlugin { name, file, fingerprint })
+        })
+        .collect()
+}
+
+fn session_plugin(file: &Path) -> Result<Option<String>, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("can't read it: {e}"))?;
+    let component = compiled_bytes(bytes.clone())?;
+    let exports = component.component_type();
+    let session = exports.exports(engine()).any(|(name, _)| name == "handle");
+    Ok(session.then(|| fingerprint(&bytes)))
+}
+
+static STARTED: AtomicBool = AtomicBool::new(false);
+static LOADED: OnceLock<Loaded> = OnceLock::new();
+static NONE: Loaded = Loaded { plugins: Vec::new(), sessions: Vec::new(), problems: Vec::new() };
+
+/// Load the plugins, in the background. Only the first call counts.
+pub fn start() {
+    if !STARTED.swap(true, Ordering::SeqCst) {
         let _ = std::thread::Builder::new().name("tau-plugins".into()).spawn(|| {
             loaded();
         });
@@ -95,18 +159,15 @@ pub fn start(cwd: &Path) {
 
 /// The plugins, waiting for them if they're still loading; none if not [`start`]ed.
 pub fn loaded() -> &'static Loaded {
-    match PROJECT.get() {
-        Some(cwd) => LOADED.get_or_init(|| {
-            let dirs: Vec<PathBuf> = home().map(|h| h.join("plugins")).into_iter().chain([cwd.join(".tau/plugins")]).collect();
-            load(&dirs, cwd, &granted())
-        }),
-        None => &NONE,
+    if !STARTED.load(Ordering::SeqCst) {
+        return &NONE;
     }
+    LOADED.get_or_init(|| load(&home().map(|h| h.join("plugins")).into_iter().collect::<Vec<_>>()))
 }
 
 /// The plugins, if they've loaded (none if not [`start`]ed): without waiting.
 pub fn ready() -> Option<&'static Loaded> {
-    if PROJECT.get().is_none() { Some(&NONE) } else { LOADED.get() }
+    if STARTED.load(Ordering::SeqCst) { LOADED.get() } else { Some(&NONE) }
 }
 
 /// What's loaded, and what isn't and why, for the user.
@@ -116,17 +177,12 @@ pub fn report(loaded: &Loaded) -> String {
         .iter()
         .map(|p| {
             let tools: Vec<&str> = p.tools.iter().map(|t| t.name.as_str()).collect();
-            let may = match (p.grants.write, p.grants.network) {
-                (false, false) => "reads the project",
-                (true, false) => "reads and writes the project",
-                (false, true) => "reads the project, uses the network",
-                (true, true) => "reads and writes the project, uses the network",
-            };
-            format!("{}: {} ({may}; {})", p.name, tools.join(", "), p.file.display())
+            format!("{}: {} ({})", p.name, tools.join(", "), p.file.display())
         })
         .collect();
+    out.extend(loaded.sessions.iter().map(|s| format!("{}: sessions ({})", s.name, s.file.display())));
     out.extend(loaded.problems.iter().map(|p| format!("Not loaded: {p}")));
-    if out.is_empty() { "There are no plugins: they're the .wasm files in ~/.tau/plugins/ and the project's .tau/plugins/.".into() } else { out.join("\n") }
+    if out.is_empty() { "There are no plugins: they're the .wasm files in ~/.tau/plugins/.".into() } else { out.join("\n") }
 }
 
 /// Their tools, as the API wants them described.
@@ -135,9 +191,9 @@ pub fn schema() -> Vec<Value> {
 }
 
 /// Run plugin tool `name`, if there's one: what it says, or the error the model's shown.
-pub fn call(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Option<Result<String, String>> {
+pub fn call(name: &str, input: &Value, cancel: &AtomicBool) -> Option<Result<String, String>> {
     let (plugin, tool) = find(&loaded().plugins, name)?;
-    Some(plugin.call(&tool.own, input, cwd, cancel))
+    Some(plugin.call(&tool.own, input, cancel))
 }
 
 /// A one-line summary of a call to plugin tool `name`, if there's one: its input's first string.
@@ -156,21 +212,20 @@ fn find<'a>(plugins: &'a [Plugin], name: &str) -> Option<(&'a Plugin, &'a Tool)>
 }
 
 impl Plugin {
-    /// Run its tool `own` on `input`, in the project at `cwd`.
-    pub fn call(&self, own: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    /// Run its tool `own` on `input`.
+    pub fn call(&self, own: &str, input: &Value, cancel: &AtomicBool) -> Result<String, String> {
         let input = input.to_string();
-        match self.run(cwd, cancel, |plugin, store| plugin.call_call(store, own, &input))? {
+        match self.run(cancel, |plugin, store| plugin.call_call(store, own, &input))? {
             Ok(out) => Ok(crate::tools::head(&out)),
             Err(out) => Err(crate::tools::head(&out)),
         }
     }
 
     /// Do `f` with a fresh instance, in a store of its own; stopped if `cancel` is set or
-    /// it runs out of time. Why it failed, with what it wrote to stderr, if it did.
-    fn run<R>(&self, cwd: &Path, cancel: &AtomicBool, f: impl FnOnce(&wit::Plugin, &mut Store<State>) -> wasmtime::Result<R>) -> Result<R, String> {
+    /// it runs out of time. Why it failed, if it did.
+    fn run<R>(&self, cancel: &AtomicBool, f: impl FnOnce(&wit::Plugin, &mut Store<State>) -> wasmtime::Result<R>) -> Result<R, String> {
         let stop = Arc::new(AtomicBool::new(false));
-        let stderr = MemoryOutputPipe::new(STDERR);
-        let mut store = store(cwd, self.grants, stop.clone(), stderr.clone())?;
+        let mut store = store(stop.clone());
         let done = AtomicBool::new(false);
         let result = std::thread::scope(|scope| {
             // The flag's the caller's, and borrowed: the store's checks see it through `stop`.
@@ -188,22 +243,16 @@ impl Plugin {
             watcher.thread().unpark();
             result
         });
-        result.map_err(|e| {
-            let why = match (store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
-                (Some(why), _) => why.to_string(),
-                (None, Some(trap)) => format!("it crashed: {trap}"),
-                (None, None) => e.to_string(),
-            };
-            let said = String::from_utf8_lossy(&stderr.contents()).trim().to_string();
-            if said.is_empty() { why } else { format!("{said}\n[{why}]") }
+        result.map_err(|e| match (store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
+            (Some(why), _) => why.to_string(),
+            (None, Some(trap)) => format!("it crashed: {trap}"),
+            (None, None) => e.to_string(),
         })
     }
 }
 
 /// What a call's store holds.
 struct State {
-    ctx: WasiCtx,
-    table: ResourceTable,
     limits: StoreLimits,
     /// Set when the user stops the turn.
     stop: Arc<AtomicBool>,
@@ -212,19 +261,13 @@ struct State {
     why: Option<&'static str>,
 }
 
-impl WasiView for State {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.ctx, table: &mut self.table }
-    }
-}
-
 /// The engine every plugin runs on, its clock ticking on a thread of its own.
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let mut config = Config::new();
         config.epoch_interruption(true);
-        // What a plugin wrote to stderr says more than wasm's function numbers.
+        // Wasm's function numbers tell the user nothing.
         config.wasm_backtrace_max_frames(None);
         let engine = Engine::new(&config).expect("the plugins' engine is configured as Wasmtime allows");
         let ticking = engine.clone();
@@ -238,33 +281,9 @@ fn engine() -> &'static Engine {
     })
 }
 
-/// What plugins are linked against: WASI, and nothing else.
-fn linker() -> &'static Linker<State> {
-    static LINKER: OnceLock<Linker<State>> = OnceLock::new();
-    LINKER.get_or_init(|| {
-        let mut linker = Linker::new(engine());
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).expect("WASI links once");
-        linker
-    })
-}
-
-/// A store for one call: the project's folder (and only it, at `.` and at its own path),
-/// what's granted, and the checks that stop it.
-fn store(cwd: &Path, grants: Grants, stop: Arc<AtomicBool>, stderr: MemoryOutputPipe) -> Result<Store<State>, String> {
-    let mut wasi = WasiCtx::builder();
-    let perms = if grants.write { FsPerms::ReadWrite } else { FsPerms::ReadOnly };
-    let opened = |e| format!("can't open {} for the plugin: {e}", cwd.display());
-    wasi.preopened_dir(cwd, ".", perms).map_err(opened)?;
-    if let Some(path) = cwd.to_str() {
-        wasi.preopened_dir(cwd, path, perms).map_err(opened)?;
-    }
-    wasi.stderr(stderr);
-    if grants.network {
-        wasi.inherit_network().allow_ip_name_lookup(true);
-    }
+/// A store for one call, with the checks that stop it.
+fn store(stop: Arc<AtomicBool>) -> Store<State> {
     let state = State {
-        ctx: wasi.build(),
-        table: ResourceTable::new(),
         limits: StoreLimitsBuilder::new().memory_size(MEMORY).build(),
         stop,
         deadline: Instant::now() + TIMEOUT,
@@ -284,7 +303,7 @@ fn store(cwd: &Path, grants: Grants, stop: Arc<AtomicBool>, stderr: MemoryOutput
         }
         Ok(UpdateDeadline::Interrupt)
     });
-    Ok(store)
+    store
 }
 
 /// `~/.tau`.
@@ -292,21 +311,11 @@ fn home() -> Option<PathBuf> {
     std::env::home_dir().map(|h| h.join(".tau"))
 }
 
-/// What `~/.tau/settings.json` grants, by plugin.
-pub fn granted() -> HashMap<String, Grants> {
-    let Some(settings) = home().and_then(|h| std::fs::read_to_string(h.join("settings.json")).ok()) else { return HashMap::new() };
-    let Ok(settings) = serde_json::from_str::<Value>(&settings) else { return HashMap::new() };
-    let Some(plugins) = settings["plugins"].as_object() else { return HashMap::new() };
-    plugins.iter().map(|(name, g)| (name.clone(), Grants { write: g["write"] == true, network: g["network"] == true })).collect()
-}
-
-/// Every plugin in `dirs`, in order, the first of a name winning, for the project at `cwd`,
-/// with what's `granted` each.
-pub fn load(dirs: &[PathBuf], cwd: &Path, grants: &HashMap<String, Grants>) -> Loaded {
+/// Every plugin in `dirs`, in order, the first of a name winning.
+pub fn load(dirs: &[PathBuf]) -> Loaded {
     let mut loaded = Loaded::default();
     let mut seen: Vec<PathBuf> = vec![];
     for dir in dirs {
-        // The project's own folder may be home's.
         let canonical = dir.canonicalize().unwrap_or(dir.clone());
         if seen.contains(&canonical) {
             continue;
@@ -322,11 +331,26 @@ pub fn load(dirs: &[PathBuf], cwd: &Path, grants: &HashMap<String, Grants>) -> L
                 .map(String::from)
                 .chain(loaded.plugins.iter().flat_map(|p| p.tools.iter().map(|t| t.name.clone())))
                 .collect();
-            let opened = if loaded.plugins.iter().any(|p| p.name == name) {
-                Err(format!("there's a plugin `{name}` already"))
-            } else {
-                open(&file, &name, grants.get(&name).copied().unwrap_or_default(), cwd, &taken)
-            };
+            if loaded.plugins.iter().any(|p| p.name == name) || loaded.sessions.iter().any(|s| s.name == name) {
+                loaded.problems.push(format!("{}: there's a plugin `{name}` already", file.display()));
+                continue;
+            }
+            match session_plugin(&file) {
+                Ok(Some(fingerprint)) if valid(&name) => {
+                    loaded.sessions.push(SessionPlugin { name, file, fingerprint });
+                    continue;
+                }
+                Ok(Some(_)) => {
+                    loaded.problems.push(format!("{}: a plugin's name (its file's) is letters, digits, `_` and `-`", file.display()));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    loaded.problems.push(format!("{}: {why}", file.display()));
+                    continue;
+                }
+            }
+            let opened = if name == "chat" { Err("`chat` is the name of tau's own session plugin".to_string()) } else { open(&file, &name, &taken) };
             match opened {
                 Ok(plugin) => loaded.plugins.push(plugin),
                 Err(why) => loaded.problems.push(format!("{}: {why}", file.display())),
@@ -340,14 +364,15 @@ pub fn load(dirs: &[PathBuf], cwd: &Path, grants: &HashMap<String, Grants>) -> L
 }
 
 /// Load the plugin in `file`, asking it for its tools; none may be called as one in `taken`.
-fn open(file: &Path, name: &str, grants: Grants, cwd: &Path, taken: &[String]) -> Result<Plugin, String> {
+fn open(file: &Path, name: &str, taken: &[String]) -> Result<Plugin, String> {
     if !valid(name) {
         return Err("a plugin's name (its file's) is letters, digits, `_` and `-`".into());
     }
     let component = compiled(file)?;
-    let pre = linker().instantiate_pre(&component).and_then(wit::PluginPre::new).map_err(|e| format!("not a tau plugin: {e}"))?;
-    let mut plugin = Plugin { name: name.to_string(), file: file.to_path_buf(), grants, tools: vec![], pre };
-    let tools = plugin.run(cwd, &AtomicBool::new(false), |plugin, store| plugin.call_tools(store))?;
+    // Linked against nothing: our interface is all there is.
+    let pre = Linker::new(engine()).instantiate_pre(&component).and_then(wit::PluginPre::new).map_err(|e| format!("not a tau plugin: {e}"))?;
+    let mut plugin = Plugin { name: name.to_string(), file: file.to_path_buf(), tools: vec![], pre };
+    let tools = plugin.run(&AtomicBool::new(false), |plugin, store| plugin.call_tools(store))?;
     for tool in tools {
         let full = if tool.name == name { tool.name.clone() } else { format!("{name}_{}", tool.name) };
         if !valid(&tool.name) || full.len() > 64 {
@@ -371,7 +396,10 @@ fn valid(name: &str) -> bool {
 
 /// The component in `file`, compiled: from the cache if it's been before, and into it if not.
 fn compiled(file: &Path) -> Result<Component, String> {
-    let bytes = std::fs::read(file).map_err(|e| format!("can't read it: {e}"))?;
+    compiled_bytes(std::fs::read(file).map_err(|e| format!("can't read it: {e}"))?)
+}
+
+fn compiled_bytes(bytes: Vec<u8>) -> Result<Component, String> {
     let mut hash = DefaultHasher::new();
     bytes.hash(&mut hash);
     engine().precompile_compatibility_hash().hash(&mut hash);
@@ -385,6 +413,14 @@ fn compiled(file: &Path) -> Result<Component, String> {
             return Ok(component);
         }
     }
+    // A module, as the compiler leaves it, is made a component first.
+    let bytes = match bytes.get(4..8) {
+        Some([1, 0, 0, 0]) => ComponentEncoder::default()
+            .module(&bytes)
+            .and_then(|encoder| encoder.validate(true).encode())
+            .map_err(|e| format!("not a tau plugin: {e:#}"))?,
+        _ => bytes,
+    };
     let component = Component::from_binary(engine(), &bytes).map_err(|e| format!("can't compile it: {e}"))?;
     if let Some(cached) = cached
         && let Ok(code) = component.serialize()
