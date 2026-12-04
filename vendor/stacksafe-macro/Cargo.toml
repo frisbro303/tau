@@ -1,0 +1,17 @@
+# stacksafe-macro 0.1.4 (Apache-2.0, https://github.com/fast/stacksafe), which gpui 0.2.2
+# needs, without proc-macro-error2: a future Rust rejects that one. Errors are syn's
+# instead. Goes once gpui no longer asks for 0.1.
+[package]
+name = "stacksafe-macro"
+version = "0.1.4"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
