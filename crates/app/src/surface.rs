@@ -633,7 +633,6 @@ impl Surface {
         (self.shown, self.unseen) = (true, false);
         // A selection is this surface's blocks, no one else's.
         crate::pick::forget();
-        self.transcript.reset();
         if let Some(field) = self.first_field().cloned() {
             field.read(cx).focus(window);
             let surface = cx.entity().downgrade();
