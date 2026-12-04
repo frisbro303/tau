@@ -161,7 +161,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             }
         }
         Node::Session { key, .. } => host.session(*key),
-        Node::Field { id, .. } | Node::Editor { id, .. } => host.field(id),
+        Node::Field { id, .. } | Node::Editor(tau_protocol::Editor { id, .. }) => host.field(id),
         Node::Blocks { .. } => host.blocks(),
         Node::Column(children) => {
             place.in_row = false;
@@ -234,6 +234,9 @@ pub fn color(tone: Tone, theme: &Theme) -> Hsla {
         Tone::Accent => theme.accent,
         Tone::Danger => theme.danger,
         Tone::Border => theme.border,
+        Tone::Warning => theme.syntax[2],
+        Tone::Success => theme.syntax[4],
+        Tone::Link => theme.link,
     }
 }
 

@@ -472,6 +472,28 @@ fn next(receive: &Receiver<Job>) -> Option<Vec<Job>> {
     Some(newest)
 }
 
+/// What Typst finds wrong in `source`, in the background: told to `done`, unless a newer one's
+/// asked first.
+pub fn check(source: String, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
+    type Asked = (String, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
+    static CHECKER: OnceLock<Mutex<Sender<Asked>>> = OnceLock::new();
+    let checker = CHECKER.get_or_init(|| {
+        let (send, receive) = channel::<Asked>();
+        std::thread::spawn(move || {
+            let mut world = world::Doc::new();
+            while let Ok(mut asked) = receive.recv() {
+                while let Ok(newer) = receive.try_recv() {
+                    asked = newer;
+                }
+                let (source, done) = asked;
+                done(world.check(&source));
+            }
+        });
+        Mutex::new(send)
+    });
+    checker.lock().unwrap_or_else(|e| e.into_inner()).send((source, Box::new(done))).ok();
+}
+
 /// Below a page's last baseline, in points: room for descenders, which Typst's height
 /// leaves out (it ends at the baseline). Enough for a first-level heading's.
 const BELOW: f32 = 7.;
@@ -571,6 +593,19 @@ mod world {
                 main: Source::new(id("/main.typ"), String::new()),
                 theme: (id("/pi.tmTheme"), Bytes::new(Vec::new())),
             }
+        }
+
+        /// What Typst finds wrong in `source`, compiled as it is.
+        pub fn check(&mut self, source: &str) -> Vec<tau_protocol::Problem> {
+            self.main = Source::new(id("/main.typ"), source.to_string());
+            let compiled = typst::compile::<PagedDocument>(&*self);
+            let errors = compiled.output.err().unwrap_or_default();
+            let all = errors.iter().map(|e| (e, true)).chain(compiled.warnings.iter().map(|w| (w, false)));
+            all.filter_map(|(found, error)| {
+                let range = typst::WorldExt::range(&*self, found.span)?;
+                Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
+            })
+            .collect()
         }
 
         /// `source`, typeset as `look` says, or why not.

@@ -162,6 +162,9 @@ pub enum Tone {
     Accent,
     Danger,
     Border,
+    Warning,
+    Success,
+    Link,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,11 +270,66 @@ pub enum Node {
     },
     /// Text to write: as tall as it's given, scrolled. Its changes are told as they happen
     /// (Edited), and where the selection is (Selected); `SetField` sets it all anew, `Edit`
-    /// part of it.
-    Editor {
-        id: String,
-        mono: bool,
-    },
+    /// part of it, and `Mark` says how it looks.
+    Editor(Editor),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Editor {
+    pub id: String,
+    pub mono: bool,
+    /// The text's column, in pixels: all it's given, if none.
+    pub width: Option<u16>,
+    /// The page the column is part of, as wide as this: all of it (column, sizes) is scaled
+    /// so the page fits what it's given, from 0.6 to 1.75 times.
+    pub page: Option<u16>,
+    pub font: Option<String>,
+    pub size: Option<u8>,
+    /// A line's height, in hundredths of its size.
+    pub leading: Option<u16>,
+    /// Keystrokes its plugin takes (`"tab"`, `"cmd-k"`): told as `Keystroke`, not done.
+    pub keys: Vec<String>,
+}
+
+/// How part of an editor's text looks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Style {
+    pub bold: bool,
+    pub italic: bool,
+    /// The size of the line it's on: its largest.
+    pub size: Option<u8>,
+    pub tone: Option<Tone>,
+    pub mono: bool,
+    pub underline: Option<Tone>,
+    pub wavy: bool,
+    pub strike: bool,
+    pub fill: Option<Tone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Look {
+    Style(Style),
+    /// Not shown (its plugin shows it again when the cursor's at it, if it should be).
+    Hide,
+    /// Shown as `text`: in place of what's there, or (an empty range) as well as it, at its place.
+    Show { text: String, style: Style },
+}
+
+/// `from..to` of an editor's text (byte offsets), as `look` says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub from: usize,
+    pub to: usize,
+    pub look: Look,
+}
+
+/// A problem Typst found: where, and what.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Problem {
+    pub from: usize,
+    pub to: usize,
+    pub message: String,
+    pub error: bool,
 }
 
 pub fn elapsed(ms: u64, done: bool) -> String {
@@ -344,6 +402,18 @@ pub enum Event {
         path: String,
         files: Result<Vec<String>, String>,
     },
+    /// A keystroke an editor's plugin took, as it was named in `keys`.
+    Keystroke {
+        field: String,
+        keystroke: String,
+    },
+    /// The surface it's in gave it a file or folder: it can read and write it, as if picked.
+    Given(String),
+    Woke(String),
+    Checked {
+        tag: u64,
+        problems: Vec<Problem>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -374,6 +444,18 @@ pub enum Effect {
     Read(String),
     Write { path: String, text: String },
     List(String),
+    /// How an editor's text looks: all of it, anew.
+    Mark { id: String, marks: Vec<Mark> },
+    /// An editor's selection (the cursor, if empty), scrolled to.
+    Select { id: String, from: usize, to: usize },
+    /// What's typed goes to the field `id`.
+    FocusField(String),
+    /// A file or folder for a surface in it, `to`: one it may use itself, or any, if it's one of tau's own.
+    Give { to: u64, path: String },
+    /// `Woke(tag)` told after `after` milliseconds.
+    Wake { after: u64, tag: String },
+    /// What Typst makes of `source`, told as `Checked`.
+    Check { tag: u64, source: String },
     Scroll(Scroll),
 }
 

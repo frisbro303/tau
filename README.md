@@ -60,12 +60,22 @@ which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is put t
 sessions are surfaces it places, each of its own plugin. Chat (`plugins/chat`) is one: its
 conversation, the queue, the prompt and its command list, and its status bar are its layout. A
 session's plugin can ask for the finder, for another session, or to be closed; the sessions
-plugin decides. Write (`plugins/write`) is another: a Typst document in an editor, typeset beside
-it, with an agent whose edits wait as diffs for the user to accept or reject.
+plugin decides. Write (`plugins/write`) is another: Sezai's editor for a Typst document. Chat's
+agent opens a file in it beside the conversation (its `open_editor` tool); it's styled as it'll
+be typeset (markup hidden but where the cursor is, in a column like the document's page), saved
+as it's typed, checked by Typst, and what changes the file on disk comes into it. Its AI is
+Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for more), ⌘K to rewrite
+the selection as a diff, grammar and style suggestions underlined as you go, and ⌘R review notes;
+⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
+
+The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
+looks (marks: styled, hidden, or shown as something else), which keys it takes itself, and how
+wide its page is.
 
 A plugin can't touch files, but for what the user picks for it (a file to open, a folder, or
-where to save one): those, and what's in them, it can read and write. What's been picked is kept
-with the session.
+where to save one): those, and what's in them, it can read and write; and what the surface it's in gives it,
+of what that may use itself (or anything, from tau's own plugins: chat's agent can already
+read and write anywhere). What's been picked is kept with the session.
 
 Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
 `script/bundle` ships chat, sessions and write in `Tau.app`.

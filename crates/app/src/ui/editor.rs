@@ -4,18 +4,23 @@
 //!
 //! What's changed is told as it happens ([`EditorEvent::Edited`]: a range of the text as it
 //! was, and what's there now), and where the selection is; what its owner changes isn't told
-//! back. Every line is laid out (unchanged ones come from the text system's cache); only those
-//! in view are painted.
+//! back. Its owner says how the text looks ([`Mark`]s: styled, hidden, or shown as something
+//! else) and which keystrokes it takes itself. Each line is laid out as it's shown (unchanged
+//! ones come from the text system's cache); only those in view are painted.
 
 use std::ops::Range;
 
+use std::rc::Rc;
+
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, KeyBinding, Keystroke, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use tau_protocol::{Look, Mark, Style};
 
-use crate::theme::theme;
+use crate::theme::{Theme, theme};
 
 actions!(
     editor,
@@ -112,6 +117,8 @@ pub enum EditorEvent {
     /// `from..to` of the text as it was is now `text`.
     Edited { from: usize, to: usize, text: String },
     Selected(Range<usize>),
+    /// One of the keystrokes its owner takes, as it named it.
+    Keystroke(String),
     Save,
     Escape,
 }
@@ -137,12 +144,112 @@ struct Step {
     selected: Range<usize>,
 }
 
-/// As last laid out: each line's start in the text, its top, and its shape; where the text's
-/// top left was in the window, and how tall a line is.
-struct Laid {
-    lines: Vec<(usize, Pixels, WrappedLine)>,
-    origin: Point<Pixels>,
+/// Part of a line: `from..to` of the text, shown at `at..at + len` of the line as it's shown.
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    from: usize,
+    to: usize,
+    at: usize,
+    len: usize,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Text,
+    Hidden,
+    Shown,
+}
+
+/// A line as it's to be shown: where it is in the text, what's shown, and how.
+struct Plan {
+    start: usize,
+    end: usize,
+    shown: SharedString,
+    runs: Vec<TextRun>,
+    size: Pixels,
     line_height: Pixels,
+    pieces: Vec<Piece>,
+}
+
+/// A line as it was laid out: its plan, its top, and its shape.
+struct Shaped {
+    start: usize,
+    end: usize,
+    top: Pixels,
+    line_height: Pixels,
+    line: WrappedLine,
+    pieces: Vec<Piece>,
+}
+
+impl Shaped {
+    fn height(&self) -> Pixels {
+        self.line_height * (self.line.wrap_boundaries().len() + 1) as f32
+    }
+
+    /// Where `at` (in the text) is shown, on this line.
+    fn shown_at(&self, at: usize) -> usize {
+        shown_at(&self.pieces, at)
+    }
+}
+
+fn shown_at(pieces: &[Piece], at: usize) -> usize {
+    for piece in pieces {
+        match piece.kind {
+            Kind::Text if piece.from <= at && at <= piece.to => return piece.at + (at - piece.from),
+            Kind::Hidden | Kind::Shown if piece.from < at && at < piece.to => return piece.at,
+            _ => {}
+        }
+    }
+    pieces.last().map_or(0, |piece| piece.at + piece.len)
+}
+
+/// Where in the text what's shown at `at` is.
+fn source_at(pieces: &[Piece], at: usize) -> usize {
+    for piece in pieces {
+        if piece.at <= at && at <= piece.at + piece.len {
+            match piece.kind {
+                Kind::Text => return piece.from + (at - piece.at),
+                Kind::Shown if at - piece.at <= piece.len / 2 => return piece.from,
+                Kind::Shown => return piece.to,
+                Kind::Hidden => {}
+            }
+        }
+    }
+    pieces.last().map_or(0, |piece| piece.to)
+}
+
+/// As last laid out: its lines, and where the text's top left was in the window.
+struct Laid {
+    lines: Vec<Shaped>,
+    origin: Point<Pixels>,
+}
+
+impl Laid {
+    fn line_of(&self, at: usize) -> Option<&Shaped> {
+        let ix = self.lines.partition_point(|line| line.start <= at).saturating_sub(1);
+        self.lines.get(ix)
+    }
+
+    /// Where `at` is drawn, in the text's own coordinates, and how tall its line is.
+    fn position(&self, at: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let line = self.line_of(at)?;
+        let within = line.line.position_for_index(line.shown_at(at), line.line_height)?;
+        Some((point(within.x, line.top + within.y), line.line_height))
+    }
+
+    /// The place in the text nearest `at`, in the text's own coordinates.
+    fn index_at(&self, at: Point<Pixels>) -> usize {
+        let ix = self.lines.partition_point(|line| line.top <= at.y).saturating_sub(1);
+        let Some(line) = self.lines.get(ix) else { return 0 };
+        let y = (at.y - line.top).clamp(px(0.), line.height() - px(1.));
+        let within = line.line.closest_index_for_position(point(at.x.max(px(0.)), y), line.line_height).unwrap_or_else(|at| at);
+        source_at(&line.pieces, within.min(line.line.len())).clamp(line.start, line.end)
+    }
+
+    fn bottom(&self) -> Pixels {
+        self.lines.last().map_or(px(0.), |line| line.top + line.height())
+    }
 }
 
 pub struct Editor {
@@ -162,8 +269,13 @@ pub struct Editor {
     scroll: ScrollHandle,
     /// The cursor's to be scrolled into view.
     reveal: bool,
-    mono: bool,
+    look: tau_protocol::Editor,
+    /// How wide the text could be, as last laid out: what a page is fitted to.
+    room: Pixels,
+    keys: Vec<(String, Keystroke)>,
+    marks: Vec<Mark>,
     told: Range<usize>,
+    _intercepting: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -175,8 +287,23 @@ impl Focusable for Editor {
 }
 
 impl Editor {
-    pub fn new(mono: bool, cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(look: tau_protocol::Editor, cx: &mut Context<Self>) -> Self {
+        let this = cx.entity().downgrade();
+        let intercepting = cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(this) = this.upgrade() else { return };
+            this.update(cx, |editor, cx| {
+                if !editor.focus.is_focused(window) {
+                    return;
+                }
+                let pressed = &event.keystroke;
+                let taken = editor.keys.iter().find(|(_, key)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key));
+                if let Some((name, _)) = taken {
+                    cx.emit(EditorEvent::Keystroke(name.clone()));
+                    cx.stop_propagation();
+                }
+            });
+        });
+        let mut editor = Self {
             focus: cx.focus_handle(),
             text: String::new(),
             selected: 0..0,
@@ -190,19 +317,39 @@ impl Editor {
             laid: None,
             scroll: ScrollHandle::new(),
             reveal: false,
-            mono,
+            look: tau_protocol::Editor::default(),
+            room: px(0.),
+            keys: vec![],
+            marks: vec![],
             told: 0..0,
-        }
+            _intercepting: intercepting,
+        };
+        editor.set_look(look, cx);
+        editor
     }
 
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub fn set_mono(&mut self, mono: bool, cx: &mut Context<Self>) {
-        if self.mono != mono {
-            self.mono = mono;
+    pub fn set_look(&mut self, look: tau_protocol::Editor, cx: &mut Context<Self>) {
+        if self.look != look {
+            self.keys = look.keys.iter().filter_map(|name| Some((name.clone(), Keystroke::parse(name).ok()?))).collect();
+            self.look = look;
             cx.notify();
+        }
+    }
+
+    pub fn set_marks(&mut self, marks: Vec<Mark>, cx: &mut Context<Self>) {
+        self.marks = marks;
+        cx.notify();
+    }
+
+    /// The marks, kept where they were as `from..to` became `len` long.
+    fn shift_marks(&mut self, from: usize, to: usize, len: usize) {
+        let shift = |at: usize| if at <= from { at } else if at >= to { at + len - (to - from) } else { from + len };
+        for mark in &mut self.marks {
+            (mark.from, mark.to) = (shift(mark.from), shift(mark.to));
         }
     }
 
@@ -218,10 +365,20 @@ impl Editor {
     pub fn edit(&mut self, from: usize, to: usize, text: &str, cx: &mut Context<Self>) {
         let (from, to) = (self.boundary(from.min(self.text.len())), self.boundary(to.min(self.text.len())));
         self.remember(false);
-        self.text.replace_range(from.min(to)..to.max(from), text);
+        let (from, to) = (from.min(to), to.max(from));
+        self.text.replace_range(from..to, text);
+        self.shift_marks(from, to, text.len());
         let shift = |at: usize| if at <= from { at } else if at >= to { at + text.len() - (to - from) } else { from + text.len() };
         self.selected = shift(self.selected.start)..shift(self.selected.end);
         cx.notify();
+    }
+
+    /// The selection, set by its owner (`to` before `from`: the cursor's at `to`).
+    pub fn select(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let (from, to) = (self.boundary(from.min(self.text.len())), self.boundary(to.min(self.text.len())));
+        (self.selected, self.reversed) = (from.min(to)..to.max(from), to < from);
+        (self.goal, self.typing, self.reveal) = (None, false, true);
+        self.told(cx);
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -281,6 +438,7 @@ impl Editor {
     fn replace(&mut self, range: Range<usize>, text: &str, typing: bool, cx: &mut Context<Self>) {
         self.remember(typing);
         self.text.replace_range(range.clone(), text);
+        self.shift_marks(range.start, range.end, text.len());
         let at = range.start + text.len();
         (self.selected, self.reversed, self.marked, self.goal, self.reveal) = (at..at, false, None, None, true);
         cx.emit(EditorEvent::Edited { from: range.start, to: range.end, text: text.to_string() });
@@ -299,8 +457,10 @@ impl Editor {
         let here = Step { text: std::mem::replace(&mut self.text, step.text), selected: self.selected.clone() };
         if back { self.redo.push(here.clone()) } else { self.undo.push(here.clone()) }
         let (from, to, text) = difference(&here.text, &self.text);
+        let text = text.to_string();
+        self.shift_marks(from, to, text.len());
         (self.selected, self.reversed, self.typing, self.goal, self.reveal) = (step.selected, false, false, None, true);
-        cx.emit(EditorEvent::Edited { from, to, text: text.to_string() });
+        cx.emit(EditorEvent::Edited { from, to, text });
         self.told(cx);
     }
 
@@ -328,45 +488,44 @@ impl Editor {
         self.text[at..].find('\n').map_or(self.text.len(), |i| at + i)
     }
 
-    /// Where the cursor is drawn, in the text's own coordinates, as last laid out.
-    fn position(&self, at: usize) -> Option<Point<Pixels>> {
-        let laid = self.laid.as_ref()?;
-        let ix = laid.lines.partition_point(|(start, ..)| *start <= at).saturating_sub(1);
-        let (start, top, line) = laid.lines.get(ix)?;
-        let within = line.position_for_index(at - start, laid.line_height)?;
-        Some(point(within.x, *top + within.y))
-    }
-
-    /// The place nearest `at`, in the text's own coordinates.
     fn index_at(&self, at: Point<Pixels>) -> usize {
-        let Some(laid) = &self.laid else { return 0 };
-        let ix = laid.lines.partition_point(|(_, top, _)| *top <= at.y).saturating_sub(1);
-        let Some((start, top, line)) = laid.lines.get(ix) else { return 0 };
-        let rows = (line.wrap_boundaries().len() + 1) as f32;
-        let y = (at.y - *top).clamp(px(0.), laid.line_height * rows - px(1.));
-        let within = line.closest_index_for_position(point(at.x.max(px(0.)), y), laid.line_height).unwrap_or_else(|at| at);
-        (start + within.min(line.len())).min(self.text.len())
+        self.laid.as_ref().map_or(0, |laid| laid.index_at(at).min(self.text.len()))
     }
 
     /// `rows` lines up (negative) or down from the cursor, at the x up and down began from.
     fn vertical(&mut self, rows: f32) -> usize {
         let at = self.cursor();
-        let (Some(here), Some(height)) = (self.position(at), self.laid.as_ref().map(|laid| laid.line_height)) else { return at };
+        let Some(laid) = &self.laid else { return at };
+        let Some((here, height)) = laid.position(at) else { return at };
         let goal = *self.goal.get_or_insert(here.x);
-        let y = here.y + height * rows + height / 2.;
+        let y = if rows < 0. { here.y + height * (rows + 1.) - height / 2. } else { here.y + height * rows + height / 2. };
         if y < px(0.) {
             return 0;
         }
-        let last = self.laid.as_ref().and_then(|laid| laid.lines.last()).map(|(_, top, line)| *top + height * (line.wrap_boundaries().len() + 1) as f32);
-        if last.is_some_and(|last| y >= last) {
+        if y >= laid.bottom() {
             return self.text.len();
         }
         self.index_at(point(goal, y))
     }
 
     fn page(&self) -> f32 {
-        let height = self.laid.as_ref().map_or(px(20.), |laid| laid.line_height);
-        (self.scroll.bounds().size.height / height).floor().max(1.) - 1.
+        (self.scroll.bounds().size.height / self.line_height()).floor().max(1.) - 1.
+    }
+
+    /// How much its page is scaled to fit.
+    fn scale(&self) -> f32 {
+        match self.look.page {
+            Some(page) if self.room > px(0.) => (self.room / px(f32::from(page))).clamp(0.6, 1.75),
+            _ => 1.,
+        }
+    }
+
+    fn size(&self) -> Pixels {
+        px(self.look.size.map_or(if self.look.mono { 13. } else { 15. }, f32::from)) * self.scale()
+    }
+
+    fn line_height(&self) -> Pixels {
+        self.size() * self.look.leading.map_or(if self.look.mono { 1.55 } else { 1.6 }, |leading| f32::from(leading) / 100.)
     }
 
     fn go(&mut self, to: usize, select: bool, cx: &mut Context<Self>) {
@@ -494,8 +653,8 @@ impl EntityInputHandler for Editor {
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let start = super::from_utf16(&self.text, range.start);
         let laid = self.laid.as_ref()?;
-        let at = laid.origin + self.position(start)?;
-        Some(Bounds::new(at, size(px(2.), laid.line_height)))
+        let (at, height) = laid.position(start)?;
+        Some(Bounds::new(laid.origin + at, size(px(2.), height)))
     }
 
     fn character_index_for_point(&mut self, at: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -507,7 +666,7 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let font = if self.mono { theme.mono_font.clone() } else { theme.ui_font.clone() };
+        let font = self.look.font.clone().map_or_else(|| if self.look.mono { theme.mono_font.clone() } else { theme.ui_font.clone() }, SharedString::from);
         div()
             .key_context("Editor")
             .track_focus(&self.focus)
@@ -515,8 +674,8 @@ impl Render for Editor {
             .size_full()
             .cursor(CursorStyle::IBeam)
             .font_family(font)
-            .text_size(px(if self.mono { 13. } else { 15. }))
-            .line_height(px(if self.mono { 20. } else { 24. }))
+            .text_size(self.size())
+            .line_height(self.line_height())
             .on_action(cx.listener(|e, _: &Backspace, _, cx| e.delete_to(e.prev(e.cursor()), cx)))
             .on_action(cx.listener(|e, _: &Delete, _, cx| e.delete_to(e.next(e.cursor()), cx)))
             .on_action(cx.listener(|e, _: &DeleteWord, _, cx| e.delete_to(super::word_start(&e.text, e.cursor()), cx)))
@@ -603,48 +762,156 @@ impl IntoElement for EditorElement {
 }
 
 struct Prepainted {
-    lines: Vec<(usize, Pixels, WrappedLine)>,
+    lines: Vec<Shaped>,
     origin: Point<Pixels>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
 }
 
-/// The text, in runs: what's being composed underlined.
-fn runs(editor: &Editor, window: &Window) -> (SharedString, Vec<TextRun>, Pixels) {
-    let style = window.text_style();
-    let text: SharedString = editor.text.clone().into();
-    let run = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
-    let runs = match &editor.marked {
-        Some(marked) => [
-            TextRun { len: marked.start, ..run.clone() },
-            TextRun { len: marked.len(), underline: Some(UnderlineStyle { color: Some(style.color), thickness: px(1.), wavy: false }), ..run.clone() },
-            TextRun { len: text.len() - marked.end, ..run },
-        ]
-        .into_iter()
-        .filter(|r| r.len > 0)
-        .collect(),
-        None => vec![run],
-    };
-    (text, runs, style.font_size.to_pixels(window.rem_size()))
+/// What a line's text is shown in: the editor's own, as styled.
+struct Base {
+    font: Font,
+    mono: SharedString,
+    color: Hsla,
+    size: Pixels,
+    line_height: Pixels,
+    scale: f32,
 }
 
-/// Each line, shaped and wrapped at `width`: where it starts in the text, and its top.
-fn shape(text: SharedString, runs: &[TextRun], font_size: Pixels, width: Pixels, line_height: Pixels, window: &Window) -> Vec<(usize, Pixels, WrappedLine)> {
-    let lines = window.text_system().shape_text(text, font_size, runs, Some(width.max(px(20.))), None).unwrap_or_default();
-    let (mut start, mut top) = (0, px(0.));
-    lines
-        .into_iter()
-        .map(|line| {
-            let laid = (start, top, line);
-            start += laid.2.len() + 1;
-            top += line_height * (laid.2.wrap_boundaries().len() + 1) as f32;
+impl Base {
+    fn run(&self, len: usize, style: &Style, theme: &Theme) -> TextRun {
+        let tone = |tone| crate::nodes::color(tone, theme);
+        let font = Font {
+            family: if style.mono { self.mono.clone() } else { self.font.family.clone() },
+            weight: if style.bold { FontWeight::BOLD } else { self.font.weight },
+            style: if style.italic { FontStyle::Italic } else { self.font.style },
+            ..self.font.clone()
+        };
+        let color = style.tone.map_or(self.color, tone);
+        TextRun {
+            len,
+            font,
+            color,
+            background_color: style.fill.map(|fill| tone(fill).opacity(0.3)),
+            underline: style.underline.map(|under| UnderlineStyle { color: Some(tone(under)), thickness: px(1.5), wavy: style.wavy }),
+            strikethrough: style.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(color) }),
+        }
+    }
+}
+
+/// `over` on top of `under`: what it says, where it says anything.
+fn layered(under: &Style, over: &Style) -> Style {
+    Style {
+        bold: under.bold || over.bold,
+        italic: under.italic || over.italic,
+        size: under.size.max(over.size),
+        tone: over.tone.or(under.tone),
+        mono: under.mono || over.mono,
+        underline: over.underline.or(under.underline),
+        wavy: under.wavy || over.wavy,
+        strike: under.strike || over.strike,
+        fill: over.fill.or(under.fill),
+    }
+}
+
+/// Each line of `text`, as `marks` say it's shown.
+fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, base: &Base, theme: &Theme) -> Vec<Plan> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    let ok = |at: usize| at <= text.len() && text.is_char_boundary(at);
+    let composing = marked.map(|range| Mark {
+        from: range.start,
+        to: range.end,
+        look: Look::Style(Style { underline: Some(tau_protocol::Tone::Foreground), ..Style::default() }),
+    });
+    let mut on_line: Vec<Vec<&Mark>> = vec![vec![]; starts.len()];
+    for mark in marks.iter().chain(composing.as_ref()).filter(|mark| mark.from <= mark.to && ok(mark.from) && ok(mark.to)) {
+        let first = starts.partition_point(|&start| start <= mark.from).saturating_sub(1);
+        let last = starts.partition_point(|&start| start < mark.to.max(mark.from + 1)).saturating_sub(1).max(first);
+        for line in &mut on_line[first..=last] {
+            line.push(mark);
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(ix, &start)| {
+            let end = starts.get(ix + 1).map_or(text.len(), |next| next - 1);
+            plan_line(text, start, end, &on_line[ix], base, theme)
+        })
+        .collect()
+}
+
+fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base, theme: &Theme) -> Plan {
+    let mut special: Vec<&Mark> = marks.iter().copied().filter(|mark| !matches!(mark.look, Look::Style(_)) && start <= mark.from && mark.to <= end).collect();
+    special.sort_by_key(|mark| (mark.from, mark.to));
+    let styles: Vec<(usize, usize, &Style)> = marks
+        .iter()
+        .filter_map(|mark| match &mark.look {
+            Look::Style(style) => Some((mark.from.max(start), mark.to.min(end), style)),
+            _ => None,
+        })
+        .collect();
+    let mut size = styles.iter().filter_map(|(.., style)| style.size).max();
+    let (mut shown, mut runs, mut pieces, mut at) = (String::new(), vec![], vec![], start);
+    let text_piece = |from: usize, to: usize, shown: &mut String, runs: &mut Vec<TextRun>, pieces: &mut Vec<Piece>| {
+        pieces.push(Piece { from, to, at: shown.len(), len: to - from, kind: Kind::Text });
+        let mut cuts: Vec<usize> = styles.iter().flat_map(|(a, b, _)| [*a, *b]).filter(|cut| from < *cut && *cut < to).collect();
+        cuts.extend([from, to]);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for pair in cuts.windows(2) {
+            let style = styles.iter().filter(|(a, b, _)| *a <= pair[0] && pair[1] <= *b && a < b).fold(Style::default(), |under, (.., over)| layered(&under, over));
+            runs.push(base.run(pair[1] - pair[0], &style, theme));
+        }
+        shown.push_str(&text[from..to]);
+    };
+    for mark in special {
+        if mark.from < at {
+            continue;
+        }
+        text_piece(at, mark.from, &mut shown, &mut runs, &mut pieces);
+        match &mark.look {
+            Look::Show { text: instead, style } => {
+                let instead = instead.replace('\n', " ");
+                size = size.max(style.size);
+                pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: instead.len(), kind: Kind::Shown });
+                runs.push(base.run(instead.len(), style, theme));
+                shown.push_str(&instead);
+            }
+            _ => pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: 0, kind: Kind::Hidden }),
+        }
+        at = mark.to;
+    }
+    text_piece(at, end, &mut shown, &mut runs, &mut pieces);
+    let size = size.map_or(base.size, |size| px(f32::from(size)) * base.scale);
+    Plan { start, end, shown: shown.into(), runs, line_height: base.line_height * (size / base.size), size, pieces }
+}
+
+/// Each line, shaped and wrapped at `width`, under the one before.
+fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
+    let mut top = px(0.);
+    plans
+        .iter()
+        .map(|plan| {
+            let shaped = window.text_system().shape_text(plan.shown.clone(), plan.size, &plan.runs, Some(width.max(px(20.))), None);
+            let line = shaped.ok().and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0))).unwrap_or_default();
+            let laid = Shaped { start: plan.start, end: plan.end, top, line_height: plan.line_height, line, pieces: plan.pieces.clone() };
+            top += laid.height();
             laid
         })
         .collect()
 }
 
+/// How wide the text is in `width`, and how far in from its left.
+fn column(look: Option<u16>, scale: f32, width: Pixels) -> (Pixels, Pixels) {
+    let room = width - PAD.x * 2.;
+    let column = look.map_or(room, |wanted| (px(f32::from(wanted)) * scale).min(room));
+    (column, PAD.x + (room - column) / 2.)
+}
+
 impl Element for EditorElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Rc<Vec<Plan>>;
     type PrepaintState = Prepainted;
 
     fn id(&self) -> Option<ElementId> {
@@ -655,61 +922,81 @@ impl Element for EditorElement {
         None
     }
 
-    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let (text, runs, font_size) = runs(self.editor.read(cx), window);
-        let line_height = window.line_height();
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Rc<Vec<Plan>>) {
+        let editor = self.editor.read(cx);
+        let theme = theme(cx);
+        let style = window.text_style();
+        let scale = editor.scale();
+        let base = Base { font: style.font(), mono: theme.mono_font.clone(), color: style.color, size: editor.size(), line_height: editor.line_height(), scale };
+        let plans = Rc::new(plan(&editor.text, &editor.marks, editor.marked.as_ref(), &base, theme));
+        let (measured, look) = (plans.clone(), editor.look.width);
+        let line_height = base.line_height;
+        let mut layout_style = gpui::Style::default();
+        layout_style.size.width = relative(1.).into();
+        let layout = window.request_measured_layout(layout_style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
             let Some(width) = width else { return size(px(0.), line_height) };
-            let lines = shape(text.clone(), &runs, font_size, width - PAD.x * 2., line_height, window);
-            let height = lines.last().map_or(line_height, |(_, top, line)| *top + line_height * (line.wrap_boundaries().len() + 1) as f32);
+            let (column, _) = column(look, scale, width);
+            let height = shape(&measured, column, window).last().map_or(line_height, |line| line.top + line.height());
             size(width, height + PAD.y * 2. + line_height * MARGIN_LINES)
         });
-        (layout, ())
+        (layout, plans)
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepainted {
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        plans: &mut Rc<Vec<Plan>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Prepainted {
         let editor = self.editor.read(cx);
         let theme = theme(cx);
-        let line_height = window.line_height();
-        let (text, runs, font_size) = runs(editor, window);
-        let lines = shape(text, &runs, font_size, bounds.size.width - PAD.x * 2., line_height, window);
-        let origin = bounds.origin + PAD;
-        let at = |index: usize| {
-            let ix = lines.partition_point(|(start, ..)| *start <= index).saturating_sub(1);
-            let (start, top, line) = &lines[ix];
-            let within = line.position_for_index(index - start, line_height).unwrap_or_default();
-            point(within.x, *top + within.y)
-        };
-        let width = bounds.size.width - PAD.x * 2.;
+        let (width, left) = column(editor.look.width, editor.scale(), bounds.size.width);
+        let room = bounds.size.width - PAD.x * 2.;
+        if editor.look.page.is_some() && editor.room != room {
+            window.request_animation_frame();
+        }
+        let lines = shape(plans, width, window);
+        let origin = bounds.origin + point(left, PAD.y);
+        let laid = Laid { lines, origin };
         let (cursor, selection) = if editor.selected.is_empty() {
-            (Some(fill(Bounds::new(origin + at(editor.cursor()), size(px(2.), line_height)), theme.cursor_insert)), vec![])
+            let cursor = laid.position(editor.cursor()).map(|(at, height)| fill(Bounds::new(origin + at, size(px(2.), height)), theme.cursor_insert));
+            (cursor, vec![])
         } else {
-            let (from, to) = (at(editor.selected.start), at(editor.selected.end));
-            let rows = ((to.y - from.y) / line_height).round() as usize;
-            let quads = (0..=rows).map(|row| {
-                let y = from.y + line_height * row as f32;
-                let left = if row == 0 { from.x } else { px(0.) };
-                let right = if row == rows { to.x } else { width };
-                fill(Bounds::from_corners(origin + point(left, y), origin + point(right.max(left + px(4.)), y + line_height)), theme.selection)
-            });
-            (None, quads.collect())
+            let (from, to) = (editor.selected.start, editor.selected.end);
+            let mut quads = vec![];
+            for line in laid.lines.iter().filter(|line| line.start <= to && from <= line.end) {
+                let place = |at: usize| line.line.position_for_index(line.shown_at(at.clamp(line.start, line.end)), line.line_height).unwrap_or_default();
+                let (a, b) = (place(from), place(to));
+                let rows = ((b.y - a.y) / line.line_height).round() as usize;
+                for row in 0..=rows {
+                    let y = line.top + a.y + line.line_height * row as f32;
+                    let left = if row == 0 { a.x } else { px(0.) };
+                    let right = if row == rows && to <= line.end { b.x } else { width };
+                    let corners = (origin + point(left, y), origin + point(right.max(left + px(4.)), y + line.line_height));
+                    quads.push(fill(Bounds::from_corners(corners.0, corners.1), theme.selection));
+                }
+            }
+            (None, quads)
         };
-        if editor.reveal {
+        if editor.reveal
+            && let Some((at, height)) = laid.position(editor.cursor())
+        {
             let scroll = &editor.scroll;
             let view = scroll.bounds();
-            let cursor = at(editor.cursor()).y + PAD.y;
+            let cursor = at.y + PAD.y;
             let top = -scroll.offset().y;
-            let margin = line_height * MARGIN_LINES;
+            let margin = editor.line_height() * MARGIN_LINES;
             let to = if cursor < top + margin {
                 Some(cursor - margin)
-            } else if cursor + line_height > top + view.size.height - margin {
-                Some(cursor + line_height + margin - view.size.height)
+            } else if cursor + height > top + view.size.height - margin {
+                Some(cursor + height + margin - view.size.height)
             } else {
                 None
             };
@@ -720,7 +1007,7 @@ impl Element for EditorElement {
                 window.request_animation_frame();
             }
         }
-        Prepainted { lines, origin, cursor, selection }
+        Prepainted { lines: laid.lines, origin, cursor, selection }
     }
 
     fn paint(
@@ -728,33 +1015,37 @@ impl Element for EditorElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Rc<Vec<Plan>>,
         prepainted: &mut Prepainted,
         window: &mut Window,
         cx: &mut App,
     ) {
         let focus = self.editor.read(cx).focus.clone();
-        let line_height = window.line_height();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         let shown = window.content_mask().bounds;
+        let visible = |line: &Shaped| {
+            let y = prepainted.origin.y + line.top;
+            !(y + line.height() < shown.top() || y > shown.bottom())
+        };
+        for line in prepainted.lines.iter().filter(|line| visible(line)) {
+            let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
+            line.line.paint_background(at, line.line_height, TextAlign::Left, None, window, cx).ok();
+        }
         for quad in prepainted.selection.drain(..) {
             window.paint_quad(quad);
         }
-        for (_, top, line) in &prepainted.lines {
-            let y = prepainted.origin.y + *top;
-            let height = line_height * (line.wrap_boundaries().len() + 1) as f32;
-            if y + height < shown.top() || y > shown.bottom() {
-                continue;
-            }
-            line.paint(point(prepainted.origin.x, y), line_height, TextAlign::Left, None, window, cx).ok();
+        for line in prepainted.lines.iter().filter(|line| visible(line)) {
+            let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
+            line.line.paint(at, line.line_height, TextAlign::Left, None, window, cx).ok();
         }
         if focus.is_focused(window)
             && let Some(cursor) = prepainted.cursor.take()
         {
             window.paint_quad(cursor);
         }
-        let laid = Laid { lines: std::mem::take(&mut prepainted.lines), origin: prepainted.origin, line_height };
-        self.editor.update(cx, |editor, _| (editor.laid, editor.reveal) = (Some(laid), false));
+        let laid = Laid { lines: std::mem::take(&mut prepainted.lines), origin: prepainted.origin };
+        let room = bounds.size.width - PAD.x * 2.;
+        self.editor.update(cx, |editor, _| (editor.laid, editor.reveal, editor.room) = (Some(laid), false, room));
     }
 }
 
@@ -771,10 +1062,28 @@ mod tests {
         assert_eq!(difference("", "new"), (0, 0, "new"));
     }
 
+    #[test]
+    fn marks_hide_restyle_and_add_to_what_is_shown() {
+        let theme = crate::theme::dark();
+        let base = Base { font: gpui::font("Libertinus Serif"), mono: "Menlo".into(), color: theme.foreground, size: px(15.), line_height: px(24.), scale: 1. };
+        let mark = |from, to, look| Mark { from, to, look };
+        let big = Look::Style(Style { size: Some(30), bold: true, ..Style::default() });
+        let ghost = Look::Show { text: " and more".into(), style: Style { tone: Some(tau_protocol::Tone::Dim), ..Style::default() } };
+        let text = "= Title\n*bold* word";
+        let marks = [mark(0, 2, Look::Hide), mark(0, 7, big), mark(8, 9, Look::Hide), mark(13, 14, Look::Hide), mark(19, 19, ghost)];
+        let plans = plan(text, &marks, None, &base, &theme);
+        assert_eq!((plans[0].shown.as_ref(), plans[0].size, plans[0].line_height), ("Title", px(30.), px(48.)));
+        assert_eq!(plans[1].shown.as_ref(), "bold word and more");
+        assert_eq!(plans[1].runs.iter().map(|run| run.len).sum::<usize>(), plans[1].shown.len());
+        let pieces = &plans[1].pieces;
+        assert_eq!([8, 9, 13, 14, 19].map(|at| shown_at(pieces, at)), [0, 0, 4, 4, 9], "the cursor's before what's added at it");
+        assert_eq!([0, 4, 9, 11, 18].map(|at| source_at(pieces, at)), [8, 13, 19, 19, 19]);
+    }
+
     #[gpui::test]
     fn typing_undoes_as_one_step_and_is_told(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
-        let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(false, cx));
+        let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(tau_protocol::Editor::default(), cx));
         let told = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
         let heard = told.clone();
         cx.update(|_, cx| cx.subscribe(&editor, move |_, event: &EditorEvent, _| heard.borrow_mut().push(event.clone())).detach());

@@ -79,11 +79,11 @@ enum View {
     Text(Entity<Editor>),
 }
 
-/// What a layout wants of a field: a line, with its placeholder, or an editor, monospaced or not.
+/// What a layout wants of a field: a line, with its placeholder, or an editor, looking as it says.
 #[derive(Clone, PartialEq)]
 enum Wanted {
     Line(String),
-    Text(bool),
+    Text(tau_protocol::Editor),
 }
 
 impl View {
@@ -321,6 +321,59 @@ impl Surface {
                 }
                 None
             }
+            Effect::Select { id, from, to } => {
+                if let Some(Field { view: View::Text(editor), .. }) = self.fields.get(&id) {
+                    editor.update(cx, |editor, cx| editor.select(from, to, cx));
+                }
+                None
+            }
+            Effect::FocusField(id) => {
+                if let Some(field) = self.fields.get(&id) {
+                    field.view.focus(window, cx);
+                }
+                None
+            }
+            Effect::Mark { id, marks } => {
+                if let Some(Field { view: View::Text(editor), .. }) = self.fields.get(&id) {
+                    editor.update(cx, |editor, cx| editor.set_marks(marks, cx));
+                }
+                None
+            }
+            Effect::Give { to, path } => {
+                let ours = self.from.as_ref().is_some_and(|plugin| tau_agent::sandboxed::SHIPPED.contains(&plugin.name.as_str()));
+                let given = match resolved(Path::new(&path)) {
+                    Ok(real) if ours || granted(&self.granted, &path).is_ok() => Ok(real),
+                    Ok(real) => Err(format!("{} hasn't been picked", real.display())),
+                    Err(why) => Err(why),
+                };
+                match (given, self.children.get(&to)) {
+                    (Ok(real), Some(child)) => {
+                        child.view.update(cx, |child, cx| child.given(real, window, cx));
+                        None
+                    }
+                    (Err(why), _) => Some(Event::Failed(format!("Couldn't give it {path}: {why}"))),
+                    (_, None) => None,
+                }
+            }
+            Effect::Wake { after, tag } => {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(after)).await;
+                    this.update_in(cx, |this, window, cx| this.tell(Event::Woke(tag), window, cx)).ok();
+                })
+                .detach();
+                None
+            }
+            Effect::Check { tag, source } => {
+                let (send, found) = futures::channel::oneshot::channel();
+                crate::typeset::check(source, move |problems| drop(send.send(problems)));
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(problems) = found.await {
+                        this.update_in(cx, |this, window, cx| this.tell(Event::Checked { tag, problems }, window, cx)).ok();
+                    }
+                })
+                .detach();
+                None
+            }
             Effect::Pick(pick) => {
                 self.pick(pick, window, cx);
                 None
@@ -438,6 +491,14 @@ impl Surface {
         .detach();
     }
 
+    /// A file or folder the surface it's in gave it: its plugin may use it.
+    fn given(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.granted.contains(&path) {
+            self.granted.push(path.clone());
+        }
+        self.tell(Event::Given(path.display().to_string()), window, cx);
+    }
+
     fn picked(&mut self, picked: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let picked = picked.and_then(|path| resolved(&path).ok());
         if let Some(path) = &picked
@@ -470,7 +531,7 @@ impl Surface {
             }
             match (&self.fields[id].view, want) {
                 (View::Line(line), Wanted::Line(placeholder)) => line.update(cx, |line, cx| line.set_placeholder(placeholder.clone(), cx)),
-                (View::Text(editor), Wanted::Text(mono)) => editor.update(cx, |editor, cx| editor.set_mono(*mono, cx)),
+                (View::Text(editor), Wanted::Text(look)) => editor.update(cx, |editor, cx| editor.set_look(look.clone(), cx)),
                 _ => {}
             }
         }
@@ -493,13 +554,14 @@ impl Surface {
 
     /// A field, `id`: what's typed in it, and its keys, told.
     fn field(&mut self, id: String, want: &Wanted, window: &mut Window, cx: &mut Context<Self>) -> Field {
-        if let Wanted::Text(mono) = want {
-            let view = cx.new(|cx| Editor::new(*mono, cx));
+        if let Wanted::Text(look) = want {
+            let view = cx.new(|cx| Editor::new(look.clone(), cx));
             let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
                 let field = id.clone();
                 let event = match event.clone() {
                     EditorEvent::Edited { from, to, text } => Event::Edited { field, from, to, text },
                     EditorEvent::Selected(range) => Event::Selected { field, from: range.start, to: range.end },
+                    EditorEvent::Keystroke(keystroke) => Event::Keystroke { field, keystroke },
                     EditorEvent::Save => Event::Key { field: Some(field), key: Key::Save },
                     EditorEvent::Escape => Event::Key { field: Some(field), key: Key::Escape },
                 };
@@ -992,7 +1054,7 @@ fn files(folder: &Path) -> std::io::Result<Vec<String>> {
 fn fields_in(node: &Node, out: &mut Vec<(String, Wanted)>) {
     match node {
         Node::Field { id, placeholder } => out.push((id.clone(), Wanted::Line(placeholder.clone()))),
-        Node::Editor { id, mono } => out.push((id.clone(), Wanted::Text(*mono))),
+        Node::Editor(look) => out.push((look.id.clone(), Wanted::Text(look.clone()))),
         Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().for_each(|child| fields_in(child, out)),
         Node::Frame(frame) => frame.children.iter().for_each(|child| fields_in(child, out)),
         Node::Over { under, over } => {
