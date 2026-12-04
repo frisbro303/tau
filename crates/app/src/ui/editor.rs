@@ -1,11 +1,11 @@
-//! A text editor: many lines, wrapped at its width, scrolled. The keys are a Mac's (⌥ by
-//! words, ⌘ to the ends of lines and of the text, ⇧ selecting), with undo, the input method,
-//! and the mouse (a double click takes a word, a triple a line, dragging on by as much).
+//! A text editor: many lines, wrapped at its width, scrolled, with undo, the input method,
+//! and the mouse (a double click takes a word, a triple a line, dragging on by as much). Its
+//! keys are its owner's: each bound to something it does ([`Act`]), or told.
 //!
 //! What's changed is told as it happens ([`EditorEvent::Edited`]: a range of the text as it
 //! was, and what's there now), and where the selection is; what its owner changes isn't told
 //! back. Its owner says how the text looks ([`Mark`]s: styled, hidden, or shown as something
-//! else) and which keystrokes it takes itself. Each line is laid out as it's shown (unchanged
+//! else). Each line is laid out as it's shown (unchanged
 //! ones come from the text system's cache); only those in view are painted.
 
 use std::ops::Range;
@@ -14,117 +14,25 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, KeyBinding, Keystroke, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, Keystroke, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div,
+    fill, point, prelude::*, px, relative, size,
 };
-use tau_protocol::{Look, Mark, Style};
+use tau_protocol::{Act, Look, Mark, Style};
 
 use crate::theme::{Theme, theme};
-
-actions!(
-    editor,
-    [
-        Backspace,
-        Delete,
-        DeleteWord,
-        DeleteToLineStart,
-        Left,
-        Right,
-        Up,
-        Down,
-        WordLeft,
-        WordRight,
-        LineStart,
-        LineEnd,
-        TextStart,
-        TextEnd,
-        PageUp,
-        PageDown,
-        SelectLeft,
-        SelectRight,
-        SelectUp,
-        SelectDown,
-        SelectWordLeft,
-        SelectWordRight,
-        SelectLineStart,
-        SelectLineEnd,
-        SelectTextStart,
-        SelectTextEnd,
-        SelectAll,
-        Newline,
-        Indent,
-        Copy,
-        Cut,
-        Paste,
-        Undo,
-        Redo,
-        Save,
-        Escape
-    ]
-);
-
-pub fn bind_keys(cx: &mut App) {
-    let ctx = Some("Editor");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("alt-backspace", DeleteWord, ctx),
-        KeyBinding::new("cmd-backspace", DeleteToLineStart, ctx),
-        KeyBinding::new("left", Left, ctx),
-        KeyBinding::new("right", Right, ctx),
-        KeyBinding::new("up", Up, ctx),
-        KeyBinding::new("down", Down, ctx),
-        KeyBinding::new("ctrl-k", Up, ctx),
-        KeyBinding::new("ctrl-j", Down, ctx),
-        KeyBinding::new("ctrl-u", PageUp, ctx),
-        KeyBinding::new("ctrl-d", PageDown, ctx),
-        KeyBinding::new("alt-left", WordLeft, ctx),
-        KeyBinding::new("alt-right", WordRight, ctx),
-        KeyBinding::new("cmd-left", LineStart, ctx),
-        KeyBinding::new("home", LineStart, ctx),
-        KeyBinding::new("ctrl-a", LineStart, ctx),
-        KeyBinding::new("cmd-right", LineEnd, ctx),
-        KeyBinding::new("end", LineEnd, ctx),
-        KeyBinding::new("ctrl-e", LineEnd, ctx),
-        KeyBinding::new("cmd-up", TextStart, ctx),
-        KeyBinding::new("cmd-down", TextEnd, ctx),
-        KeyBinding::new("pageup", PageUp, ctx),
-        KeyBinding::new("pagedown", PageDown, ctx),
-        KeyBinding::new("shift-left", SelectLeft, ctx),
-        KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new("shift-up", SelectUp, ctx),
-        KeyBinding::new("shift-down", SelectDown, ctx),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
-        KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
-        KeyBinding::new("cmd-shift-left", SelectLineStart, ctx),
-        KeyBinding::new("shift-home", SelectLineStart, ctx),
-        KeyBinding::new("cmd-shift-right", SelectLineEnd, ctx),
-        KeyBinding::new("shift-end", SelectLineEnd, ctx),
-        KeyBinding::new("cmd-shift-up", SelectTextStart, ctx),
-        KeyBinding::new("cmd-shift-down", SelectTextEnd, ctx),
-        KeyBinding::new("cmd-a", SelectAll, ctx),
-        KeyBinding::new("enter", Newline, ctx),
-        KeyBinding::new("tab", Indent, ctx),
-        KeyBinding::new("cmd-c", Copy, ctx),
-        KeyBinding::new("cmd-x", Cut, ctx),
-        KeyBinding::new("cmd-v", Paste, ctx),
-        KeyBinding::new("cmd-z", Undo, ctx),
-        KeyBinding::new("cmd-shift-z", Redo, ctx),
-        KeyBinding::new("cmd-s", Save, ctx),
-        KeyBinding::new("escape", Escape, ctx),
-    ]);
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorEvent {
     /// `from..to` of the text as it was is now `text`.
-    Edited { from: usize, to: usize, text: String },
+    Edited {
+        from: usize,
+        to: usize,
+        text: String,
+    },
     Selected(Range<usize>),
-    /// One of the keystrokes its owner takes, as it named it.
+    /// A keystroke its owner takes ([`Act::Tell`]), as it named it.
     Keystroke(String),
-    Save,
-    Escape,
 }
 
 /// How much of the text is left on either side of the edge as it scrolls to the cursor.
@@ -279,7 +187,7 @@ pub struct Editor {
     look: tau_protocol::Editor,
     /// How wide the text could be, as last laid out: what a page is fitted to.
     room: Pixels,
-    keys: Vec<(String, Keystroke)>,
+    keys: Vec<(String, Keystroke, Act)>,
     marks: Vec<Mark>,
     told: Range<usize>,
     _intercepting: Subscription,
@@ -303,9 +211,12 @@ impl Editor {
                     return;
                 }
                 let pressed = &event.keystroke;
-                let taken = editor.keys.iter().find(|(_, key)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key));
-                if let Some((name, _)) = taken {
-                    cx.emit(EditorEvent::Keystroke(name.clone()));
+                let taken = editor.keys.iter().find(|(_, key, _)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key));
+                if let Some((name, _, act)) = taken.cloned() {
+                    match act {
+                        Act::Tell => cx.emit(EditorEvent::Keystroke(name)),
+                        act => editor.act(act, cx),
+                    }
                     cx.stop_propagation();
                 }
             });
@@ -341,7 +252,7 @@ impl Editor {
 
     pub fn set_look(&mut self, look: tau_protocol::Editor, cx: &mut Context<Self>) {
         if self.look != look {
-            self.keys = look.keys.iter().filter_map(|name| Some((name.clone(), Keystroke::parse(name).ok()?))).collect();
+            self.keys = look.keys.iter().filter_map(|(name, act)| Some((name.clone(), Keystroke::parse(name).ok()?, *act))).collect();
             self.look = look;
             cx.notify();
         }
@@ -354,7 +265,15 @@ impl Editor {
 
     /// The marks, kept where they were as `from..to` became `len` long.
     fn shift_marks(&mut self, from: usize, to: usize, len: usize) {
-        let shift = |at: usize| if at <= from { at } else if at >= to { at + len - (to - from) } else { from + len };
+        let shift = |at: usize| {
+            if at <= from {
+                at
+            } else if at >= to {
+                at + len - (to - from)
+            } else {
+                from + len
+            }
+        };
         for mark in &mut self.marks {
             (mark.from, mark.to) = (shift(mark.from), shift(mark.to));
         }
@@ -375,7 +294,15 @@ impl Editor {
         let (from, to) = (from.min(to), to.max(from));
         self.text.replace_range(from..to, text);
         self.shift_marks(from, to, text.len());
-        let shift = |at: usize| if at <= from { at } else if at >= to { at + text.len() - (to - from) } else { from + text.len() };
+        let shift = |at: usize| {
+            if at <= from {
+                at
+            } else if at >= to {
+                at + text.len() - (to - from)
+            } else {
+                from + text.len()
+            }
+        };
         self.selected = shift(self.selected.start)..shift(self.selected.end);
         cx.notify();
     }
@@ -386,6 +313,64 @@ impl Editor {
         (self.selected, self.reversed) = (from.min(to)..to.max(from), to < from);
         (self.goal, self.typing, self.reveal) = (None, false, true);
         self.told(cx);
+    }
+
+    /// What a key does, as its owner bound it.
+    pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
+        let at = self.cursor();
+        match act {
+            Act::Backspace => self.delete_to(self.prev(at), cx),
+            Act::Delete => self.delete_to(self.next(at), cx),
+            Act::DeleteWord => self.delete_to(super::word_start(&self.text, at), cx),
+            Act::DeleteToLineStart => self.delete_to(self.line_start(at), cx),
+            Act::Left => self.go(if self.selected.is_empty() { self.prev(at) } else { self.selected.start }, false, cx),
+            Act::Right => self.go(if self.selected.is_empty() { self.next(at) } else { self.selected.end }, false, cx),
+            Act::Up => self.go_vertically(-1., false, cx),
+            Act::Down => self.go_vertically(1., false, cx),
+            Act::PageUp => self.go_vertically(-self.page(), false, cx),
+            Act::PageDown => self.go_vertically(self.page(), false, cx),
+            Act::WordLeft => self.go(super::word_start(&self.text, at), false, cx),
+            Act::WordRight => self.go(super::word_end(&self.text, at), false, cx),
+            Act::LineStart => self.go(self.line_start(at), false, cx),
+            Act::LineEnd => self.go(self.line_end(at), false, cx),
+            Act::TextStart => self.go(0, false, cx),
+            Act::TextEnd => self.go(self.text.len(), false, cx),
+            Act::SelectLeft => self.go(self.prev(at), true, cx),
+            Act::SelectRight => self.go(self.next(at), true, cx),
+            Act::SelectUp => self.go_vertically(-1., true, cx),
+            Act::SelectDown => self.go_vertically(1., true, cx),
+            Act::SelectWordLeft => self.go(super::word_start(&self.text, at), true, cx),
+            Act::SelectWordRight => self.go(super::word_end(&self.text, at), true, cx),
+            Act::SelectLineStart => self.go(self.line_start(at), true, cx),
+            Act::SelectLineEnd => self.go(self.line_end(at), true, cx),
+            Act::SelectTextStart => self.go(0, true, cx),
+            Act::SelectTextEnd => self.go(self.text.len(), true, cx),
+            Act::SelectAll => {
+                (self.selected, self.reversed) = (0..self.text.len(), false);
+                self.told(cx);
+            }
+            Act::Deselect => self.select(at, at, cx),
+            Act::Newline => {
+                let start = self.line_start(at);
+                let indent: String = self.text[start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                self.type_in(&format!("\n{indent}"), cx);
+            }
+            Act::Indent => self.type_in("  ", cx),
+            Act::Copy => self.copy(cx),
+            Act::Cut => {
+                self.copy(cx);
+                self.delete_to(at, cx);
+            }
+            Act::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let range = self.selected.clone();
+                    self.replace(range, &text, false, cx);
+                }
+            }
+            Act::Undo => self.travel(true, cx),
+            Act::Redo => self.travel(false, cx),
+            Act::Tell => {}
+        }
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -462,7 +447,11 @@ impl Editor {
     fn travel(&mut self, back: bool, cx: &mut Context<Self>) {
         let Some(step) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return };
         let here = Step { text: std::mem::replace(&mut self.text, step.text), selected: self.selected.clone() };
-        if back { self.redo.push(here.clone()) } else { self.undo.push(here.clone()) }
+        if back {
+            self.redo.push(here.clone())
+        } else {
+            self.undo.push(here.clone())
+        }
         let (from, to, text) = difference(&here.text, &self.text);
         let text = text.to_string();
         self.shift_marks(from, to, text.len());
@@ -546,7 +535,11 @@ impl Editor {
     fn go_vertically(&mut self, rows: f32, select: bool, cx: &mut Context<Self>) {
         let to = self.vertical(rows);
         let goal = self.goal;
-        if select { self.select_to(to, cx) } else { self.move_to(to, cx) }
+        if select {
+            self.select_to(to, cx)
+        } else {
+            self.move_to(to, cx)
+        }
         self.goal = goal;
     }
 
@@ -678,7 +671,6 @@ impl Render for Editor {
         let theme = theme(cx);
         let font = self.look.font.clone().map_or_else(|| if self.look.mono { theme.mono_font.clone() } else { theme.ui_font.clone() }, SharedString::from);
         div()
-            .key_context("Editor")
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -686,82 +678,11 @@ impl Render for Editor {
             .font_family(font)
             .text_size(self.size())
             .line_height(self.line_height())
-            .on_action(cx.listener(|e, _: &Backspace, _, cx| e.delete_to(e.prev(e.cursor()), cx)))
-            .on_action(cx.listener(|e, _: &Delete, _, cx| e.delete_to(e.next(e.cursor()), cx)))
-            .on_action(cx.listener(|e, _: &DeleteWord, _, cx| e.delete_to(super::word_start(&e.text, e.cursor()), cx)))
-            .on_action(cx.listener(|e, _: &DeleteToLineStart, _, cx| e.delete_to(e.line_start(e.cursor()), cx)))
-            .on_action(cx.listener(|e, _: &Left, _, cx| {
-                let to = if e.selected.is_empty() { e.prev(e.cursor()) } else { e.selected.start };
-                e.go(to, false, cx)
-            }))
-            .on_action(cx.listener(|e, _: &Right, _, cx| {
-                let to = if e.selected.is_empty() { e.next(e.cursor()) } else { e.selected.end };
-                e.go(to, false, cx)
-            }))
-            .on_action(cx.listener(|e, _: &Up, _, cx| e.go_vertically(-1., false, cx)))
-            .on_action(cx.listener(|e, _: &Down, _, cx| e.go_vertically(1., false, cx)))
-            .on_action(cx.listener(|e, _: &PageUp, _, cx| e.go_vertically(-e.page(), false, cx)))
-            .on_action(cx.listener(|e, _: &PageDown, _, cx| e.go_vertically(e.page(), false, cx)))
-            .on_action(cx.listener(|e, _: &WordLeft, _, cx| e.go(super::word_start(&e.text, e.cursor()), false, cx)))
-            .on_action(cx.listener(|e, _: &WordRight, _, cx| e.go(super::word_end(&e.text, e.cursor()), false, cx)))
-            .on_action(cx.listener(|e, _: &LineStart, _, cx| e.go(e.line_start(e.cursor()), false, cx)))
-            .on_action(cx.listener(|e, _: &LineEnd, _, cx| e.go(e.line_end(e.cursor()), false, cx)))
-            .on_action(cx.listener(|e, _: &TextStart, _, cx| e.go(0, false, cx)))
-            .on_action(cx.listener(|e, _: &TextEnd, _, cx| e.go(e.text.len(), false, cx)))
-            .on_action(cx.listener(|e, _: &SelectLeft, _, cx| e.go(e.prev(e.cursor()), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectRight, _, cx| e.go(e.next(e.cursor()), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.go_vertically(-1., true, cx)))
-            .on_action(cx.listener(|e, _: &SelectDown, _, cx| e.go_vertically(1., true, cx)))
-            .on_action(cx.listener(|e, _: &SelectWordLeft, _, cx| e.go(super::word_start(&e.text, e.cursor()), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectWordRight, _, cx| e.go(super::word_end(&e.text, e.cursor()), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectLineStart, _, cx| e.go(e.line_start(e.cursor()), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectLineEnd, _, cx| e.go(e.line_end(e.cursor()), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectTextStart, _, cx| e.go(0, true, cx)))
-            .on_action(cx.listener(|e, _: &SelectTextEnd, _, cx| e.go(e.text.len(), true, cx)))
-            .on_action(cx.listener(|e, _: &SelectAll, _, cx| {
-                (e.selected, e.reversed) = (0..e.text.len(), false);
-                e.told(cx);
-            }))
-            .on_action(cx.listener(|e, _: &Newline, _, cx| {
-                let start = e.line_start(e.cursor());
-                let indent: String = e.text[start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-                e.type_in(&format!("\n{indent}"), cx);
-            }))
-            .on_action(cx.listener(|e, _: &Indent, _, cx| e.type_in("  ", cx)))
-            .on_action(cx.listener(|e, _: &Copy, _, cx| e.copy(cx)))
-            .on_action(cx.listener(|e, _: &Cut, _, cx| {
-                e.copy(cx);
-                e.delete_to(e.cursor(), cx);
-            }))
-            .on_action(cx.listener(|e, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let range = e.selected.clone();
-                    e.replace(range, &text, false, cx);
-                }
-            }))
-            .on_action(cx.listener(|e, _: &Undo, _, cx| e.travel(true, cx)))
-            .on_action(cx.listener(|e, _: &Redo, _, cx| e.travel(false, cx)))
-            .on_action(cx.listener(|_, _: &Save, _, cx| cx.emit(EditorEvent::Save)))
-            .on_action(cx.listener(|e, _: &Escape, _, cx| {
-                if e.selected.is_empty() {
-                    cx.emit(EditorEvent::Escape);
-                } else {
-                    let at = e.cursor();
-                    e.select(at, at, cx);
-                }
-            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(
-                div()
-                    .id("editor")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(EditorElement { editor: cx.entity() }),
-            )
+            .child(div().id("editor").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(EditorElement { editor: cx.entity() }))
             .child(super::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
     }
 }
@@ -878,7 +799,8 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
         cuts.sort_unstable();
         cuts.dedup();
         for pair in cuts.windows(2) {
-            let style = styles.iter().filter(|(a, b, _)| *a <= pair[0] && pair[1] <= *b && a < b).fold(Style::default(), |under, (.., over)| layered(&under, over));
+            let style =
+                styles.iter().filter(|(a, b, _)| *a <= pair[0] && pair[1] <= *b && a < b).fold(Style::default(), |under, (.., over)| layered(&under, over));
             runs.push(base.run(pair[1] - pair[0], &style, theme));
         }
         shown.push_str(&text[from..to]);
@@ -939,12 +861,19 @@ impl Element for EditorElement {
         None
     }
 
-    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Rc<Vec<Plan>>) {
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Rc<Vec<Plan>>) {
         let editor = self.editor.read(cx);
         let theme = theme(cx);
         let style = window.text_style();
         let scale = editor.scale();
-        let base = Base { font: style.font(), mono: theme.mono_font.clone(), color: style.color, size: editor.size(), line_height: editor.line_height(), scale };
+        let base =
+            Base { font: style.font(), mono: theme.mono_font.clone(), color: style.color, size: editor.size(), line_height: editor.line_height(), scale };
         let plans = Rc::new(plan(&editor.text, &editor.marks, editor.marked.as_ref(), &base, theme));
         let (measured, look) = (plans.clone(), editor.look.width);
         let line_height = base.line_height;

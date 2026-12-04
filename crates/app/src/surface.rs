@@ -21,7 +21,7 @@ use tau_agent::host::{Host as Agents, Incoming};
 use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
-use tau_protocol::{Effect, Event, Fill, Pick, Frame, Key, Listed, Node, Open, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Node, Open, Pick, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
 
 use crate::nodes::{Host, Place, draw};
 use crate::theme::theme;
@@ -339,16 +339,14 @@ impl Surface {
                 }
                 None
             }
-            Effect::Give { to, path } => {
-                match (self.may_give(&path), self.children.get(&to)) {
-                    (Ok(real), Some(child)) => {
-                        child.view.update(cx, |child, cx| child.given(real, window, cx));
-                        None
-                    }
-                    (Err(why), _) => Some(Event::Failed(format!("Couldn't give it {path}: {why}"))),
-                    (_, None) => None,
+            Effect::Give { to, path } => match (self.may_give(&path), self.children.get(&to)) {
+                (Ok(real), Some(child)) => {
+                    child.view.update(cx, |child, cx| child.given(real, window, cx));
+                    None
                 }
-            }
+                (Err(why), _) => Some(Event::Failed(format!("Couldn't give it {path}: {why}"))),
+                (_, None) => None,
+            },
             Effect::Hand { plugin, path } => match self.may_give(&path) {
                 Ok(real) => {
                     cx.emit(SurfaceEvent::Ask(Request::Hand { plugin, path: real.display().to_string() }));
@@ -536,7 +534,8 @@ impl Surface {
             .unwrap_or_default();
         self.layout = Some(node);
         for (id, want) in &wanted {
-            let fits = matches!((self.fields.get(id).map(|field| &field.view), want), (Some(View::Line(_)), Wanted::Line(_)) | (Some(View::Text(_)), Wanted::Text(_)));
+            let fits =
+                matches!((self.fields.get(id).map(|field| &field.view), want), (Some(View::Line(_)), Wanted::Line(_)) | (Some(View::Text(_)), Wanted::Text(_)));
             if !fits {
                 let field = self.field(id.clone(), want, window, cx);
                 self.fields.insert(id.clone(), field);
@@ -574,8 +573,6 @@ impl Surface {
                     EditorEvent::Edited { from, to, text } => Event::Edited { field, from, to, text },
                     EditorEvent::Selected(range) => Event::Selected { field, from: range.start, to: range.end },
                     EditorEvent::Keystroke(keystroke) => Event::Keystroke { field, keystroke },
-                    EditorEvent::Save => Event::Key { field: Some(field), key: Key::Save },
-                    EditorEvent::Escape => Event::Key { field: Some(field), key: Key::Escape },
                 };
                 this.tell(event, window, cx);
             });

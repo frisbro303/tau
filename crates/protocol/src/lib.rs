@@ -50,7 +50,10 @@ pub enum Request {
     Go(Target),
     Close,
     /// A session of `plugin`, given `path` (one the session asking may use).
-    Hand { plugin: String, path: String },
+    Hand {
+        plugin: String,
+        path: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,8 +70,6 @@ pub enum Key {
     Enter,
     Escape,
     Tab,
-    /// ⌘S.
-    Save,
     /// ⌃ and ⌥ let go.
     LetGo,
 }
@@ -289,8 +290,51 @@ pub struct Editor {
     pub size: Option<u8>,
     /// A line's height, in hundredths of its size.
     pub leading: Option<u16>,
-    /// Keystrokes its plugin takes (`"tab"`, `"cmd-k"`): told as `Keystroke`, not done.
-    pub keys: Vec<String>,
+    /// Its keys: a keystroke (`"ctrl-j"`, `"cmd-shift-z"`) and what it does. No others do
+    /// anything but type.
+    pub keys: Vec<(String, Act)>,
+}
+
+/// What a key does in an editor: something it does itself, or `Tell` its plugin (`Keystroke`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Act {
+    Backspace,
+    Delete,
+    DeleteWord,
+    DeleteToLineStart,
+    Left,
+    Right,
+    Up,
+    Down,
+    WordLeft,
+    WordRight,
+    LineStart,
+    LineEnd,
+    TextStart,
+    TextEnd,
+    PageUp,
+    PageDown,
+    SelectLeft,
+    SelectRight,
+    SelectUp,
+    SelectDown,
+    SelectWordLeft,
+    SelectWordRight,
+    SelectLineStart,
+    SelectLineEnd,
+    SelectTextStart,
+    SelectTextEnd,
+    SelectAll,
+    Deselect,
+    /// A new line, as indented as the one it's on.
+    Newline,
+    Indent,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    Tell,
 }
 
 /// How part of an editor's text looks.
@@ -314,7 +358,10 @@ pub enum Look {
     /// Not shown (its plugin shows it again when the cursor's at it, if it should be).
     Hide,
     /// Shown as `text`: in place of what's there, or (an empty range) as well as it, at its place.
-    Show { text: String, style: Style },
+    Show {
+        text: String,
+        style: Style,
+    },
 }
 
 /// `from..to` of an editor's text (byte offsets), as `look` says.
@@ -420,8 +467,15 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Effect {
-    Show { block: BlockId, node: Node, growing: bool },
-    Append { block: BlockId, text: String },
+    Show {
+        block: BlockId,
+        node: Node,
+        growing: bool,
+    },
+    Append {
+        block: BlockId,
+        text: String,
+    },
     Clear,
     Describe(String),
     Save,
@@ -437,29 +491,62 @@ pub enum Effect {
     Start(Target),
     Focus(u64),
     CloseSession(u64),
-    Say { to: u64, text: String },
-    SetField { id: String, text: String },
+    Say {
+        to: u64,
+        text: String,
+    },
+    SetField {
+        id: String,
+        text: String,
+    },
     /// `from..to` of an editor's text replaced with `text`: it can be undone, and isn't told back.
-    Edit { id: String, from: usize, to: usize, text: String },
+    Edit {
+        id: String,
+        from: usize,
+        to: usize,
+        text: String,
+    },
     /// The user's asked to pick a file or folder; only what they've picked can be read or written.
     Pick(Pick),
     Read(String),
-    Write { path: String, text: String },
+    Write {
+        path: String,
+        text: String,
+    },
     List(String),
     /// How an editor's text looks: all of it, anew.
-    Mark { id: String, marks: Vec<Mark> },
+    Mark {
+        id: String,
+        marks: Vec<Mark>,
+    },
     /// An editor's selection (the cursor, if empty), scrolled to.
-    Select { id: String, from: usize, to: usize },
+    Select {
+        id: String,
+        from: usize,
+        to: usize,
+    },
     /// What's typed goes to the field `id`.
     FocusField(String),
     /// A file or folder for a surface in it, `to`: one it may use itself, or any, if it's one of tau's own.
-    Give { to: u64, path: String },
+    Give {
+        to: u64,
+        path: String,
+    },
     /// A session of `plugin` given `path`, of what this may use: asked of the sessions plugin.
-    Hand { plugin: String, path: String },
+    Hand {
+        plugin: String,
+        path: String,
+    },
     /// `Woke(tag)` told after `after` milliseconds.
-    Wake { after: u64, tag: String },
+    Wake {
+        after: u64,
+        tag: String,
+    },
     /// What Typst makes of `source`, told as `Checked`.
-    Check { tag: u64, source: String },
+    Check {
+        tag: u64,
+        source: String,
+    },
     Scroll(Scroll),
 }
 

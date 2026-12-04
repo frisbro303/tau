@@ -113,7 +113,11 @@ impl Marking<'_> {
                     }
                     _ => node.get().leaf_text().to_string(),
                 };
-                self.out.push(Mark { from: range.start, to: range.end, look: Look::Show { text: shown, style: Style { tone: Some(Tone::Muted), ..Style::default() } } });
+                self.out.push(Mark {
+                    from: range.start,
+                    to: range.end,
+                    look: Look::Show { text: shown, style: Style { tone: Some(Tone::Muted), ..Style::default() } },
+                });
             }
             SyntaxKind::TermItem => {
                 if let Some(colon) = node.children().find(|child| child.kind() == SyntaxKind::Colon) {
@@ -123,7 +127,10 @@ impl Marking<'_> {
             SyntaxKind::Hash if self.line_of(range.start).start == range.start => {
                 let next = node.next_sibling();
                 let setting = next.as_ref().is_some_and(|next| {
-                    matches!(next.kind(), SyntaxKind::SetRule | SyntaxKind::ShowRule | SyntaxKind::LetBinding | SyntaxKind::ModuleImport | SyntaxKind::ModuleInclude)
+                    matches!(
+                        next.kind(),
+                        SyntaxKind::SetRule | SyntaxKind::ShowRule | SyntaxKind::LetBinding | SyntaxKind::ModuleImport | SyntaxKind::ModuleInclude
+                    )
                 });
                 if let Some(next) = next.filter(|_| setting) {
                     let lines = range.start..self.line_of(next.range().end).end;
@@ -193,10 +200,7 @@ mod tests {
     #[test]
     fn list_markers_are_as_typst_draws_them() {
         let text = "- one\n  - two\n+ a\n+ b\n\n3. c";
-        let shown: Vec<String> = looks(text, 0)
-            .into_iter()
-            .filter_map(|m| if let Look::Show { text, .. } = m.look { Some(text) } else { None })
-            .collect();
+        let shown: Vec<String> = looks(text, 0).into_iter().filter_map(|m| if let Look::Show { text, .. } = m.look { Some(text) } else { None }).collect();
         assert_eq!(shown, ["•", "‣", "1.", "2.", "3."]);
     }
 

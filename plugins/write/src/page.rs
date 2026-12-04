@@ -180,7 +180,9 @@ mod tests {
         let plain = read("= Hi");
         assert_eq!((plain.width, plain.size, plain.font.as_str()), (595.28, 11., "Libertinus Serif"));
         assert!((plain.text_width - (595.28 - 2. * 2.5 / 21. * 595.28)).abs() < 0.01);
-        let set = read("#set page(paper: \"us-letter\", margin: (x: 1in, y: 2cm))\n#set text(size: 12pt, font: (\"New Computer Modern\", \"x\"))\n#set par(leading: 0.6em)");
+        let set = read(
+            "#set page(paper: \"us-letter\", margin: (x: 1in, y: 2cm))\n#set text(size: 12pt, font: (\"New Computer Modern\", \"x\"))\n#set par(leading: 0.6em)",
+        );
         assert_eq!((set.width, set.text_width, set.size, set.font.as_str()), (612., 612. - 144., 12., "New Computer Modern"));
         assert!((set.leading - 1.45).abs() < 0.001);
         assert_eq!(read("#set page(margin: 1cm + 2mm)").text_width, 595.28 - 2. * (72. / 2.54 + 2. * 72. / 25.4));

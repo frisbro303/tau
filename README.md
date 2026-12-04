@@ -70,8 +70,9 @@ the selection as a diff, grammar and style suggestions underlined as you go, and
 ⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
 
 The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
-looks (marks: styled, hidden, or shown as something else), which keys it takes itself, and how
-wide its page is.
+looks (marks: styled, hidden, or shown as something else), how wide its page is, and what its
+keys do: each one bound to something the editor does (move, select, delete, undo), or told to
+the plugin. Write's keymap is in the plugin, so it changes with ⌘R.
 
 A plugin can't touch files, but for what the user picks for it (a file to open, a folder, or
 where to save one): those, and what's in them, it can read and write; and what the surface it's in gives it,

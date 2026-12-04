@@ -375,7 +375,15 @@ pub enum Part {
 fn tokens(text: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut start = 0;
-    let kind = |c: char| if c.is_alphanumeric() || c == '\'' || c == '’' { 0 } else if c.is_whitespace() { 1 } else { 2 };
+    let kind = |c: char| {
+        if c.is_alphanumeric() || c == '\'' || c == '’' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
     let mut last = None;
     for (ix, c) in text.char_indices() {
         let k = kind(c);

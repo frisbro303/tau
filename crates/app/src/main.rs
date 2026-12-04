@@ -40,7 +40,6 @@ fn main() {
         theme::install(cx.window_appearance(), cx);
         cx.text_system().add_fonts(typst_assets::fonts().map(std::borrow::Cow::Borrowed).collect()).ok();
         ui::text_field::bind_keys(cx);
-        ui::editor::bind_keys(cx);
         zoom::load();
         zoom::bind_keys(cx);
         surface::bind_keys(cx);

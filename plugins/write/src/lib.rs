@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use ai::{Answer, Part};
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Text, Tone};
+use tau_protocol::{Act, Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Text, Tone};
 use typst_syntax::SyntaxNode;
 
 /// The editor's field, and the ⌘K prompt's.
@@ -151,7 +151,6 @@ impl Plugin for Write {
                     self.drop_ghost(&mut out);
                 }
             }
-            Event::Key { key: Key::Save, .. } => self.write(&mut out),
             Event::Keystroke { keystroke, .. } => self.keystroke(&keystroke, &mut out),
             Event::Entered { field, text, .. } if field == INSTRUCTION => self.instructed(text, &mut out),
             Event::Key { field: Some(field), key: Key::Escape } if field == INSTRUCTION => self.reject(&mut out),
@@ -361,6 +360,7 @@ impl Write {
 
     fn keystroke(&mut self, keystroke: &str, out: &mut Vec<Effect>) {
         match keystroke {
+            "cmd-s" => self.write(out),
             "tab" => self.accept(out),
             "escape" => self.reject(out),
             "cmd-right" => self.take_word(out),
@@ -385,14 +385,16 @@ impl Write {
             return false;
         }
         let next = self.text[end..].strip_prefix('\n').map(|rest| rest.lines().next().unwrap_or("").trim());
-        let goes_on = next.is_some_and(|next| !next.is_empty() && !next.starts_with(['-', '*', '+', '>', '=', '#']) && !next.starts_with(|c: char| c.is_ascii_digit()));
+        let goes_on =
+            next.is_some_and(|next| !next.is_empty() && !next.starts_with(['-', '*', '+', '>', '=', '#']) && !next.starts_with(|c: char| c.is_ascii_digit()));
         !goes_on
     }
 
     fn continuation(&mut self, long: bool, out: &mut Vec<Effect>) {
         let at = self.selected.0;
         let before = &self.text[..at];
-        let partial: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’' | '-')).collect::<Vec<_>>().into_iter().rev().collect();
+        let partial: String =
+            before.chars().rev().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’' | '-')).collect::<Vec<_>>().into_iter().rev().collect();
         let prompt = ai::complete(before, &self.text[at..], long, &partial);
         self.ghost = Some(Ghost { at, text: String::new(), taken: String::new(), loading: true, partial });
         self.agents.ask(ai::COMPLETE, prompt, out);
@@ -568,7 +570,25 @@ impl Write {
 
     fn suggested(&mut self, said: &str, out: &mut Vec<Effect>) {
         let items = ai::items(said);
-        let grammar_words = ["spell", "typo", "grammar", "agree", "punctuat", "tense", "article", "plural", "singular", "capitali", "missing word", "doubled", "duplicate", "apostrophe", "hyphen", "comma splice", "run-on"];
+        let grammar_words = [
+            "spell",
+            "typo",
+            "grammar",
+            "agree",
+            "punctuat",
+            "tense",
+            "article",
+            "plural",
+            "singular",
+            "capitali",
+            "missing word",
+            "doubled",
+            "duplicate",
+            "apostrophe",
+            "hyphen",
+            "comma splice",
+            "run-on",
+        ];
         let mut ranked: Vec<(String, String, String, bool)> = items
             .iter()
             .filter_map(|item| {
@@ -589,7 +609,8 @@ impl Write {
             }
             self.checked.insert(was.clone());
             let here = |s: &Suggestion| s.from < range.end && range.start < s.to;
-            let (mut total, mut style) = (self.suggestions.iter().filter(|s| here(s)).count(), self.suggestions.iter().filter(|s| here(s) && !s.grammar).count());
+            let (mut total, mut style) =
+                (self.suggestions.iter().filter(|s| here(s)).count(), self.suggestions.iter().filter(|s| here(s) && !s.grammar).count());
             for (quote, replacement, reason, grammar) in &ranked {
                 if total >= MOST || (!grammar && style >= MOST_STYLE) || quote.is_empty() || quote == replacement || self.dismissed.contains(quote) {
                     continue;
@@ -659,7 +680,8 @@ impl Write {
 
     /// ⌘' (`forward`) and ⌘⇧': the next or last suggestion, note, problem or ⟨placeholder⟩.
     fn jump(&mut self, forward: bool, out: &mut Vec<Effect>) {
-        let mut all: Vec<usize> = self.suggestions.iter().map(|s| s.from).chain(self.notes.iter().map(|n| n.from)).chain(self.problems.iter().map(|p| p.from)).collect();
+        let mut all: Vec<usize> =
+            self.suggestions.iter().map(|s| s.from).chain(self.notes.iter().map(|n| n.from)).chain(self.problems.iter().map(|p| p.from)).collect();
         all.extend(self.text.match_indices('⟨').map(|(at, _)| at));
         all.sort_unstable();
         all.dedup();
@@ -733,7 +755,11 @@ impl Write {
 
     fn ai_marks(&self, marks: &mut Vec<Mark>) {
         let style = |from: usize, to: usize, style: Style| Mark { from, to, look: Look::Style(style) };
-        let added = |at: usize, text: &str, tone| Mark { from: at, to: at, look: Look::Show { text: text.into(), style: Style { tone: Some(tone), ..Style::default() } } };
+        let added = |at: usize, text: &str, tone| Mark {
+            from: at,
+            to: at,
+            look: Look::Show { text: text.into(), style: Style { tone: Some(tone), ..Style::default() } },
+        };
         let (active_suggestion, active_note) = (self.active_suggestion(), self.active_note());
         for (ix, note) in self.notes.iter().enumerate() {
             marks.push(style(note.from, note.to, Style { fill: Some(Tone::Accent), ..Style::default() }));
@@ -794,17 +820,71 @@ impl Write {
         self.said.clone().map(|said| (said, Tone::Muted))
     }
 
-    /// The keystrokes it takes from the editor: Tab and Esc only while they've something to do.
-    fn keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = ["cmd-k", "cmd-enter", "cmd-r", "cmd-'", "cmd-shift-'"].map(String::from).into();
+    /// The editor's keys: a Mac's (⌥ by words, ⌘ to the ends of lines and of the text, ⇧
+    /// selecting), a few of Emacs's and Vim's, and its own, told to it. Tab and Esc are its own
+    /// only while they've something to do.
+    fn keys(&self) -> Vec<(String, Act)> {
         let something = self.active_suggestion().is_some() || self.active_note().is_some() || self.ghost.is_some();
-        if something {
-            keys.extend(["tab", "escape"].map(String::from));
-        }
-        if self.ghost.as_ref().is_some_and(|ghost| !ghost.text.is_empty()) {
-            keys.push("cmd-right".into());
-        }
-        keys
+        let ghost = self.ghost.as_ref().is_some_and(|ghost| !ghost.text.is_empty());
+        let keys = vec![
+            ("cmd-k", Act::Tell),
+            ("cmd-enter", Act::Tell),
+            ("cmd-r", Act::Tell),
+            ("cmd-'", Act::Tell),
+            ("cmd-shift-'", Act::Tell),
+            ("cmd-s", Act::Tell),
+            ("tab", if something { Act::Tell } else { Act::Indent }),
+            ("escape", if something { Act::Tell } else { Act::Deselect }),
+            ("cmd-right", if ghost { Act::Tell } else { Act::LineEnd }),
+            ("backspace", Act::Backspace),
+            ("delete", Act::Delete),
+            ("alt-backspace", Act::DeleteWord),
+            ("cmd-backspace", Act::DeleteToLineStart),
+            ("left", Act::Left),
+            ("right", Act::Right),
+            ("up", Act::Up),
+            ("down", Act::Down),
+            ("ctrl-k", Act::Up),
+            ("ctrl-j", Act::Down),
+            ("ctrl-u", Act::PageUp),
+            ("ctrl-d", Act::PageDown),
+            ("alt-left", Act::WordLeft),
+            ("alt-right", Act::WordRight),
+            ("cmd-left", Act::LineStart),
+            ("home", Act::LineStart),
+            ("ctrl-a", Act::LineStart),
+            ("end", Act::LineEnd),
+            ("ctrl-e", Act::LineEnd),
+            ("cmd-up", Act::TextStart),
+            ("cmd-down", Act::TextEnd),
+            ("pageup", Act::PageUp),
+            ("pagedown", Act::PageDown),
+            ("shift-left", Act::SelectLeft),
+            ("shift-right", Act::SelectRight),
+            ("shift-up", Act::SelectUp),
+            ("shift-down", Act::SelectDown),
+            ("alt-shift-left", Act::SelectWordLeft),
+            ("alt-shift-right", Act::SelectWordRight),
+            ("cmd-shift-left", Act::SelectLineStart),
+            ("shift-home", Act::SelectLineStart),
+            ("cmd-shift-right", Act::SelectLineEnd),
+            ("shift-end", Act::SelectLineEnd),
+            ("cmd-shift-up", Act::SelectTextStart),
+            ("cmd-shift-down", Act::SelectTextEnd),
+            ("cmd-a", Act::SelectAll),
+            ("enter", Act::Newline),
+            ("cmd-c", Act::Copy),
+            ("cmd-x", Act::Cut),
+            ("cmd-v", Act::Paste),
+            ("cmd-z", Act::Undo),
+            ("cmd-shift-z", Act::Redo),
+        ];
+        keys.into_iter().map(|(key, act)| (key.to_string(), act)).collect()
+    }
+
+    #[cfg(test)]
+    fn takes(&self, key: &str) -> bool {
+        self.keys().iter().any(|(bound, act)| bound == key && *act == Act::Tell)
     }
 
     fn layout(&mut self) -> Node {
@@ -836,7 +916,12 @@ impl Write {
             bar.push(small(format!("{errors} {}", if errors == 1 { "error" } else { "errors" }), Tone::Danger));
         }
         bar.extend([Node::Button { label: "×".into(), press: "close".into() }, Node::Beside]);
-        let bar = Node::Frame(Frame { children: vec![Node::Row { children: bar, gap: 12, center: true }], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() });
+        let bar = Node::Frame(Frame {
+            children: vec![Node::Row { children: bar, gap: 12, center: true }],
+            fill: Some(Fill::Surface),
+            pad: (16, 4),
+            ..Frame::default()
+        });
         let writing = Node::Column(vec![editor, bar]);
         match &self.editing {
             Some(editing) => {
@@ -847,7 +932,12 @@ impl Write {
                 };
                 let spark = Node::Text(Text { text: "✦".into(), tone: Some(Tone::Accent), ..Text::default() });
                 let field = Node::Field { id: INSTRUCTION.into(), placeholder: placeholder.into() };
-                let prompt = Node::Frame(Frame { children: vec![Node::Row { children: vec![spark, field], gap: 8, center: true }], pad: (12, 8), round: Round::Medium, ..Frame::default() });
+                let prompt = Node::Frame(Frame {
+                    children: vec![Node::Row { children: vec![spark, field], gap: 8, center: true }],
+                    pad: (12, 8),
+                    round: Round::Medium,
+                    ..Frame::default()
+                });
                 Node::Over { under: Box::new(writing), over: Box::new(prompt) }
             }
             None => writing,
@@ -866,7 +956,11 @@ fn diff(from: usize, was: &str, now: &str, writing: bool) -> Vec<Mark> {
         match part {
             Part::Same(text) => at += text.len(),
             Part::Gone(text) => {
-                let style = if ix < reached { Style { strike: true, tone: Some(Tone::Danger), ..Style::default() } } else { Style { tone: Some(Tone::Dim), ..Style::default() } };
+                let style = if ix < reached {
+                    Style { strike: true, tone: Some(Tone::Danger), ..Style::default() }
+                } else {
+                    Style { tone: Some(Tone::Dim), ..Style::default() }
+                };
                 marks.push(Mark { from: at, to: at + text.len(), look: Look::Style(style) });
                 at += text.len();
             }
@@ -999,7 +1093,7 @@ mod tests {
         assert!(prompt.contains("The cat sat<CURSOR>") && prompt.contains("typed \"sat\""));
         hear(&mut write, ai::COMPLETE, Heard::Text("sat on".into()));
         assert_eq!(shown(&write), [" on"], "the half-typed word isn't written again");
-        assert!(write.keys().contains(&"tab".to_string()));
+        assert!(write.takes("tab"));
         hear(&mut write, ai::COMPLETE, Heard::Text(" the mat.".into()));
         typed(&mut write, 11, 11, " ");
         assert_eq!(shown(&write), ["on the mat."], "typing what it says uses it up");
@@ -1010,7 +1104,7 @@ mod tests {
         assert!(taken.contains(&Effect::Edit { id: TEXT.into(), from: 14, to: 14, text: " the mat.".into() }));
         assert!(taken.contains(&Effect::Select { id: TEXT.into(), from: 23, to: 23 }));
         assert_eq!(write.text, "The cat sat on the mat.");
-        assert!(write.ghost.is_none() && !write.keys().contains(&"tab".to_string()), "Tab's the editor's again");
+        assert!(write.ghost.is_none() && !write.takes("tab"), "Tab's the editor's again");
     }
 
     #[test]
