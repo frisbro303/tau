@@ -127,7 +127,10 @@ pub enum EditorEvent {
 const MARGIN_LINES: f32 = 2.;
 /// Undo goes back this many changes at most.
 const HISTORY: usize = 500;
-const PAD: Point<Pixels> = Point { x: px(20.), y: px(16.) };
+/// Around the text, zoomed.
+fn pad() -> Point<Pixels> {
+    point(crate::zoom::px(20.), crate::zoom::px(16.))
+}
 
 /// What a drag takes, as the click that began it did.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -512,12 +515,15 @@ impl Editor {
         (self.scroll.bounds().size.height / self.line_height()).floor().max(1.) - 1.
     }
 
-    /// How much its page is scaled to fit.
+    /// How much it's scaled: zoomed, as everything is, and its page (if it has one) fitted to
+    /// what it's given first, so the column grows with the text and its lines break where the
+    /// page's do (until it's as wide as it can be).
     fn scale(&self) -> f32 {
-        match self.look.page {
+        let fitted = match self.look.page {
             Some(page) if self.room > px(0.) => (self.room / px(f32::from(page))).clamp(0.6, 1.75),
             _ => 1.,
-        }
+        };
+        fitted * crate::zoom::get()
     }
 
     fn size(&self) -> Pixels {
@@ -905,9 +911,9 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
 
 /// How wide the text is in `width`, and how far in from its left.
 fn column(look: Option<u16>, scale: f32, width: Pixels) -> (Pixels, Pixels) {
-    let room = width - PAD.x * 2.;
+    let room = width - pad().x * 2.;
     let column = look.map_or(room, |wanted| (px(f32::from(wanted)) * scale).min(room));
-    (column, PAD.x + (room - column) / 2.)
+    (column, pad().x + (room - column) / 2.)
 }
 
 impl Element for EditorElement {
@@ -941,7 +947,7 @@ impl Element for EditorElement {
             let Some(width) = width else { return size(px(0.), line_height) };
             let (column, _) = column(look, scale, width);
             let height = shape(&measured, column, window).last().map_or(line_height, |line| line.top + line.height());
-            size(width, height + PAD.y * 2. + line_height * MARGIN_LINES)
+            size(width, height + pad().y * 2. + line_height * MARGIN_LINES)
         });
         (layout, plans)
     }
@@ -958,12 +964,12 @@ impl Element for EditorElement {
         let editor = self.editor.read(cx);
         let theme = theme(cx);
         let (width, left) = column(editor.look.width, editor.scale(), bounds.size.width);
-        let room = bounds.size.width - PAD.x * 2.;
+        let room = bounds.size.width - pad().x * 2.;
         if editor.look.page.is_some() && editor.room != room {
             window.request_animation_frame();
         }
         let lines = shape(plans, width, window);
-        let origin = bounds.origin + point(left, PAD.y);
+        let origin = bounds.origin + point(left, pad().y);
         let laid = Laid { lines, origin };
         let (cursor, selection) = if editor.selected.is_empty() {
             let cursor = laid.position(editor.cursor()).map(|(at, height)| fill(Bounds::new(origin + at, size(px(2.), height)), theme.cursor_insert));
@@ -990,7 +996,7 @@ impl Element for EditorElement {
         {
             let scroll = &editor.scroll;
             let view = scroll.bounds();
-            let cursor = at.y + PAD.y;
+            let cursor = at.y + pad().y;
             let top = -scroll.offset().y;
             let margin = editor.line_height() * MARGIN_LINES;
             let to = if cursor < top + margin {
@@ -1044,7 +1050,7 @@ impl Element for EditorElement {
             window.paint_quad(cursor);
         }
         let laid = Laid { lines: std::mem::take(&mut prepainted.lines), origin: prepainted.origin };
-        let room = bounds.size.width - PAD.x * 2.;
+        let room = bounds.size.width - pad().x * 2.;
         self.editor.update(cx, |editor, _| (editor.laid, editor.reveal, editor.room) = (Some(laid), false, room));
     }
 }
