@@ -75,6 +75,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, ctx),
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
+        KeyBinding::new("ctrl-k", Up, ctx),
+        KeyBinding::new("ctrl-j", Down, ctx),
         KeyBinding::new("alt-left", WordLeft, ctx),
         KeyBinding::new("alt-right", WordRight, ctx),
         KeyBinding::new("cmd-left", LineStart, ctx),
