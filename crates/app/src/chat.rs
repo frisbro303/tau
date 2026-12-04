@@ -269,6 +269,10 @@ impl Chat {
             "jobs" => match tau_agent::tools::run("jobs", &serde_json::json!({ "action": "list" }), std::path::Path::new("/"), &AtomicBool::new(false)) {
                 Ok(list) | Err(list) => list,
             },
+            "plugins" => match tau_agent::plugins::ready() {
+                Some(loaded) => tau_agent::plugins::report(loaded),
+                None => "The plugins are still loading.".into(),
+            },
             "model" if arg.is_empty() => {
                 let others: Vec<String> = self.models.iter().map(|m| m.full()).collect();
                 format!("The model is {}. There are: {}.", self.model, others.join(", "))

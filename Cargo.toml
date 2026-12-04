@@ -8,6 +8,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/agent", "crates/app"]
+# Plugins build for wasm32-wasip2, on their own.
+exclude = ["plugins", "crates/agent/tests/plugin"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -31,6 +33,9 @@ typst-render = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
+# Plugins: WebAssembly components, compiled by Cranelift, sandboxed by WASI.
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 
 [profile.dev]
 debug = "line-tables-only"

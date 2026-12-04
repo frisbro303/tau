@@ -19,6 +19,28 @@ ANTHROPIC_API_KEY=… cargo run                # adds the `anthropic` provider (
 TAU_DEBUG=1 cargo run              # the sidecar's traffic, on stderr
 ```
 
+## Plugins
+
+Plugins add tools, whichever provider runs. A plugin is a WebAssembly component against
+`wit/plugin.wit` (it lists its tools, and runs them): the `.wasm` files in `~/.tau/plugins/` and
+in the project's `.tau/plugins/`, loaded in the background as tau starts (`crates/agent/src/plugins.rs`).
+Each is compiled once, the machine code kept in `~/.tau/cache/plugins/`. `/plugins` lists them.
+
+A plugin runs sandboxed: it sees the project's folder, read-only, and nothing else. More is granted
+in `~/.tau/settings.json`:
+
+```json
+{ "plugins": { "count": { "write": true, "network": true } } }
+```
+
+`plugins/count` is an example, in Rust:
+
+```sh
+rustup target add wasm32-wasip2    # once
+(cd plugins/count && cargo build --release --target wasm32-wasip2)
+mkdir -p ~/.tau/plugins && cp plugins/count/target/wasm32-wasip2/release/count.wasm ~/.tau/plugins/
+```
+
 `script/bundle` builds `target/release/Tau.app`, with its icon (τ, drawn by `script/icon.swift`).
 
 Tests: `cargo test`; live, under your login: `cargo test -p tau-agent -- --ignored`.

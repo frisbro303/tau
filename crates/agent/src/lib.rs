@@ -4,7 +4,8 @@
 //! - [`provider`]: what runs turns, the models they have, and the list they make
 //! - [`sdk`] (`claude`), [`anthropic`], [`openai`]: the providers there are
 //! - [`api`]: Claude's Messages API, streamed
-//! - [`tools`]: read, write, edit, bash, jobs: the only tools, whichever model runs
+//! - [`tools`]: read, write, edit, bash, jobs, and the plugins': the tools, whichever model runs
+//! - [`plugins`]: WebAssembly plugins, with tools of their own
 //! - [`jobs`]: background jobs
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //!
@@ -15,6 +16,7 @@ pub mod api;
 pub mod inbox;
 pub mod jobs;
 pub mod openai;
+pub mod plugins;
 pub mod provider;
 pub mod sdk;
 pub mod tools;
@@ -93,8 +95,10 @@ pub fn system(cwd: &Path) -> String {
 }
 
 impl Agent {
-    /// Every provider there is on this machine ([`provider::registered`]).
+    /// Every provider there is on this machine ([`provider::registered`]), and the
+    /// plugins, loading meanwhile.
     pub fn new(cwd: PathBuf) -> Self {
+        plugins::start(&cwd);
         Self::with(provider::registered(&cwd), cwd)
     }
 

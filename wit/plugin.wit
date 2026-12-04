@@ -1,0 +1,27 @@
+package tau:plugin@0.1.0;
+
+/// A plugin for tau: tools the model can call, whichever provider runs it.
+///
+/// It runs sandboxed, under WASI: it sees the project's folder (read-only unless
+/// it's granted `write` in `~/.tau/settings.json`), no network unless granted
+/// `network`, no environment, and nothing else of the machine. Each call gets a
+/// fresh instance: nothing's kept from one call to the next.
+world plugin {
+  /// A tool, as the model's told of it.
+  record tool {
+    /// Its name: letters, digits, `_` and `-`. The model sees it as
+    /// `<plugin>_<name>`, or as the plugin's name if the two are the same.
+    name: string,
+    /// What it does, for the model.
+    description: string,
+    /// The JSON Schema of its input, as JSON.
+    input-schema: string,
+  }
+
+  /// The tools it has.
+  export tools: func() -> list<tool>;
+
+  /// Run tool `name` (its own name for it) on `input` (JSON): what it says back,
+  /// or an error, which the model's shown as one.
+  export call: func(name: string, input: string) -> result<string, string>;
+}

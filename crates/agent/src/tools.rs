@@ -1,5 +1,6 @@
-//! The model's tools: read, write, edit, and bash, as pi has them. Each takes
-//! its JSON input and gives back text, or an error the model is shown.
+//! The model's tools: read, write, edit, and bash, as pi has them, and the plugins'
+//! ([`crate::plugins`]). Each takes its JSON input and gives back text, or an error
+//! the model is shown.
 
 use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
@@ -15,8 +16,22 @@ const MAX_LINES: usize = 2000;
 const MAX_BYTES: usize = 50 * 1024;
 const BASH_TIMEOUT: u64 = 120;
 
-/// The tools as the API wants them described.
+/// The tools as the API wants them described: tau's own, then the plugins'.
 pub fn schema() -> Value {
+    let mut all = builtin();
+    if let Some(all) = all.as_array_mut() {
+        all.extend(crate::plugins::schema());
+    }
+    all
+}
+
+/// The names of tau's own tools.
+pub fn builtin_names() -> Vec<&'static str> {
+    vec!["read", "write", "edit", "bash", "jobs"]
+}
+
+/// Tau's own tools, described.
+fn builtin() -> Value {
     json!([
         {
             "name": "read",
@@ -77,7 +92,7 @@ pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result
         "bash" if input["background"] == true => crate::jobs::start(input["command"].as_str().ok_or("missing `command`")?, cwd),
         "bash" => bash(input["command"].as_str().ok_or("missing `command`")?, cwd, input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT), cancel),
         "jobs" => crate::jobs::act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
-        _ => Err(format!("there's no tool `{name}`")),
+        _ => crate::plugins::call(name, input, cwd, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
     }
 }
 
@@ -96,7 +111,7 @@ pub fn describe(name: &str, input: &Value) -> String {
             Some(id) => format!("{} {id}", s("action")),
             None => s("action"),
         },
-        _ => input.to_string(),
+        _ => crate::plugins::describe(name, input).unwrap_or_else(|| input.to_string()),
     }
 }
 
@@ -227,6 +242,22 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
         (None, Some(0)) => Ok(out),
         (None, code) => Err(format!("{out}\n[exit code {}]", code.map_or("signal".into(), |c| c.to_string()))),
     }
+}
+
+/// The start of `text`, within the limits.
+pub(crate) fn head(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = 0;
+    let mut bytes = 0;
+    for line in &lines {
+        if kept == MAX_LINES || bytes + line.len() > MAX_BYTES {
+            break;
+        }
+        bytes += line.len() + 1;
+        kept += 1;
+    }
+    let shown = lines[..kept].join("\n");
+    if kept < lines.len() { format!("{shown}\n[{} more lines cut]", lines.len() - kept) } else { text.to_string() }
 }
 
 /// The end of `text`, within the limits.

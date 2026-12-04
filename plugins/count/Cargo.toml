@@ -1,0 +1,22 @@
+# An example plugin: `count`, the lines, words and bytes of the project's files.
+#
+#   cargo build --release --target wasm32-wasip2
+#   cp target/wasm32-wasip2/release/count.wasm ~/.tau/plugins/
+[package]
+name = "count"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1"
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]
