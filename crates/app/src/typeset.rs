@@ -81,6 +81,8 @@ struct Look {
     /// Pixels to a point.
     scale_x100: u32,
     colors: Vec<String>,
+    /// Code alone (a tool's command or output): no box around it, no margin.
+    bare: bool,
 }
 
 struct Job {
@@ -120,7 +122,13 @@ fn hex(color: Hsla) -> String {
 fn look(width: f32, scale: f32, zoom: f32, t: &Theme) -> Look {
     let colors =
         [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent].into_iter().chain(t.syntax).map(hex).collect();
-    Look { width: (width / zoom).max(100.).round() as u32, zoom_x100: (zoom * 100.).round() as u32, scale_x100: (scale * 100.).round() as u32, colors }
+    Look {
+        width: (width / zoom).max(100.).round() as u32,
+        zoom_x100: (zoom * 100.).round() as u32,
+        scale_x100: (scale * 100.).round() as u32,
+        colors,
+        bare: false,
+    }
 }
 
 /// Reply `slot`'s `source` (`streaming`: still coming), typeset a block at a time,
@@ -136,31 +144,71 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
         // The block being written: what's open in it, closed for now.
         let writing = streaming && i + 1 == count;
         let typst = if writing { repair(text) } else { text.to_string() };
-        let piece = format!("{slot}-{i}");
-        let key = {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            (&typst, &look).hash(&mut h);
-            h.finish()
-        };
-        let last = state.last.get(&piece).cloned();
-        shown.push(match state.done.get(&key).cloned() {
-            Some(Ok(page)) => {
-                state.last.insert(piece, page.clone());
-                Shown::Page(page)
-            }
-            // Half-written, it may not compile yet: what was, or the text.
-            Some(Err(_)) if writing => last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page),
-            Some(Err(why)) => Shown::Failed(text.to_string(), why),
-            None => {
-                if state.asked.insert(key, ()).is_none() {
-                    let job = Job { key, slot: piece, source: typst, look: look.clone() };
-                    state.send.get_or_insert_with(start).send(job).ok();
-                }
-                last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page)
-            }
-        });
+        shown.push(piece(&mut state, format!("{slot}-{i}"), typst, text, writing, &look));
     }
     shown
+}
+
+/// `text` as code, whole (a tool's command, or what it said): in `lang`'s colors, or
+/// all in `color`; `width` pixels wide in `window`, at its zoom, and kept as `slot`.
+pub fn code(slot: &str, text: &str, lang: Option<&str>, color: Hsla, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
+    let look = Look { bare: true, ..look(width, window.scale_factor(), crate::zoom::get(), t) };
+    let text = text.trim_end();
+    piece(&mut state(), slot.to_string(), code_source(text, lang, color), text, false, &look)
+}
+
+/// The Typst for [`code`].
+fn code_source(text: &str, lang: Option<&str>, color: Hsla) -> String {
+    let quoted = typst_string(text);
+    match lang {
+        Some(lang) => format!("#raw(block: true, lang: {}, {quoted})", typst_string(lang)),
+        None => format!("#set raw(theme: none)\n#text(fill: rgb(\"#{}\"), raw(block: true, {quoted}))", hex(color)),
+    }
+}
+
+/// `text` as a Typst string literal.
+fn typst_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("    "),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Piece `name` (`typst`, from `text`; `writing`: still coming), as it's been typeset,
+/// or asked to be.
+fn piece(state: &mut State, name: String, typst: String, text: &str, writing: bool, look: &Look) -> Shown {
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&typst, look).hash(&mut h);
+        h.finish()
+    };
+    let last = state.last.get(&name).cloned();
+    match state.done.get(&key).cloned() {
+        Some(Ok(page)) => {
+            state.last.insert(name, page.clone());
+            Shown::Page(page)
+        }
+        // Half-written, it may not compile yet: what was, or the text.
+        Some(Err(_)) if writing => last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page),
+        Some(Err(why)) => Shown::Failed(text.to_string(), why),
+        None => {
+            if state.asked.insert(key, ()).is_none() {
+                let job = Job { key, slot: name, source: typst, look: look.clone() };
+                state.send.get_or_insert_with(start).send(job).ok();
+            }
+            last.map_or_else(|| Shown::Plain(text.to_string()), Shown::Page)
+        }
+    }
 }
 
 /// Where `source`'s blocks are: what's between blank lines, but a code fence whole.
@@ -339,12 +387,17 @@ fn preamble(look: &Look) -> String {
          #set raw(theme: \"/pi.tmTheme\")\n\
          #show raw: set text(font: (\"Menlo\", \"DejaVu Sans Mono\"), size: {MONO_SIZE}pt)\n\
          #show raw.where(block: false): it => box(fill: {code_bg}, inset: (x: 3pt), outset: (y: 3pt), radius: 3pt, text(fill: {code}, it))\n\
-         #show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)\n\
+         {code_block}\n\
          #set table(stroke: 0.5pt + {border}, inset: 7pt)\n\
          #set list(marker: text(fill: {accent})[•])\n\
          #set enum(numbering: n => text(fill: {accent})[#n.])\n",
         width = look.width,
         accent = c(7),
+        code_block = if look.bare {
+            "#set page(margin: 0pt)".to_string()
+        } else {
+            format!("#show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)")
+        },
     )
 }
 
@@ -552,6 +605,19 @@ mod tests {
         assert_eq!(text, "Mean", "the heading's glyphs, in order");
         let linked = doc.typeset("see #link(\"https://typst.app\")[Typst]", &look).unwrap();
         assert_eq!(linked.links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["https://typst.app"]);
+    }
+
+    #[test]
+    fn code_is_typeset_bare_and_its_text_kept() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let look = Look { bare: true, ..look(800., 1., 1., &theme) };
+        let command = "cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more\nls\tx";
+        let page = doc.typeset(&code_source(command, Some("bash"), theme.accent), &look).unwrap();
+        let lines: Vec<String> = (1..=2).map(|n| page.glyphs.iter().filter(|g| g.line == n).map(|g| g.text.as_str()).collect()).collect();
+        assert_eq!(lines, ["cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more", "ls    x"]);
+        assert!(page.height < 40., "two lines, no box around them: {}", page.height);
+        assert!(doc.typeset(&code_source("plain #text $ [", None, theme.dim), &look).is_ok(), "markup in it is only text");
     }
 
     #[test]

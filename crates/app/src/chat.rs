@@ -12,10 +12,16 @@
 //!
 //! A background job finishing is told to the model as a steer is; if it's idle, that
 //! starts a turn.
+//!
+//! The conversation doesn't scroll itself as the agent works: the user follows along,
+//! and a "↓" says there's more. Tools' commands and output are typeset (bash's
+//! highlighted) and selectable like replies, each with how long it ran. Files dropped
+//! on the window go into the prompt as paths.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui::AnimationExt as _;
@@ -47,12 +53,17 @@ enum Item {
         text: String,
         slot: u64,
     },
+    /// A tool the model called: typeset (and selectable) as blocks `slot`, like replies.
     Tool {
         id: String,
         name: String,
         summary: String,
         output: Option<(String, bool)>,
         open: bool,
+        slot: u64,
+        started: Instant,
+        /// How long it ran, once it's done.
+        took: Option<Duration>,
     },
     Error(String),
     Note(String),
@@ -83,8 +94,9 @@ pub struct Chat {
     /// The models the login can use: what `/model` takes.
     models: Vec<tau_agent::Model>,
     input: Entity<TextField>,
-    /// While a turn runs: what stops it.
+    /// While a turn runs: what stops it, and when it began.
     working: Option<Arc<AtomicBool>>,
+    turn_started: Option<Instant>,
     after: AfterTurn,
     /// What the user wrote while it works, not yet handed over (the inbox has them too).
     queued: Vec<String>,
@@ -182,6 +194,7 @@ impl Chat {
             models: vec![],
             input,
             working: None,
+            turn_started: None,
             after: AfterTurn::Send,
             queued: vec![],
             followups: Default::default(),
@@ -295,13 +308,29 @@ impl Chat {
     /// A turn with `prompt` (empty: only what's in the inbox, a job's end, say).
     fn start_turn(&mut self, prompt: String, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone() else { return };
+        // What the user sends is shown; what comes of it, they scroll to.
         if !prompt.is_empty() {
             self.items.push(Item::User(prompt.clone()));
+            self.scroll.scroll_to_bottom();
         }
-        self.scroll.scroll_to_bottom();
         self.after = AfterTurn::Send;
         let cancel = Arc::new(AtomicBool::new(false));
         self.working = Some(cancel.clone());
+        self.turn_started = Some(Instant::now());
+        // The clocks (the turn's, and a running tool's) go on while it works.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let going = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.working.is_some()
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
         self.input.update(cx, |field, cx| field.set_placeholder(WORKING_PLACEHOLDER, cx));
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Event>();
@@ -388,9 +417,9 @@ impl Chat {
         cx.notify();
     }
 
+    /// What the agent did: added where it goes, without scrolling to it. The user follows
+    /// along at their own pace (the "↓" says there's more).
     fn apply(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
-        // Keep following the end, unless the user has scrolled up.
-        let following = -self.scroll.offset().y >= self.scroll.max_offset().height - px(40.);
         for event in events {
             match event {
                 Event::Text(text) => match self.items.last_mut() {
@@ -408,11 +437,16 @@ impl Chat {
                         self.items.push(Item::User(text));
                     }
                 }
-                Event::ToolCall { id, name, summary } => self.items.push(Item::Tool { id, name, summary, output: None, open: false }),
+                Event::ToolCall { id, name, summary } => {
+                    self.slots += 1;
+                    self.items.push(Item::Tool { id, name, summary, output: None, open: false, slot: self.slots, started: Instant::now(), took: None })
+                }
                 Event::ToolResult { id, output, error } => {
-                    if let Some(Item::Tool { output: slot, .. }) = self.items.iter_mut().rev().find(|item| matches!(item, Item::Tool { id: i, .. } if *i == id))
+                    if let Some(Item::Tool { output: slot, started, took, .. }) =
+                        self.items.iter_mut().rev().find(|item| matches!(item, Item::Tool { id: i, .. } if *i == id))
                     {
                         *slot = Some((output, error));
+                        *took = Some(started.elapsed());
                     }
                 }
                 Event::Usage { context, written } => self.usage = Some((context, written)),
@@ -420,14 +454,12 @@ impl Chat {
                 Event::Done => self.turn_ended(cx),
             }
         }
-        if following {
-            self.scroll.scroll_to_bottom();
-        }
         cx.notify();
     }
 
     fn turn_ended(&mut self, cx: &mut Context<Self>) {
         let stopped = self.working.take().is_some_and(|cancel| cancel.load(Ordering::SeqCst));
+        self.turn_started = None;
         self.input.update(cx, |field, cx| field.set_placeholder(IDLE_PLACEHOLDER, cx));
         let left = inbox::take_back();
         self.queued.clear();
@@ -453,7 +485,21 @@ impl Chat {
         }
     }
 
+    /// Files, put in the prompt where the cursor is, as [`mention`] has them.
+    fn attach(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let text = paths.iter().map(|p| mention(p, &self.cwd)).collect::<Vec<_>>().join(" ");
+        let before = self.input.read(cx).text().to_string();
+        let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+        self.input.update(cx, |field, cx| field.insert(&format!("{gap}{text} "), cx));
+        self.input.read(cx).focus(window);
+        cx.notify();
+    }
+
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // A drag across its text selects it: that's not a click.
+        if crate::pick::selected().is_some() {
+            return;
+        }
         if let Some(Item::Tool { open, .. }) = self.items.get_mut(ix) {
             *open = !*open;
             cx.notify();
@@ -469,23 +515,34 @@ impl Chat {
             }
             Item::Error(text) => div().px_1().text_color(theme.danger).child(text.clone()).into_any_element(),
             Item::Note(text) => div().px_1().text_sm().text_color(theme.dim).child(text.clone()).into_any_element(),
-            Item::Tool { name, summary, output, open, .. } => {
+            Item::Tool { name, summary, output, open, slot, started, took, .. } => {
                 let bg: Hsla = match output {
                     None => theme.tool_pending,
                     Some((_, false)) => theme.tool_success,
                     Some((_, true)) => theme.tool_error,
                 };
+                let zoom = crate::zoom::get();
+                // Inside the transcript's padding and the row's; the command also beside the
+                // tool's name and its clock (Menlo's 12px figures are 7.22px wide).
+                let row = f32::from(window.viewport_size().width) - (2. * 16. + 2. * 12.) * zoom;
+                let beside = row - ((name.chars().count() + 9) as f32 * 7.23 + 16.) * zoom;
+                let command = if *open { summary.to_string() } else { first_line(summary).to_string() };
+                let lang = (name == "bash").then_some("bash");
+                let shown = crate::typeset::code(&format!("tool{slot}-command"), &command, lang, theme.accent, beside, window, theme);
+                let clock = took.unwrap_or_else(|| started.elapsed());
                 let header = div()
                     .flex()
                     .gap_2()
-                    .child(div().font_weight(FontWeight::BOLD).text_color(theme.foreground).child(name.clone()))
-                    .child(div().flex_1().text_color(theme.accent).child(first_line(summary)));
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(theme.foreground).child(name.clone()))
+                    .child(div().flex_1().min_w_0().child(self.render_shown(slot * 10_000, shown, theme.accent, theme)))
+                    .child(div().flex_none().text_color(theme.dim).child(elapsed(clock, took.is_some())));
                 let body = output.as_ref().filter(|(out, _)| !out.is_empty()).map(|(out, _)| {
                     let lines: Vec<&str> = out.lines().collect();
                     let shown = if *open || lines.len() <= FOLDED_LINES { out.clone() } else { lines[..FOLDED_LINES].join("\n") };
+                    let page = crate::typeset::code(&format!("tool{slot}-output"), &shown, None, theme.muted_foreground, row, window, theme);
                     let more = (!*open && lines.len() > FOLDED_LINES)
                         .then(|| div().text_color(theme.dim).child(format!("… {} more lines (click to show)", lines.len() - FOLDED_LINES)));
-                    div().mt_1().text_color(theme.muted_foreground).child(shown).children(more)
+                    div().mt_1().child(self.render_shown(slot * 10_000 + 1, page, theme.muted_foreground, theme)).children(more)
                 });
                 div()
                     .id(("tool", ix))
@@ -540,16 +597,22 @@ impl Chat {
         let zoom = crate::zoom::get();
         let width = f32::from(window.viewport_size().width) - (2. * 16. + 2. * 4.) * zoom;
         let blocks = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), zoom, theme);
-        let pieces = blocks.into_iter().enumerate().map(|(i, shown)| match shown {
+        let pieces = blocks.into_iter().enumerate().map(|(i, shown)| self.render_shown(slot * 10_000 + i as u64, shown, theme.foreground, theme));
+        div().px_1().flex().flex_col().gap(px(10.)).children(pieces).into_any_element()
+    }
+
+    /// A typeset block, selectable as block `id`; until it's typeset, its text in `color`.
+    fn render_shown(&self, id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &Theme) -> AnyElement {
+        match shown {
             crate::typeset::Shown::Page(page) => div()
                 .relative()
                 .flex_none()
                 .w(gpui::px(page.width))
                 .h(gpui::px(page.height))
                 .child(img(page.image).size_full())
-                .child(crate::pick::overlay(slot * 10_000 + i as u64, page.glyphs, page.links, theme.link.opacity(0.35)))
+                .child(crate::pick::overlay(id, page.glyphs, page.links, theme.link.opacity(0.35)))
                 .into_any_element(),
-            crate::typeset::Shown::Plain(text) => div().whitespace_normal().child(text).into_any_element(),
+            crate::typeset::Shown::Plain(text) => div().whitespace_normal().text_color(color).child(text).into_any_element(),
             crate::typeset::Shown::Failed(text, why) => div()
                 .flex()
                 .flex_col()
@@ -557,8 +620,25 @@ impl Chat {
                 .child(div().font_family(theme.mono_font.clone()).text_size(px(12.)).text_color(theme.muted_foreground).child(text))
                 .child(div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
                 .into_any_element(),
-        });
-        div().px_1().flex().flex_col().gap(px(10.)).children(pieces).into_any_element()
+        }
+    }
+}
+
+/// A file, as the prompt mentions it: from the project if it's in it, quoted if it has spaces.
+fn mention(path: &std::path::Path, cwd: &std::path::Path) -> String {
+    let shown = path.strip_prefix(cwd).ok().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path).to_string_lossy().to_string();
+    let shown = if path.is_dir() && !shown.ends_with('/') { format!("{shown}/") } else { shown };
+    if shown.contains(char::is_whitespace) || shown.contains('\'') { format!("\"{}\"", shown.replace('"', "\\\"")) } else { shown }
+}
+
+/// How long something's run: whole seconds while it runs, tenths once it's done (under a minute).
+fn elapsed(time: Duration, done: bool) -> String {
+    let secs = time.as_secs();
+    match secs {
+        0..60 if done => format!("{:.1}s", time.as_secs_f32()),
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
     }
 }
 
@@ -632,7 +712,7 @@ impl Render for Chat {
         let jobs_running = jobs::running();
         let status = match (&self.working, self.usage) {
             (Some(cancel), _) if cancel.load(Ordering::SeqCst) => "stopping…".to_string(),
-            (Some(_), _) => "working…".to_string(),
+            (Some(_), _) => format!("working… {}", elapsed(self.turn_started.map(|t| t.elapsed()).unwrap_or_default(), false)),
             (None, Some((context, written))) => format!("context {} · written {}", tokens(context), tokens(written)),
             (None, None) => String::new(),
         };
@@ -660,9 +740,32 @@ impl Render for Chat {
                     label.opacity(if done < 0.5 { 1. } else { 1. - (done - 0.5) / 0.5 })
                 })
         });
+        // Not following along: there's more below, a click away.
+        let below = (!self.items.is_empty() && self.scroll.max_offset().height + self.scroll.offset().y > px(40.)).then(|| {
+            div().absolute().bottom(px(10.)).left_0().w_full().flex().justify_center().child(
+                div()
+                    .id("more-below")
+                    .px_3()
+                    .py(px(2.))
+                    .rounded_md()
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .text_color(if self.working.is_some() { theme.accent } else { theme.dim })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.scroll.scroll_to_bottom();
+                        cx.notify();
+                    }))
+                    .child("↓"),
+            )
+        });
         div()
             .key_context("Chat")
             .relative()
+            // Files dropped on the window: their paths, into the prompt, for the agent to read.
+            .on_drop(cx.listener(|this, dropped: &gpui::ExternalPaths, window, cx| this.attach(dropped.paths(), window, cx)))
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
             .on_action(|_: &CopySelected, _, cx| {
                 crate::pick::copy(cx);
@@ -696,12 +799,14 @@ impl Render for Chat {
                     )
                     .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
                     .children(self.items.is_empty().then(|| self.welcome(&theme)))
+                    .children(below)
                     .children(copied),
             )
             .child(
                 div()
                     .border_t_1()
                     .border_color(if self.working.is_some() { theme.accent } else { theme.border })
+                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.user_message))
                     .bg(theme.surface)
                     .px_4()
                     .py_3()
@@ -723,5 +828,26 @@ impl Render for Chat {
                     .text_color(theme.dim)
                     .child(div().flex().gap_3().children(jobs).child(status).child(self.model.clone())),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_file_is_mentioned_from_the_project_and_quoted_if_need_be() {
+        let cwd = std::path::Path::new("/work/tau");
+        assert_eq!(mention(std::path::Path::new("/work/tau/src/main.rs"), cwd), "src/main.rs");
+        assert_eq!(mention(std::path::Path::new("/tmp/My Shot.png"), cwd), "\"/tmp/My Shot.png\"");
+        assert_eq!(mention(cwd, cwd), "/work/tau");
+    }
+
+    #[test]
+    fn time_is_whole_seconds_running_and_tenths_done() {
+        assert_eq!(elapsed(Duration::from_millis(3700), false), "3s");
+        assert_eq!(elapsed(Duration::from_millis(3700), true), "3.7s");
+        assert_eq!(elapsed(Duration::from_secs(65), true), "1m 05s");
+        assert_eq!(elapsed(Duration::from_secs(3720), false), "1h 02m");
     }
 }
