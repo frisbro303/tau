@@ -50,19 +50,25 @@ to go to it.
 
 Everything on screen is a surface: a plugin, and what it lays out (`crates/app/src/surface.rs`).
 Tau tells the plugin what happens, and does what it asks, all in plain data (`crates/protocol`):
-it draws the plugin's layout of nodes (text, Typst, code, diffs, rows, frames, buttons, columns),
-and hosts the parts that place things: the blocks it shows (scrolled, typeset, selectable), the
-fields typed in, and other surfaces. It runs the plugin's agents, and saves what it gives.
+it draws the plugin's layout of nodes (text, Typst, whole documents, code, diffs, rows, frames,
+buttons, columns, splits), and hosts the parts that place things: the blocks it shows (scrolled,
+typeset, selectable), the fields typed in, editors (`crates/app/src/ui/editor.rs`, their changes
+told as they happen), and other surfaces. It runs the plugin's agents, and saves what it gives.
 
 The window is a surface of the `sessions` plugin (`plugins/sessions`): which sessions are open,
 which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is put together are its. The
 sessions are surfaces it places, each of its own plugin. Chat (`plugins/chat`) is one: its
 conversation, the queue, the prompt and its command list, and its status bar are its layout. A
 session's plugin can ask for the finder, for another session, or to be closed; the sessions
-plugin decides.
+plugin decides. Write (`plugins/write`) is another: a Typst document in an editor, typeset beside
+it, with an agent whose edits wait as diffs for the user to accept or reject.
+
+A plugin can't touch files, but for what the user picks for it (a file to open, a folder, or
+where to save one): those, and what's in them, it can read and write. What's been picked is kept
+with the session.
 
 Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
-`script/bundle` ships chat and sessions in `Tau.app`.
+`script/bundle` ships chat, sessions and write in `Tau.app`.
 
 ## Plugins
 
@@ -70,8 +76,8 @@ The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
 (`wit/plugin.wit`) gives the model tools, whichever provider runs. A session plugin
 (`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
 one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
-file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat and sessions) are
-allowed from the start.
+file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat, sessions and write)
+are allowed from the start.
 
 They're loaded in the background as tau starts (`crates/agent/src/plugins.rs`). Each is compiled
 once, the machine code kept in `~/.tau/cache/plugins/`. `/plugins` lists them.

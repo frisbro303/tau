@@ -11,7 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
@@ -21,10 +21,11 @@ use tau_agent::host::{Host as Agents, Incoming};
 use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Node, Open, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Effect, Event, Fill, Pick, Frame, Key, Listed, Node, Open, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
 
 use crate::nodes::{Host, Place, draw};
 use crate::theme::theme;
+use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
 use crate::zoom::px;
 
@@ -68,8 +69,51 @@ struct Block {
 }
 
 struct Field {
-    view: Entity<TextField>,
+    view: View,
     _subscription: Subscription,
+}
+
+/// A line to type in, or an editor.
+enum View {
+    Line(Entity<TextField>),
+    Text(Entity<Editor>),
+}
+
+/// What a layout wants of a field: a line, with its placeholder, or an editor, monospaced or not.
+#[derive(Clone, PartialEq)]
+enum Wanted {
+    Line(String),
+    Text(bool),
+}
+
+impl View {
+    fn text<'a>(&self, cx: &'a App) -> &'a str {
+        match self {
+            View::Line(line) => line.read(cx).text(),
+            View::Text(editor) => editor.read(cx).text(),
+        }
+    }
+
+    fn set_text(&self, text: String, cx: &mut App) {
+        match self {
+            View::Line(line) => line.update(cx, |line, cx| line.set_text(text, cx)),
+            View::Text(editor) => editor.update(cx, |editor, cx| editor.set_text(text, cx)),
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &App) {
+        match self {
+            View::Line(line) => line.read(cx).focus(window),
+            View::Text(editor) => editor.read(cx).focus(window),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            View::Line(line) => div().w_full().child(line.clone()).into_any_element(),
+            View::Text(editor) => div().flex_1().min_h_0().w_full().child(editor.clone()).into_any_element(),
+        }
+    }
 }
 
 struct Child {
@@ -94,6 +138,8 @@ pub struct Surface {
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
     fields: BTreeMap<String, Field>,
+    /// What the user's picked for its plugin: it can read and write these, and what's in them.
+    granted: Vec<PathBuf>,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -153,6 +199,7 @@ impl Surface {
             pinned: false,
             ending: false,
             fields: BTreeMap::new(),
+            granted: vec![],
             beside: vec![],
             shown: false,
             unseen: false,
@@ -172,8 +219,9 @@ impl Surface {
             surface.session = Some(id);
             surface.description = saved["description"].as_str().map(str::to_string);
             surface.pinned = true;
+            surface.granted = saved["granted"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(PathBuf::from)).collect();
             if let Some(fields) = saved.as_object_mut() {
-                for ours in ["plugin", "description", "agent"] {
+                for ours in ["plugin", "description", "agent", "granted"] {
                     fields.remove(ours);
                 }
             }
@@ -263,9 +311,31 @@ impl Surface {
             }
             Effect::SetField { id, text } => {
                 if let Some(field) = self.fields.get(&id) {
-                    field.view.update(cx, |field, cx| field.set_text(text, cx));
+                    field.view.set_text(text, cx);
                 }
                 None
+            }
+            Effect::Edit { id, from, to, text } => {
+                if let Some(Field { view: View::Text(editor), .. }) = self.fields.get(&id) {
+                    editor.update(cx, |editor, cx| editor.edit(from, to, &text, cx));
+                }
+                None
+            }
+            Effect::Pick(pick) => {
+                self.pick(pick, window, cx);
+                None
+            }
+            Effect::Read(path) => {
+                let text = granted(&self.granted, &path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
+                Some(Event::Read { path, text })
+            }
+            Effect::Write { path, text } => {
+                let done = granted(&self.granted, &path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
+                Some(Event::Wrote { path, done })
+            }
+            Effect::List(path) => {
+                let files = granted(&self.granted, &path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
+                Some(Event::Files { path, files })
             }
             Effect::Scroll(scroll) => {
                 let page = self.scroll.bounds().size.height * 0.5;
@@ -344,11 +414,45 @@ impl Surface {
         event.into_iter().collect()
     }
 
+    /// The user's asked to pick something for its plugin: what they pick, it's told, and may use.
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let options = |files, directories| gpui::PathPromptOptions { files, directories, multiple: false, prompt: None };
+        let home = std::env::home_dir().unwrap_or_default();
+        let picked = match pick {
+            Pick::File => cx.prompt_for_paths(options(true, false)),
+            Pick::Folder => cx.prompt_for_paths(options(false, true)),
+            Pick::New(name) => {
+                let new = cx.prompt_for_new_path(&home, Some(&name));
+                cx.spawn_in(window, async move |this, cx| {
+                    let picked = new.await.ok().and_then(Result::ok).flatten();
+                    this.update_in(cx, |this, window, cx| this.picked(picked, window, cx)).ok();
+                })
+                .detach();
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
+            this.update_in(cx, |this, window, cx| this.picked(picked, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn picked(&mut self, picked: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = picked.and_then(|path| resolved(&path).ok());
+        if let Some(path) = &picked
+            && !self.granted.contains(path)
+        {
+            self.granted.push(path.clone());
+        }
+        self.tell(Event::Picked(picked.map(|path| path.display().to_string())), window, cx);
+    }
+
     /// Its plugin's layout: the fields it has are made, and one new to it is typed in.
     fn lay_out(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
         let mut wanted = vec![];
         fields_in(&node, &mut wanted);
-        let had: Vec<(String, String)> = self
+        let had: Vec<(String, Wanted)> = self
             .layout
             .as_ref()
             .map(|layout| {
@@ -358,21 +462,26 @@ impl Surface {
             })
             .unwrap_or_default();
         self.layout = Some(node);
-        for (id, placeholder) in &wanted {
-            if !self.fields.contains_key(id) {
-                let field = self.field(id.clone(), window, cx);
+        for (id, want) in &wanted {
+            let fits = matches!((self.fields.get(id).map(|field| &field.view), want), (Some(View::Line(_)), Wanted::Line(_)) | (Some(View::Text(_)), Wanted::Text(_)));
+            if !fits {
+                let field = self.field(id.clone(), want, window, cx);
                 self.fields.insert(id.clone(), field);
             }
-            self.fields[id].view.update(cx, |field, cx| field.set_placeholder(placeholder.clone(), cx));
+            match (&self.fields[id].view, want) {
+                (View::Line(line), Wanted::Line(placeholder)) => line.update(cx, |line, cx| line.set_placeholder(placeholder.clone(), cx)),
+                (View::Text(editor), Wanted::Text(mono)) => editor.update(cx, |editor, cx| editor.set_mono(*mono, cx)),
+                _ => {}
+            }
         }
         let new = wanted.iter().find(|(id, _)| !had.iter().any(|(was, _)| was == id));
         if let Some((id, _)) = new
             && self.shown
         {
             if self.root {
-                self.fields[id].view.update(cx, |field, cx| field.set_text("", cx));
+                self.fields[id].view.set_text(String::new(), cx);
             }
-            self.fields[id].view.read(cx).focus(window);
+            self.fields[id].view.focus(window, cx);
         } else if self.root
             && wanted.is_empty()
             && !had.is_empty()
@@ -383,7 +492,21 @@ impl Surface {
     }
 
     /// A field, `id`: what's typed in it, and its keys, told.
-    fn field(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Field {
+    fn field(&mut self, id: String, want: &Wanted, window: &mut Window, cx: &mut Context<Self>) -> Field {
+        if let Wanted::Text(mono) = want {
+            let view = cx.new(|cx| Editor::new(*mono, cx));
+            let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+                let field = id.clone();
+                let event = match event.clone() {
+                    EditorEvent::Edited { from, to, text } => Event::Edited { field, from, to, text },
+                    EditorEvent::Selected(range) => Event::Selected { field, from: range.start, to: range.end },
+                    EditorEvent::Save => Event::Key { field: Some(field), key: Key::Save },
+                    EditorEvent::Escape => Event::Key { field: Some(field), key: Key::Escape },
+                };
+                this.tell(event, window, cx);
+            });
+            return Field { view: View::Text(view), _subscription: subscription };
+        }
         let view = cx.new(|cx| TextField::new("", "", cx));
         let subscription = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
             let field = id.clone();
@@ -403,14 +526,17 @@ impl Surface {
             };
             this.tell(event, window, cx);
         });
-        Field { view, _subscription: subscription }
+        Field { view: View::Line(view), _subscription: subscription }
     }
 
     /// The first field it lays out: where what's dropped on it goes.
     fn first_field(&self) -> Option<&Entity<TextField>> {
         let mut all = vec![];
         fields_in(self.layout.as_ref()?, &mut all);
-        all.first().and_then(|(id, _)| self.fields.get(id)).map(|field| &field.view)
+        all.iter().find_map(|(id, _)| match self.fields.get(id).map(|field| &field.view) {
+            Some(View::Line(line)) => Some(line),
+            _ => None,
+        })
     }
 
     fn scroll_by(&mut self, by: gpui::Pixels) {
@@ -468,7 +594,7 @@ impl Surface {
 
     /// Nothing said, typed or going on: it can give way without a trace.
     fn blank(&self, cx: &App) -> bool {
-        let typed = self.fields.values().any(|field| !field.view.read(cx).text().is_empty());
+        let typed = self.fields.values().any(|field| !field.view.text(cx).is_empty());
         self.session.is_none() && (self.asking.is_some() || self.plugin.save().is_none()) && !self.busy() && !typed
     }
 
@@ -488,6 +614,9 @@ impl Surface {
         session.insert("plugin".into(), self.plugin.name().into());
         session.insert("description".into(), self.description().into());
         session.insert("agent".into(), self.agents.save());
+        if !self.granted.is_empty() {
+            session.insert("granted".into(), self.granted.iter().map(|path| path.display().to_string()).collect());
+        }
         let id = match self.session {
             Some(id) => id,
             None => store.create().map_err(|e| e.to_string())?,
@@ -733,7 +862,7 @@ impl Surface {
         fn over(node: &Node) -> bool {
             match node {
                 Node::Over { .. } => true,
-                Node::Row { children, .. } | Node::Column(children) => children.iter().any(over),
+                Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().any(over),
                 Node::Frame(frame) => frame.children.iter().any(over),
                 _ => false,
             }
@@ -790,7 +919,7 @@ impl Host for Surface {
 
     fn field(&self, id: &str) -> AnyElement {
         match self.fields.get(id) {
-            Some(field) => div().w_full().child(field.view.clone()).into_any_element(),
+            Some(field) => field.view.element(),
             None => div().into_any_element(),
         }
     }
@@ -817,11 +946,54 @@ fn source_in(node: &mut Node) -> Option<&mut String> {
     }
 }
 
-/// The fields in `node`, in order: their ids and placeholders.
-fn fields_in(node: &Node, out: &mut Vec<(String, String)>) {
+/// `path`, if it's one of `granted` or in one: as it really is.
+fn granted(granted: &[PathBuf], path: &str) -> Result<PathBuf, String> {
+    let path = resolved(Path::new(path))?;
+    match granted.iter().any(|ok| path.starts_with(ok)) {
+        true => Ok(path),
+        false => Err(format!("{} hasn't been picked", path.display())),
+    }
+}
+
+/// `path` with its links and `..` resolved, if it's there, or if the folder it'd be in is.
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{} isn't a full path", path.display()));
+    }
+    if let Ok(real) = path.canonicalize() {
+        return Ok(real);
+    }
+    match (path.parent().map(Path::canonicalize), path.file_name()) {
+        (Some(Ok(folder)), Some(name)) if name != ".." => Ok(folder.join(name)),
+        _ => Err(format!("there's no {}", path.display())),
+    }
+}
+
+/// `text` written to `file` whole: a new file, moved over the old.
+fn write(file: &Path, text: &str) -> std::io::Result<()> {
+    let new = file.with_file_name(format!(".{}.tau-new", file.file_name().unwrap_or_default().to_string_lossy()));
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, file)
+}
+
+fn files(folder: &Path) -> std::io::Result<Vec<String>> {
+    let mut all: Vec<String> = std::fs::read_dir(folder)?
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) { name + "/" } else { name }
+        })
+        .collect();
+    all.sort();
+    Ok(all)
+}
+
+/// The fields in `node`, in order: their ids and what they're to be.
+fn fields_in(node: &Node, out: &mut Vec<(String, Wanted)>) {
     match node {
-        Node::Field { id, placeholder } => out.push((id.clone(), placeholder.clone())),
-        Node::Row { children, .. } | Node::Column(children) => children.iter().for_each(|child| fields_in(child, out)),
+        Node::Field { id, placeholder } => out.push((id.clone(), Wanted::Line(placeholder.clone()))),
+        Node::Editor { id, mono } => out.push((id.clone(), Wanted::Text(*mono))),
+        Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().for_each(|child| fields_in(child, out)),
         Node::Frame(frame) => frame.children.iter().for_each(|child| fields_in(child, out)),
         Node::Over { under, over } => {
             fields_in(under, out);
@@ -833,15 +1005,16 @@ fn fields_in(node: &Node, out: &mut Vec<(String, String)>) {
 
 /// Each surface `node` places, with what goes beside it; and where its blocks are, what's
 /// shown while there are none.
-fn placed<'a>(node: &'a Node, sessions: &mut Vec<(u64, Vec<Node>)>, blocks: &mut Option<Option<&'a Node>>) {
+fn placed<'a>(node: &'a Node, share: f32, sessions: &mut Vec<(u64, Vec<Node>)>, blocks: &mut Option<(Option<&'a Node>, f32)>) {
     match node {
         Node::Session { key, beside } => sessions.push((*key, beside.clone())),
-        Node::Blocks { empty } => *blocks = Some(empty.as_deref()),
-        Node::Row { children, .. } | Node::Column(children) => children.iter().for_each(|child| placed(child, sessions, blocks)),
-        Node::Frame(frame) => frame.children.iter().for_each(|child| placed(child, sessions, blocks)),
+        Node::Blocks { empty } => *blocks = Some((empty.as_deref(), share)),
+        Node::Row { children, .. } | Node::Column(children) => children.iter().for_each(|child| placed(child, share, sessions, blocks)),
+        Node::Split(children) => children.iter().for_each(|child| placed(child, share / children.len() as f32, sessions, blocks)),
+        Node::Frame(frame) => frame.children.iter().for_each(|child| placed(child, share, sessions, blocks)),
         Node::Over { under, over } => {
-            placed(under, sessions, blocks);
-            placed(over, sessions, blocks);
+            placed(under, share, sessions, blocks);
+            placed(over, share, sessions, blocks);
         }
         _ => {}
     }
@@ -896,7 +1069,7 @@ fn mention(path: &std::path::Path, home: &std::path::Path) -> String {
 
 impl Surface {
     /// Its blocks, scrolled: as many as are in view, typeset; the others as tall as they were.
-    fn draw_blocks(&mut self, empty: Option<&Node>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_blocks(&mut self, empty: Option<&Node>, share: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         if let Some(ratio) = self.transcript.fit(self.blocks.len(), crate::zoom::get()) {
             let mut offset = self.scroll.offset();
@@ -905,7 +1078,7 @@ impl Surface {
         }
         let (from, view) = (-self.scroll.offset().y, self.scroll.bounds().size.height);
         let mut pending = false;
-        let width = f32::from(window.viewport_size().width) - 2. * 16. * crate::zoom::get();
+        let width = f32::from(window.viewport_size().width) * share - 2. * 16. * crate::zoom::get();
         let items = (0..self.blocks.len())
             .map(|ix| {
                 let busy = self.blocks[ix].growing;
@@ -980,7 +1153,7 @@ impl Render for Surface {
         let layout = self.layout.clone().or_else(|| self.focused.map(|key| Node::Session { key, beside: vec![] }));
         let (mut sessions, mut blocks) = (vec![], None);
         if let Some(layout) = &layout {
-            placed(layout, &mut sessions, &mut blocks);
+            placed(layout, 1., &mut sessions, &mut blocks);
         }
         for (key, beside) in sessions {
             if let Some(child) = self.children.get(&key) {
@@ -992,10 +1165,10 @@ impl Render for Surface {
                 });
             }
         }
-        if let Some(empty) = blocks {
+        if let Some((empty, share)) = blocks {
             crate::pick::frame();
             let empty = empty.cloned();
-            let drawn = self.draw_blocks(empty.as_ref(), window, cx);
+            let drawn = self.draw_blocks(empty.as_ref(), share, window, cx);
             *self.drawn_blocks.borrow_mut() = Some(drawn);
         }
         let width = f32::from(window.viewport_size().width);
@@ -1121,7 +1294,8 @@ mod tests {
             assert!(matches!(&surface.blocks[1].node, Node::Typst(source) if source == "bc"));
             assert!(surface.blank(cx), "nothing to save");
             Host::press(surface, "open".into(), false, window, cx);
-            surface.fields["say"].view.update(cx, |field, cx| field.insert("hi", cx));
+            let View::Line(say) = &surface.fields["say"].view else { panic!() };
+            say.update(cx, |field, cx| field.insert("hi", cx));
         });
         cx.run_until_parked();
         let told = told.borrow();
@@ -1144,6 +1318,27 @@ mod tests {
             assert!(surface.blank(cx) && surface.blocks.is_empty());
         });
         assert!(told.borrow().is_empty());
+    }
+
+    #[test]
+    fn only_what_was_picked_can_be_used() {
+        let dir = std::env::temp_dir().join(format!("tau-granted-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in/deeper")).unwrap();
+        std::fs::write(dir.join("in/a.typ"), "a").unwrap();
+        std::fs::write(dir.join("out.typ"), "b").unwrap();
+        let picked = [resolved(&dir.join("in")).unwrap()];
+        let path = |rest: &str| dir.join(rest).display().to_string();
+        assert!(granted(&picked, &path("in/a.typ")).is_ok());
+        assert!(granted(&picked, &path("in/new.typ")).is_ok(), "a new file in a picked folder");
+        assert!(granted(&picked, &path("in/deeper/../a.typ")).is_ok());
+        assert!(granted(&picked, &path("out.typ")).is_err());
+        assert!(granted(&picked, &path("in/../out.typ")).is_err(), "out by going up");
+        assert!(granted(&picked, &path("in/..")).is_err());
+        assert!(granted(&picked, "in/a.typ").is_err(), "not a full path");
+        write(&dir.join("in/a.typ"), "new").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("in/a.typ")).unwrap(), "new");
+        assert_eq!(files(&dir.join("in")).unwrap(), ["a.typ", "deeper/"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]

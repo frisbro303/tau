@@ -177,6 +177,12 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
     shown
 }
 
+/// A whole document, typeset as one: until it compiles again, as it last did.
+pub fn document(slot: &str, source: &str, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
+    let look = look(width, window.scale_factor(), crate::zoom::get(), t);
+    piece(&mut state(), slot.to_string(), source.to_string(), source, true, &look)
+}
+
 /// `text` as code, whole (a tool's command, or what it said): in `lang`'s colors, or
 /// all in `color`; `width` pixels wide in `window`, at its zoom, and kept as `slot`.
 pub fn code(slot: &str, text: &str, lang: Option<&str>, color: Hsla, width: f32, window: &gpui::Window, t: &Theme) -> Shown {

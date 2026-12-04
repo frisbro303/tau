@@ -131,20 +131,6 @@ pub struct TextField {
     pastes: Vec<(String, String)>,
 }
 
-fn word_at(text: &str, at: usize) -> Range<usize> {
-    let kind = |c: char| match c {
-        c if super::is_word(c) => 0,
-        c if c.is_whitespace() => 1,
-        _ => 2,
-    };
-    let (before, after) = (text[..at].chars().next_back(), text[at..].chars().next());
-    let Some(picked) = [after, before].into_iter().flatten().min_by_key(|&c| kind(c) != 0) else { return at..at };
-    let same = |c: &char| kind(*c) == kind(picked);
-    let back: usize = text[..at].chars().rev().take_while(same).map(char::len_utf8).sum();
-    let on: usize = text[at..].chars().take_while(same).map(char::len_utf8).sum();
-    at - back..at + on
-}
-
 /// Pasted text this long shows as a marker.
 const LONG_LINES: usize = 3;
 const LONG_CHARS: usize = 240;
@@ -270,13 +256,11 @@ impl TextField {
     }
 
     fn word_start(&self, at: usize) -> usize {
-        let before = self.text[..at].trim_end();
-        before.rfind(|c: char| !super::is_word(c)).map_or(0, |i| i + 1).min(at)
+        super::word_start(&self.text, at)
     }
 
     fn word_end(&self, at: usize) -> usize {
-        let skipped = at + (self.text[at..].len() - self.text[at..].trim_start().len());
-        self.text[skipped..].find(|c: char| !super::is_word(c)).map_or(self.text.len(), |i| skipped + i)
+        super::word_end(&self.text, at)
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -338,7 +322,7 @@ impl TextField {
             _ if event.modifiers.shift => self.select_to(at, cx),
             1 => self.move_to(at, cx),
             2 => {
-                let word = word_at(&self.text, at);
+                let word = super::word_at(&self.text, at);
                 (self.selected, self.reversed) = (word.clone(), false);
                 self.word_picked = Some(word);
                 cx.notify();
@@ -360,7 +344,7 @@ impl TextField {
             let at = self.index_for_mouse(event.position);
             match &self.word_picked {
                 Some(first) => {
-                    let word = word_at(&self.text, at);
+                    let word = super::word_at(&self.text, at);
                     self.reversed = word.start < first.start;
                     self.selected = first.start.min(word.start)..first.end.max(word.end);
                     cx.notify();
@@ -385,20 +369,11 @@ impl TextField {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8 = 0;
-        let mut utf16 = 0;
-        for ch in self.text.chars() {
-            if utf16 >= offset {
-                break;
-            }
-            utf16 += ch.len_utf16();
-            utf8 += ch.len_utf8();
-        }
-        utf8
+        super::from_utf16(&self.text, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        self.text[..offset.min(self.text.len())].chars().map(char::len_utf16).sum()
+        super::to_utf16(&self.text, offset)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -673,10 +648,10 @@ mod tests {
     #[test]
     fn a_double_click_takes_the_word_or_run_there() {
         let text = "fix my_file.rs  né";
-        let at = |at| &text[word_at(text, at)];
+        let at = |at| &text[super::super::word_at(text, at)];
         assert_eq!((at(0), at(3), at(5)), ("fix", "fix", "my_file"));
         assert_eq!((at(11), at(12), at(15)), ("my_file", "rs", "  "));
-        assert_eq!((at(text.len()), word_at("", 0)), ("né", 0..0));
+        assert_eq!((at(text.len()), super::super::word_at("", 0)), ("né", 0..0));
     }
 
     #[test]

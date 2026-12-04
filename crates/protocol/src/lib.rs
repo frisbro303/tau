@@ -65,8 +65,19 @@ pub enum Key {
     Enter,
     Escape,
     Tab,
+    /// ⌘S.
+    Save,
     /// ⌃ and ⌥ let go.
     LetGo,
+}
+
+/// What the user's asked to pick: a file to open, a folder, or where to save one (named so to
+/// begin with).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Pick {
+    File,
+    Folder,
+    New(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +251,10 @@ pub enum Node {
         key: u64,
         beside: Vec<Node>,
     },
+    /// A whole Typst document, typeset as one: while it doesn't compile, as it last did.
+    Document(String),
+    /// Side by side, as tall as they're given, each as wide as the others.
+    Split(Vec<Node>),
     /// `over` floating on top of `under`.
     Over {
         under: Box<Node>,
@@ -249,6 +264,13 @@ pub enum Node {
     Field {
         id: String,
         placeholder: String,
+    },
+    /// Text to write: as tall as it's given, scrolled. Its changes are told as they happen
+    /// (Edited), and where the selection is (Selected); `SetField` sets it all anew, `Edit`
+    /// part of it.
+    Editor {
+        id: String,
+        mono: bool,
     },
 }
 
@@ -295,6 +317,33 @@ pub enum Event {
         request: Request,
     },
     Started(u64),
+    /// In an editor, `from..to` of the text as it was is now `text` (byte offsets).
+    Edited {
+        field: String,
+        from: usize,
+        to: usize,
+        text: String,
+    },
+    Selected {
+        field: String,
+        from: usize,
+        to: usize,
+    },
+    /// What the user picked (none, if they didn't): it, and all in it, the plugin can read and write.
+    Picked(Option<String>),
+    Read {
+        path: String,
+        text: Result<String, String>,
+    },
+    Wrote {
+        path: String,
+        done: Result<(), String>,
+    },
+    /// What's in a folder: its files and folders (these ending in `/`), by name.
+    Files {
+        path: String,
+        files: Result<Vec<String>, String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +367,13 @@ pub enum Effect {
     CloseSession(u64),
     Say { to: u64, text: String },
     SetField { id: String, text: String },
+    /// `from..to` of an editor's text replaced with `text`: it can be undone, and isn't told back.
+    Edit { id: String, from: usize, to: usize, text: String },
+    /// The user's asked to pick a file or folder; only what they've picked can be read or written.
+    Pick(Pick),
+    Read(String),
+    Write { path: String, text: String },
+    List(String),
     Scroll(Scroll),
 }
 

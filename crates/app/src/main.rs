@@ -39,6 +39,7 @@ fn main() {
         dock_icon();
         theme::install(cx.window_appearance(), cx);
         ui::text_field::bind_keys(cx);
+        ui::editor::bind_keys(cx);
         zoom::load();
         zoom::bind_keys(cx);
         surface::bind_keys(cx);

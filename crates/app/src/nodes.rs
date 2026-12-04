@@ -92,6 +92,11 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let pieces = blocks.into_iter().enumerate().map(|(i, shown)| render_shown(id + i as u64, shown, theme.foreground, theme));
             div().when(in_row, |d| d.flex_1().min_w_0()).flex().flex_col().gap(px(5.)).children(pieces).into_any_element()
         }
+        Node::Document(source) => {
+            let (name, id) = place.typeset();
+            let shown = crate::typeset::document(&name, source, width, window, theme);
+            div().when(in_row, |d| d.flex_1().min_w_0()).child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
+        }
         Node::Code { text, lang, tone } => {
             let (name, id) = place.typeset();
             let color = color(*tone, theme);
@@ -156,13 +161,24 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             }
         }
         Node::Session { key, .. } => host.session(*key),
-        Node::Field { id, .. } => host.field(id),
+        Node::Field { id, .. } | Node::Editor { id, .. } => host.field(id),
         Node::Blocks { .. } => host.blocks(),
         Node::Column(children) => {
             place.in_row = false;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, width, theme, window, cx)).collect();
             place.in_row = in_row;
             div().flex_1().min_h_0().w_full().flex().flex_col().children(drawn).into_any_element()
+        }
+        Node::Split(children) => {
+            let share = width / children.len().max(1) as f32;
+            place.in_row = false;
+            let drawn = children.iter().enumerate().map(|(ix, child)| {
+                let child = draw(host, child, place, share, theme, window, cx);
+                div().flex_1().min_w_0().h_full().flex().flex_col().when(ix > 0, |d| d.border_l_1().border_color(theme.border)).child(child)
+            });
+            let drawn: Vec<gpui::Div> = drawn.collect();
+            place.in_row = in_row;
+            div().flex_1().min_h_0().w_full().flex().children(drawn).into_any_element()
         }
         Node::Beside => {
             let outer = std::mem::replace(&mut place.outer, true);
