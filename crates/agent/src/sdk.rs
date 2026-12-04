@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use crate::provider::{Model, Provider};
 use crate::{Event, tools};
 
+/// What Claude Code says of a session it no longer has.
+pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
+
 /// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
 const SIDECAR: &str = include_str!("../../../agent/sidecar.mjs");
 const PACKAGE: &str = include_str!("../../../agent/package.json");
@@ -156,6 +159,15 @@ impl Provider for Sdk {
     fn clear(&mut self) {
         self.session = None;
     }
+
+    /// Claude Code keeps the conversation; this is its name there.
+    fn save(&self) -> Value {
+        json!(self.session)
+    }
+
+    fn restore(&mut self, saved: &Value) {
+        self.session = saved.as_str().map(str::to_string);
+    }
 }
 
 /// Read one turn, running the tools it calls, up to `done`. False if the sidecar went away.
@@ -290,5 +302,36 @@ mod tests {
         let said: String = again.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
         println!("{said}");
         assert!(said.contains("echo tau-ok"), "the session goes on: {said}");
+    }
+
+    #[test]
+    #[ignore = "live: under the user's Claude login"]
+    fn a_saved_conversation_goes_on_even_if_claude_code_lost_it() {
+        let agent = || crate::Agent::with(vec![Box::new(Sdk::new(&std::env::temp_dir()))], std::env::temp_dir());
+        let ask = |agent: &mut crate::Agent, prompt: &str| {
+            let (mut said, cancel) = (String::new(), AtomicBool::new(false));
+            agent.set_model("haiku").unwrap();
+            agent.run(prompt, &cancel, &mut |event| match event {
+                Event::Text(text) => said.push_str(&text),
+                Event::Error(why) => panic!("{why}"),
+                _ => {}
+            });
+            said.to_lowercase()
+        };
+        let mut first = agent();
+        ask(&mut first, "Remember the word 'marzipan'. Reply with just: ok");
+        let mut saved = first.save();
+
+        let mut second = agent();
+        second.restore(&saved);
+        let said = ask(&mut second, "What word did I ask you to remember?");
+        assert!(said.contains("marzipan"), "resumed: {said}");
+
+        // A session Claude Code doesn't have: what was said is told again.
+        saved["providers"]["claude"] = "00000000-0000-0000-0000-000000000000".into();
+        let mut third = agent();
+        third.restore(&saved);
+        let said = ask(&mut third, "What word did I ask you to remember?");
+        assert!(said.contains("marzipan"), "replayed: {said}");
     }
 }

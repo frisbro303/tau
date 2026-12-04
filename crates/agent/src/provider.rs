@@ -48,6 +48,12 @@ pub trait Provider: Send {
 
     /// Forget the conversation.
     fn clear(&mut self);
+
+    /// What it needs to go on with the conversation another time.
+    fn save(&self) -> Value;
+
+    /// Take up what [`save`](Provider::save) gave.
+    fn restore(&mut self, saved: &Value);
 }
 
 /// Run a tool the model called, telling `emit` of it and what it said: what goes back to
@@ -90,11 +96,20 @@ impl Transcript {
         self.turns.is_empty()
     }
 
+    pub fn save(&self) -> Value {
+        serde_json::json!(self.turns)
+    }
+
+    pub fn restore(saved: &Value) -> Self {
+        let pair = |turn: &Value| Some((turn[0].as_str()?.to_string(), turn[1].as_str()?.to_string()));
+        Self { turns: saved.as_array().into_iter().flatten().filter_map(pair).collect() }
+    }
+
     /// As a new provider's model reads it, ahead of the turn.
     pub fn render(&self) -> String {
         let turns: Vec<String> = self.turns.iter().map(|(said, replied)| format!("<user>\n{said}\n</user>\n<assistant>\n{replied}\n</assistant>")).collect();
         format!(
-            "This conversation began with another model; it goes on with you. What was said so far (tool calls shown in brackets):\n\n{}\n\nNow the user says:",
+            "This conversation is already under way; it goes on with you. What was said so far (tool calls shown in brackets):\n\n{}\n\nNow the user says:",
             turns.join("\n\n")
         )
     }

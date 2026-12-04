@@ -47,6 +47,14 @@ impl Provider for Anthropic {
         self.messages.clear();
     }
 
+    fn save(&self) -> Value {
+        json!(self.messages)
+    }
+
+    fn restore(&mut self, saved: &Value) {
+        self.messages = saved.as_array().cloned().unwrap_or_default();
+    }
+
     fn run(&mut self, model: &str, prompt: &str, system: &str, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         self.client.model = model.to_string();
         push_user(&mut self.messages, vec![json!({ "type": "text", "text": prompt })]);

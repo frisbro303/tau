@@ -7,6 +7,7 @@
 //! - [`tools`]: read, write, edit, bash, jobs, and the plugins': the tools, whichever model runs
 //! - [`plugins`]: WebAssembly plugins, with tools of their own
 //! - [`jobs`]: background jobs
+//! - [`session`]: saved conversations
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //!
 //! It blocks: run it on a thread of its own, and hear what happens through [`Event`]s.
@@ -19,10 +20,13 @@ pub mod openai;
 pub mod plugins;
 pub mod provider;
 pub mod sdk;
+pub mod session;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+
+use serde_json::{Value, json};
 
 use provider::Transcript;
 pub use provider::{Model, Provider};
@@ -188,6 +192,39 @@ impl Agent {
         self.last = None;
     }
 
+    /// The conversation as it can be saved: its model, what was said, and what each
+    /// provider needs to go on with it.
+    pub fn save(&self) -> Value {
+        let providers: serde_json::Map<String, Value> = self.providers.iter().map(|p| (p.name().to_string(), p.save())).collect();
+        json!({
+            "model": self.model(),
+            "last": self.last.and_then(|at| self.providers.get(at)).map(|p| p.name()),
+            "transcript": self.transcript.save(),
+            "providers": providers,
+        })
+    }
+
+    /// Go on with a saved conversation. If its model's provider is gone, the current
+    /// model stays, and is told what was said.
+    pub fn restore(&mut self, saved: &Value) {
+        self.clear();
+        for provider in &mut self.providers {
+            let state = &saved["providers"][provider.name()];
+            if !state.is_null() {
+                provider.restore(state);
+            }
+        }
+        self.transcript = Transcript::restore(&saved["transcript"]);
+        let at = |name: &str| self.providers.iter().position(|p| p.name() == name);
+        // A provider that's gone is none of these: the next turn's on another.
+        self.last = saved["last"].as_str().map(|name| at(name).unwrap_or(usize::MAX));
+        if let Some((provider, id)) = saved["model"].as_str().and_then(|m| m.split_once('/'))
+            && let Some(at) = at(provider)
+        {
+            self.current = (at, id.to_string());
+        }
+    }
+
     /// One turn: `prompt`, then as many rounds of tools as the model wants.
     pub fn run(&mut self, prompt: &str, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         // What came in since the last turn goes with this one.
@@ -207,23 +244,34 @@ impl Agent {
         };
         // On another provider than the last turn's: the conversation so far, from the start.
         let moved = self.last.is_some_and(|last| last != self.current.0) && !self.transcript.is_empty();
+        let replayed = format!("{}\n\n{said}", self.transcript.render());
         let sent = if moved {
             provider.clear();
-            format!("{}\n\n{said}", self.transcript.render())
+            &replayed
         } else {
-            said.clone()
+            &said
         };
         // What it replies, and the tools it calls, for the transcript.
         let mut replied = String::new();
+        let lost = std::cell::Cell::new(false);
         let mut hear = |event: Event| {
             match &event {
+                // Claude Code keeps its sessions itself, and not for ever.
+                Event::Error(why) if why.contains(sdk::SESSION_GONE) => return lost.set(true),
                 Event::Text(text) => replied.push_str(text),
                 Event::ToolCall { name, summary, .. } => replied.push_str(&format!("\n[{name}: {summary}]\n")),
                 _ => {}
             }
             emit(event);
         };
-        provider.run(&self.current.1, &sent, &system(&self.cwd), &self.cwd, cancel, &mut hear);
+        let system = system(&self.cwd);
+        provider.run(&self.current.1, sent, &system, &self.cwd, cancel, &mut hear);
+        // The provider's own record is gone: tell it what was said, and ask again.
+        if lost.take() {
+            provider.clear();
+            let sent = if self.transcript.is_empty() { &said } else { &replayed };
+            provider.run(&self.current.1, sent, &system, &self.cwd, cancel, &mut hear);
+        }
         self.transcript.push(&said, replied.trim());
         self.last = Some(self.current.0);
         emit(Event::Done);

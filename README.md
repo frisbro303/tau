@@ -19,6 +19,9 @@ ANTHROPIC_API_KEY=… cargo run                # adds the `anthropic` provider (
 TAU_DEBUG=1 cargo run              # the sidecar's traffic, on stderr
 ```
 
+Conversations are saved after each turn, per project, in `~/.tau/sessions/`; `/resume` goes on with
+one, and `/clear` starts a new one.
+
 ## Plugins
 
 Plugins add tools, whichever provider runs. A plugin is a WebAssembly component against
@@ -43,4 +46,4 @@ mkdir -p ~/.tau/plugins && cp plugins/count/target/wasm32-wasip2/release/count.w
 
 `script/bundle` builds `target/release/Tau.app`, with its icon (τ, drawn by `script/icon.swift`).
 
-Tests: `cargo test`; live, under your login: `cargo test -p tau-agent -- --ignored`.
+Tests: `cargo test --workspace`; live, under your login: `cargo test -p tau-agent -- --ignored`.

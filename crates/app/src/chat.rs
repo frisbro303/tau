@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui::AnimationExt as _;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, Hsla, KeyBinding, ScrollHandle, SharedString, Subscription, Window, actions, div, img, prelude::*};
+use serde_json::{Value, json};
+use tau_agent::session::Store;
 use tau_agent::{Agent, Event, inbox, jobs};
 
 use crate::theme::{Theme, theme};
@@ -93,6 +95,11 @@ pub struct Chat {
     dismissed: bool,
     /// The models the login can use: what `/model` takes.
     models: Vec<tau_agent::Model>,
+    /// Where conversations are saved, this one's number once it has been, and the
+    /// others there are to resume: (number, what it was).
+    store: Option<Store>,
+    session: Option<u64>,
+    sessions: Vec<(String, String)>,
     input: Entity<TextField>,
     /// While a turn runs: what stops it, and when it began.
     working: Option<Arc<AtomicBool>>,
@@ -123,6 +130,10 @@ impl Chat {
             }
             TextFieldEvent::Cancel => this.stop(cx),
             TextFieldEvent::Changed => {
+                // A command's being begun: other windows may have saved since.
+                if matches!(this.input.read(cx).text(), "/" | "/resume ") {
+                    this.list_sessions();
+                }
                 this.suggested = 0;
                 this.dismissed = false;
                 cx.notify();
@@ -183,7 +194,10 @@ impl Chat {
         })
         .detach();
 
-        Self {
+        let mut chat = Self {
+            store: Store::new(&cwd),
+            session: None,
+            sessions: vec![],
             agent,
             model,
             cwd,
@@ -201,7 +215,64 @@ impl Chat {
             scroll: ScrollHandle::new(),
             usage: None,
             _subscription: subscription,
+        };
+        chat.list_sessions();
+        chat
+    }
+
+    fn list_sessions(&mut self) {
+        let Some(store) = &self.store else { return };
+        let now = std::time::SystemTime::now();
+        self.sessions = store
+            .list()
+            .into_iter()
+            .filter(|s| Some(s.id) != self.session)
+            .map(|s| (s.id.to_string(), format!("{} · {}", s.title, ago(now.duration_since(s.saved).unwrap_or_default()))))
+            .collect();
+    }
+
+    /// Save the conversation, if anything's been said. Called between turns.
+    fn save_session(&mut self) {
+        let Some(title) = title(&self.items) else { return };
+        let (Some(agent), Some(store)) = (&self.agent, &self.store) else { return };
+        let agent = agent.lock().unwrap_or_else(|e| e.into_inner()).save();
+        let session = json!({
+            "title": title,
+            "agent": agent,
+            "usage": self.usage,
+            "items": self.items.iter().map(save_item).collect::<Vec<_>>(),
+        });
+        let saved = match self.session {
+            Some(id) => Ok(id),
+            None => store.create(),
         }
+        .and_then(|id| store.save(id, &session).map(|()| id));
+        match saved {
+            Ok(id) => self.session = Some(id),
+            Err(e) => self.items.push(Item::Error(format!("Couldn't save the conversation: {e}"))),
+        }
+    }
+
+    /// `/resume`: this conversation gives way to saved session `arg`.
+    fn resume(&mut self, arg: &str) -> Result<(), String> {
+        let id: u64 = arg.parse().map_err(|_| "say which: /resume and its number".to_string())?;
+        let (Some(agent), Some(store)) = (&self.agent, &self.store) else { return Err("there's nowhere it's saved".into()) };
+        let session = store.load(id)?;
+        let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+        agent.restore(&session["agent"]);
+        self.model = agent.model();
+        drop(agent);
+        crate::pick::forget();
+        self.items.clear();
+        for saved in session["items"].as_array().into_iter().flatten() {
+            // Slots go on counting: what's typeset is kept by slot.
+            self.slots += 1;
+            self.items.extend(load_item(saved, self.slots));
+        }
+        self.usage = session["usage"][0].as_u64().zip(session["usage"][1].as_u64());
+        self.session = Some(id);
+        self.list_sessions();
+        Ok(())
     }
 
     /// Enter (`now`: ⌘Enter): send, or while it works, queue (and with `now`, interrupt to send).
@@ -242,7 +313,7 @@ impl Chat {
         if self.working.is_some() || self.dismissed {
             return vec![];
         }
-        crate::commands::suggestions(self.input.read(cx).text(), &self.models)
+        crate::commands::suggestions(self.input.read(cx).text(), &self.models, &self.sessions)
     }
 
     fn move_suggestion(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -270,8 +341,17 @@ impl Chat {
                 self.items.clear();
                 crate::pick::forget();
                 self.usage = None;
+                self.session = None;
+                self.list_sessions();
                 "Started over.".to_string()
             }
+            "resume" => match self.resume(arg) {
+                Ok(()) => {
+                    self.scroll.scroll_to_bottom();
+                    return cx.notify();
+                }
+                Err(why) => format!("Couldn't resume: {why}."),
+            },
             "copy" => match self.items.iter().rev().find_map(|item| if let Item::Assistant { text, .. } = item { Some(text.clone()) } else { None }) {
                 Some(text) => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
@@ -472,11 +552,14 @@ impl Chat {
                 let back = waiting.into_iter().chain((!typed.is_empty()).then_some(typed)).collect::<Vec<_>>().join(" ");
                 self.input.update(cx, |field, cx| field.set_text(back, cx));
             }
+            self.save_session();
             return;
         }
         if stopped {
             self.items.push(Item::Note("Interrupted.".into()));
         }
+        // Before the next turn takes the agent.
+        self.save_session();
         // What steered and wasn't handed over goes first; then the next follow-up.
         if !left.is_empty() {
             self.start_turn(left.join("\n\n"), cx);
@@ -558,6 +641,51 @@ impl Chat {
                     .into_any_element()
             }
         }
+    }
+}
+
+/// What a conversation's listed as: the first thing the user said (or that was).
+fn title(items: &[Item]) -> Option<String> {
+    let said = items.iter().find_map(|item| if let Item::User(text) = item { Some(text) } else { None });
+    let said = said.or_else(|| items.iter().find_map(|item| if let Item::Assistant { text, .. } = item { Some(text) } else { None }))?;
+    Some(said.lines().next().unwrap_or_default().chars().take(60).collect())
+}
+
+/// An item, as it's saved.
+fn save_item(item: &Item) -> Value {
+    match item {
+        Item::User(text) => json!({ "user": text }),
+        Item::Assistant { text, .. } => json!({ "assistant": text }),
+        Item::Tool { id, name, summary, output, took, .. } => {
+            json!({ "tool": name, "id": id, "summary": summary, "output": output, "took_ms": took.map(|t| t.as_millis() as u64) })
+        }
+        Item::Error(text) => json!({ "error": text }),
+        Item::Note(text) => json!({ "note": text }),
+    }
+}
+
+/// A saved item, back, typeset as `slot`; none if it's not one.
+fn load_item(saved: &Value, slot: u64) -> Option<Item> {
+    let text = |key: &str| saved[key].as_str().map(str::to_string);
+    if let Some(name) = text("tool") {
+        let output = saved["output"][0].as_str().map(|out| (out.to_string(), saved["output"][1] == true));
+        let took = Some(Duration::from_millis(saved["took_ms"].as_u64().unwrap_or(0)));
+        return Some(Item::Tool { id: text("id")?, name, summary: text("summary")?, output, open: false, slot, started: Instant::now(), took });
+    }
+    text("user")
+        .map(Item::User)
+        .or_else(|| text("assistant").map(|text| Item::Assistant { text, slot }))
+        .or_else(|| text("error").map(Item::Error))
+        .or_else(|| text("note").map(Item::Note))
+}
+
+/// How long ago, roughly.
+fn ago(time: Duration) -> String {
+    match time.as_secs() {
+        0..60 => "just now".into(),
+        s @ 60..3600 => format!("{}m ago", s / 60),
+        s @ 3600..86400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86400),
     }
 }
 
@@ -841,6 +969,31 @@ mod tests {
         assert_eq!(mention(std::path::Path::new("/work/tau/src/main.rs"), cwd), "src/main.rs");
         assert_eq!(mention(std::path::Path::new("/tmp/My Shot.png"), cwd), "\"/tmp/My Shot.png\"");
         assert_eq!(mention(cwd, cwd), "/work/tau");
+    }
+
+    #[test]
+    fn items_come_back_as_they_were_saved() {
+        let items = [
+            Item::User("fix it\nplease".into()),
+            Item::Assistant { text: "*done*".into(), slot: 1 },
+            Item::Tool {
+                id: "1".into(),
+                name: "bash".into(),
+                summary: "ls".into(),
+                output: Some(("a".into(), true)),
+                open: false,
+                slot: 2,
+                started: Instant::now(),
+                took: Some(Duration::from_millis(1500)),
+            },
+            Item::Error("no".into()),
+            Item::Note("Stopped.".into()),
+        ];
+        let saved: Vec<Value> = items.iter().map(save_item).collect();
+        let again: Vec<Value> = saved.iter().filter_map(|s| load_item(s, 9)).map(|item| save_item(&item)).collect();
+        assert_eq!(saved, again);
+        assert_eq!(title(&items).as_deref(), Some("fix it"));
+        assert_eq!(title(&items[3..]), None, "nothing said: nothing to save");
     }
 
     #[test]
