@@ -77,6 +77,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Down, ctx),
         KeyBinding::new("ctrl-k", Up, ctx),
         KeyBinding::new("ctrl-j", Down, ctx),
+        KeyBinding::new("ctrl-u", PageUp, ctx),
+        KeyBinding::new("ctrl-d", PageDown, ctx),
         KeyBinding::new("alt-left", WordLeft, ctx),
         KeyBinding::new("alt-right", WordRight, ctx),
         KeyBinding::new("cmd-left", LineStart, ctx),
@@ -740,7 +742,14 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &Undo, _, cx| e.travel(true, cx)))
             .on_action(cx.listener(|e, _: &Redo, _, cx| e.travel(false, cx)))
             .on_action(cx.listener(|_, _: &Save, _, cx| cx.emit(EditorEvent::Save)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(EditorEvent::Escape)))
+            .on_action(cx.listener(|e, _: &Escape, _, cx| {
+                if e.selected.is_empty() {
+                    cx.emit(EditorEvent::Escape);
+                } else {
+                    let at = e.cursor();
+                    e.select(at, at, cx);
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
