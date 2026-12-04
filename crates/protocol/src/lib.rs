@@ -49,6 +49,8 @@ pub enum Request {
     Find,
     Go(Target),
     Close,
+    /// A session of `plugin`, given `path` (one the session asking may use).
+    Hand { plugin: String, path: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +454,8 @@ pub enum Effect {
     FocusField(String),
     /// A file or folder for a surface in it, `to`: one it may use itself, or any, if it's one of tau's own.
     Give { to: u64, path: String },
+    /// A session of `plugin` given `path`, of what this may use: asked of the sessions plugin.
+    Hand { plugin: String, path: String },
     /// `Woke(tag)` told after `after` milliseconds.
     Wake { after: u64, tag: String },
     /// What Typst makes of `source`, told as `Checked`.

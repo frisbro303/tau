@@ -7,6 +7,9 @@
 //!   take the one picked.
 //! - ⌘P, or a session asking (chat's `/resume`): find one, open or saved, by its description,
 //!   or start one of a plugin's.
+//! - A session asking for a file in one of its own (chat's agent opening an editor): it's
+//!   started next to the one shown, not shown itself, so ⌥Tab once goes to it; a file that's
+//!   open already isn't opened again.
 //!
 //! The status bar of the one shown says how the others are getting on.
 
@@ -37,6 +40,9 @@ pub struct Sessions {
     confirming: bool,
     /// What's started (⌘T, or taken from the finder) takes a blank one's place.
     replacing: Option<u64>,
+    /// The file what's being started is to have, and the sessions that have one.
+    handing: Option<String>,
+    handed: Vec<(u64, String)>,
 }
 
 thread_local! {
@@ -62,6 +68,8 @@ impl Sessions {
             Event::Opened { saved } => {
                 let saved: Value = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 self.order = saved["order"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                let handed = saved["handed"].as_array().into_iter().flatten();
+                self.handed = handed.filter_map(|h| Some((h[0].as_u64()?, h[1].as_str()?.to_string()))).collect();
             }
             Event::Open(open) => {
                 self.order.retain(|key| open.iter().any(|o| o.key == *key));
@@ -79,6 +87,13 @@ impl Sessions {
                 if self.order.first().copied() != shown {
                     self.focus(&mut out);
                 }
+            }
+            Event::Started(key) if self.handing.is_some() => {
+                let path = self.handing.take().unwrap_or_default();
+                out.push(Effect::Give { to: key, path: path.clone() });
+                self.handed.push((key, path));
+                self.order.retain(|&k| k != key);
+                self.order.insert(1.min(self.order.len()), key);
             }
             Event::Started(key) => {
                 if let Some(blank) = self.replacing.take().filter(|&blank| blank != key) {
@@ -111,6 +126,13 @@ impl Sessions {
                 Request::Find => self.find(&mut out),
                 Request::Go(target) => self.go(target, &mut out),
                 Request::Close => self.close(from, &mut out),
+                Request::Hand { plugin, path } => {
+                    self.handed.retain(|(key, _)| self.open.iter().any(|o| o.key == *key));
+                    if !self.handed.iter().any(|(_, open)| *open == path) {
+                        self.handing = Some(path);
+                        out.push(Effect::Start(Target::New(plugin)));
+                    }
+                }
             },
             Event::Failed(why) => {
                 if let Some(&key) = self.order.first() {
@@ -301,7 +323,7 @@ impl Sessions {
     }
 
     pub fn save(&self) -> String {
-        json!({ "order": self.order }).to_string()
+        json!({ "order": self.order, "handed": self.handed }).to_string()
     }
 }
 
@@ -371,6 +393,21 @@ mod tests {
 
     fn focused(out: &[Effect]) -> Option<u64> {
         out.iter().rev().find_map(|e| if let Effect::Focus(key) = e { Some(*key) } else { None })
+    }
+
+    #[test]
+    fn a_file_handed_on_opens_next_to_the_one_shown_once() {
+        let mut s = Sessions::default();
+        s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
+        s.handle(Event::Started(0));
+        let hand = || Event::Request { from: 0, request: Request::Hand { plugin: "write".into(), path: "/d/a.typ".into() } };
+        assert!(s.handle(hand()).contains(&Effect::Start(Target::New("write".into()))));
+        s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "a.typ")]));
+        let started = s.handle(Event::Started(2));
+        assert!(started.contains(&Effect::Give { to: 2, path: "/d/a.typ".into() }));
+        assert_eq!(focused(&started), None, "not shown");
+        assert_eq!(s.order, [0, 2, 1], "⌥Tab once goes to it");
+        assert!(!s.handle(hand()).iter().any(|e| matches!(e, Effect::Start(_))), "open already");
     }
 
     #[test]

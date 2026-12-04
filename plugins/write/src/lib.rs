@@ -1,5 +1,5 @@
-//! Write: an editor for a Typst document, as Sezai's. The file is the one the chat's agent gives
-//! it (tau lets it read and write that file only). What's typed is saved as it's typed; what
+//! Write: an editor for a Typst document, as Sezai's: a session of its own, of the file the
+//! chat's agent opens in it (tau lets it read and write that file only). What's typed is saved as it's typed; what
 //! changes the file meanwhile (the agent, say) comes into the editor, merged with what's typed.
 //! The text's styled as it'll be typeset (`look`), in a column like the page (`page`), and what
 //! Typst finds wrong is underlined.
@@ -128,15 +128,21 @@ impl Plugin for Write {
         "write"
     }
 
-    /// Nothing: the file's saved as it's written, and the chat opens it again.
+    /// Which file: what's in it is saved as it's written.
     fn save(&self) -> Option<String> {
-        None
+        self.path.as_ref().map(|path| serde_json::json!({ "path": path }).to_string())
     }
 
     fn handle(&mut self, event: Event, _now: u64) -> Vec<Effect> {
         let mut out = vec![];
         match event {
-            Event::Opened { .. } => ai::Agents::create(&mut out),
+            Event::Opened { saved } => {
+                ai::Agents::create(&mut out);
+                let saved: serde_json::Value = saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
+                if let Some(path) = saved["path"].as_str() {
+                    self.open(path.to_string(), &mut out);
+                }
+            }
             Event::Given(path) => self.open(path, &mut out),
             Event::Edited { field, from, to, text } if field == TEXT => self.typed(from, to, &text, &mut out),
             Event::Selected { field, from, to } if field == TEXT => {
@@ -211,7 +217,7 @@ impl Write {
         self.checked.clear();
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         (self.path, self.on_disk, self.writing, self.loading, self.failed) = (Some(path.clone()), None, None, true, None);
-        out.extend([Effect::Describe(name), Effect::Read(path)]);
+        out.extend([Effect::Describe(name), Effect::Read(path), Effect::Save]);
         if !std::mem::replace(&mut self.looking, true) {
             out.push(Effect::Wake { after: LOOK_EVERY, tag: "look".into() });
         }
@@ -829,7 +835,7 @@ impl Write {
         if errors > 0 {
             bar.push(small(format!("{errors} {}", if errors == 1 { "error" } else { "errors" }), Tone::Danger));
         }
-        bar.push(Node::Button { label: "×".into(), press: "close".into() });
+        bar.extend([Node::Button { label: "×".into(), press: "close".into() }, Node::Beside]);
         let bar = Node::Frame(Frame { children: vec![Node::Row { children: bar, gap: 12, center: true }], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() });
         let writing = Node::Column(vec![editor, bar]);
         match &self.editing {
@@ -963,6 +969,15 @@ mod tests {
         assert!(read.contains(&Effect::Edit { id: TEXT.into(), from: 10, to: 10, text: "three\n".into() }));
         assert_eq!(write.text, "1 one\ntwo\nthree\n");
         assert!(write.edited(), "what was typed is still to be saved");
+    }
+
+    #[test]
+    fn it_opens_what_it_had_again() {
+        let mut write = Write::default();
+        given(&mut write, "/d/a.typ", "x");
+        let saved = write.save();
+        let mut again = Write::default();
+        assert!(again.handle(Event::Opened { saved }, 0).contains(&Effect::Read("/d/a.typ".into())));
     }
 
     #[test]

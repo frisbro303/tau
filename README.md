@@ -61,7 +61,8 @@ sessions are surfaces it places, each of its own plugin. Chat (`plugins/chat`) i
 conversation, the queue, the prompt and its command list, and its status bar are its layout. A
 session's plugin can ask for the finder, for another session, or to be closed; the sessions
 plugin decides. Write (`plugins/write`) is another: Sezai's editor for a Typst document. Chat's
-agent opens a file in it beside the conversation (its `open_editor` tool); it's styled as it'll
+agent opens a file in it, a session of its own next to the chat's (its `open_editor` tool; ⌥Tab
+goes to it); it's styled as it'll
 be typeset (markup hidden but where the cursor is, in a column like the document's page), saved
 as it's typed, checked by Typst, and what changes the file on disk comes into it. Its AI is
 Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for more), ⌘K to rewrite

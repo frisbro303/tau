@@ -340,13 +340,7 @@ impl Surface {
                 None
             }
             Effect::Give { to, path } => {
-                let ours = self.from.as_ref().is_some_and(|plugin| tau_agent::sandboxed::SHIPPED.contains(&plugin.name.as_str()));
-                let given = match resolved(Path::new(&path)) {
-                    Ok(real) if ours || granted(&self.granted, &path).is_ok() => Ok(real),
-                    Ok(real) => Err(format!("{} hasn't been picked", real.display())),
-                    Err(why) => Err(why),
-                };
-                match (given, self.children.get(&to)) {
+                match (self.may_give(&path), self.children.get(&to)) {
                     (Ok(real), Some(child)) => {
                         child.view.update(cx, |child, cx| child.given(real, window, cx));
                         None
@@ -355,6 +349,13 @@ impl Surface {
                     (_, None) => None,
                 }
             }
+            Effect::Hand { plugin, path } => match self.may_give(&path) {
+                Ok(real) => {
+                    cx.emit(SurfaceEvent::Ask(Request::Hand { plugin, path: real.display().to_string() }));
+                    None
+                }
+                Err(why) => Some(Event::Failed(format!("Couldn't open {path}: {why}"))),
+            },
             Effect::Wake { after, tag } => {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(after)).await;
@@ -489,6 +490,17 @@ impl Surface {
             this.update_in(cx, |this, window, cx| this.picked(picked, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// `path`, if its plugin may hand it on: it's been picked for it or given it, or it's one of
+    /// tau's own (chat's agent can read and write anything anyway).
+    fn may_give(&self, path: &str) -> Result<PathBuf, String> {
+        let ours = self.from.as_ref().is_some_and(|plugin| tau_agent::sandboxed::SHIPPED.contains(&plugin.name.as_str()));
+        match resolved(Path::new(path)) {
+            Ok(real) if ours || granted(&self.granted, path).is_ok() => Ok(real),
+            Ok(real) => Err(format!("{} hasn't been picked", real.display())),
+            Err(why) => Err(why),
+        }
     }
 
     /// A file or folder the surface it's in gave it: its plugin may use it.

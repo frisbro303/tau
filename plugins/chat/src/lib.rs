@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 
 use commands::Suggestion;
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Model, Node, Plugin, Request, Round, Scroll, Setup, Target, Text, Tone, When};
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Model, Node, Plugin, Round, Scroll, Setup, Text, Tone, When};
 
 use items::{Item, Tool};
 
@@ -48,8 +48,9 @@ const OPEN_EDITOR: &str = "open_editor";
 fn setup() -> Setup {
     let open_editor = tau_protocol::Tool {
         name: OPEN_EDITOR.into(),
-        description: "Open a file in the editor beside this chat, for the user to read and write: a Typst document, say. What they \
-                      type is saved to the file as they go, so read it again before you change it. Your own edits to it show up in the editor."
+        description: "Open a file in an editor, a session of its own the user goes to with ⌥Tab, to read and write: a Typst \
+                      document, say. What they type is saved to the file as they go, so read it again before you change it. Your own \
+                      edits to it show up in the editor."
             .into(),
         schema: json!({
             "type": "object",
@@ -109,10 +110,6 @@ pub struct Chat {
     dismissed: bool,
     /// The layout as it was last given.
     layout: Option<Node>,
-    /// The editor beside the chat, and its file; or the file it's to have once it's started,
-    /// and the call that asked for it.
-    editor: Option<(u64, String)>,
-    opening: Option<(String, Option<String>)>,
 }
 
 impl Plugin for Chat {
@@ -123,11 +120,7 @@ impl Plugin for Chat {
     fn save(&self) -> Option<String> {
         self.items.iter().any(|item| matches!(item, Item::User(_) | Item::Reply(_))).then(|| {
             let items: Vec<Value> = self.items.iter().map(Item::save).collect();
-            let mut saved = json!({ "usage": self.usage, "items": items });
-            if let Some((_, path)) = &self.editor {
-                saved["editor"] = json!(path);
-            }
-            saved.to_string()
+            json!({ "usage": self.usage, "items": items }).to_string()
         })
     }
 
@@ -149,26 +142,7 @@ impl Plugin for Chat {
             Event::Pressed(what) => self.pressed(&what, &mut out),
             Event::Plugins(report) => self.say(report, &mut out),
             Event::Notice(note) => self.say(note, &mut out),
-            Event::Failed(why) => {
-                if let Some((_, Some(call))) = self.opening.take() {
-                    out.push(agent(Command::Return { call, result: Err(why.clone()) }));
-                }
-                self.push(Item::Error(why), &mut out)
-            }
-            Event::Started(key) => {
-                if let Some((path, call)) = self.opening.take() {
-                    out.push(Effect::Give { to: key, path: path.clone() });
-                    if let Some(call) = call {
-                        out.push(agent(Command::Return { call, result: Ok(format!("{path} is open in the editor beside the chat.")) }));
-                    }
-                    self.editor = Some((key, path));
-                }
-            }
-            Event::Request { from, request: Request::Close } if self.editor.as_ref().is_some_and(|(key, _)| *key == from) => {
-                out.push(Effect::CloseSession(from));
-                self.editor = None;
-                out.push(Effect::Save);
-            }
+            Event::Failed(why) => self.push(Item::Error(why), &mut out),
             Event::Closing => {
                 out.push(agent(Command::KillJobs));
                 self.followups.clear();
@@ -205,7 +179,10 @@ impl Chat {
             Heard::Asks { call, name, input } if name == OPEN_EDITOR => {
                 let input: Value = serde_json::from_str(&input).unwrap_or_default();
                 match input["path"].as_str() {
-                    Some(path) if path.starts_with('/') => self.open_editor(path.to_string(), Some(call), out),
+                    Some(path) if path.starts_with('/') => {
+                        let said = format!("{path} is open in an editor session of its own: the user goes to it with ⌥Tab.");
+                        out.extend([Effect::Hand { plugin: "write".into(), path: path.into() }, agent(Command::Return { call, result: Ok(said) })]);
+                    }
                     _ => out.push(agent(Command::Return { call, result: Err("`path` is to be a full path.".into()) })),
                 }
             }
@@ -241,29 +218,8 @@ impl Chat {
         }
     }
 
-    /// `path` in the editor beside the chat: the one there, or a new one.
-    fn open_editor(&mut self, path: String, call: Option<String>, out: &mut Vec<Effect>) {
-        match &mut self.editor {
-            Some((key, open)) => {
-                out.push(Effect::Give { to: *key, path: path.clone() });
-                if let Some(call) = call {
-                    out.push(agent(Command::Return { call, result: Ok(format!("{path} is open in the editor beside the chat.")) }));
-                }
-                *open = path;
-                out.push(Effect::Save);
-            }
-            None => {
-                self.opening = Some((path, call));
-                out.push(Effect::Start(Target::New("write".into())));
-            }
-        }
-    }
-
     fn load(&mut self, saved: &str, out: &mut Vec<Effect>) {
         let saved: Value = serde_json::from_str(saved).unwrap_or_default();
-        if let Some(path) = saved["editor"].as_str() {
-            self.open_editor(path.to_string(), None, out);
-        }
         self.items = saved["items"].as_array().into_iter().flatten().filter_map(Item::load).collect();
         self.usage = saved["usage"][0].as_u64().zip(saved["usage"][1].as_u64());
         self.titled = !self.items.is_empty();
@@ -445,11 +401,7 @@ impl Chat {
         let footer = Node::Frame(Frame { children: footer, fill: Some(Fill::Surface), pad: (16, 12), gap: 8, rule, ..Frame::default() });
         let bar = Node::Row { children: vec![Node::Beside, Node::Text(Text { grow: true, ..Text::default() }), self.status()], gap: 12, center: true };
         let bar = Node::Frame(Frame { children: vec![bar], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() });
-        let chat = Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar]);
-        match &self.editor {
-            Some((key, _)) => Node::Split(vec![chat, Node::Session { key: *key, beside: vec![] }]),
-            None => chat,
-        }
+        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar])
     }
 
     /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
@@ -694,24 +646,14 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_opens_a_file_in_an_editor_beside_the_chat() {
+    fn the_agent_opens_a_file_in_an_editor_session() {
         let mut chat = Chat::default();
         send(&mut chat, "write", When::Next);
         let ask = |path: &str| Heard::Asks { call: "c".into(), name: OPEN_EDITOR.into(), input: json!({ "path": path }).to_string() };
         assert!(matches!(&hear(&mut chat, ask("notes.typ"), 0)[..], [Effect::Agent(MAIN, Command::Return { result: Err(_), .. }), ..]));
-        assert!(hear(&mut chat, ask("/d/a.typ"), 0).contains(&Effect::Start(Target::New("write".into()))));
-        let started = chat.handle(Event::Started(3), 0);
-        assert!(started.contains(&Effect::Give { to: 3, path: "/d/a.typ".into() }));
-        assert!(started.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Return { result: Ok(_), .. }))));
-        assert!(matches!(&chat.layout, Some(Node::Split(parts)) if parts[1] == Node::Session { key: 3, beside: vec![] }));
-        assert!(hear(&mut chat, ask("/d/b.typ"), 0).contains(&Effect::Give { to: 3, path: "/d/b.typ".into() }), "the one open takes it");
-        hear(&mut chat, Heard::Text("ok".into()), 0);
-        let saved = chat.save().unwrap();
-        let closed = chat.handle(Event::Request { from: 3, request: Request::Close }, 0);
-        assert!(closed.contains(&Effect::CloseSession(3)) && !matches!(chat.layout, Some(Node::Split(_))));
-        let mut again = Chat::default();
-        assert!(again.handle(Event::Opened { saved: Some(saved) }, 0).contains(&Effect::Start(Target::New("write".into()))), "reopened with the chat");
-        assert!(again.handle(Event::Started(0), 0).contains(&Effect::Give { to: 0, path: "/d/b.typ".into() }));
+        let opened = hear(&mut chat, ask("/d/a.typ"), 0);
+        assert!(opened.contains(&Effect::Hand { plugin: "write".into(), path: "/d/a.typ".into() }));
+        assert!(opened.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Return { result: Ok(_), .. }))));
     }
 
     #[test]
