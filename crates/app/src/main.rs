@@ -1,8 +1,7 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
-//! - [`workspace`]: the window: the open sessions, and switching between them
-//! - [`session`]: a session: hosts its plugin, and draws the conversation, the prompt and
-//!   the status bar. What passes between is `tau-protocol`.
+//! - [`surface`]: a plugin on screen: what it lays out, its blocks, fields and agents,
+//!   and the surfaces in it. The window is one, of the `sessions` plugin.
 //! - `tau_agent::sandboxed`: session plugins, in WebAssembly, chat (`plugins/chat`) among them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
@@ -12,12 +11,11 @@
 
 mod nodes;
 mod pick;
-mod session;
+mod surface;
 mod theme;
 mod transcript;
 mod typeset;
 mod ui;
-mod workspace;
 mod zoom;
 
 use gpui::{AppContext as _, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
@@ -43,8 +41,7 @@ fn main() {
         ui::text_field::bind_keys(cx);
         zoom::load();
         zoom::bind_keys(cx);
-        session::bind_keys(cx);
-        workspace::bind_keys(cx);
+        surface::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| {
             tau_agent::jobs::kill_all();
             cx.quit();
@@ -55,9 +52,9 @@ fn main() {
             Menu {
                 name: "Session".into(),
                 items: vec![
-                    MenuItem::action("New Session", workspace::NewSession),
-                    MenuItem::action("Open Session…", workspace::FindSession),
-                    MenuItem::action("Close Session", workspace::CloseSession),
+                    MenuItem::action("New Session", surface::NewSession),
+                    MenuItem::action("Open Session…", surface::FindSession),
+                    MenuItem::action("Close Session", surface::CloseSession),
                 ],
             },
             Menu {
@@ -85,7 +82,7 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             theme::observe(window);
-            cx.new(|cx| workspace::Workspace::new(window, cx))
+            cx.new(|cx| surface::Surface::window(window, cx))
         })
         .expect("the window opens");
         // Replies are typeset in the background: when one is ready, the windows redraw to show it.

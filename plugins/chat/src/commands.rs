@@ -1,7 +1,17 @@
 //! The prompt's commands (`/clear`, `/model …`), and completing them: typing `/` lists
 //! them, narrowing as it goes, and a command's argument is offered the same way.
 
-use tau_protocol::{Model, Suggestion};
+use tau_protocol::Model;
+
+/// A way to complete what's typed: what it becomes, what's shown, and what it's for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    pub text: String,
+    pub label: String,
+    pub about: String,
+    /// Whether it's whole as it is (ready to run), or wants an argument still.
+    pub complete: bool,
+}
 
 /// What a command takes.
 #[derive(Clone, Copy, PartialEq, Eq)]

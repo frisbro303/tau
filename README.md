@@ -46,21 +46,23 @@ to go to it.
 - ⌘P: find a session, open or saved, by its description, or start one of a plugin's. Which are
   open is each run of tau's own.
 
-Which sessions are open, which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is
-put together is the `sessions` plugin's (`plugins/sessions`): tau tells it what the sessions are
-doing and what's pressed, and it answers with a layout that places them, its own lists on top and
-what it says in their status bars.
+## Surfaces: tau is the vessel
 
-## Sessions and what runs in them
+Everything on screen is a surface: a plugin, and what it lays out (`crates/app/src/surface.rs`).
+Tau tells the plugin what happens, and does what it asks, all in plain data (`crates/protocol`):
+it draws the plugin's layout of nodes (text, Typst, code, diffs, rows, frames, buttons, columns),
+and hosts the parts that place things: the blocks it shows (scrolled, typeset, selectable), the
+fields typed in, and other surfaces. It runs the plugin's agents, and saves what it gives.
 
-A session is hosted by tau (`crates/app/src/session.rs`). What happens in it, and what's in it, is
-its plugin's to decide: it's told what happened, and answers with what it wants done, all in plain
-data (`crates/protocol`). It describes what's shown in tau's blocks (text, Typst, code, diffs, rows,
-frames, buttons), sets up and drives its agents, and gives what's to be saved. Chat
-(`plugins/chat`) is the default: new sessions are chat sessions. It's WebAssembly
-(`wit/session.wit`), with nothing linked into it, built on its own; `script/bundle` ships it in
-`Tau.app`, with `sessions`. A session's plugin can ask for the finder, for another session, or
-to be closed; the sessions plugin decides.
+The window is a surface of the `sessions` plugin (`plugins/sessions`): which sessions are open,
+which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is put together are its. The
+sessions are surfaces it places, each of its own plugin. Chat (`plugins/chat`) is one: its
+conversation, the queue, the prompt and its command list, and its status bar are its layout. A
+session's plugin can ask for the finder, for another session, or to be closed; the sessions
+plugin decides.
+
+Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
+`script/bundle` ships chat and sessions in `Tau.app`.
 
 ## Plugins
 

@@ -87,8 +87,8 @@ impl Sessions {
                 }
                 self.show(key, &mut out);
             }
-            Event::Key(key) => self.key(key, &mut out),
-            Event::Typed(typed) => {
+            Event::Key { key, .. } => self.key(key, &mut out),
+            Event::Typed { text: typed, .. } => {
                 if let Some(list) = &mut self.list {
                     (list.typed, list.picked) = (typed, 0);
                 }
@@ -263,7 +263,7 @@ impl Sessions {
         let from = list.picked.saturating_sub(ROWS - 1);
         let mut children = vec![];
         if list.finding {
-            children.push(Node::Field { placeholder: "Find a session…".into() });
+            children.push(Node::Field { id: "find".into(), placeholder: "Find a session…".into() });
         }
         children.extend(rows.iter().enumerate().skip(from).take(ROWS).map(|(ix, row)| {
             let line = Node::Row {
@@ -290,11 +290,11 @@ impl Sessions {
         if self.open.len() > 1 {
             let working = self.open.iter().filter(|o| o.working).count();
             let said = if working > 0 { format!("{} sessions · {working} working", self.open.len()) } else { format!("{} sessions", self.open.len()) };
-            out.push(Node::Text(text(said)));
+            out.push(Node::Text(Text { tone: Some(Tone::Dim), small: true, ..text(said) }));
         }
         let waiting: Vec<String> = self.order.iter().skip(1).filter_map(|&key| self.get(key)).filter(|o| o.waiting).map(|o| o.description.clone()).collect();
         if let Some(said) = waiting_said(&waiting) {
-            let said = Node::Text(Text { tone: Some(Tone::Accent), bold: true, ..text(said) });
+            let said = Node::Text(Text { tone: Some(Tone::Accent), bold: true, small: true, ..text(said) });
             out.push(Node::Frame(Frame { children: vec![said], press: Some("waiting".into()), ..Frame::default() }));
         }
         out
@@ -353,10 +353,6 @@ mod guest {
             serde_json::to_string(&effects).unwrap_or_else(|_| "[]".into())
         }
 
-        fn suggestions(_typed: String) -> String {
-            "[]".into()
-        }
-
         fn save() -> Option<String> {
             Some(super::SESSIONS.with_borrow(|sessions| sessions.save()))
         }
@@ -402,8 +398,8 @@ mod tests {
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "c")]));
         s.handle(Event::Started(2));
         assert_eq!(s.order, [2, 0, 1]);
-        s.handle(Event::Key(Key::Earlier));
-        let out = s.handle(Event::Key(Key::LetGo));
+        s.handle(Event::Key { field: None, key: Key::Earlier });
+        let out = s.handle(Event::Key { field: None, key: Key::LetGo });
         assert_eq!(focused(&out), Some(0));
         assert_eq!(s.order, [0, 2, 1]);
         assert!(matches!(out.last(), Some(Effect::Layout(Node::Session { key: 0, .. }))));
@@ -413,12 +409,12 @@ mod tests {
     fn found_and_taken_and_a_blank_one_gives_way() {
         let mut s = Sessions::default();
         s.handle(Event::Open(vec![Open { blank: true, ..open(0, "New session") }]));
-        let out = s.handle(Event::Key(Key::Find));
+        let out = s.handle(Event::Key { field: None, key: Key::Find });
         assert!(out.contains(&Effect::ListSessions));
         assert!(matches!(out.last(), Some(Effect::Layout(Node::Over { .. }))));
         s.handle(Event::Sessions(vec![Listed { target: Target::Saved(7), description: "Fix the build".into(), about: "1h ago".into() }]));
-        s.handle(Event::Typed("fix".into()));
-        let out = s.handle(Event::Key(Key::Enter));
+        s.handle(Event::Typed { field: "find".into(), text: "fix".into() });
+        let out = s.handle(Event::Key { field: None, key: Key::Enter });
         assert!(out.contains(&Effect::Start(Target::Saved(7))));
         s.handle(Event::Open(vec![Open { blank: true, ..open(0, "New session") }, open(1, "Fix the build")]));
         let out = s.handle(Event::Started(1));
@@ -431,9 +427,9 @@ mod tests {
         let mut s = Sessions::default();
         s.handle(Event::Open(vec![open(0, "a"), Open { busy: true, ..open(1, "b") }]));
         s.handle(Event::Started(1));
-        let out = s.handle(Event::Key(Key::Close));
+        let out = s.handle(Event::Key { field: None, key: Key::Close });
         assert!(matches!(out[0], Effect::Say { to: 1, .. }));
-        let out = s.handle(Event::Key(Key::Close));
+        let out = s.handle(Event::Key { field: None, key: Key::Close });
         assert!(out.contains(&Effect::CloseSession(1)));
         assert_eq!(focused(&out), Some(0));
     }

@@ -23,11 +23,6 @@ impl Guest for Exported {
         serde_json::to_string(&effects).expect("effects are plain data")
     }
 
-    fn suggestions(typed: String) -> String {
-        let suggestions = CHAT.with_borrow(|chat| chat.suggestions(&typed));
-        serde_json::to_string(&suggestions).expect("suggestions are plain data")
-    }
-
     fn save() -> Option<String> {
         CHAT.with_borrow(|chat| chat.save())
     }

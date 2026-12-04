@@ -1,4 +1,4 @@
-//! Drawing what plugins describe ([`Node`]s): in a session, and the window's layout around them.
+//! Drawing what plugins describe ([`Node`]s): their layouts, and the blocks in them.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -9,17 +9,18 @@ use tau_protocol::{Fill, Node, Round, Text, Tone, elapsed};
 use crate::theme::Theme;
 use crate::zoom::px;
 
-/// What draws [`Node`]s: what's pressed in them goes to it, and it has what they lay out.
+/// What draws [`Node`]s: what's pressed in them goes to it, and it has what they place.
 pub trait Host: Sized + 'static {
     fn press(&mut self, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>);
 
-    fn session(&self, _key: u64, _beside: &[Node]) -> AnyElement {
-        div().into_any_element()
-    }
+    fn session(&self, key: u64) -> AnyElement;
 
-    fn field(&self) -> AnyElement {
-        div().into_any_element()
-    }
+    fn field(&self, id: &str) -> AnyElement;
+
+    /// What the host it's in puts where it has [`Node::Beside`].
+    fn beside(&self) -> &[Node];
+
+    fn blocks(&self) -> AnyElement;
 }
 
 /// Slots given out so far. What's typeset and selected is known by slot, so no two
@@ -68,13 +69,14 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
     let zoom = crate::zoom::get();
     let in_row = place.in_row;
     match node {
-        Node::Text(Text { text, tone, bold, small, width: fixed, grow, room: _ }) => div()
+        Node::Text(Text { text, tone, bold, small, size, width: fixed, grow, room: _ }) => div()
             .when(in_row && fixed.is_none() && !grow, |d| d.flex_none())
             .when_some(*fixed, |d, fixed| d.flex_none().w(px(f32::from(fixed))))
             .when(*grow, |d| d.flex_1().min_w_0())
             .when_some(*tone, |d, tone| d.text_color(color(tone, theme)))
             .when(*bold, |d| d.font_weight(FontWeight::BOLD))
             .when(*small, |d| d.text_sm())
+            .when_some(*size, |d, size| d.text_size(px(f32::from(size))).line_height(px(f32::from(size) * 1.1)))
             .child(text.clone())
             .into_any_element(),
         Node::Since { before, at, tone } => div()
@@ -135,6 +137,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 .px(px(f32::from(frame.pad.0)))
                 .py(px(f32::from(frame.pad.1)))
                 .mt(px(f32::from(frame.top)))
+                .when_some(frame.rule, |d, rule| d.border_t_1().border_color(color(rule, theme)))
                 .when(frame.round == Round::Small, |d| d.rounded_sm())
                 .when(frame.round == Round::Medium, |d| d.rounded_md())
                 .when(frame.mono, |d| d.font_family(theme.mono_font.clone()).text_size(px(12.)))
@@ -152,8 +155,21 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 None => framed.into_any_element(),
             }
         }
-        Node::Session { key, beside } => host.session(*key, beside),
-        Node::Field { .. } => host.field(),
+        Node::Session { key, .. } => host.session(*key),
+        Node::Field { id, .. } => host.field(id),
+        Node::Blocks { .. } => host.blocks(),
+        Node::Column(children) => {
+            place.in_row = false;
+            let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, width, theme, window, cx)).collect();
+            place.in_row = in_row;
+            div().flex_1().min_h_0().w_full().flex().flex_col().children(drawn).into_any_element()
+        }
+        Node::Beside => {
+            let outer = std::mem::replace(&mut place.outer, true);
+            let drawn: Vec<AnyElement> = host.beside().iter().map(|node| draw(host, node, place, width, theme, window, cx)).collect();
+            place.outer = outer;
+            div().flex_none().flex().gap_3().items_center().children(drawn).into_any_element()
+        }
         Node::Over { under, over } => {
             let under = draw(host, under, place, width, theme, window, cx);
             let over = draw(host, over, place, 520f32.min(width), theme, window, cx);
@@ -201,6 +217,7 @@ pub fn color(tone: Tone, theme: &Theme) -> Hsla {
         Tone::Dim => theme.dim,
         Tone::Accent => theme.accent,
         Tone::Danger => theme.danger,
+        Tone::Border => theme.border,
     }
 }
 
@@ -211,6 +228,7 @@ pub fn filled(fill: Fill, theme: &Theme) -> Hsla {
         Fill::Success => theme.tool_success,
         Fill::Failure => theme.tool_error,
         Fill::Background => theme.background,
+        Fill::Surface => theme.surface,
     }
 }
 

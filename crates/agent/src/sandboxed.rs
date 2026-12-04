@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::plugins::Resident;
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, MAIN, Node, Plugin, Suggestion, Text, Tone};
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, MAIN, Node, Plugin, Text, Tone};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Available {
@@ -42,7 +42,7 @@ impl Available {
 
     pub fn open(&self) -> Sandboxed {
         let check = (!self.trusted()).then(|| self.fingerprint.clone());
-        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), suggested: RefCell::default(), told: false }
+        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false }
     }
 }
 
@@ -103,14 +103,11 @@ fn allowed() -> Value {
     read.filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
-type Suggested = Option<(String, Vec<Suggestion>)>;
-
 pub struct Sandboxed {
     name: String,
     file: PathBuf,
     check: Option<String>,
     instance: RefCell<Option<Result<Resident, String>>>,
-    suggested: RefCell<Suggested>,
     told: bool,
 }
 
@@ -153,7 +150,7 @@ impl Sandboxed {
             out.push(Effect::Agent(MAIN, Command::Cancel));
         }
         match event {
-            Event::Cancel => out.push(Effect::Agent(MAIN, Command::Cancel)),
+            Event::Key { key: Key::Escape, .. } => out.push(Effect::Agent(MAIN, Command::Cancel)),
             Event::Closing => out.extend([Effect::Agent(MAIN, Command::KillJobs), Effect::Agent(MAIN, Command::Cancel)]),
             Event::Agent(_, Heard::Done { .. }) => out.push(Effect::YourTurn),
             _ => {}
@@ -168,7 +165,6 @@ impl Plugin for Sandboxed {
     }
 
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect> {
-        self.suggested.borrow_mut().take();
         let effects = self.call(|instance| {
             let sent = serde_json::to_string(&event).map_err(|e| e.to_string())?;
             serde_json::from_str(&instance.handle(&sent, now)?).map_err(|e| format!("what it asked for can't be read: {e}"))
@@ -177,16 +173,6 @@ impl Plugin for Sandboxed {
             Some(effects) => effects,
             None => self.broken(&event),
         }
-    }
-
-    fn suggestions(&self, typed: &str) -> Vec<Suggestion> {
-        if let Some((_, suggestions)) = self.suggested.borrow().as_ref().filter(|(was, _)| was == typed) {
-            return suggestions.clone();
-        }
-        let suggestions: Vec<Suggestion> =
-            self.call(|instance| serde_json::from_str(&instance.suggestions(typed)?).map_err(|e| e.to_string())).unwrap_or_default();
-        *self.suggested.borrow_mut() = Some((typed.into(), suggestions.clone()));
-        suggestions
     }
 
     fn save(&self) -> Option<String> {
@@ -222,9 +208,8 @@ mod tests {
         let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
         let opened = inside.handle(Event::Opened { saved: Some(saved.to_string()) }, 7);
         assert!(opened.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Create(_)))));
-        let sent = inside.handle(Event::Submitted { text: "go".into(), when: When::Next }, 7);
+        let sent = inside.handle(Event::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
         assert!(sent.contains(&Effect::Agent(MAIN, Command::Run("go".into()))), "{sent:?}");
-        assert!(!inside.suggestions("/").is_empty() || inside.suggestions("/").is_empty());
         let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
         assert_eq!(again["items"].as_array().unwrap().len(), 3);
         assert_eq!(inside.name(), "chat");
@@ -238,7 +223,7 @@ mod tests {
         let first = broken.handle(Event::Opened { saved: None }, 0);
         assert!(matches!(first[0], Effect::Show { .. }), "{first:?}");
         assert_eq!(broken.save(), None);
-        assert_eq!(broken.handle(Event::Cancel, 0), [Effect::Agent(MAIN, Command::Cancel)]);
+        assert_eq!(broken.handle(Event::Key { field: None, key: Key::Escape }, 0), [Effect::Agent(MAIN, Command::Cancel)]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,6 +1,5 @@
 //! Shared widgets.
 
-pub mod list;
 pub mod scrollbar;
 pub mod text_field;
 

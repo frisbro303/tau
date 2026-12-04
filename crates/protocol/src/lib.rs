@@ -14,16 +14,6 @@ impl Model {
     }
 }
 
-/// A way to complete what's typed: what it becomes, what's shown, and what it's for.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Suggestion {
-    pub text: String,
-    pub label: String,
-    pub about: String,
-    /// Whether it's whole as it is (ready to run), or wants an argument still.
-    pub complete: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Open(u64),
@@ -74,8 +64,18 @@ pub enum Key {
     FastDown,
     Enter,
     Escape,
+    Tab,
     /// ⌃ and ⌥ let go.
     LetGo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scroll {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +150,7 @@ pub enum Tone {
     Dim,
     Accent,
     Danger,
+    Border,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +160,7 @@ pub enum Fill {
     Success,
     Failure,
     Background,
+    Surface,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +177,8 @@ pub struct Text {
     pub tone: Option<Tone>,
     pub bold: bool,
     pub small: bool,
+    /// In points, if not the usual.
+    pub size: Option<u8>,
     pub width: Option<u16>,
     pub grow: bool,
     pub room: u8,
@@ -190,6 +194,8 @@ pub struct Frame {
     pub round: Round,
     pub mono: bool,
     pub press: Option<String>,
+    /// A line along its top.
+    pub rule: Option<Tone>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,7 +226,16 @@ pub enum Node {
         center: bool,
     },
     Frame(Frame),
-    /// Session `key`, with `beside` in its status bar.
+    /// Takes the height there is, its children one under another: blocks, sessions and what's
+    /// over them in it take what's left.
+    Column(Vec<Node>),
+    /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
+    Blocks {
+        empty: Option<Box<Node>>,
+    },
+    /// What the surface this one's in puts here.
+    Beside,
+    /// Session `key`, with `beside` where it has [`Node::Beside`].
     Session {
         key: u64,
         beside: Vec<Node>,
@@ -230,8 +245,9 @@ pub enum Node {
         under: Box<Node>,
         over: Box<Node>,
     },
-    /// What's typed in it is told as it changes.
+    /// Text to type in: told as it changes, and when Enter's pressed.
     Field {
+        id: String,
         placeholder: String,
     },
 }
@@ -248,10 +264,10 @@ pub fn elapsed(ms: u64, done: bool) -> String {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    Opened { saved: Option<String> },
+    Opened {
+        saved: Option<String>,
+    },
     Agent(AgentId, Heard),
-    Submitted { text: String, when: When },
-    Cancel,
     Pressed(String),
     Plugins(String),
     Notice(String),
@@ -259,9 +275,25 @@ pub enum Event {
     Sessions(Vec<Listed>),
     Closing,
     Open(Vec<Open>),
-    Key(Key),
-    Typed(String),
-    Request { from: u64, request: Request },
+    /// A key, in a field or not.
+    Key {
+        field: Option<String>,
+        key: Key,
+    },
+    Typed {
+        field: String,
+        text: String,
+    },
+    /// Enter in a field: what's in it, long pastes whole.
+    Entered {
+        field: String,
+        text: String,
+        when: When,
+    },
+    Request {
+        from: u64,
+        request: Request,
+    },
     Started(u64),
 }
 
@@ -270,13 +302,6 @@ pub enum Effect {
     Show { block: BlockId, node: Node, growing: bool },
     Append { block: BlockId, text: String },
     Clear,
-    Above(Vec<Node>),
-    Status(Node),
-    Welcome(String),
-    Placeholder(String),
-    Accent(bool),
-    Prepend(Vec<String>),
-    ScrollToEnd,
     Describe(String),
     Save,
     Agent(AgentId, Command),
@@ -292,11 +317,12 @@ pub enum Effect {
     Focus(u64),
     CloseSession(u64),
     Say { to: u64, text: String },
+    SetField { id: String, text: String },
+    Scroll(Scroll),
 }
 
 pub trait Plugin {
     fn name(&self) -> &str;
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect>;
-    fn suggestions(&self, typed: &str) -> Vec<Suggestion>;
     fn save(&self) -> Option<String>;
 }

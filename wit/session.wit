@@ -3,6 +3,5 @@ package tau:plugin@0.1.0;
 world session {
   export name: func() -> string;
   export handle: func(event: string, now: u64) -> string;
-  export suggestions: func(typed: string) -> string;
   export save: func() -> option<string>;
 }

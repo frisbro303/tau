@@ -20,8 +20,9 @@ mod items;
 
 use std::collections::VecDeque;
 
+use commands::Suggestion;
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Heard, Model, Node, Plugin, Setup, Suggestion, Text, Tone, When};
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Model, Node, Plugin, Round, Scroll, Setup, Text, Tone, When};
 
 use items::{Item, Tool};
 
@@ -47,6 +48,12 @@ fn agent(command: Command) -> Effect {
 
 const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, / for commands)";
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
+
+/// The prompt's field.
+const PROMPT: &str = "prompt";
+
+/// How many suggestions show at once.
+const ROWS: usize = 12;
 
 /// What happens to what's still queued when the turn ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,17 +83,18 @@ pub struct Chat {
     /// Tokens in the context, and written in all.
     usage: Option<(u64, u64)>,
     titled: bool,
-    footer: Option<(Vec<Node>, Node, bool)>,
+    /// What's in the prompt, which of the commands it could be is picked, and whether their
+    /// list was closed (Esc) since it changed.
+    typed: String,
+    suggested: usize,
+    dismissed: bool,
+    /// The layout as it was last given.
+    layout: Option<Node>,
 }
 
 impl Plugin for Chat {
     fn name(&self) -> &str {
         "chat"
-    }
-
-    fn suggestions(&self, typed: &str) -> Vec<Suggestion> {
-        // Working, what's typed steers.
-        if self.working { vec![] } else { commands::suggestions(typed, &self.models) }
     }
 
     fn save(&self) -> Option<String> {
@@ -102,16 +110,15 @@ impl Plugin for Chat {
         match event {
             Event::Opened { saved } => {
                 out.push(agent(Command::Create(Setup { instructions: instructions(), ..Setup::default() })));
-                // The mathematical tau, as on the icon.
-                out.extend([Effect::Welcome("\u{1D70F}".into()), Effect::Placeholder(IDLE_PLACEHOLDER.into())]);
                 if let Some(saved) = saved {
                     self.load(&saved, &mut out);
                 }
             }
             Event::Agent(MAIN, heard) => self.heard(heard, &mut out),
             Event::Agent(..) => {}
-            Event::Submitted { text, when } => self.submit(text, when, &mut out),
-            Event::Cancel => self.interrupt(AfterTurn::GiveBack, &mut out),
+            Event::Entered { text, when, .. } => self.entered(text, when, &mut out),
+            Event::Typed { text, .. } => (self.typed, self.suggested, self.dismissed) = (text, 0, false),
+            Event::Key { key, .. } => self.key(key, &mut out),
             Event::Pressed(what) => self.pressed(&what, &mut out),
             Event::Plugins(report) => self.say(report, &mut out),
             Event::Notice(note) => self.say(note, &mut out),
@@ -211,7 +218,62 @@ impl Chat {
 
     fn say(&mut self, note: String, out: &mut Vec<Effect>) {
         self.push(Item::Note(note), out);
-        out.push(Effect::ScrollToEnd);
+        out.push(Effect::Scroll(Scroll::End));
+    }
+
+    /// The commands what's typed could be. Working, what's typed steers.
+    fn suggestions(&self) -> Vec<Suggestion> {
+        if self.working || self.dismissed { vec![] } else { commands::suggestions(&self.typed, &self.models) }
+    }
+
+    fn set_field(&mut self, text: String, out: &mut Vec<Effect>) {
+        (self.typed, self.suggested, self.dismissed) = (text.clone(), 0, false);
+        out.push(Effect::SetField { id: PROMPT.into(), text });
+    }
+
+    /// What's typed becomes the picked suggestion.
+    fn complete(&mut self, out: &mut Vec<Effect>) -> Option<Suggestion> {
+        let picked = self.suggestions().into_iter().nth(self.suggested)?;
+        self.set_field(picked.text.clone(), out);
+        Some(picked)
+    }
+
+    fn key(&mut self, key: Key, out: &mut Vec<Effect>) {
+        let count = self.suggestions().len();
+        match key {
+            Key::Escape if count > 0 => self.dismissed = true,
+            Key::Escape => self.interrupt(AfterTurn::GiveBack, out),
+            Key::Tab => drop(self.complete(out)),
+            Key::Up | Key::Down if count > 0 => {
+                let by = if key == Key::Down { 1 } else { -1 };
+                self.suggested = (self.suggested as isize + by).rem_euclid(count as isize) as usize;
+            }
+            Key::FastUp | Key::FastDown if count > 0 => {
+                let by = if key == Key::FastDown { ROWS as isize / 2 } else { -(ROWS as isize) / 2 };
+                self.suggested = self.suggested.saturating_add_signed(by).min(count - 1);
+            }
+            Key::Up => out.push(Effect::Scroll(Scroll::Up)),
+            Key::Down => out.push(Effect::Scroll(Scroll::Down)),
+            Key::FastUp => out.push(Effect::Scroll(Scroll::PageUp)),
+            Key::FastDown => out.push(Effect::Scroll(Scroll::PageDown)),
+            _ => {}
+        }
+    }
+
+    /// Enter: a command half typed is completed, and run if that's all it needs; else what's
+    /// typed is sent.
+    fn entered(&mut self, mut text: String, when: When, out: &mut Vec<Effect>) {
+        if let Some(picked) = self.suggestions().into_iter().nth(self.suggested)
+            && picked.text.trim() != self.typed.trim()
+        {
+            self.complete(out);
+            if !picked.complete {
+                return;
+            }
+            text = picked.text;
+        }
+        self.set_field(String::new(), out);
+        self.submit(text.trim().to_string(), when, out);
     }
 
     fn user(&mut self, text: String, out: &mut Vec<Effect>) {
@@ -262,23 +324,54 @@ impl Chat {
             }
             ("unsteer", Some(ix)) => out.extend(self.queued.get(ix).map(|text| agent(Command::Withdraw(text.clone())))),
             ("drop", Some(ix)) => drop(self.followups.remove(ix)),
+            ("suggest", Some(ix)) => {
+                self.suggested = ix;
+                self.complete(out);
+            }
             _ => {}
         }
     }
 
     fn refresh(&mut self, out: &mut Vec<Effect>) {
-        let footer = (self.waiting(), self.status(), self.working);
-        let was = self.footer.as_ref();
-        if was.map(|f| &f.0) != Some(&footer.0) {
-            out.push(Effect::Above(footer.0.clone()));
+        let layout = self.layout();
+        if self.layout.as_ref() != Some(&layout) {
+            self.layout = Some(layout.clone());
+            out.push(Effect::Layout(layout));
         }
-        if was.map(|f| &f.1) != Some(&footer.1) {
-            out.push(Effect::Status(footer.1.clone()));
-        }
-        if was.map(|f| f.2) != Some(footer.2) {
-            out.push(Effect::Accent(footer.2));
-        }
-        self.footer = Some(footer);
+    }
+
+    /// The conversation; under it what's waiting, the commands what's typed could be, and the
+    /// prompt; and a status bar.
+    fn layout(&self) -> Node {
+        // The mathematical tau, as on the icon.
+        let empty = Node::Text(Text { text: "\u{1D70F}".into(), tone: Some(Tone::Dim), size: Some(44), ..Text::default() });
+        let suggestions = self.suggestions();
+        let from = self.suggested.saturating_sub(ROWS - 1);
+        let rows = suggestions.into_iter().enumerate().skip(from).take(ROWS).map(|(ix, suggestion)| {
+            let picked = ix == self.suggested;
+            let label =
+                Node::Text(Text { text: suggestion.label, tone: Some(if picked { Tone::Foreground } else { Tone::Accent }), small: true, ..Text::default() });
+            let about = Node::Text(Text { text: suggestion.about, tone: Some(Tone::Muted), small: true, grow: true, ..Text::default() });
+            let label = Node::Frame(Frame { children: vec![label], mono: true, ..Frame::default() });
+            let row = Node::Row { children: vec![label, about], gap: 12, center: true };
+            Node::Frame(Frame {
+                children: vec![row],
+                fill: picked.then_some(Fill::User),
+                pad: (8, 3),
+                round: Round::Small,
+                press: Some(format!("suggest:{ix}")),
+                ..Frame::default()
+            })
+        });
+        let placeholder = if self.working { WORKING_PLACEHOLDER } else { IDLE_PLACEHOLDER };
+        let mut footer = self.waiting();
+        footer.extend(rows);
+        footer.push(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
+        let rule = Some(if self.working { Tone::Accent } else { Tone::Border });
+        let footer = Node::Frame(Frame { children: footer, fill: Some(Fill::Surface), pad: (16, 12), gap: 8, rule, ..Frame::default() });
+        let bar = Node::Row { children: vec![Node::Beside, Node::Text(Text { grow: true, ..Text::default() }), self.status()], gap: 12, center: true };
+        let bar = Node::Frame(Frame { children: vec![bar], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() });
+        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar])
     }
 
     /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
@@ -295,7 +388,7 @@ impl Chat {
     }
 
     fn status(&self) -> Node {
-        let said = |text: String, tone| Node::Text(Text { text, tone, ..Text::default() });
+        let said = |text: String, tone: Option<Tone>| Node::Text(Text { text, tone: tone.or(Some(Tone::Dim)), small: true, ..Text::default() });
         let jobs = (self.jobs > 0).then(|| said(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" }), Some(Tone::Accent)));
         let status = match (self.working, self.usage) {
             (true, _) if self.stopping.is_some() => Some(said("stopping…".into(), None)),
@@ -378,9 +471,9 @@ impl Chat {
         // What the user sends is shown; what comes of it, they scroll to.
         if !prompt.is_empty() {
             self.user(prompt.clone(), out);
-            out.push(Effect::ScrollToEnd);
+            out.push(Effect::Scroll(Scroll::End));
         }
-        out.extend([Effect::Placeholder(WORKING_PLACEHOLDER.into()), agent(Command::Run(prompt))]);
+        out.push(agent(Command::Run(prompt)));
     }
 
     fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Effect>) {
@@ -392,13 +485,13 @@ impl Chat {
         {
             out.push(self.show(ix));
         }
-        out.push(Effect::Placeholder(IDLE_PLACEHOLDER.into()));
         if stopped == Some(AfterTurn::GiveBack) {
             self.push(Item::Note("Stopped.".into()), out);
             // Everything waiting goes back in the prompt, steers and follow-ups alike.
             let waiting: Vec<String> = left.into_iter().chain(self.followups.drain(..)).collect();
             if !waiting.is_empty() {
-                out.push(Effect::Prepend(waiting));
+                let back = waiting.into_iter().chain((!self.typed.is_empty()).then(|| self.typed.clone())).collect::<Vec<_>>().join(" ");
+                self.set_field(back, out);
             }
             out.extend([Effect::Save, Effect::YourTurn]);
             return;
@@ -432,7 +525,7 @@ mod tests {
     use super::*;
 
     fn send(chat: &mut Chat, text: &str, when: When) -> Vec<Effect> {
-        chat.handle(Event::Submitted { text: text.into(), when }, 0)
+        chat.handle(Event::Entered { field: PROMPT.into(), text: text.into(), when }, 0)
     }
 
     fn hear(chat: &mut Chat, heard: Heard, now: u64) -> Vec<Effect> {
@@ -472,9 +565,10 @@ mod tests {
         send(&mut chat, "go", When::Next);
         send(&mut chat, "one", When::Next);
         send(&mut chat, "two", When::Later);
-        assert_eq!(chat.handle(Event::Cancel, 0)[0], agent(Command::Cancel));
+        assert_eq!(chat.handle(Event::Key { field: Some(PROMPT.into()), key: Key::Escape }, 0)[0], agent(Command::Cancel));
         let ended = done(&mut chat, &["one"]);
-        assert!(ended.contains(&Effect::Prepend(vec!["one".into(), "two".into()])) && ended.contains(&Effect::Above(vec![])));
+        assert!(ended.contains(&Effect::SetField { id: PROMPT.into(), text: "one two".into() }));
+        assert!(chat.waiting().is_empty());
         assert_eq!(started(&ended), None);
     }
 
@@ -483,7 +577,8 @@ mod tests {
         let mut chat = Chat::default();
         send(&mut chat, "go", When::Next);
         let now = send(&mut chat, "instead", When::Now);
-        assert_eq!(now[..2], [agent(Command::Cancel), agent(Command::Steer("instead".into()))]);
+        let told: Vec<&Effect> = now.iter().filter(|e| matches!(e, Effect::Agent(..))).collect();
+        assert_eq!(told, [&agent(Command::Cancel), &agent(Command::Steer("instead".into()))]);
         let ended = done(&mut chat, &["instead"]);
         assert!(shown(&ended).contains("Interrupted."));
         assert_eq!(started(&ended), Some("instead"));
@@ -492,10 +587,15 @@ mod tests {
     #[test]
     fn commands_are_for_when_it_is_idle() {
         let mut chat = Chat::default();
-        assert_eq!(send(&mut chat, "/resume", When::Next)[0], Effect::FindSession);
-        assert!(!chat.suggestions("/").is_empty());
+        assert!(send(&mut chat, "/resume", When::Next).contains(&Effect::FindSession));
+        chat.handle(Event::Typed { field: PROMPT.into(), text: "/".into() }, 0);
+        assert!(!chat.suggestions().is_empty());
+        let completed = send(&mut chat, "/", When::Next);
+        assert!(completed.contains(&Effect::SetField { id: PROMPT.into(), text: "/clear".into() }), "Enter takes the one picked");
+        chat.handle(Event::Typed { field: PROMPT.into(), text: String::new() }, 0);
         send(&mut chat, "go", When::Next);
-        assert!(chat.suggestions("/").is_empty());
+        chat.handle(Event::Typed { field: PROMPT.into(), text: "/".into() }, 0);
+        assert!(chat.suggestions().is_empty());
         assert!(send(&mut chat, "/resume", When::Next).contains(&agent(Command::Steer("/resume".into()))));
     }
 

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Node, Round, Setup, Text};
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Node, Round, Scroll, Setup, Text, Tone};
 
 wit_bindgen::generate!({ path: "../../wit", world: "session" });
 
@@ -38,22 +38,23 @@ impl Ask {
         match event {
             Event::Opened { saved } => {
                 let setup = Setup { instructions: "Answer the user's questions briefly, in Typst markup.".into(), tools: Some(vec![]), ..Setup::default() };
-                out.extend([Effect::Agent(0, Command::Create(setup)), Effect::Welcome("?".into()), Effect::Placeholder("Ask something…".into())]);
+                out.push(Effect::Agent(0, Command::Create(setup)));
                 let saved: Value = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 let pairs = saved["said"].as_array().into_iter().flatten();
                 self.said = pairs.filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect();
                 self.show(&mut out);
             }
-            Event::Submitted { text, .. } if !self.asking && !text.is_empty() => {
+            Event::Entered { text, .. } if !self.asking && !text.is_empty() => {
+                out.push(Effect::SetField { id: "ask".into(), text: String::new() });
                 if self.said.is_empty() {
                     out.push(Effect::Describe(format!("Ask: {}", text.chars().take(50).collect::<String>())));
                 }
                 self.said.push((text.clone(), String::new()));
                 self.asking = true;
                 self.show(&mut out);
-                out.extend([Effect::ScrollToEnd, Effect::Accent(true), Effect::Agent(0, Command::Run(text))]);
+                out.extend([Effect::Scroll(Scroll::End), Effect::Agent(0, Command::Run(text))]);
             }
-            Event::Cancel => out.push(Effect::Agent(0, Command::Cancel)),
+            Event::Key { key: Key::Escape, .. } => out.push(Effect::Agent(0, Command::Cancel)),
             Event::Closing => out.push(Effect::Agent(0, Command::Cancel)),
             Event::Agent(0, Heard::Text(text)) => {
                 if let Some((_, answer)) = self.said.last_mut() {
@@ -70,11 +71,27 @@ impl Ask {
             Event::Agent(0, Heard::Done { .. }) => {
                 self.asking = false;
                 self.show(&mut out);
-                out.extend([Effect::Accent(false), Effect::Save, Effect::YourTurn]);
+                out.extend([Effect::Save, Effect::YourTurn]);
             }
             _ => {}
         }
+        out.push(Effect::Layout(self.layout()));
         out
+    }
+
+    /// The questions and answers, and a field to ask in.
+    fn layout(&self) -> Node {
+        let empty = Node::Text(Text { text: "?".into(), tone: Some(Tone::Dim), size: Some(44), ..Text::default() });
+        let field = Node::Field { id: "ask".into(), placeholder: "Ask something…".into() };
+        let rule = Some(if self.asking { Tone::Accent } else { Tone::Border });
+        let footer = Node::Frame(Frame { children: vec![field], fill: Some(Fill::Surface), pad: (16, 12), rule, ..Frame::default() });
+        let bar = Node::Frame(Frame {
+            children: vec![Node::Row { children: vec![Node::Beside], gap: 12, center: true }],
+            fill: Some(Fill::Surface),
+            pad: (16, 4),
+            ..Frame::default()
+        });
+        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar])
     }
 }
 
@@ -91,10 +108,6 @@ impl Guest for Exported {
             Err(_) => vec![],
         };
         serde_json::to_string(&effects).unwrap_or_else(|_| "[]".into())
-    }
-
-    fn suggestions(_typed: String) -> String {
-        "[]".into()
     }
 
     fn save() -> Option<String> {

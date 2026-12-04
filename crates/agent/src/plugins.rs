@@ -65,10 +65,6 @@ impl Resident {
         self.ask(|session, store| session.call_handle(store, event, now))
     }
 
-    pub fn suggestions(&mut self, typed: &str) -> Result<String, String> {
-        self.ask(|session, store| session.call_suggestions(store, typed))
-    }
-
     pub fn save(&mut self) -> Result<Option<String>, String> {
         self.ask(|session, store| session.call_save(store))
     }
