@@ -185,10 +185,19 @@ impl Provider for OpenAi {
                 }
                 return;
             }
+            // A tool's message is text only: images follow the results, as the user's.
+            let mut images = vec![];
             for call in &calls {
                 let input = serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_| json!({}));
-                let (output, _) = call_tool(&call.id, &call.name, &input, cwd, cancel, emit);
+                let (output, picture, _) = call_tool(&call.id, &call.name, &input, cwd, cancel, emit);
                 self.messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
+                if let Some(p) = picture {
+                    images.push(json!({ "type": "text", "text": output }));
+                    images.push(json!({ "type": "image_url", "image_url": { "url": format!("data:{};base64,{}", p.mime, p.data) } }));
+                }
+            }
+            if !images.is_empty() {
+                self.messages.push(json!({ "role": "user", "content": images }));
             }
             if cancel.load(Ordering::SeqCst) {
                 return;

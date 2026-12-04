@@ -189,8 +189,9 @@ fn read_turn(
             "text" => emit(Event::Text(s("text"))),
             "tool_call" => {
                 let (id, name, input) = (s("id"), s("name"), &message["input"]);
-                let (output, error) = crate::provider::call_tool(&id, &name, input, cwd, cancel, emit);
-                if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "error": error })).is_err() {
+                let (output, picture, error) = crate::provider::call_tool(&id, &name, input, cwd, cancel, emit);
+                let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
+                if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })).is_err() {
                     return false;
                 }
             }
@@ -302,6 +303,26 @@ mod tests {
         let said: String = again.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
         println!("{said}");
         assert!(said.contains("echo tau-ok"), "the session goes on: {said}");
+    }
+
+    #[test]
+    #[ignore = "live: under the user's Claude login"]
+    fn claude_sees_an_image_it_reads() {
+        let dir = std::env::temp_dir().join(format!("tau-see-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bmp"), crate::tools::tests::red_bmp(64, 64)).unwrap();
+        let made = Command::new("/usr/bin/sips").args(["-s", "format", "png", "a.bmp", "--out", "a.png"]).current_dir(&dir).output().unwrap();
+        assert!(made.status.success());
+        let mut agent = crate::Agent::with(vec![Box::new(Sdk::new(&dir))], dir.clone());
+        agent.set_model("haiku").unwrap();
+        let (mut said, cancel) = (String::new(), AtomicBool::new(false));
+        agent.run("Use the read tool on a.png. What color is it? Answer with one word.", &cancel, &mut |event| match event {
+            Event::Text(text) => said.push_str(&text),
+            Event::Error(why) => panic!("{why}"),
+            _ => {}
+        });
+        std::fs::remove_dir_all(dir).ok();
+        assert!(said.to_lowercase().contains("red"), "{said}");
     }
 
     #[test]

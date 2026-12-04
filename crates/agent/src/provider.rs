@@ -57,11 +57,21 @@ pub trait Provider: Send {
 }
 
 /// Run a tool the model called, telling `emit` of it and what it said: what goes back to
-/// the model (with what the user wrote meanwhile), and whether it failed.
-pub fn call_tool(id: &str, name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, bool) {
+/// the model (with what the user wrote meanwhile), the image to show it, if the tool has
+/// one, and whether it failed.
+pub fn call_tool(id: &str, name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<tools::Picture>, bool) {
     emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, input) });
+    let mut picture = None;
     let (output, error) = if cancel.load(Ordering::SeqCst) {
         ("stopped by the user".to_string(), true)
+    } else if let Some(looked) = tools::look(name, input, cwd) {
+        match looked {
+            Ok((said, image)) => {
+                picture = Some(image);
+                (said, false)
+            }
+            Err(why) => (why, true),
+        }
     } else {
         match tools::run(name, input, cwd, cancel) {
             Ok(out) => (out, false),
@@ -73,7 +83,7 @@ pub fn call_tool(id: &str, name: &str, input: &Value, cwd: &Path, cancel: &Atomi
     if !steered.is_empty() {
         emit(Event::Steered(steered));
     }
-    (output, error)
+    (output, picture, error)
 }
 
 /// The conversation as it's gone, whichever provider ran each turn: what's carried over

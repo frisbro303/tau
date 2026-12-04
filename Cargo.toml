@@ -21,6 +21,8 @@ publish = false
 tau-agent = { path = "crates/agent" }
 
 futures = "0.3"
+# Images the model looks at, as the APIs take them.
+base64 = "0.22"
 # Shaders compile at launch: building them needs the Metal toolchain.
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 libc = "0.2"

@@ -83,8 +83,15 @@ impl Provider for Anthropic {
             let mut results = vec![];
             for call in &calls {
                 let id = call["id"].as_str().unwrap_or_default();
-                let (output, error) = call_tool(id, call["name"].as_str().unwrap_or_default(), &call["input"], cwd, cancel, emit);
-                results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": output, "is_error": error }));
+                let (output, picture, error) = call_tool(id, call["name"].as_str().unwrap_or_default(), &call["input"], cwd, cancel, emit);
+                let content = match picture {
+                    Some(p) => json!([
+                        { "type": "text", "text": output },
+                        { "type": "image", "source": { "type": "base64", "media_type": p.mime, "data": p.data } },
+                    ]),
+                    None => json!(output),
+                };
+                results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": content, "is_error": error }));
             }
             push_user(&mut self.messages, results);
             if cancel.load(Ordering::SeqCst) {

@@ -6,7 +6,7 @@
 //
 // JSON lines (see crates/agent/src/sdk.rs). In, on stdin:
 //   { type: "turn", prompt, cwd, model, system, tools: [{ name, description, input_schema }], resume }
-//   { type: "tool_result", id, output, error }
+//   { type: "tool_result", id, output, image: { mimeType, data } | null, error }
 //   { type: "interrupt" }
 //   { type: "models", cwd }: the models the user's login can use
 // Out, on stdout:
@@ -40,8 +40,10 @@ function server(tools) {
       async (input) => {
         const id = String(++nextCall);
         emit({ type: "tool_call", id, name: t.name, input });
-        const { output, error } = await new Promise((resolve) => waiting.set(id, resolve));
-        return { content: [{ type: "text", text: output }], isError: !!error };
+        const { output, image, error } = await new Promise((resolve) => waiting.set(id, resolve));
+        const content = [{ type: "text", text: output }];
+        if (image) content.push({ type: "image", ...image });
+        return { content, isError: !!error };
       },
       { alwaysLoad: true },
     ),
@@ -144,7 +146,7 @@ lines.on("line", (line) => {
   if (req.type === "turn") turn(req);
   else if (req.type === "models") models(req);
   else if (req.type === "tool_result") {
-    waiting.get(req.id)?.({ output: req.output, error: req.error });
+    waiting.get(req.id)?.({ output: req.output, image: req.image, error: req.error });
     waiting.delete(req.id);
   } else if (req.type === "interrupt" && running) {
     stopping = true;

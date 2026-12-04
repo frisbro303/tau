@@ -19,6 +19,9 @@ ANTHROPIC_API_KEY=… cargo run                # adds the `anthropic` provider (
 TAU_DEBUG=1 cargo run              # the sidecar's traffic, on stderr
 ```
 
+`read` also shows the model an image (PNG, JPEG, GIF, WebP), so a screenshot dropped on the window
+can be looked at.
+
 Conversations are saved after each turn, per project, in `~/.tau/sessions/`; `/resume` goes on with
 one, and `/clear` starts a new one.
 

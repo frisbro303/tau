@@ -9,12 +9,23 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 /// What a tool says back at most: more is cut, with a note.
 const MAX_LINES: usize = 2000;
 const MAX_BYTES: usize = 50 * 1024;
 const BASH_TIMEOUT: u64 = 120;
+/// An image goes as it is up to this many pixels a side and this many bytes (the API
+/// takes 5MB of base64); a bigger one is made smaller.
+const MAX_SIDE: u32 = 2000;
+const MAX_IMAGE: usize = 3_700_000;
+
+/// An image a tool shows the model: its type, and its bytes in base64.
+pub struct Picture {
+    pub mime: &'static str,
+    pub data: String,
+}
 
 /// The tools as the API wants them described: tau's own, then the plugins'.
 pub fn schema() -> Value {
@@ -35,7 +46,7 @@ fn builtin() -> Value {
     json!([
         {
             "name": "read",
-            "description": format!("Read a text file. Output is cut at {MAX_LINES} lines or {}KB; use offset/limit for more.", MAX_BYTES / 1024),
+            "description": format!("Read a text file, or look at an image (PNG, JPEG, GIF, WebP). Text is cut at {MAX_LINES} lines or {}KB; use offset/limit for more.", MAX_BYTES / 1024),
             "input_schema": { "type": "object", "properties": {
                 "path": { "type": "string", "description": "Path to the file (relative or absolute)" },
                 "offset": { "type": "integer", "description": "Line to start at (1-indexed)" },
@@ -93,6 +104,78 @@ pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result
         "bash" => bash(input["command"].as_str().ok_or("missing `command`")?, cwd, input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT), cancel),
         "jobs" => crate::jobs::act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
         _ => crate::plugins::call(name, input, cwd, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
+    }
+}
+
+/// If the call is a `read` of an image: what's said of it, and the image itself, which
+/// [`run`] can't give.
+pub fn look(name: &str, input: &Value, cwd: &Path) -> Option<Result<(String, Picture), String>> {
+    if name != "read" {
+        return None;
+    }
+    let path = resolve(cwd, input["path"].as_str()?);
+    // Anything unreadable is `run`'s to report.
+    let mut start = [0; 12];
+    std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut start)).ok()?;
+    let mime = image_type(&start)?;
+    Some(picture(&path, mime).map(|picture| {
+        let size = picture.data.len() * 3 / 4 / 1024;
+        (format!("{}: an image ({}, {}KB), shown to you.", path.display(), picture.mime, size.max(1)), picture)
+    }))
+}
+
+/// What kind of image a file starting with `start` is, if one.
+fn image_type(start: &[u8]) -> Option<&'static str> {
+    match start {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The image at `path`, within the limits.
+fn picture(path: &Path, mime: &'static str) -> Result<Picture, String> {
+    let mut bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut mime = mime;
+    let too_wide = sides(path).is_some_and(|(w, h)| w.max(h) > MAX_SIDE);
+    if too_wide || bytes.len() > MAX_IMAGE {
+        // As PNG, which keeps text sharp; as JPEG if that's still too much.
+        (bytes, mime) = (shrunk(path, "png")?, "image/png");
+        if bytes.len() > MAX_IMAGE {
+            (bytes, mime) = (shrunk(path, "jpeg")?, "image/jpeg");
+        }
+        if bytes.len() > MAX_IMAGE {
+            return Err(format!("{} is too big an image, even made smaller", path.display()));
+        }
+    }
+    Ok(Picture { mime, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
+}
+
+/// An image's width and height, as macOS's `sips` has them.
+fn sides(path: &Path) -> Option<(u32, u32)> {
+    let out = Command::new("/usr/bin/sips").args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(path).output().ok()?;
+    let out = String::from_utf8_lossy(&out.stdout);
+    let side = |key: &str| out.lines().find_map(|l| l.trim().strip_prefix(key)?.trim().parse().ok());
+    Some((side("pixelWidth:")?, side("pixelHeight:")?))
+}
+
+/// The image at `path` as `format`, no side longer than [`MAX_SIDE`].
+fn shrunk(path: &Path, format: &str) -> Result<Vec<u8>, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let out = std::env::temp_dir().join(format!("tau-image-{}-{}.{format}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut sips = Command::new("/usr/bin/sips");
+    // `-Z` would enlarge a small one.
+    if sides(path).is_none_or(|(w, h)| w.max(h) > MAX_SIDE) {
+        sips.arg("-Z").arg(MAX_SIDE.to_string());
+    }
+    let done = sips.args(["-s", "format", format]).arg(path).arg("--out").arg(&out).output();
+    let bytes = std::fs::read(&out);
+    std::fs::remove_file(&out).ok();
+    match (done, bytes) {
+        (Ok(done), Ok(bytes)) if done.status.success() => Ok(bytes),
+        _ => Err(format!("{} is too big an image, and couldn't be made smaller", path.display())),
     }
 }
 
@@ -277,7 +360,7 @@ pub(crate) fn tail(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
@@ -304,6 +387,46 @@ mod tests {
         assert_eq!(run("bash", &json!({"command": "echo hi; echo err >&2"}), &dir, &no).unwrap(), "hi\nerr");
         assert!(run("bash", &json!({"command": "exit 3"}), &dir, &no).unwrap_err().contains("exit code 3"));
         assert!(run("bash", &json!({"command": "sleep 5", "timeout": 1}), &dir, &no).unwrap_err().contains("timed out"));
+    }
+
+    #[test]
+    fn an_image_is_looked_at_and_a_big_one_made_smaller() {
+        let dir = scratch("image");
+        let side = |data: &str| {
+            let out = dir.join("out.png");
+            std::fs::write(&out, base64::engine::general_purpose::STANDARD.decode(data).unwrap()).unwrap();
+            sides(&out).unwrap()
+        };
+        for (name, wide, expected) in [("small", 40, (40, 20)), ("big", 3000, (2000, 20 * 2000 / 3000))] {
+            std::fs::write(dir.join(name), red_bmp(wide, 20)).unwrap();
+            let png = shrunk(&dir.join(name), "png").unwrap();
+            // Whatever its name: it's known by how it starts.
+            std::fs::write(dir.join(name), &png).unwrap();
+            let (said, picture) = look("read", &json!({ "path": name }), &dir).unwrap().unwrap();
+            assert!(said.contains("image/png"), "{said}");
+            let got = side(&picture.data);
+            assert!(got.0 == expected.0 && got.1.abs_diff(expected.1) <= 1, "{name}: {got:?}");
+        }
+        std::fs::write(dir.join("text"), "only words, no picture").unwrap();
+        assert!(look("read", &json!({ "path": "text" }), &dir).is_none());
+        assert!(look("read", &json!({ "path": "absent" }), &dir).is_none());
+    }
+
+    /// A red rectangle, as a BMP.
+    pub(crate) fn red_bmp(w: u32, h: u32) -> Vec<u8> {
+        let row = (w * 3).next_multiple_of(4);
+        let mut bmp = b"BM".to_vec();
+        for n in [54 + row * h, 0, 54, 40, w, h] {
+            bmp.extend(n.to_le_bytes());
+        }
+        bmp.extend([1, 0, 24, 0]);
+        bmp.extend([0; 24]);
+        for _ in 0..h {
+            let mut line: Vec<u8> = [0, 0, 255].repeat(w as usize);
+            line.resize(row as usize, 0);
+            bmp.extend(line);
+        }
+        bmp
     }
 
     #[test]
