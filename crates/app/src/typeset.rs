@@ -370,12 +370,16 @@ fn next(receive: &Receiver<Job>) -> Option<Vec<Job>> {
     Some(newest)
 }
 
+/// Below a page's last baseline, in points: room for descenders, which Typst's height
+/// leaves out (it ends at the baseline). Enough for a first-level heading's.
+const BELOW: f32 = 7.;
+
 /// What the reply's Typst is set in: pi's look.
 fn preamble(look: &Look) -> String {
     let c = |i: usize| format!("rgb(\"#{}\")", look.colors[i]);
     let (fg, muted, heading, link, code, code_bg, border) = (c(0), c(1), c(2), c(3), c(4), c(5), c(6));
     format!(
-        "#set page(width: {width}pt, height: auto, margin: (x: 0pt, y: 2pt), fill: none)\n\
+        "#set page(width: {width}pt, height: auto, margin: (x: 0pt, top: 2pt, bottom: {BELOW}pt), fill: none)\n\
          #set text(font: (\"Helvetica Neue\", \"Libertinus Serif\"), size: {SIZE}pt, fill: {fg})\n\
          #set par(leading: 0.62em, spacing: 1.1em, justify: false)\n\
          #show heading: set text(fill: {heading}, weight: \"semibold\")\n\
@@ -394,7 +398,7 @@ fn preamble(look: &Look) -> String {
         width = look.width,
         accent = c(7),
         code_block = if look.bare {
-            "#set page(margin: 0pt)".to_string()
+            format!("#set page(margin: (x: 0pt, top: 0pt, bottom: {BELOW}pt))")
         } else {
             format!("#show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)")
         },
@@ -618,6 +622,28 @@ mod tests {
         assert_eq!(lines, ["cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more", "ls    x"]);
         assert!(page.height < 40., "two lines, no box around them: {}", page.height);
         assert!(doc.typeset(&code_source("plain #text $ [", None, theme.dim), &look).is_ok(), "markup in it is only text");
+    }
+
+    /// A page ends below its last line's descenders, not at its baseline.
+    #[test]
+    fn the_bottoms_of_letters_are_on_the_page() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let reply = look(600., 2., 1., &theme);
+        let bare = Look { bare: true, ..reply.clone() };
+        let pages = [
+            ("text", doc.typeset("bundled plugins on top, _gently_", &reply)),
+            ("heading", doc.typeset("= Typography", &reply)),
+            ("list", doc.typeset("- jumpy", &reply)),
+            ("inline code", doc.typeset("see `typeset.rs`", &reply)),
+            ("tool", doc.typeset(&code_source("grep -rn typography", Some("bash"), theme.accent), &bare)),
+            ("output", doc.typeset(&code_source("a\npygmy_jq", None, theme.dim), &bare)),
+        ];
+        for (what, page) in pages {
+            let page = page.unwrap();
+            let lowest = page.glyphs.iter().map(|g| g.y + g.h).fold(0., f32::max);
+            assert!(lowest <= page.height, "{what}: glyphs reach {lowest}, the page {}", page.height);
+        }
     }
 
     #[test]

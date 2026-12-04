@@ -598,7 +598,7 @@ impl Chat {
         let width = f32::from(window.viewport_size().width) - (2. * 16. + 2. * 4.) * zoom;
         let blocks = crate::typeset::reply(&slot.to_string(), text, streaming, width, window.scale_factor(), zoom, theme);
         let pieces = blocks.into_iter().enumerate().map(|(i, shown)| self.render_shown(slot * 10_000 + i as u64, shown, theme.foreground, theme));
-        div().px_1().flex().flex_col().gap(px(10.)).children(pieces).into_any_element()
+        div().px_1().flex().flex_col().gap(px(5.)).children(pieces).into_any_element()
     }
 
     /// A typeset block, selectable as block `id`; until it's typeset, its text in `color`.
