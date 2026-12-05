@@ -551,9 +551,7 @@ impl Surface {
             }
             Effect::Remember(text) => {
                 let memory = self.memory().ok_or_else(|| "there's nowhere to keep it".to_string());
-                let kept = memory.and_then(|file| {
-                    std::fs::create_dir_all(file.parent().unwrap_or(Path::new("/"))).and_then(|_| write(&file, &text)).map_err(|e| e.to_string())
-                });
+                let kept = memory.and_then(|file| remember(&file, &text).map_err(|e| e.to_string()));
                 kept.err().map(|why| Event::Failed(format!("Couldn't remember that: {why}")))
             }
             Effect::Describe(description) => {
@@ -1394,6 +1392,14 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
         (Some(Ok(folder)), Some(name)) if name != ".." => Ok(folder.join(name)),
         _ => Err(format!("there's no {}", path.display())),
     }
+}
+
+/// What a plugin remembers, in `file`: as private as the sessions, since it may hold what was said.
+fn remember(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(file.parent().unwrap_or(Path::new("/")))?;
+    write(file, text)?;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
 }
 
 /// `text` written to `file` whole: a new file, moved over the old.

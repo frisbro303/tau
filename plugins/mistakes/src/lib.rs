@@ -118,12 +118,18 @@ fn load(memory: &Value) -> Vec<Kind> {
         .collect()
 }
 
-/// `why` without its particulars: what's in backticks or quotes, and numbers.
+/// `why` without its particulars: what's in backticks or quotes, numbers, and a name it ends on
+/// (`unknown variable: frac`).
 fn general(why: &str) -> String {
+    let why = why.trim();
+    let why = match why.rsplit_once(": ") {
+        Some((kind, name)) if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.') => format!("{kind}: …"),
+        _ => why.to_string(),
+    };
     let mut out = String::new();
     let mut quoted: Option<char> = None;
     let mut digits = false;
-    for c in why.trim().to_lowercase().chars() {
+    for c in why.to_lowercase().chars() {
         match quoted {
             Some(end) if c == end => {
                 out.push('…');
@@ -218,5 +224,6 @@ mod tests {
     fn particulars_are_left_out_of_a_kind() {
         assert_eq!(general("label `<b.org>` does not exist"), general("label `<x>` does not exist"));
         assert_eq!(general("expected 3 arguments, found 12"), "expected # arguments, found #");
+        assert_eq!(general("unknown variable: frac"), general("unknown variable: mathbb"));
     }
 }
