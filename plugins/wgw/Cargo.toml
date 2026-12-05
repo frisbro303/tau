@@ -11,9 +11,10 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+wasmi = "2.0.0"
 tau-protocol = { path = "../../crates/protocol" }
-wgw-headless = { git = "https://github.com/frisbro303/wgw", features = ["widgets"] }
+naga = { version = "26", features = ["wgsl-in"] }
 wgw-render = { git = "https://github.com/frisbro303/wgw" }
 wgw-scene = { git = "https://github.com/frisbro303/wgw" }
 

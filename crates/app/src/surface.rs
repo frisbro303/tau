@@ -1095,10 +1095,12 @@ impl Surface {
                 Listed { target: Target::Saved(s.id), description: s.description, about }
             }));
         }
-        all.extend(available().into_iter().filter(|plugin| plugin.name != WINDOW && !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
-            let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
-            Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
-        }));
+        all.extend(available().into_iter().filter(|plugin| plugin.name != WINDOW && !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(
+            |plugin| {
+                let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
+                Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
+            },
+        ));
         all
     }
 
@@ -1200,6 +1202,10 @@ impl Host for Surface {
 
     fn pointer(&mut self, canvas: String, pointer: Pointer, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         self.tell(Event::Pointer { canvas, pointer, x, y }, window, cx);
+    }
+
+    fn slid(&mut self, id: String, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(Event::Slid { id, value }, window, cx);
     }
 }
 

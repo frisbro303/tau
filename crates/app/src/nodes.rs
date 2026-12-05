@@ -37,6 +37,8 @@ pub trait Host: Sized + 'static {
     fn seen(&mut self, id: String, size: (f32, f32, f32), visible: bool, window: &mut Window, cx: &mut Context<Self>);
 
     fn pointer(&mut self, id: String, pointer: Pointer, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>);
+
+    fn slid(&mut self, id: String, value: f64, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// Slots given out so far. What's typeset and selected is known by slot, so no two
@@ -188,6 +190,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
         }
         Node::Blocks { .. } => host.blocks(),
         Node::Canvas { id, height } => drawn_canvas(host, id.clone(), f32::from(*height) * zoom, cx),
+        Node::Slider { id, min, max, value, step } => drawn_slider(id.clone(), (*min, *max, *step), *value, in_row, theme, cx),
         Node::Column(children) => {
             place.in_row = false;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, width, theme, window, cx)).collect();
@@ -302,6 +305,80 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
 thread_local! {
     /// The canvas the pointer was pressed in, while it's held: by its host, and its id.
     static PRESSED: std::cell::RefCell<Option<(gpui::EntityId, String)>> = const { std::cell::RefCell::new(None) };
+    /// The slider being dragged, and where to: shown there till its plugin says where it is.
+    static SLIDING: std::cell::RefCell<Option<(gpui::EntityId, String, f64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A slider: a track, filled to its value, and a knob; pressed or dragged, the value under the
+/// pointer is told (in steps, if it has them), and shown till the pointer lets go.
+fn drawn_slider<V: Host>(id: String, (min, max, step): (f64, f64, Option<f64>), value: f64, in_row: bool, theme: &Theme, cx: &mut Context<V>) -> AnyElement {
+    let this = cx.entity().downgrade();
+    let key = (cx.entity_id(), id.clone());
+    let shown = SLIDING
+        .with_borrow(|sliding| sliding.as_ref().filter(|(entity, slider, _)| (*entity, slider) == (key.0, &key.1)).map(|(.., value)| *value))
+        .unwrap_or(value);
+    let span = (max - min).max(f64::EPSILON);
+    let share = ((shown - min) / span).clamp(0., 1.) as f32;
+    let (track, fill_color, knob) = (theme.border, theme.accent, theme.foreground);
+    div()
+        .when(in_row, |d| d.flex_1().min_w(gpui::px(60.)))
+        .when(!in_row, |d| d.w_full())
+        .h(gpui::px(18.))
+        .child(
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let middle = bounds.center().y;
+                    let (left, width) = (bounds.left() + gpui::px(7.), (bounds.size.width - gpui::px(14.)).max(gpui::px(1.)));
+                    let at = left + width * share;
+                    let bar = |from: Pixels, to: Pixels, color: Hsla| {
+                        gpui::fill(Bounds::from_corners(gpui::point(from, middle - gpui::px(2.)), gpui::point(to, middle + gpui::px(2.))), color)
+                            .corner_radii(gpui::px(2.))
+                    };
+                    window.paint_quad(bar(left, left + width, track));
+                    window.paint_quad(bar(left, at, fill_color));
+                    let knob_bounds = Bounds::centered_at(gpui::point(at, middle), gpui::size(gpui::px(12.), gpui::px(12.)));
+                    window.paint_quad(gpui::fill(knob_bounds, knob).corner_radii(gpui::px(6.)));
+                    let value_at = move |x: Pixels| {
+                        let share = f64::from(((x - left) / width).clamp(0., 1.));
+                        let value = min + share * span;
+                        step.filter(|step| *step > 0.).map_or(value, |step| (min + ((value - min) / step).round() * step).clamp(min, max))
+                    };
+                    let tell = {
+                        let (this, id, key) = (this.clone(), id.clone(), key.clone());
+                        move |value: f64, window: &mut Window, cx: &mut gpui::App| {
+                            SLIDING.set(Some((key.0, key.1.clone(), value)));
+                            this.update(cx, |host, cx| host.slid(id.clone(), value, window, cx)).ok();
+                        }
+                    };
+                    let pressing = (key.0, format!("slider:{}", key.1));
+                    let (down, tell_down) = (pressing.clone(), tell.clone());
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left && bounds.contains(&event.position) {
+                            PRESSED.set(Some(down.clone()));
+                            tell_down(value_at(event.position.x), window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                    let moving = pressing.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && PRESSED.with_borrow(|pressed| pressed.as_ref() == Some(&moving)) {
+                            tell(value_at(event.position.x), window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                        if phase == DispatchPhase::Bubble && PRESSED.with_borrow(|pressed| pressed.as_ref() == Some(&pressing)) {
+                            PRESSED.set(None);
+                            SLIDING.set(None);
+                            window.refresh();
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 /// A canvas: what its plugin painted, stretched to it; its size told when it changes, and the

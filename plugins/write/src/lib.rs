@@ -793,8 +793,10 @@ impl Write {
         }
         self.figured = Some(self.version);
         let Some(document) = self.path.clone() else { return };
-        let calls: Vec<figures::Call> =
-            figures::calls(self.tree()).into_iter().filter_map(|call| Some(figures::Call { src: figures::resolved(&call.src, &document, self.root.as_deref())?, ..call })).collect();
+        let calls: Vec<figures::Call> = figures::calls(self.tree())
+            .into_iter()
+            .filter_map(|call| Some(figures::Call { src: figures::resolved(&call.src, &document, self.root.as_deref())?, ..call }))
+            .collect();
         let mut had = std::mem::take(&mut self.figures);
         for call in calls {
             match had.iter().position(|figure| figure.call.src == call.src) {

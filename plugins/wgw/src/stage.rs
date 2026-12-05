@@ -4,28 +4,25 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::soft::SoftGl;
 use serde_json::Value;
-use wgw_headless::soft::SoftGl;
 use wgw_render::Renderer;
 use wgw_render::shaders::Shaders;
 use wgw_scene::array::Data;
 use wgw_scene::{mesh_file, patch};
 
-/// What a figure shows: a mesh file, or what a widget gave (its setup, and its scene).
+use crate::widget::Widget;
+
+/// What a figure shows: a mesh file, or a widget and the scene it last gave.
 pub enum Source {
     Mesh(Vec<u8>),
-    Scene { setup: Vec<u8>, patch: Vec<u8> },
+    Widget { widget: Box<Widget>, scene: Vec<u8> },
 }
 
 impl Source {
-    /// A `.wgw` (a widget, or a mesh) or `.obj` file's bytes: a widget is run, as set up.
+    /// A `.wgw` (a widget, or a mesh) or `.obj` file's bytes: a widget's started.
     pub fn read(bytes: Vec<u8>) -> Result<Source, String> {
-        if bytes.starts_with(b"\0asm") {
-            let (setup, patch) = wgw_headless::widget::run(&bytes, &serde_json::json!({}))?;
-            Ok(Source::Scene { setup, patch })
-        } else {
-            Ok(Source::Mesh(bytes))
-        }
+        if bytes.starts_with(b"\0asm") { Ok(Source::Widget { widget: Box::new(Widget::new(&bytes)?), scene: vec![] }) } else { Ok(Source::Mesh(bytes)) }
     }
 }
 
@@ -67,19 +64,22 @@ pub struct Stage {
     roughly: bool,
     /// Its animation: how many frames, and how many a second (it loops from 0 at time 0).
     frames: usize,
+    looped: bool,
     fps: f64,
     kept: Vec<Option<Vec<u8>>>,
     image: Vec<u8>,
+    /// The line of text its scene shows under it.
+    pub text: Option<String>,
 }
 
 impl Stage {
     /// `source`, seen as `view`, `width` by `height` points at `scale` pixels to a point.
     pub fn new(source: &Source, view: &View, (width, height): (f32, f32), scale: f32) -> Result<Stage, String> {
-        let (mesh, setup, scene): (&[u8], &[u8], &[u8]) = match source {
-            Source::Mesh(bytes) => (bytes, &[], &[]),
-            Source::Scene { setup, patch } => (&[], setup, patch),
+        let null = Value::Null;
+        let (mesh, setup, scene): (&[u8], &Value, &[u8]) = match source {
+            Source::Mesh(bytes) => (bytes, &null, &[]),
+            Source::Widget { widget, scene } => (&[], &widget.setup, scene),
         };
-        let setup: Value = if setup.is_empty() { Value::Null } else { serde_json::from_slice(setup).map_err(|e| format!("the widget's setup: {e}"))? };
         let grid = match &setup["grid"] {
             Value::Bool(b) => *b,
             Value::Object(o) => o.get("toggle").and_then(Value::as_bool).unwrap_or(false),
@@ -115,14 +115,17 @@ impl Stage {
             let format = if mesh.starts_with(b"WGW1") { "wgw" } else { "obj" };
             r.set_mesh_file("mesh", &mesh_file::parse(mesh, format)?)?;
         }
+        let mut text = None;
         if !scene.is_empty() {
-            apply(&mut r, &patch::decode(scene)?)?;
+            let scene = patch::decode(scene)?;
+            apply(&mut r, &scene)?;
+            text = scene.text;
         }
         let fps = setup["fps"].as_f64().unwrap_or(30.0).max(1.0);
         let looped = setup["loop"].as_bool().unwrap_or(false);
         r.play(0.0, fps, looped, false);
         let frames = if looped { r.frame_count() } else { 1 };
-        Ok(Stage { renderer: r, sharp, rough, roughly: false, frames, fps, kept: vec![], image: vec![] })
+        Ok(Stage { renderer: r, sharp, rough, roughly: false, frames, looped, fps, kept: vec![], image: vec![], text })
     }
 
     fn target(&self) -> &Target {
@@ -147,6 +150,30 @@ impl Stage {
     /// The view's changed: the frames kept are of how it was.
     pub fn forget(&mut self) {
         self.kept.clear();
+    }
+
+    /// Its widget's new scene, in place of the one before (the view stays as it is).
+    pub fn set_scene(&mut self, scene: &[u8]) -> Result<(), String> {
+        let scene = patch::decode(scene)?;
+        apply(&mut self.renderer, &scene)?;
+        self.text = scene.text;
+        self.frames = if self.looped { self.renderer.frame_count() } else { 1 };
+        self.forget();
+        Ok(())
+    }
+
+    pub fn set_grid(&mut self, on: bool) {
+        self.renderer.set_grid(on);
+        self.forget();
+    }
+
+    /// What's at `x`, `y` (points from its top left), as a widget's told of a pick.
+    pub fn pick(&mut self, x: f32, y: f32) -> Option<Value> {
+        let hit = self.renderer.pick(x, y)?;
+        let layer = self.renderer.layer_name(*hit.first()? as usize)?;
+        let point: Vec<f64> = hit.get(2..5)?.to_vec();
+        let vertex = *hit.get(1)? as u64;
+        Some(serde_json::json!({ "vertex": vertex, "layer": layer, "point": point, "frame": self.renderer.current_frame() }))
     }
 
     /// Drawn as it is at `now` (ms), or as it was kept if `still`: whether it's still moving

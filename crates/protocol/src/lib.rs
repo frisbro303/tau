@@ -282,6 +282,15 @@ pub enum Node {
         id: String,
         height: u16,
     },
+    /// A slider at `value`, from `min` to `max` (in steps of `step`, if there are): where it's
+    /// dragged to is told (`Slid`).
+    Slider {
+        id: String,
+        min: f64,
+        max: f64,
+        value: f64,
+        step: Option<f64>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -486,6 +495,11 @@ pub enum Event {
         width: f32,
         height: f32,
         scale: f32,
+    },
+    /// A slider was dragged to `value`.
+    Slid {
+        id: String,
+        value: f64,
     },
     /// Whether a canvas can be seen: in view, in a session that's shown.
     Shown {

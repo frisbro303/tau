@@ -73,7 +73,11 @@ the selection as a diff, grammar and style suggestions underlined as you go, and
 ⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
 Under each `#widget(…)` call (tdg's figure for wgw) is the figure, live: a session of the `wgw`
 plugin (`plugins/wgw`), which draws it with wgw's own renderer on the CPU, into a canvas, and
-turns it as it's dragged (roughly while it moves, sharp once it's still).
+turns it as it's dragged (roughly while it moves, sharp once it's still). A widget's sliders,
+checkboxes and buttons are under it, and a click picks what's under the pointer, as on the page;
+its animation plays while it can be seen. Its file is next to the document, or from its
+project's root (`/…`), found as Sezai finds it. The plugin carries wgw-headless's CPU GL with
+picking added (`plugins/wgw/src/soft`).
 
 The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
 looks (marks: styled, hidden, or shown as something else), how wide its page is, and what its
