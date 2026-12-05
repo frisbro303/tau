@@ -10,8 +10,9 @@
 //! - Pause, and a faded continuation appears at the cursor: Tab takes it, ⌘→ one word of it,
 //!   Esc dismisses it; typing what it says uses it up. ⌘↵ (or `+++` at the end of a line)
 //!   keeps writing for a paragraph or two.
-//! - ⌘K asks for a change to the selection (or text at the cursor): the rewrite shows as a
-//!   diff in place; Tab keeps it, Esc throws it away, and another instruction refines it.
+//! - ⌘K asks for a change to the selection (or text at the cursor): ↵ sends it and closes the
+//!   box; the rewrite shows as a diff in place. Tab keeps it, Esc throws it away, and ⌘K again
+//!   says what else.
 //! - While you pause, changed paragraphs are checked: grammar fixes underlined red, style
 //!   suggestions yellow. With the cursor in one, the change shows: Tab applies, Esc dismisses.
 //! - ⌘R reviews the document (or the selection): notes on passages, highlighted; with the
@@ -70,6 +71,8 @@ struct Editing {
     proposal: String,
     phase: Phase,
     earlier: Vec<(String, String)>,
+    /// Its box is open, asking what to do: ⌘K opens it, ↵ sends what's said and closes it.
+    asking: bool,
 }
 
 struct Suggestion {
@@ -466,12 +469,17 @@ impl Sezai {
 
     /* ---------------- ⌘K ---------------- */
 
+    /// ⌘K: its box, for a new rewrite, or to say what else of the one shown.
     fn open_edit(&mut self, out: &mut Vec<Effect>) {
-        if self.editing.is_none() {
-            let (from, to) = (self.selected.0.min(self.selected.1), self.selected.0.max(self.selected.1));
-            self.drop_ghost(out);
-            let original = self.text[from..to].to_string();
-            self.editing = Some(Editing { from, to, original, instruction: String::new(), proposal: String::new(), phase: Phase::Prompt, earlier: vec![] });
+        match &mut self.editing {
+            Some(editing) => editing.asking = true,
+            None => {
+                let (from, to) = (self.selected.0.min(self.selected.1), self.selected.0.max(self.selected.1));
+                self.drop_ghost(out);
+                let original = self.text[from..to].to_string();
+                let (instruction, proposal) = (String::new(), String::new());
+                self.editing = Some(Editing { from, to, original, instruction, proposal, phase: Phase::Prompt, earlier: vec![], asking: true });
+            }
         }
         out.push(Effect::FocusField(INSTRUCTION.into()));
     }
@@ -482,6 +490,11 @@ impl Sezai {
         if editing.phase == Phase::Review && (instruction.is_empty() || instruction == editing.instruction) {
             return self.accept(out);
         }
+        if instruction.is_empty() && editing.phase == Phase::Prompt {
+            return self.reject(out);
+        }
+        editing.asking = false;
+        out.push(Effect::FocusField(TEXT.into()));
         if instruction.is_empty() {
             return;
         }
@@ -802,8 +815,9 @@ impl Sezai {
             return Some(match editing.phase {
                 Phase::Prompt if editing.original.is_empty() => ("⌘K writes at the cursor: say what, ↵ · Esc closes".into(), Tone::Muted),
                 Phase::Prompt => ("⌘K changes the selection: say how, ↵ · Esc closes".into(), Tone::Muted),
-                Phase::Writing => ("Writing…".into(), Tone::Accent),
-                Phase::Review => ("Tab keeps it · Esc throws it away · or say what else".into(), Tone::Muted),
+                Phase::Writing => ("Writing… · Esc stops".into(), Tone::Accent),
+                Phase::Review if editing.asking => ("Say what else, ↵ · Esc throws it away".into(), Tone::Muted),
+                Phase::Review => ("Tab keeps it · Esc throws it away · ⌘K says what else".into(), Tone::Muted),
             });
         }
         if let Some(ix) = self.active_suggestion() {
@@ -831,7 +845,7 @@ impl Sezai {
     /// selecting), a few of Emacs's and Vim's, and its own, told to it. Tab and Esc are its own
     /// only while they've something to do.
     fn keys(&self) -> Vec<(String, Act)> {
-        let something = self.active_suggestion().is_some() || self.active_note().is_some() || self.ghost.is_some();
+        let something = self.editing.is_some() || self.active_suggestion().is_some() || self.active_note().is_some() || self.ghost.is_some();
         let ghost = self.ghost.as_ref().is_some_and(|ghost| !ghost.text.is_empty());
         let keys = vec![
             ("cmd-k", Act::Tell),
@@ -930,7 +944,7 @@ impl Sezai {
             ..Frame::default()
         });
         let writing = Node::Column(vec![editor, bar]);
-        match &self.editing {
+        match self.editing.as_ref().filter(|editing| editing.asking) {
             Some(editing) => {
                 let placeholder = match editing.phase {
                     Phase::Review => "Say what else, or ↵ to keep it…",
@@ -1128,11 +1142,16 @@ mod tests {
         assert!(matches!(opened[0], Effect::Layout(Node::Over { .. })) && opened.contains(&Effect::FocusField(INSTRUCTION.into())));
         let asked_for = sezai.handle(Event::Entered { field: INSTRUCTION.into(), text: "stronger".into(), when: tau_protocol::When::Next }, 0);
         assert!(asked(&asked_for, ai::EDIT).unwrap().contains("<SELECTION>very good</SELECTION>"));
+        assert!(!asked_for.iter().any(|e| matches!(e, Effect::Layout(Node::Over { .. }))), "↵ closes the box");
+        assert!(asked_for.contains(&Effect::FocusField(TEXT.into())));
         hear(&mut sezai, ai::EDIT, Heard::Text("excellent".into()));
         hear(&mut sezai, ai::EDIT, Heard::Done { left: vec![] });
         assert_eq!(shown(&sezai), ["excellent"]);
         assert!(sezai.marked.iter().any(|m| matches!(&m.look, Look::Style(Style { strike: true, .. })) && (m.from, m.to) == (7, 16)));
-        let kept = sezai.handle(Event::Key { field: Some(INSTRUCTION.into()), key: Key::Tab }, 0);
+        assert!(sezai.takes("tab") && sezai.takes("escape"), "the editor's Tab and Esc keep it or throw it away");
+        let again = key(&mut sezai, "cmd-k");
+        assert!(matches!(again[0], Effect::Layout(Node::Over { .. })), "⌘K says what else");
+        let kept = sezai.handle(Event::Entered { field: INSTRUCTION.into(), text: String::new(), when: tau_protocol::When::Next }, 0);
         assert!(kept.contains(&Effect::Edit { id: TEXT.into(), from: 7, to: 16, text: "excellent".into() }));
         assert_eq!(sezai.text, "It was excellent indeed.");
     }
