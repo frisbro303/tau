@@ -55,12 +55,21 @@ impl Target {
     }
 }
 
+/// Most of an animation's frames kept, while the view's still: in bytes.
+const KEPT: usize = 96 << 20;
+
 /// A figure, drawn sharp, or rough (a quarter of the pixels) while it moves under the pointer.
+/// While the view's still, an animation's frames are kept as they're drawn, and shown again.
 pub struct Stage {
     renderer: Renderer,
     sharp: Target,
     rough: Target,
     roughly: bool,
+    /// Its animation: how many frames, and how many a second (it loops from 0 at time 0).
+    frames: usize,
+    fps: f64,
+    kept: Vec<Option<Vec<u8>>>,
+    image: Vec<u8>,
 }
 
 impl Stage {
@@ -109,9 +118,11 @@ impl Stage {
         if !scene.is_empty() {
             apply(&mut r, &patch::decode(scene)?)?;
         }
-        let fps = setup["fps"].as_f64().unwrap_or(30.0);
-        r.play(0.0, fps, setup["loop"].as_bool().unwrap_or(false), false);
-        Ok(Stage { renderer: r, sharp, rough, roughly: false })
+        let fps = setup["fps"].as_f64().unwrap_or(30.0).max(1.0);
+        let looped = setup["loop"].as_bool().unwrap_or(false);
+        r.play(0.0, fps, looped, false);
+        let frames = if looped { r.frame_count() } else { 1 };
+        Ok(Stage { renderer: r, sharp, rough, roughly: false, frames, fps, kept: vec![], image: vec![] })
     }
 
     fn target(&self) -> &Target {
@@ -128,8 +139,27 @@ impl Stage {
         }
     }
 
-    /// Drawn as it is at `now` (ms): whether it's still moving (gliding, or playing).
-    pub fn draw(&mut self, now: f64) -> Result<bool, String> {
+    /// How long a frame of its animation lasts, in ms, if it has one.
+    pub fn frame_time(&self) -> Option<u64> {
+        (self.frames > 1).then(|| (1000. / self.fps).round() as u64)
+    }
+
+    /// The view's changed: the frames kept are of how it was.
+    pub fn forget(&mut self) {
+        self.kept.clear();
+    }
+
+    /// Drawn as it is at `now` (ms), or as it was kept if `still`: whether it's still moving
+    /// (gliding, or playing).
+    pub fn draw(&mut self, now: f64, still: bool) -> Result<bool, String> {
+        let keeping = still && !self.roughly && self.frames > 1 && self.sharp.width as usize * self.sharp.height as usize * 4 * self.frames <= KEPT;
+        let frame = ((now * self.fps / 1000.).floor() as i64).rem_euclid(self.frames.max(1) as i64) as usize;
+        if !keeping {
+            self.kept.clear();
+        } else if let Some(Some(kept)) = self.kept.get(frame) {
+            self.image.clone_from(kept);
+            return Ok(true);
+        }
         let (width, height, scale) = (self.target().width, self.target().height, self.target().scale);
         let moving = self.renderer.frame(now, width, height, scale);
         let errors = self.renderer.take_errors();
@@ -139,13 +169,18 @@ impl Stage {
         if let Some(e) = self.target().gl.errors().into_iter().next() {
             return Err(e);
         }
+        self.image = self.target().gl.image();
+        if keeping {
+            self.kept.resize(self.frames, None);
+            self.kept[frame] = Some(self.image.clone());
+        }
         Ok(moving)
     }
 
     /// What was drawn: its size in pixels, and its pixels, RGBA, top row first.
     pub fn image(&self) -> (u32, u32, Vec<u8>) {
         let target = self.target();
-        (target.width, target.height, target.gl.image())
+        (target.width, target.height, self.image.clone())
     }
 
     pub fn renderer(&mut self) -> &mut Renderer {

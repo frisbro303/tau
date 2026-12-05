@@ -14,8 +14,11 @@ use tau_protocol::{Effect, Event, Node, Plugin, Pointer, Text, Tone};
 use stage::{Source, Stage, View};
 
 const CANVAS: &str = "figure";
-/// Between frames, while it glides or plays.
+/// Between frames, while it glides.
 const FRAME: u64 = 16;
+/// After the pointer lets go: drawn rough this long, while it glides; still after this.
+const GLIDING: u64 = 600;
+const STILL: u64 = 2000;
 
 pub struct Wgw {
     path: Option<String>,
@@ -27,14 +30,26 @@ pub struct Wgw {
     drawn: Vec<u8>,
     /// A frame's been asked for.
     waking: bool,
-    /// The pointer's held down on it.
+    /// The pointer's held down on it, or when it let go.
     pressed: bool,
+    released: Option<u64>,
     failed: Option<String>,
 }
 
 impl Default for Wgw {
     fn default() -> Self {
-        Self { path: None, view: View::default(), source: None, size: None, stage: None, drawn: vec![], waking: false, pressed: false, failed: None }
+        Self {
+            path: None,
+            view: View::default(),
+            source: None,
+            size: None,
+            stage: None,
+            drawn: vec![],
+            waking: false,
+            pressed: false,
+            released: None,
+            failed: None,
+        }
     }
 }
 
@@ -92,10 +107,11 @@ impl Plugin for Wgw {
             Event::Pointer { pointer, x, y, .. } => {
                 let now = now as f64;
                 self.pressed = matches!(pointer, Pointer::Down | Pointer::Move);
+                if pointer == Pointer::Up {
+                    self.released = Some(now as u64);
+                }
                 if let Some(stage) = &mut self.stage {
-                    if self.pressed {
-                        stage.rough(true);
-                    }
+                    stage.forget();
                     let renderer = stage.renderer();
                     match pointer {
                         Pointer::Down => renderer.pointer_down(0, x, y, now),
@@ -144,12 +160,15 @@ impl Wgw {
             }
         }
         let Some(stage) = &mut self.stage else { return };
-        let drawn = stage.draw(now as f64).and_then(|moving| {
-            if moving || self.pressed {
+        let gliding = self.pressed || self.released.is_some_and(|at| now < at + GLIDING);
+        let still = !self.pressed && self.released.is_none_or(|at| now >= at + STILL);
+        stage.rough(gliding);
+        let drawn = stage.draw(now as f64, still).and_then(|moving| {
+            if moving || !gliding || self.pressed {
                 return Ok(moving);
             }
             stage.rough(false);
-            stage.draw(now as f64)
+            stage.draw(now as f64, still)
         });
         match drawn {
             Ok(moving) => {
@@ -158,7 +177,8 @@ impl Wgw {
                 out.push(Effect::Paint { canvas: CANVAS.into(), width, height });
                 if moving && !self.waking {
                     self.waking = true;
-                    out.push(Effect::Wake { after: FRAME, tag: "frame".into() });
+                    let after = if still { stage.frame_time().unwrap_or(FRAME) } else { FRAME };
+                    out.push(Effect::Wake { after, tag: "frame".into() });
                 }
             }
             Err(why) => self.failed = Some(why),
@@ -179,7 +199,8 @@ mod tests {
     use tau_protocol::Bytes;
 
     fn spot() -> Vec<u8> {
-        std::fs::read(concat!(env!("HOME"), "/Documents/Projects/wgw/examples/spot.wgw")).unwrap_or_default()
+        let file = std::env::var("WGW_FILE").unwrap_or_else(|_| concat!(env!("HOME"), "/Documents/Projects/wgw/examples/spot.wgw").into());
+        std::fs::read(file).unwrap_or_default()
     }
 
     #[test]
@@ -205,6 +226,11 @@ mod tests {
         eprintln!("a frame turned: {:?}", started.elapsed());
         assert_eq!(wgw.pixels(CANVAS).len(), 400 * 300 * 4, "rough while it's dragged");
         wgw.handle(Event::Pointer { canvas: CANVAS.into(), pointer: Pointer::Up, x: 260., y: 150. }, 2000);
+        let mut now = 2000;
+        while wgw.waking && now < 2000 + STILL + 100 {
+            now += FRAME;
+            wgw.handle(Event::Woke("frame".into()), now);
+        }
         let settled = wgw.pixels(CANVAS);
         assert_eq!(settled.len(), 800 * 600 * 4, "sharp once it's let go");
         assert_ne!(settled, first, "it turned");
