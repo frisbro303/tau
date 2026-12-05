@@ -91,7 +91,7 @@ impl Mistakes {
         let mut said = String::from("Typst mistakes that broke your replies before (they were shown as source, not typeset), the most common first:");
         for kind in self.kinds.iter().take(TOLD) {
             said.push_str(&format!("\n- “{}” ({}×), in: {}", kind.why, kind.count, kind.example));
-            if let Some(fix) = fix(&kind.message) {
+            if let Some(fix) = fix(&kind.message, &kind.example) {
                 said.push_str(&format!("\n  {fix}"));
             }
         }
@@ -163,13 +163,15 @@ fn excerpt(text: &str) -> String {
     format!("`{}{cut}`", short.replace('`', "'"))
 }
 
-/// How to avoid a kind, for those whose cause is known.
-fn fix(message: &str) -> Option<&'static str> {
+/// How to avoid a kind, for those whose cause is known: by its message, and where it was.
+fn fix(message: &str, example: &str) -> Option<&'static str> {
     let has = |part: &str| message.contains(part);
     Some(if has("label") && has("does not exist") {
         "A bare @ is a reference: write \\@ for the character, or put the address in backticks."
-    } else if has("unknown variable") || has("unknown math") {
-        "In math, letters side by side are one name and there are no LaTeX commands: write a b for a product, frac(a, b), sqrt(x), and quote words (\"loss\"). Outside math, a bare # starts code: write \\#."
+    } else if (has("unknown variable") || has("unknown math")) && example.contains('$') {
+        "In math, letters side by side are one name and there are no LaTeX commands: write a b for a product, frac(a, b), sqrt(x), and quote words (\"loss\")."
+    } else if has("unknown variable") {
+        "A bare # starts code: write \\# for the character, or put it in backticks."
     } else if has("unclosed delimiter") || has("unclosed") {
         "Something opened wasn't closed: a lone $ starts math (write \\$), and *, _ and [ need their pair (escape them as \\*, \\_, \\[)."
     } else if has("unexpected") && has("closing") {
@@ -218,6 +220,7 @@ mod tests {
         let mut second = Mistakes::default();
         let told = lessons(&second.handle(Event::Recalled(Some(memory)), 0)).expect("told at once");
         assert!(told.contains("frac(a, b)"));
+        assert!(fix("unknown variable: …", "`C# and F#`").is_some_and(|fix| fix.contains("\\#")), "outside math, the # hint");
     }
 
     #[test]

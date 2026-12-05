@@ -42,6 +42,12 @@ impl Surface {
         let Some(plugin) = tau_agent::sandboxed::named(&name) else {
             return self.say(format!("There's no plugin “{name}” to reload."), window, cx);
         };
+        // What the one before owned and never saved was its own, not to be gone on with.
+        let unsaved: Vec<u64> =
+            self.children.iter().filter(|(_, child)| child.presented.is_none() && child.view.read(cx).session.is_none()).map(|(&key, _)| key).collect();
+        for key in unsaved {
+            self.close_child(key, window, cx);
+        }
         self.plugin.swap(Box::new(plugin.open()));
         let saved = match self.asking.take() {
             Some((_, saved)) => saved,
