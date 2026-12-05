@@ -74,6 +74,30 @@ pub enum Message {
     Untypeset { text: String, why: String },
 }
 
+/// An instance, as the inspector sees it: `id` is its own, and `depth` how far down the tree
+/// it is (the manager's sessions are 1), listed each before those it owns.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Instance {
+    pub id: u64,
+    pub depth: u8,
+    pub plugin: String,
+    pub description: String,
+    pub grants: Vec<Grant>,
+    pub working: bool,
+    /// Shown in the window as a session of its own.
+    pub present: bool,
+}
+
+/// A message, as the inspector sees it: when (milliseconds since tau started), from and to
+/// which instance, and what, in short.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Said {
+    pub at: u64,
+    pub from: u64,
+    pub to: u64,
+    pub what: String,
+}
+
 /// Who a message is to, or from: the instance that owns this one (that started it), or one it
 /// owns. Messages go only so, along the tree of owners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +121,9 @@ pub enum Grant {
     Clipboard,
     /// Have the instances it owns shown in the window as sessions of their own.
     Window,
+    /// See the whole tree of instances: each one's plugin, what it's been given, and what's
+    /// said between them. Only to look at.
+    Inspect,
 }
 
 impl Grant {
@@ -110,7 +137,7 @@ impl Grant {
 
     /// All there is: the manager's.
     pub fn all() -> Vec<Grant> {
-        vec![Grant::Files("/".into()), Grant::Pick, Grant::Models, Grant::Tools, Grant::Clipboard, Grant::Window]
+        vec![Grant::Files("/".into()), Grant::Pick, Grant::Models, Grant::Tools, Grant::Clipboard, Grant::Window, Grant::Inspect]
     }
 }
 
@@ -536,6 +563,11 @@ pub enum Event {
         why: String,
     },
     Woke(String),
+    /// What `Inspect` asked for: the tree, and the last that was said in it, the newest last.
+    Inspected {
+        tree: Vec<Instance>,
+        said: Vec<Said>,
+    },
     Checked {
         tag: u64,
         problems: Vec<Problem>,
@@ -634,6 +666,8 @@ pub enum Effect {
         source: String,
     },
     Scroll(Scroll),
+    /// The tree of instances, and what's been said in it, told as `Inspected` (`Grant::Inspect`).
+    Inspect,
 }
 
 impl Node {

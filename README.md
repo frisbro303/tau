@@ -72,7 +72,7 @@ thread of its own, and may message only its owner and those it owns (`Send`, tol
 `Message`). Messages are typed (`Message` in `crates/protocol`): each variant says what it's
 for and who it goes to. Beyond its own surface, it may do only what it's been granted (`Grant`): files under
 a path, asking the user to pick one, agents on the user's models, tau's tools for them, the
-clipboard, and having those it owns shown in the window. Its owner grants it, of what the owner
+clipboard, having those it owns shown in the window, and seeing the whole tree. Its owner grants it, of what the owner
 has, and can take it back, from it and all it owns. An instance is closed with its owner, and
 saved with it: a chat comes back with its agent and the editors it opened. What it owns,
 restored, it's told of (`Open`) before it's opened.
@@ -99,6 +99,11 @@ its status bar are its layout. The rest is done by those it owns, each given onl
   `open_editor`, and opens each file in a sezai of its own, which it grants the file and models,
   tells the file, and presents, next to the chat in the window (⌥Tab goes to it).
 
+The inspector (`plugins/inspector`, from ⌘P) shows the tree: each instance, its plugin, what
+it's about, what it's been given and whether it's working, and the last messages between them
+(tau keeps the last 300 as it carries them), a run of one kind between the same two counted as
+one. Seeing the tree is a grant like the others (`Inspect`), and only looks.
+
 Sezai (`plugins/sezai`) is Sezai's editor for a Typst document. It's styled as it'll
 be typeset (markup hidden but where the cursor is, in a column like the document's page), saved
 as it's typed, checked by Typst, and what changes the file on disk comes into it. Its AI is
@@ -115,7 +120,7 @@ What the user picks for an instance (a file to open, a folder, or where to save 
 use too, given by the user. What it's been granted is kept with the session.
 
 Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
-`script/bundle` ships chat, agent, mistakes, editors and sezai in `Tau.app`.
+`script/bundle` ships chat, agent, mistakes, editors, sezai and the inspector in `Tau.app`.
 
 ## Plugins
 

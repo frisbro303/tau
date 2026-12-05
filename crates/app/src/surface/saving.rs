@@ -100,6 +100,7 @@ pub(super) fn consent(plugin: &Available) -> Node {
         "show what it likes, and read what you type in it",
         "read and change any of your files",
         "run agents on your models, with tau's tools: they can read and change any of your files and run any command",
+        "see every session, what each has been given, and what they say to each other",
         "start other plugins, and give them any of this",
         "save its sessions",
     ];

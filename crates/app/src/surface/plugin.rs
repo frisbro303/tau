@@ -278,12 +278,14 @@ impl Surface {
             }
             Effect::Send { to: Peer::Owner, body } => {
                 if !self.root {
+                    inspect::said(self.slot, self.owner_slot, &body);
                     cx.emit(SurfaceEvent::Message(body));
                 }
                 None
             }
             Effect::Send { to: Peer::Child(key), body } => {
                 if let Some(child) = self.owned_child(key) {
+                    inspect::said(self.slot, child.read(cx).slot, &body);
                     child.update(cx, |child, cx| child.tell(Event::Message { from: Peer::Owner, body }, window, cx));
                 }
                 None
@@ -302,6 +304,8 @@ impl Surface {
                 }
                 None
             }
+            Effect::Inspect if !self.has(&Grant::Inspect) => Some(self.refused("see the tree")),
+            Effect::Inspect => Some(self.inspected(cx.entity_id(), cx)),
             Effect::Present(key) => match self.owned_child(key) {
                 Some(child) if self.has(&Grant::Window) && !self.root => {
                     if let Some(owned) = self.children.get_mut(&key) {

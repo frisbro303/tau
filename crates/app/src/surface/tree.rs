@@ -74,8 +74,8 @@ impl Surface {
         let key = key.unwrap_or(self.next);
         self.next = self.next.max(key + 1);
         if presented.is_none() {
-            let me = cx.entity().downgrade();
-            view.update(cx, |child, _| child.owner = me);
+            let (me, slot) = (cx.entity().downgrade(), self.slot);
+            view.update(cx, |child, _| (child.owner, child.owner_slot) = (me, slot));
         }
         let shown_only = presented.is_some();
         let events = cx.subscribe_in(&view, window, move |this, child, event, window, cx| match event {

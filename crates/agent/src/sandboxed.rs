@@ -51,8 +51,8 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// The plugins tau ships: chat, and what it owns: its agent, what it learns from its replies that
-/// didn't typeset, and the editors its agent opens, each a sezai.
-pub const SHIPPED: [&str; 5] = ["chat", "agent", "mistakes", "editors", "sezai"];
+/// didn't typeset, and the editors its agent opens, each a sezai; and the inspector.
+pub const SHIPPED: [&str; 6] = ["chat", "agent", "mistakes", "editors", "sezai", "inspector"];
 /// Tau's own that other instances start (chat does), not the user.
 pub const GIVEN: [&str; 4] = ["agent", "mistakes", "editors", "sezai"];
 

@@ -17,7 +17,7 @@
 //!
 //! Its parts: telling its plugin what happens and doing what it asks (`plugin`), what it may do
 //! beyond itself (`powers`), its fields (`fields`), the instances it owns (`tree`), saving and
-//! reloading it (`saving`), and its blocks (`blocks`).
+//! reloading it (`saving`), its blocks (`blocks`), and what the inspector sees (`inspect`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -39,6 +39,7 @@ use tau_protocol::{
 
 mod blocks;
 mod fields;
+mod inspect;
 mod plugin;
 mod powers;
 mod saving;
@@ -158,8 +159,9 @@ pub struct Surface {
     told: Vec<Open>,
     /// The window's: it has the window's keys.
     root: bool,
-    /// The one that owns it.
+    /// The one that owns it, and its slot.
     owner: WeakEntity<Surface>,
+    owner_slot: u64,
     /// The window's, since another session was shown: a scroll's momentum from before isn't
     /// the new one's, so the scrolling's dropped till a new scroll starts, or it stops.
     settling: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
@@ -229,6 +231,7 @@ impl Surface {
             told: vec![],
             root: false,
             owner: WeakEntity::new_invalid(),
+            owner_slot: 0,
             settling: Default::default(),
             slot: crate::nodes::next_slot(),
             drawn_blocks: RefCell::default(),

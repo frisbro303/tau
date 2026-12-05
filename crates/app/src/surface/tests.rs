@@ -400,3 +400,28 @@ fn what_is_typed_goes_to_the_field_last_asked_for_or_come_and_back_when_it_goes(
     ask(&surface, &asks, vec![Effect::FocusField("box".into()), column(&["prompt"])], cx);
     assert_eq!(typing_in(&surface, cx), (Some("prompt".into()), "prompt".into()), "gone, the one before takes it back");
 }
+
+#[gpui::test]
+fn the_tree_and_what_is_said_in_it_are_seen_only_if_given(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+    let (told, asks) = (Told::default(), Asks::default());
+    let plugin = Box::new(Scripted(told.clone(), asks.clone()));
+    let (owner, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![Grant::Models], None, None, window, cx));
+    let (child, child_told, child_asks) = owner.update_in(cx, |owner, window, cx| {
+        let child = scripted(vec![], window, cx);
+        owner.adopt(child.0.clone(), Some(3), None, window, cx);
+        child
+    });
+    ask(&child, &child_asks, vec![Effect::Send { to: Peer::Owner, body: Message::Text("seen".into()) }], cx);
+    ask(&child, &child_asks, vec![Effect::Inspect], cx);
+    assert!(child_told.lock().unwrap().iter().any(|e| matches!(e, Event::Failed(why) if why.contains("see the tree"))));
+    ask(&owner, &asks, vec![Effect::Grant { to: 3, grant: Grant::Inspect }], cx);
+    assert!(!child_told.lock().unwrap().contains(&Event::Granted(Grant::Inspect)), "not the owner's to give");
+    child.update(cx, |child, _| child.grants.push(Grant::Inspect));
+    ask(&child, &child_asks, vec![Effect::Inspect], cx);
+    let (slots, inspected) = (owner.update(cx, |owner, cx| (owner.slot, child.read(cx).slot)), child_told.lock().unwrap().last().cloned());
+    let Some(Event::Inspected { tree, said }) = inspected else { panic!("{inspected:?}") };
+    let seen: Vec<(u64, u8)> = tree.iter().map(|instance| (instance.id, instance.depth)).collect();
+    assert_eq!(seen, [(slots.0, 0), (slots.1, 1)], "from the root, itself in it");
+    assert!(said.iter().any(|said| (said.from, said.to) == (slots.1, slots.0) && said.what.contains("seen")));
+}
