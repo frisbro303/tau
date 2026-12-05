@@ -85,13 +85,7 @@ impl Ask {
         let field = Node::Field { id: "ask".into(), placeholder: "Ask something…".into() };
         let rule = Some(if self.asking { Tone::Accent } else { Tone::Border });
         let footer = Node::Frame(Frame { children: vec![field], fill: Some(Fill::Surface), pad: (16, 12), rule, ..Frame::default() });
-        let bar = Node::Frame(Frame {
-            children: vec![Node::Row { children: vec![Node::Beside], gap: 12, center: true }],
-            fill: Some(Fill::Surface),
-            pad: (16, 4),
-            ..Frame::default()
-        });
-        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar])
+        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer])
     }
 }
 

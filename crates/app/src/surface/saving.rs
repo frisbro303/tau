@@ -37,7 +37,7 @@ impl Surface {
     pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.from.as_ref().map(|from| from.name.clone()) else { return };
         if self.working(cx) {
-            return self.say("Still working: reload the plugin (⌘R) once the turn has ended.".into(), window, cx);
+            return self.say("Still working: reload the plugin once the turn has ended.".into(), window, cx);
         }
         let Some(plugin) = tau_agent::sandboxed::named(&name) else {
             return self.say(format!("There's no plugin “{name}” to reload."), window, cx);
@@ -128,7 +128,7 @@ impl Surface {
                     .filter_map(|child| child.view.read(cx).session)
                     .collect();
                 let kept = reopen_file().ok_or("there's no home".to_string()).and_then(|file| std::fs::write(file, Value::from(saved).to_string()).map_err(|e| e.to_string()));
-                match kept.and_then(|()| launch_again().map_err(|e| e.to_string())) {
+                match kept.and_then(|()| relaunch().map_err(|e| e.to_string())) {
                     Ok(()) => {
                         tau_agent::jobs::kill_all();
                         cx.quit();
@@ -194,10 +194,18 @@ fn rebuilt() -> bool {
 }
 
 /// Tau, opened again once this one's quit: its app, or as it was run.
-fn launch_again() -> std::io::Result<()> {
+fn relaunch() -> std::io::Result<()> {
     use std::os::unix::process::CommandExt as _;
     let exe = std::env::current_exe()?;
     let app = exe.ancestors().nth(3).filter(|app| app.extension().is_some_and(|ext| ext == "app"));
+    if let Some(app) = app {
+        let inside = app.join("Contents/MacOS").join(exe.file_name().unwrap_or_default());
+        if !inside.is_file() || !app.join("Contents/Info.plist").is_file() {
+            return Err(std::io::Error::other(format!("{} isn't whole, so it wouldn't open: build it again", app.display())));
+        }
+    } else if !exe.is_file() {
+        return Err(std::io::Error::other(format!("{} is gone", exe.display())));
+    }
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\""]).arg(std::process::id().to_string());
     match app {

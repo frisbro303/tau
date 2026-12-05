@@ -68,13 +68,7 @@ impl Inspector {
 
 fn layout() -> Node {
     let empty = text("Looking…".into(), Tone::Dim);
-    let bar = Node::Frame(Frame {
-        children: vec![Node::Row { children: vec![Node::Beside, Node::Space], gap: 12, center: true }],
-        fill: Some(tau_protocol::Fill::Surface),
-        pad: (16, 4),
-        ..Frame::default()
-    });
-    Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, bar])
+    Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }])
 }
 
 fn text(text: String, tone: Tone) -> Node {

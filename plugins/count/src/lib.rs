@@ -1,9 +1,10 @@
 //! `count`: the lines, words and bytes of a text, as `wc` has them.
 //!
-//! A plugin's tools and what they do, against `wit/plugin.wit`. It can reach nothing: it works
-//! on what it's given.
+//! A plugin's tools and what they do, against `wit/plugin.wit`, with a skill for the model (the
+//! `skilled` world; `plugin` is the same with none). It can reach nothing: it works on what it's
+//! given.
 
-wit_bindgen::generate!({ path: "../../wit", world: "plugin" });
+wit_bindgen::generate!({ path: "../../wit", world: "skilled" });
 
 use serde_json::Value;
 
@@ -21,6 +22,14 @@ impl Guest for Count {
                 "required": ["text"]
             }"#
             .into(),
+        }]
+    }
+
+    fn skills() -> Vec<Skill> {
+        vec![Skill {
+            name: "counting".into(),
+            description: "When the user asks how long a text or file is.".into(),
+            text: "Use count; for a file, read it first and count what it says.".into(),
         }]
     }
 

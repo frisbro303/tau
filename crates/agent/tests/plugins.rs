@@ -11,15 +11,18 @@ use tau_agent::plugins::{self, Loaded};
 
 /// The probe, built (Cargo has it cached after the first time).
 fn probe() -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugin");
+    built(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugin"), "probe")
+}
+
+fn built(dir: &Path, name: &str) -> PathBuf {
     let built = Command::new(env!("CARGO"))
         .args(["build", "--release", "--quiet", "--target", "wasm32-unknown-unknown"])
-        .current_dir(&dir)
+        .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .status()
         .expect("cargo runs");
-    assert!(built.success(), "the probe didn't build: is wasm32-unknown-unknown there? (rustup target add wasm32-unknown-unknown)");
-    dir.join("target/wasm32-unknown-unknown/release/probe.wasm")
+    assert!(built.success(), "{name} didn't build: is wasm32-unknown-unknown there? (rustup target add wasm32-unknown-unknown)");
+    dir.join(format!("target/wasm32-unknown-unknown/release/{name}.wasm"))
 }
 
 /// A plugins folder with the probe in it.
@@ -95,4 +98,17 @@ fn a_plugin_wanting_more_than_our_interface_isnt_loaded() {
     let loaded = plugins::load(&[plugins]);
     assert_eq!(loaded.plugins.len(), 1, "the probe");
     assert!(loaded.problems[0].contains("wanting.wasm"), "{}", loaded.problems[0]);
+}
+
+#[test]
+fn any_plugin_may_register_skills() {
+    let plugins = setup("skills");
+    std::fs::copy(built(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/learn"), "learn"), plugins.join("learn.wasm")).unwrap();
+    std::fs::copy(built(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/count"), "count"), plugins.join("count.wasm")).unwrap();
+    let loaded = load(&plugins);
+    assert_eq!(loaded.sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["learn"], "it's a session plugin all the same");
+    assert_eq!(loaded.plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["count", "probe"]);
+    let names: Vec<&str> = loaded.skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["counting", "learn-courses"], "and the probe has none");
+    assert!(loaded.skills[1].text.contains("course.json"));
 }

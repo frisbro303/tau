@@ -19,6 +19,7 @@ const BASH_TIMEOUT: u64 = 120;
 const MAX_DIFFED: u64 = 1 << 20;
 /// The tool the model keeps its session's description with: no one's to run but tau's own.
 pub const DESCRIBE: &str = "describe";
+pub const SKILL: &str = "skill";
 /// An image goes as it is up to this many pixels a side and this many bytes (the API
 /// takes 5MB of base64); a bigger one is made smaller.
 const MAX_SIDE: u32 = 2000;
@@ -34,6 +35,16 @@ pub struct Picture {
 pub fn schema() -> Value {
     let mut all = builtin();
     if let Some(all) = all.as_array_mut() {
+        let skills = crate::plugins::skill_names();
+        if !skills.is_empty() {
+            all.push(json!({
+                "name": SKILL,
+                "description": "Read a skill: instructions a plugin gives for a kind of task. Read it before doing that task.",
+                "input_schema": { "type": "object", "properties": {
+                    "name": { "type": "string", "enum": skills }
+                }, "required": ["name"] }
+            }));
+        }
         all.extend(crate::plugins::schema());
     }
     all
@@ -41,7 +52,7 @@ pub fn schema() -> Value {
 
 /// The names of tau's own tools.
 pub fn builtin_names() -> Vec<&'static str> {
-    vec!["read", "write", "edit", "bash", "jobs", DESCRIBE]
+    vec!["read", "write", "edit", "bash", "jobs", DESCRIBE, SKILL]
 }
 
 /// Tau's own tools, described.
@@ -113,6 +124,10 @@ pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result
         "bash" if input["background"] == true => crate::jobs::start(input["command"].as_str().ok_or("missing `command`")?, cwd),
         "bash" => bash(input["command"].as_str().ok_or("missing `command`")?, cwd, input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT), cancel),
         "jobs" => crate::jobs::act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
+        SKILL => {
+            let name = input["name"].as_str().ok_or("missing `name`")?;
+            crate::plugins::skill(name).ok_or_else(|| format!("there's no skill `{name}`"))
+        }
         _ => crate::plugins::call(name, input, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
     }
 }
@@ -198,6 +213,7 @@ pub fn describe(name: &str, input: &Value) -> String {
             (from, limit) => format!("{} :{}{}", s("path"), from.unwrap_or(1), limit.map(|l| format!("+{l}")).unwrap_or_default()),
         },
         "write" | "edit" => s("path"),
+        SKILL => s("name"),
         "bash" if input["background"] == true => format!("{} &", s("command")),
         "bash" => s("command"),
         "jobs" => match input["id"].as_u64() {

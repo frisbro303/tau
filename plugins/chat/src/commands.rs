@@ -1,97 +1,26 @@
-//! The prompt's commands (`/clear`, `/model …`), and completing them: typing `/` lists
-//! them, narrowing as it goes, and a command's argument is offered the same way.
+use tau_protocol::{Action, Model};
 
-use tau_protocol::Model;
-
-/// A way to complete what's typed: what it becomes, what's shown, and what it's for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Suggestion {
-    pub text: String,
-    pub label: String,
-    pub about: String,
-    /// Whether it's whole as it is (ready to run), or wants an argument still.
-    pub complete: bool,
-}
-
-/// What a command takes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Args {
-    None,
-    /// A model the login can use.
-    Model,
-}
-
-/// A command: its name, what it's for, and what it takes.
-pub struct Command {
-    pub name: &'static str,
-    pub about: &'static str,
-    pub args: Args,
-}
-
-pub const COMMANDS: &[Command] = &[
-    Command { name: "clear", about: "start over: a new conversation", args: Args::None },
-    Command { name: "copy", about: "copy the last reply's Typst source", args: Args::None },
-    Command { name: "jobs", about: "list the background jobs", args: Args::None },
-    Command { name: "model", about: "switch model (any provider's), going on with the conversation", args: Args::Model },
-    Command { name: "plugins", about: "list the plugins, their tools, and what they may do", args: Args::None },
-    Command { name: "relaunch", about: "relaunch tau from its app as it is now, once nothing's working", args: Args::None },
-    Command { name: "reload", about: "every session takes up its plugins' new builds, once it's idle", args: Args::None },
-    Command { name: "resume", about: "find a session, open or saved", args: Args::None },
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("clear", "Start over: a new conversation"),
+    ("copy", "Copy the last reply's Typst source"),
+    ("jobs", "List the background jobs"),
+    ("plugins", "List the plugins, their tools, and what they may do"),
 ];
 
-/// What `args` can be: (what's typed, what it is).
-fn options(args: Args, models: &[Model]) -> Vec<(String, String)> {
-    match args {
-        Args::None => vec![],
-        Args::Model => models
-            .iter()
-            .map(|m| (m.full(), [m.name.as_str(), m.about.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")))
-            .collect(),
-    }
+pub fn actions(models: &[Model], current: &str) -> Vec<Action> {
+    let mut all: Vec<Action> = COMMANDS.iter().map(|(id, name)| Action { id: id.to_string(), name: name.to_string(), about: String::new() }).collect();
+    all.extend(models.iter().filter(|model| model.full() != current && model.id != current).map(|model| Action {
+        id: format!("model {}", model.full()),
+        name: format!("Switch to {}", if model.name.is_empty() { model.full() } else { model.name.clone() }),
+        about: model.full(),
+    }));
+    all
 }
 
-/// How what's typed could go on, if it's a command being typed (`models`: the ones there
-/// are).
-pub fn suggestions(typed: &str, models: &[Model]) -> Vec<Suggestion> {
-    let Some(rest) = typed.strip_prefix('/') else { return vec![] };
-    match rest.split_once(' ') {
-        // The command's name.
-        None => COMMANDS
-            .iter()
-            .filter(|c| c.name.starts_with(rest))
-            .map(|c| {
-                let takes = c.args != Args::None;
-                Suggestion {
-                    text: format!("/{}{}", c.name, if takes { " " } else { "" }),
-                    label: format!("/{}", c.name),
-                    about: c.about.to_string(),
-                    complete: !takes,
-                }
-            })
-            .collect(),
-        // Its argument.
-        Some((name, arg)) => {
-            let Some(command) = COMMANDS.iter().find(|c| c.name == name) else { return vec![] };
-            options(command.args, models)
-                .into_iter()
-                // By its whole name (`claude/op…`) or, the provider left out, its own (`op…`).
-                .filter(|(a, _)| {
-                    let typed = arg.trim_start();
-                    let own = a.split_once('/').map_or(a.as_str(), |(_, id)| id);
-                    (a.starts_with(typed) || own.starts_with(typed)) && a != arg.trim() && own != arg.trim()
-                })
-                .map(|(a, about)| Suggestion { text: format!("/{name} {a}"), label: a, about, complete: true })
-                .collect()
-        }
-    }
-}
-
-/// `typed` as a command to run: its name and argument, if it's one.
-pub fn parse(typed: &str) -> Option<(&'static str, String)> {
-    let rest = typed.trim().strip_prefix('/')?;
-    let (name, arg) = rest.split_once(' ').unwrap_or((rest, ""));
-    let command = COMMANDS.iter().find(|c| c.name == name)?;
-    Some((command.name, arg.trim().to_string()))
+pub fn parse(id: &str) -> Option<(&'static str, String)> {
+    let (name, arg) = id.trim().split_once(' ').unwrap_or((id.trim(), ""));
+    let name = COMMANDS.iter().map(|(name, _)| *name).chain(["model"]).find(|known| *known == name)?;
+    Some((name, arg.trim().to_string()))
 }
 
 #[cfg(test)]
@@ -105,26 +34,15 @@ mod tests {
             .collect()
     }
 
-    fn suggestions(typed: &str) -> Vec<Suggestion> {
-        super::suggestions(typed, &models())
-    }
-
     #[test]
-    fn commands_complete_and_so_do_their_arguments() {
-        let all: Vec<String> = suggestions("/").into_iter().map(|s| s.label).collect();
-        assert_eq!(all, ["/clear", "/copy", "/jobs", "/model", "/plugins", "/relaunch", "/reload", "/resume"]);
-        let c: Vec<String> = suggestions("/c").into_iter().map(|s| s.text).collect();
-        assert_eq!(c, ["/clear", "/copy"]);
-        let model = &suggestions("/mo")[0];
-        assert_eq!((model.text.as_str(), model.complete), ("/model ", false), "a command with arguments waits for one");
-        let opus: Vec<String> = suggestions("/model op").into_iter().map(|s| s.text).collect();
-        assert_eq!(opus, ["/model claude/opus"], "by its own name, the provider left out");
-        let local: Vec<String> = suggestions("/model ollama/").into_iter().map(|s| s.text).collect();
-        assert_eq!(local, ["/model ollama/qwen3:8b"], "or a provider's");
-        assert!(suggestions("/model claude-opus-5-5").is_empty(), "nothing left to complete");
-        assert!(suggestions("hello").is_empty() && suggestions("/nothing").is_empty());
-        assert_eq!(parse("/model claude-haiku-5-5"), Some(("model", "claude-haiku-5-5".into())));
-        assert_eq!(parse("/clear"), Some(("clear", String::new())));
-        assert_eq!(parse("/clearly"), None);
+    fn its_commands_are_listed_for_taus_but_not_the_model_it_is_on() {
+        let all = actions(&models(), "claude/opus");
+        let ids: Vec<&str> = all.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["clear", "copy", "jobs", "plugins", "model claude/sonnet", "model ollama/qwen3:8b"]);
+        assert_eq!(all[4].name, "Switch to sonnet");
+        assert_eq!(parse(ids[4]), Some(("model", "claude/sonnet".into())));
+        assert_eq!(parse("clear"), Some(("clear", String::new())));
+        assert_eq!(parse("clearly"), None);
+        assert_eq!(parse("relaunch"), None, "tau's own");
     }
 }

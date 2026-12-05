@@ -94,24 +94,39 @@ pub(super) fn real(grant: Grant) -> Result<Grant, String> {
 
 /// `path`, as it really is, if `grants` have it.
 pub(super) fn usable(grants: &[Grant], path: &str) -> Result<PathBuf, String> {
-    let real = resolved(Path::new(path))?;
+    let real = resolved(&from_home(path))?;
     match grants.iter().any(|grant| grant.covers(&Grant::Files(real.display().to_string()))) {
         true => Ok(real),
         false => Err(format!("{} hasn't been given it", real.display())),
     }
 }
 
-/// `path` with its links and `..` resolved, if it's there, or if the folder it'd be in is.
+pub(super) fn from_home(path: &str) -> PathBuf {
+    match (path.strip_prefix('~'), std::env::home_dir()) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// `path` with its links and `..` resolved, if it's there, or if a folder it'd be in is: what's
+/// not there yet is taken as named, so long as none of it is `..`.
 pub(super) fn resolved(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("{} isn't a full path", path.display()));
     }
-    if let Ok(real) = path.canonicalize() {
-        return Ok(real);
-    }
-    match (path.parent().map(Path::canonicalize), path.file_name()) {
-        (Some(Ok(folder)), Some(name)) if name != ".." => Ok(folder.join(name)),
-        _ => Err(format!("there's no {}", path.display())),
+    let mut there = path;
+    let mut rest = vec![];
+    loop {
+        if let Ok(real) = there.canonicalize() {
+            return Ok(rest.iter().rev().fold(real, |real, name| real.join(name)));
+        }
+        match (there.parent(), there.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                there = parent;
+            }
+            _ => return Err(format!("there's no {}", path.display())),
+        }
     }
 }
 
@@ -123,8 +138,11 @@ pub(super) fn remember(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
 }
 
-/// `text` written to `file` whole: a new file, moved over the old.
+/// `text` written to `file` whole, in folders made if need be: a new file, moved over the old.
 pub(super) fn write(file: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     let new = file.with_file_name(format!(".{}.tau-new", file.file_name().unwrap_or_default().to_string_lossy()));
     std::fs::write(&new, text)?;
     std::fs::rename(&new, file)

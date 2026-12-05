@@ -27,9 +27,8 @@ mod items;
 
 use std::collections::VecDeque;
 
-use commands::Suggestion;
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Message, Model, Node, Open, Peer, Plugin, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Action, Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Message, Model, Node, Open, Peer, Plugin, Scroll, Target, Text, Tone, When};
 
 use items::{Item, Tool};
 
@@ -43,14 +42,11 @@ fn helpers() -> [(&'static str, Vec<Grant>); 3] {
     ]
 }
 
-const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, / for commands)";
+const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, ⌘⇧P for commands)";
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
 
 /// The prompt's field.
 const PROMPT: &str = "prompt";
-
-/// How many suggestions show at once.
-const ROWS: usize = 12;
 
 /// What happens to what's still queued when the turn ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,7 +68,7 @@ pub struct Chat {
     /// Follow-ups (⌥Enter): turns of their own, after this one, in order.
     followups: VecDeque<String>,
     model: String,
-    /// The models the login can use: what `/model` takes.
+    /// The models the login can use: each a "Switch to" in the commands.
     models: Vec<Model>,
     now: u64,
     turn_started: u64,
@@ -80,11 +76,7 @@ pub struct Chat {
     /// Tokens in the context, and written in all.
     usage: Option<(u64, u64)>,
     titled: bool,
-    /// What's in the prompt, which of the commands it could be is picked, and whether their
-    /// list was closed (Esc) since it changed.
     typed: String,
-    suggested: usize,
-    dismissed: bool,
     /// The layout as it was last given.
     layout: Option<Node>,
     /// Those it owns; the tools offered its agent, and who offered them; and what's for the
@@ -94,6 +86,8 @@ pub struct Chat {
     for_agent: Vec<Message>,
     /// How many items it was opened with: what of those doesn't typeset was told before.
     loaded: usize,
+    told: Option<Vec<Action>>,
+    told_status: Option<Node>,
 }
 
 impl Plugin for Chat {
@@ -124,11 +118,16 @@ impl Plugin for Chat {
             }
             Event::Open(owned) => self.owned = owned,
             Event::Entered { text, when, .. } => self.entered(text, when, &mut out),
-            Event::Typed { text, .. } => (self.typed, self.suggested, self.dismissed) = (text, 0, false),
+            Event::Typed { text, .. } => self.typed = text,
             Event::Key { key, .. } => self.key(key, &mut out),
             Event::Pressed(what) => self.pressed(&what, &mut out),
             Event::Plugins(report) => self.say(report, &mut out),
             Event::Message { from: Peer::Owner, body: Message::Text(said) } => self.say(said, &mut out),
+            Event::Message { from: Peer::Owner, body: Message::Do(what) } => {
+                if let Some((name, arg)) = commands::parse(&what) {
+                    self.run_command(name, arg, &mut out);
+                }
+            }
             Event::Message { from: Peer::Child(key), body } => self.from_owned(key, body, &mut out),
             Event::Untypeset { block, text, why } if block as usize >= self.loaded && matches!(self.items.get(block as usize), Some(Item::Reply(_))) => {
                 for owned in &self.owned {
@@ -285,37 +284,14 @@ impl Chat {
         out.push(Effect::Scroll(Scroll::End));
     }
 
-    /// The commands what's typed could be. Working, what's typed steers.
-    fn suggestions(&self) -> Vec<Suggestion> {
-        if self.working || self.dismissed { vec![] } else { commands::suggestions(&self.typed, &self.models) }
-    }
-
     fn set_field(&mut self, text: String, out: &mut Vec<Effect>) {
-        (self.typed, self.suggested, self.dismissed) = (text.clone(), 0, false);
+        self.typed = text.clone();
         out.push(Effect::SetField { id: PROMPT.into(), text });
     }
 
-    /// What's typed becomes the picked suggestion.
-    fn complete(&mut self, out: &mut Vec<Effect>) -> Option<Suggestion> {
-        let picked = self.suggestions().into_iter().nth(self.suggested)?;
-        self.set_field(picked.text.clone(), out);
-        Some(picked)
-    }
-
     fn key(&mut self, key: Key, out: &mut Vec<Effect>) {
-        let count = self.suggestions().len();
         match key {
-            Key::Escape if count > 0 => self.dismissed = true,
             Key::Escape => self.interrupt(AfterTurn::GiveBack, out),
-            Key::Tab => drop(self.complete(out)),
-            Key::Up | Key::Down if count > 0 => {
-                let by = if key == Key::Down { 1 } else { -1 };
-                self.suggested = (self.suggested as isize + by).rem_euclid(count as isize) as usize;
-            }
-            Key::FastUp | Key::FastDown if count > 0 => {
-                let by = if key == Key::FastDown { ROWS as isize / 2 } else { -(ROWS as isize) / 2 };
-                self.suggested = self.suggested.saturating_add_signed(by).min(count - 1);
-            }
             Key::Up => out.push(Effect::Scroll(Scroll::Up)),
             Key::Down => out.push(Effect::Scroll(Scroll::Down)),
             Key::FastUp => out.push(Effect::Scroll(Scroll::PageUp)),
@@ -324,18 +300,7 @@ impl Chat {
         }
     }
 
-    /// Enter: a command half typed is completed, and run if that's all it needs; else what's
-    /// typed is sent.
-    fn entered(&mut self, mut text: String, when: When, out: &mut Vec<Effect>) {
-        if let Some(picked) = self.suggestions().into_iter().nth(self.suggested)
-            && picked.text.trim() != self.typed.trim()
-        {
-            self.complete(out);
-            if !picked.complete {
-                return;
-            }
-            text = picked.text;
-        }
+    fn entered(&mut self, text: String, when: When, out: &mut Vec<Effect>) {
         self.set_field(String::new(), out);
         self.submit(text.trim().to_string(), when, out);
     }
@@ -392,15 +357,21 @@ impl Chat {
                 }
             }
             ("drop", Some(ix)) => drop(self.followups.remove(ix)),
-            ("suggest", Some(ix)) => {
-                self.suggested = ix;
-                self.complete(out);
-            }
             _ => {}
         }
     }
 
     fn refresh(&mut self, out: &mut Vec<Effect>) {
+        let actions = commands::actions(&self.models, &self.model);
+        if self.told.as_ref() != Some(&actions) {
+            out.push(Effect::Send { to: Peer::Owner, body: Message::Actions(actions.clone()) });
+            self.told = Some(actions);
+        }
+        let status = self.status();
+        if self.told_status.as_ref() != Some(&status) {
+            out.push(Effect::Send { to: Peer::Owner, body: Message::Status(status.clone()) });
+            self.told_status = Some(status);
+        }
         let layout = self.layout();
         if self.layout.as_ref() != Some(&layout) {
             self.layout = Some(layout.clone());
@@ -408,38 +379,16 @@ impl Chat {
         }
     }
 
-    /// The conversation; under it what's waiting, the commands what's typed could be, and the
-    /// prompt; and a status bar.
+    /// The conversation; under it what's waiting, and the prompt.
     fn layout(&self) -> Node {
         // The mathematical tau, as on the icon.
         let empty = Node::Text(Text { text: "\u{1D70F}".into(), tone: Some(Tone::Dim), size: Some(44), ..Text::default() });
-        let suggestions = self.suggestions();
-        let from = self.suggested.saturating_sub(ROWS - 1);
-        let rows = suggestions.into_iter().enumerate().skip(from).take(ROWS).map(|(ix, suggestion)| {
-            let picked = ix == self.suggested;
-            let label =
-                Node::Text(Text { text: suggestion.label, tone: Some(if picked { Tone::Foreground } else { Tone::Accent }), small: true, grow: true, ..Text::default() });
-            let about = Node::Text(Text { text: suggestion.about, tone: Some(Tone::Muted), small: true, grow: true, ..Text::default() });
-            let label = Node::Frame(Frame { children: vec![label], mono: true, ..Frame::default() });
-            let row = Node::Row { children: vec![label, about], gap: 12, center: true };
-            Node::Frame(Frame {
-                children: vec![row],
-                fill: picked.then_some(Fill::User),
-                pad: (8, 3),
-                round: Round::Small,
-                press: Some(format!("suggest:{ix}")),
-                ..Frame::default()
-            })
-        });
         let placeholder = if self.working { WORKING_PLACEHOLDER } else { IDLE_PLACEHOLDER };
         let mut footer = self.waiting();
-        footer.extend(rows);
         footer.push(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
         let rule = Some(if self.working { Tone::Accent } else { Tone::Border });
         let footer = Node::Frame(Frame { children: footer, fill: Some(Fill::Surface), pad: (16, 12), gap: 8, rule, ..Frame::default() });
-        let bar = Node::Row { children: vec![Node::Beside, Node::Space, self.status()], gap: 12, center: true };
-        let bar = Node::Frame(Frame { children: vec![bar], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() });
-        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar])
+        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer])
     }
 
     /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
@@ -488,10 +437,7 @@ impl Chat {
         if text.is_empty() {
             return;
         }
-        match commands::parse(&text) {
-            Some((name, arg)) => self.run_command(name, arg, out),
-            None => self.start_turn(text, out),
-        }
+        self.start_turn(text, out);
     }
 
     fn steer(&mut self, text: String, out: &mut Vec<Effect>) {
@@ -515,9 +461,6 @@ impl Chat {
                 (self.usage, self.titled) = (None, false);
                 self.say("Started over.".into(), out);
             }
-            "resume" => out.push(Effect::Send { to: Peer::Owner, body: Message::Find }),
-            "relaunch" => out.push(Effect::Send { to: Peer::Owner, body: Message::Relaunch }),
-            "reload" => out.push(Effect::Send { to: Peer::Owner, body: Message::ReloadPlugins }),
             "copy" => match self.items.iter().rev().find_map(|item| if let Item::Reply(text) = item { Some(text.clone()) } else { None }) {
                 Some(text) => {
                     out.push(Effect::Copy(text));
@@ -527,10 +470,6 @@ impl Chat {
             },
             "jobs" => self.agent(Command::Jobs, out),
             "plugins" => out.push(Effect::ListPlugins),
-            "model" if arg.is_empty() => {
-                let others: Vec<String> = self.models.iter().map(Model::full).collect();
-                self.say(format!("The model is {}. There are: {}.", self.model, others.join(", ")), out);
-            }
             "model" => self.agent(Command::SetModel(arg), out),
             _ => {}
         }
@@ -672,20 +611,13 @@ mod tests {
     }
 
     #[test]
-    fn commands_are_for_when_it_is_idle() {
+    fn commands_come_from_taus_list_and_what_is_typed_is_a_prompt() {
+        let opened = Chat::default().handle(Event::Opened { saved: None }, 0);
         let mut chat = with_owned();
-        assert!(send(&mut chat, "/resume", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Message::Find }));
-        assert!(send(&mut chat, "/relaunch", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Message::Relaunch }));
-        assert!(send(&mut chat, "/reload", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Message::ReloadPlugins }));
-        chat.handle(Event::Typed { field: PROMPT.into(), text: "/".into() }, 0);
-        assert!(!chat.suggestions().is_empty());
-        let completed = send(&mut chat, "/", When::Next);
-        assert!(completed.contains(&Effect::SetField { id: PROMPT.into(), text: "/clear".into() }), "Enter takes the one picked");
-        chat.handle(Event::Typed { field: PROMPT.into(), text: String::new() }, 0);
-        send(&mut chat, "go", When::Next);
-        chat.handle(Event::Typed { field: PROMPT.into(), text: "/".into() }, 0);
-        assert!(chat.suggestions().is_empty());
-        assert!(send(&mut chat, "/resume", When::Next).contains(&agent(Command::Steer("/resume".into()))));
+        assert!(opened.iter().any(|e| matches!(e, Effect::Send { to: Peer::Owner, body: Message::Actions(actions) } if actions.iter().any(|a| a.id == "clear"))));
+        let done = chat.handle(Event::Message { from: Peer::Owner, body: Message::Do("model claude/sonnet".into()) }, 0);
+        assert!(done.contains(&agent(Command::SetModel("claude/sonnet".into()))));
+        assert_eq!(started(&send(&mut chat, "/clear", When::Next)), Some("/clear"), "typed, it's said to the model");
     }
 
     #[test]
@@ -712,7 +644,7 @@ mod tests {
         let new = |plugin: &str| Effect::Start(Target::New(plugin.into()));
         assert_eq!(started, [&new("agent"), &new("mistakes"), &new("editors")], "the agent first");
         let early = send(&mut chat, "hi", When::Next);
-        assert!(!early.iter().any(|e| matches!(e, Effect::Send { .. })), "the agent isn't there yet");
+        assert!(!early.iter().any(|e| matches!(e, Effect::Send { to: Peer::Child(_), .. })), "the agent isn't there yet");
         chat.handle(Event::Open(vec![Open { key: 5, plugin: "agent".into(), ..Open::default() }]), 0);
         let given = chat.handle(Event::Started(5), 0);
         assert!(given.contains(&Effect::Grant { to: 5, grant: Grant::Models }) && given.contains(&Effect::Grant { to: 5, grant: Grant::Tools }));

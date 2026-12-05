@@ -55,6 +55,7 @@ impl Surface {
                 {
                     self.focus(key, window, cx);
                 }
+                self.take_keys(window);
             }
         }
     }
@@ -100,6 +101,7 @@ impl Surface {
                 TextFieldEvent::FastUp => key(Key::FastUp),
                 TextFieldEvent::FastDown => key(Key::FastDown),
                 TextFieldEvent::Complete => key(Key::Tab),
+                TextFieldEvent::CompleteBack => key(Key::BackTab),
             };
             this.tell(event, window, cx);
         });

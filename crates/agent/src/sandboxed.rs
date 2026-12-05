@@ -125,7 +125,7 @@ impl Sandboxed {
         if let Some(fingerprint) = &self.check
             && crate::plugins::fingerprint(&wasm) != *fingerprint
         {
-            return Err(format!("{} has changed since it was allowed: reload it (⌘R) to be asked about it", self.file.display()));
+            return Err(format!("{} has changed since it was allowed: reload it (⌘⇧P, Reload this session's plugin) to be asked about it", self.file.display()));
         }
         Resident::open(&wasm)
     }

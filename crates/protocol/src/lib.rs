@@ -77,6 +77,18 @@ pub enum Message {
     Context { tag: String, about: String, text: String, alone: bool },
     /// From a session, to those it owns: part of a reply of its didn't typeset, and why.
     Untypeset { text: String, why: String },
+    Actions(Vec<Action>),
+    Do(String),
+    Status(Node),
+    Notify(Option<String>),
+    Shortcut { keys: String, name: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    pub id: String,
+    pub name: String,
+    pub about: String,
 }
 
 /// An instance, as the inspector sees it: `id` is its own, and `depth` how far down the tree
@@ -155,13 +167,19 @@ pub enum Key {
     Later,
     Up,
     Down,
+    Left,
+    Right,
     FastUp,
     FastDown,
     Enter,
     Escape,
     Tab,
+    BackTab,
     /// ⌃ and ⌥ let go.
     LetGo,
+    Commands,
+    Char(char),
+    Shortcut(u8),
 }
 
 /// What the user's asked to pick: a file to open, a folder, or where to save one (named so to
@@ -577,6 +595,7 @@ pub enum Event {
         tag: u64,
         problems: Vec<Problem>,
     },
+    Clock { utc: u64, offset: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -676,9 +695,12 @@ pub enum Effect {
     /// The manager's: tau quits, and opens again from its app as it is, the sessions open
     /// reopened, the one shown first.
     Relaunch { open: Vec<u64> },
+    Reload(u64),
+    Shortcuts(Vec<String>),
     /// The manager's: every instance takes up its plugin's newest build once it's idle, told
     /// as `Plugins` (which).
     ReloadPlugins,
+    Clock,
 }
 
 impl Node {

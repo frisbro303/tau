@@ -6606,6 +6606,7 @@ dependencies = [
  "futures",
  "gpui",
  "image",
+ "libc",
  "objc",
  "serde_json",
  "syntect",

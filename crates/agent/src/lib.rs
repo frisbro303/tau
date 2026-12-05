@@ -277,7 +277,8 @@ impl Agent {
             }
             emit(event);
         };
-        let turn = Turn { system: system(&self.setup.instructions, &self.cwd), cwd: self.cwd.clone(), setup: self.setup.clone(), gate };
+        let instructions = format!("{}{}", self.setup.instructions, plugins::skills_listed(self.setup.tools.as_deref()));
+        let turn = Turn { system: system(&instructions, &self.cwd), cwd: self.cwd.clone(), setup: self.setup.clone(), gate };
         provider.run(&self.current.1, sent, &turn, cancel, &mut hear);
         // The provider's own record is gone: tell it what was said, and ask again.
         if lost.take() {

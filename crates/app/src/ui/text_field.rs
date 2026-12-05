@@ -49,7 +49,8 @@ actions!(
         Down,
         FastUp,
         FastDown,
-        Complete
+        Complete,
+        CompleteBack
     ]
 );
 
@@ -92,6 +93,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-u", FastUp, ctx),
         KeyBinding::new("ctrl-d", FastDown, ctx),
         KeyBinding::new("tab", Complete, ctx),
+        KeyBinding::new("shift-tab", CompleteBack, ctx),
     ]);
     // On a Mac Ctrl+A goes to the start, as in Emacs. Elsewhere it's select all (`cmd-a` above),
     // and a later binding of it here would win over that.
@@ -113,6 +115,7 @@ pub enum TextFieldEvent {
     FastUp,
     FastDown,
     Complete,
+    CompleteBack,
     Changed,
 }
 
@@ -490,6 +493,7 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &FastUp, _, cx| cx.emit(TextFieldEvent::FastUp)))
             .on_action(cx.listener(|_, _: &FastDown, _, cx| cx.emit(TextFieldEvent::FastDown)))
             .on_action(cx.listener(|_, _: &Complete, _, cx| cx.emit(TextFieldEvent::Complete)))
+            .on_action(cx.listener(|_, _: &CompleteBack, _, cx| cx.emit(TextFieldEvent::CompleteBack)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

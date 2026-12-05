@@ -259,7 +259,7 @@ impl Surface {
                 cx.emit(SurfaceEvent::Idle);
                 None
             }
-            Effect::ListSessions | Effect::Focus(_) if !self.root => Some(self.refused("manage the window")),
+            Effect::ListSessions | Effect::Focus(_) | Effect::Reload(_) | Effect::Shortcuts(_) if !self.root => Some(self.refused("manage the window")),
             Effect::Start(Target::Open(_) | Target::Saved(_)) if !self.root => Some(self.refused("open sessions")),
             Effect::ListSessions => Some(Event::Sessions(self.listed(cx))),
             Effect::Start(target) => {
@@ -270,6 +270,19 @@ impl Surface {
             }
             Effect::Focus(key) => {
                 self.focus(key, window, cx);
+                None
+            }
+            Effect::Shortcuts(keys) => {
+                self.shortcuts = keys.iter().map(|keys| gpui::Keystroke::parse(keys).ok()).collect();
+                None
+            }
+            Effect::Reload(key) => {
+                if let Some(child) = self.children.get(&key).map(|child| child.view.clone()) {
+                    child.update(cx, |child, cx| {
+                        child.reload(window, cx);
+                        child.show(window, cx);
+                    });
+                }
                 None
             }
             Effect::CloseSession(key) => {
@@ -312,6 +325,7 @@ impl Surface {
             Effect::ReloadPlugins => Some(self.reload_plugins(cx)),
             Effect::Inspect if !self.has(&Grant::Inspect) => Some(self.refused("see the tree")),
             Effect::Inspect => Some(self.inspected(cx.entity_id(), cx)),
+            Effect::Clock => Some(clock()),
             Effect::Present(key) => match self.owned_child(key) {
                 Some(child) if self.has(&Grant::Window) && !self.root => {
                     if let Some(owned) = self.children.get_mut(&key) {
@@ -346,4 +360,15 @@ impl Changed {
             self.from + self.len
         }
     }
+}
+
+fn clock() -> Event {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let seconds = since.as_secs() as libc::time_t;
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    let offset = match unsafe { libc::localtime_r(&seconds, &mut local) }.is_null() {
+        true => 0,
+        false => (local.tm_gmtoff / 60) as i32,
+    };
+    Event::Clock { utc: since.as_millis() as u64, offset }
 }

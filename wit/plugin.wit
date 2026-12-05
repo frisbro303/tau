@@ -23,3 +23,15 @@ world plugin {
   /// or an error, which the model's shown as one.
   export call: func(name: string, input: string) -> result<string, string>;
 }
+
+world skilled {
+  include plugin;
+
+  record skill {
+    name: string,
+    description: string,
+    text: string,
+  }
+
+  export skills: func() -> list<skill>;
+}

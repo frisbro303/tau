@@ -26,7 +26,8 @@ use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, KeyBinding, ModifiersChangedEvent, ScrollHandle, Subscription, WeakEntity, Window, actions, div, prelude::*,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Subscription, WeakEntity, Window,
+    actions, div, prelude::*,
 };
 use serde_json::Value;
 use tau_agent::host::{Host as Agents, Incoming};
@@ -61,17 +62,17 @@ use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
 use crate::zoom::px;
 
-actions!(surface, [Stop, CopySelected, ReloadPlugin, NewSession, CloseSession, FindSession, EarlierSession, LaterSession]);
+actions!(surface, [Stop, CopySelected, NewSession, CloseSession, FindSession, ListCommands, EarlierSession, LaterSession]);
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Surface");
     cx.bind_keys([
         KeyBinding::new("escape", Stop, ctx),
         KeyBinding::new("cmd-c", CopySelected, ctx),
-        KeyBinding::new("cmd-r", ReloadPlugin, ctx),
         KeyBinding::new("cmd-t", NewSession, ctx),
         KeyBinding::new("cmd-w", CloseSession, ctx),
         KeyBinding::new("cmd-p", FindSession, ctx),
+        KeyBinding::new("cmd-shift-p", ListCommands, ctx),
         KeyBinding::new("ctrl-tab", EarlierSession, ctx),
         KeyBinding::new("alt-tab", EarlierSession, ctx),
         KeyBinding::new("ctrl-shift-tab", LaterSession, ctx),
@@ -159,6 +160,7 @@ pub struct Surface {
     told: Vec<Open>,
     /// The window's: it has the window's keys.
     root: bool,
+    shortcuts: Vec<Option<gpui::Keystroke>>,
     /// The one that owns it, and its slot.
     owner: WeakEntity<Surface>,
     owner_slot: u64,
@@ -167,6 +169,7 @@ pub struct Surface {
     settling: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
     slot: u64,
     drawn_blocks: RefCell<Option<AnyElement>>,
+    keys: FocusHandle,
 }
 
 impl Surface {
@@ -230,11 +233,13 @@ impl Surface {
             focused: None,
             told: vec![],
             root: false,
+            shortcuts: vec![],
             owner: WeakEntity::new_invalid(),
             owner_slot: 0,
             settling: Default::default(),
             slot: crate::nodes::next_slot(),
             drawn_blocks: RefCell::default(),
+            keys: cx.focus_handle(),
         };
         let saved = saved.map(|(id, mut saved)| {
             surface.session = Some(id);
@@ -324,8 +329,9 @@ impl Surface {
         (self.shown, self.unseen) = (true, false);
         // A selection is this surface's blocks, no one else's.
         crate::pick::forget();
-        if let Some(field) = self.focused_field() {
-            field.view.focus(window, cx);
+        match self.focused_field() {
+            Some(field) => field.view.focus(window, cx),
+            None => self.take_keys(window),
         }
         if let Some(field) = self.first_field().cloned() {
             let surface = cx.entity().downgrade();
@@ -460,6 +466,49 @@ impl Surface {
         self.tell(Event::Key { field: None, key }, window, cx);
     }
 
+    pub(super) fn take_keys(&self, window: &mut Window) {
+        if !self.root {
+            window.focus(&self.keys);
+        }
+    }
+
+    fn shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let Some(at) = self.shortcuts.iter().position(|had| had.as_ref().is_some_and(|had| had.modifiers == stroke.modifiers && had.key == stroke.key)) else { return };
+        cx.stop_propagation();
+        self.key(Key::Shortcut(at as u8), window, cx);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keys.is_focused(window) {
+            return;
+        }
+        let stroke = &event.keystroke;
+        let held = stroke.modifiers;
+        if held.platform || held.control || held.function {
+            return;
+        }
+        let key = match (stroke.key.as_str(), held.alt) {
+            ("enter", false) => Key::Enter,
+            ("escape", false) => Key::Escape,
+            ("tab", false) if held.shift => Key::BackTab,
+            ("tab", false) => Key::Tab,
+            ("up", false) => Key::Up,
+            ("down", false) => Key::Down,
+            ("left", false) => Key::Left,
+            ("right", false) => Key::Right,
+            _ => match stroke.key_char.as_deref().map(|typed| {
+                let mut chars = typed.chars();
+                (chars.next(), chars.next())
+            }) {
+                Some((Some(typed), None)) if !typed.is_control() => Key::Char(typed),
+                _ => return,
+            },
+        };
+        cx.stop_propagation();
+        self.key(key, window, cx);
+    }
+
     /// ⌃Tab, and with nothing held to let go of (from the menu, say), taken at once.
     fn step(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.key(key, window, cx);
@@ -581,13 +630,11 @@ impl Render for Surface {
             (capture(Key::Up), capture(Key::Down), capture(Key::FastUp), capture(Key::FastDown), capture(Key::Enter), capture(Key::Escape));
         let root = self.root;
         base.key_context("Surface")
+            .track_focus(&self.keys)
+            .on_key_down(cx.listener(Self::key_down))
             .bg(theme.background)
             .on_drop(cx.listener(|this, dropped: &gpui::ExternalPaths, window, cx| this.attach(dropped.paths(), window, cx)))
             .on_action(cx.listener(|this, _: &Stop, window, cx| this.key(Key::Escape, window, cx)))
-            .on_action(cx.listener(|this, _: &ReloadPlugin, window, cx| {
-                this.reload(window, cx);
-                this.show(window, cx);
-            }))
             .on_action(|_: &CopySelected, _, cx| {
                 crate::pick::copy(cx);
             })
@@ -595,9 +642,11 @@ impl Render for Surface {
                 d.on_action(cx.listener(|this, _: &NewSession, window, cx| this.key(Key::New, window, cx)))
                     .on_action(cx.listener(|this, _: &CloseSession, window, cx| this.key(Key::Close, window, cx)))
                     .on_action(cx.listener(|this, _: &FindSession, window, cx| this.key(Key::Find, window, cx)))
+                    .on_action(cx.listener(|this, _: &ListCommands, window, cx| this.key(Key::Commands, window, cx)))
                     .on_action(cx.listener(|this, _: &EarlierSession, window, cx| this.step(Key::Earlier, window, cx)))
                     .on_action(cx.listener(|this, _: &LaterSession, window, cx| this.step(Key::Later, window, cx)))
                     .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+                    .capture_key_down(cx.listener(Self::shortcut))
             })
             .capture_action(cx.listener(move |this, _: &Up, window, cx| up(this, window, cx)))
             .capture_action(cx.listener(move |this, _: &Down, window, cx| down(this, window, cx)))

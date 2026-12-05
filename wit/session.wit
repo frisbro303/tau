@@ -5,3 +5,15 @@ world session {
   export handle: func(event: string, now: u64) -> string;
   export save: func() -> option<string>;
 }
+
+world skilled-session {
+  include session;
+
+  record skill {
+    name: string,
+    description: string,
+    text: string,
+  }
+
+  export skills: func() -> list<skill>;
+}

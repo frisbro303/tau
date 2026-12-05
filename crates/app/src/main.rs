@@ -57,6 +57,7 @@ fn main() {
                 items: vec![
                     MenuItem::action("New Session", surface::NewSession),
                     MenuItem::action("Open Session…", surface::FindSession),
+                    MenuItem::action("Commands…", surface::ListCommands),
                     MenuItem::action("Close Session", surface::CloseSession),
                 ],
             },

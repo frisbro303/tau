@@ -104,7 +104,16 @@ pub struct Tool {
 pub struct Loaded {
     pub plugins: Vec<Plugin>,
     pub sessions: Vec<Available>,
+    pub skills: Vec<Skill>,
     pub problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, wasmtime::component::ComponentType, wasmtime::component::Lift)]
+#[component(record)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub text: String,
 }
 
 pub fn fingerprint(bytes: &[u8]) -> String {
@@ -137,7 +146,7 @@ fn session_plugin(file: &Path) -> Result<Option<String>, String> {
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 static LOADED: OnceLock<Loaded> = OnceLock::new();
-static NONE: Loaded = Loaded { plugins: Vec::new(), sessions: Vec::new(), problems: Vec::new() };
+static NONE: Loaded = Loaded { plugins: Vec::new(), sessions: Vec::new(), skills: Vec::new(), problems: Vec::new() };
 
 /// Load the plugins, in the background. Only the first call counts.
 pub fn start() {
@@ -323,6 +332,9 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
             match session_plugin(&file) {
                 Ok(Some(fingerprint)) if valid(&name) => {
+                    if let Ok(component) = compiled(&file) {
+                        add_skills(&mut loaded, &file, &component);
+                    }
                     loaded.sessions.push(Available { name, file, fingerprint });
                     continue;
                 }
@@ -338,7 +350,12 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
             let opened = if name == "chat" { Err("`chat` is the name of tau's own session plugin".to_string()) } else { open(&file, &name, &taken) };
             match opened {
-                Ok(plugin) => loaded.plugins.push(plugin),
+                Ok(plugin) => {
+                    if let Ok(component) = compiled(&file) {
+                        add_skills(&mut loaded, &file, &component);
+                    }
+                    loaded.plugins.push(plugin)
+                }
                 Err(why) => loaded.problems.push(format!("{}: {why}", file.display())),
             }
         }
@@ -374,6 +391,45 @@ fn open(file: &Path, name: &str, taken: &[String]) -> Result<Plugin, String> {
         plugin.tools.push(Tool { name: full, own: tool.name, description: tool.description, schema });
     }
     Ok(plugin)
+}
+
+fn add_skills(loaded: &mut Loaded, file: &Path, component: &Component) {
+    for skill in skills(component) {
+        if !valid(&skill.name) || skill.description.trim().is_empty() {
+            loaded.problems.push(format!("{}: skill `{}` needs a name of letters, digits, `_` and `-`, and a description", file.display(), skill.name));
+        } else if loaded.skills.iter().any(|had| had.name == skill.name) {
+            loaded.problems.push(format!("{}: there's a skill `{}` already", file.display(), skill.name));
+        } else {
+            loaded.skills.push(skill);
+        }
+    }
+}
+
+fn skills(component: &Component) -> Vec<Skill> {
+    let mut store = store(Arc::new(AtomicBool::new(false)));
+    let Ok(instance) = Linker::new(engine()).instantiate(&mut store, component) else { return vec![] };
+    let Ok(skills) = instance.get_typed_func::<(), (Vec<Skill>,)>(&mut store, "skills") else { return vec![] };
+    skills.call(&mut store, ()).map(|(skills,)| skills).unwrap_or_default()
+}
+
+pub fn skill(name: &str) -> Option<String> {
+    loaded().skills.iter().find(|skill| skill.name == name).map(|skill| skill.text.clone())
+}
+
+pub fn skill_names() -> Vec<String> {
+    loaded().skills.iter().map(|skill| skill.name.clone()).collect()
+}
+
+pub fn skills_listed(allowed: Option<&[String]>) -> String {
+    let loaded = loaded();
+    let mut said = String::new();
+    if !loaded.skills.is_empty() && allowed.is_none_or(|allowed| allowed.iter().any(|tool| tool == crate::tools::SKILL)) {
+        said.push_str("\n\nSkills: instructions for kinds of task. When a task is one of these, read its skill with the skill tool first, and follow it.");
+        for skill in &loaded.skills {
+            said.push_str(&format!("\n- {}: {}", skill.name, skill.description.trim()));
+        }
+    }
+    said
 }
 
 fn valid(name: &str) -> bool {
@@ -420,3 +476,4 @@ fn compiled_bytes(bytes: Vec<u8>) -> Result<Component, String> {
     }
     Ok(component)
 }
+

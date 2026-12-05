@@ -1,0 +1,175 @@
+use tau_protocol::{Act, Effect, Mark, Problem};
+
+use crate::look;
+use crate::page;
+
+pub const SAVE_AFTER: u64 = 500;
+pub const CHECKS: u64 = 1 << 40;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Slide,
+    Card(String),
+}
+
+#[derive(Debug, Default)]
+pub struct Field {
+    pub id: String,
+    pub text: String,
+    pub selected: (usize, usize),
+    pub problems: Vec<Problem>,
+    pub marked: Vec<Mark>,
+}
+
+#[derive(Debug)]
+pub struct Editing {
+    pub folder: String,
+    pub concept: String,
+    pub part: Part,
+    pub fields: Vec<Field>,
+    pub version: u64,
+    pub saved: u64,
+}
+
+impl Editing {
+    pub fn new(folder: String, concept: String, part: Part, texts: Vec<(&str, String)>) -> Editing {
+        let fields = texts.into_iter().map(|(id, text)| Field { id: id.into(), selected: (text.len(), text.len()), text, ..Field::default() }).collect();
+        Editing { folder, concept, part, fields, version: 0, saved: 0 }
+    }
+
+    pub fn field(&mut self, id: &str) -> Option<&mut Field> {
+        self.fields.iter_mut().find(|field| field.id == id)
+    }
+
+    pub fn text(&self, id: &str) -> String {
+        self.fields.iter().find(|field| field.id == id).map(|field| field.text.clone()).unwrap_or_default()
+    }
+
+    pub fn opened(&mut self, at: Option<&str>, out: &mut Vec<Effect>) {
+        for field in &self.fields {
+            out.push(Effect::SetField { id: field.id.clone(), text: field.text.clone() });
+        }
+        for at in 0..self.fields.len() {
+            self.check(at, out);
+            self.mark(at, out);
+        }
+        if let Some(field) = self.fields.iter().find(|field| Some(field.id.as_str()) == at).or(self.fields.first()) {
+            out.push(Effect::FocusField(field.id.clone()));
+        }
+    }
+
+    pub fn edited(&mut self, id: &str, from: usize, to: usize, text: &str, out: &mut Vec<Effect>) -> bool {
+        let Some(at) = self.fields.iter().position(|field| field.id == id) else { return false };
+        let field = &mut self.fields[at];
+        if !(from <= to && to <= field.text.len() && field.text.is_char_boundary(from) && field.text.is_char_boundary(to)) {
+            return false;
+        }
+        field.text.replace_range(from..to, text);
+        let cursor = from + text.len();
+        field.selected = (cursor, cursor);
+        self.version += 1;
+        out.push(Effect::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
+        self.check(at, out);
+        self.mark(at, out);
+        true
+    }
+
+    pub fn selected(&mut self, id: &str, from: usize, to: usize, out: &mut Vec<Effect>) {
+        let Some(at) = self.fields.iter().position(|field| field.id == id) else { return };
+        self.fields[at].selected = (from, to);
+        self.mark(at, out);
+    }
+
+    pub fn checked(&mut self, tag: u64, problems: Vec<Problem>, out: &mut Vec<Effect>) {
+        let at = ((tag - CHECKS) % 4) as usize;
+        if (tag - CHECKS) / 4 != self.version || at >= self.fields.len() {
+            return;
+        }
+        self.fields[at].problems = problems;
+        self.mark(at, out);
+    }
+
+    pub fn errors(&self) -> usize {
+        self.fields.iter().map(|field| field.problems.iter().filter(|problem| problem.error).count()).sum()
+    }
+
+    fn check(&self, at: usize, out: &mut Vec<Effect>) {
+        out.push(Effect::Check { tag: CHECKS + self.version * 4 + at as u64, source: self.fields[at].text.clone() });
+    }
+
+    fn mark(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let field = &mut self.fields[at];
+        let (from, to) = field.selected;
+        let page = page::read("");
+        let marks = look::marks(&field.text, &typst_syntax::parse(&field.text), from.min(to)..to.max(from), &page, &field.problems);
+        if marks != field.marked {
+            field.marked = marks.clone();
+            out.push(Effect::Mark { id: field.id.clone(), marks });
+        }
+    }
+}
+
+pub fn editor(id: &str) -> tau_protocol::Editor {
+    let page = page::read("");
+    tau_protocol::Editor {
+        id: id.into(),
+        width: Some(page.text_width.round() as u16),
+        page: Some(page.width.round() as u16),
+        font: Some(page.font.clone()),
+        size: Some(page.size.round() as u8),
+        leading: Some((page.leading * 100.).round() as u16),
+        keys: keys(),
+        ..tau_protocol::Editor::default()
+    }
+}
+
+fn keys() -> Vec<(String, Act)> {
+    let keys = [
+        ("escape", Act::Tell),
+        ("cmd-s", Act::Tell),
+        ("tab", Act::Tell),
+        ("shift-tab", Act::Tell),
+        ("backspace", Act::Backspace),
+        ("delete", Act::Delete),
+        ("alt-backspace", Act::DeleteWord),
+        ("cmd-backspace", Act::DeleteToLineStart),
+        ("left", Act::Left),
+        ("right", Act::Right),
+        ("up", Act::Up),
+        ("down", Act::Down),
+        ("ctrl-k", Act::Up),
+        ("ctrl-j", Act::Down),
+        ("alt-left", Act::WordLeft),
+        ("alt-right", Act::WordRight),
+        ("cmd-left", Act::LineStart),
+        ("home", Act::LineStart),
+        ("ctrl-a", Act::LineStart),
+        ("end", Act::LineEnd),
+        ("ctrl-e", Act::LineEnd),
+        ("cmd-right", Act::LineEnd),
+        ("cmd-up", Act::TextStart),
+        ("cmd-down", Act::TextEnd),
+        ("pageup", Act::PageUp),
+        ("pagedown", Act::PageDown),
+        ("shift-left", Act::SelectLeft),
+        ("shift-right", Act::SelectRight),
+        ("shift-up", Act::SelectUp),
+        ("shift-down", Act::SelectDown),
+        ("alt-shift-left", Act::SelectWordLeft),
+        ("alt-shift-right", Act::SelectWordRight),
+        ("cmd-shift-left", Act::SelectLineStart),
+        ("shift-home", Act::SelectLineStart),
+        ("cmd-shift-right", Act::SelectLineEnd),
+        ("shift-end", Act::SelectLineEnd),
+        ("cmd-shift-up", Act::SelectTextStart),
+        ("cmd-shift-down", Act::SelectTextEnd),
+        ("cmd-a", Act::SelectAll),
+        ("enter", Act::Newline),
+        ("cmd-c", Act::Copy),
+        ("cmd-x", Act::Cut),
+        ("cmd-v", Act::Paste),
+        ("cmd-z", Act::Undo),
+        ("cmd-shift-z", Act::Redo),
+    ];
+    keys.into_iter().map(|(key, act)| (key.to_string(), act)).collect()
+}

@@ -1,0 +1,43 @@
+pub const NAME: &str = "learn-courses";
+
+pub const DESCRIPTION: &str = "Write a course for Learn, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
+
+pub const GUIDE: &str = r#"Learn is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Learn rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
+
+Where: each folder in ~/.tau/learn/ with a course.json is a course (the user may keep them elsewhere: if they say so, use that).
+
+The files of a course folder, say ~/.tau/learn/groups/:
+- course.json: {"title": "Groups", "about": "A line: what it covers, for whom.", "concepts": ["group", "uniqueness", "subgroup"]}. The concepts' ids in the order they're taught; ids are lowercase-with-dashes.
+- sources.json: {"wikipedia": {"title": "Group (mathematics)", "authors": ["Wikipedia contributors"], "year": 2026, "kind": "encyclopedia", "url": "https://en.wikipedia.org/w/index.php?title=…&oldid=…", "file": "sources/wikipedia.txt"}}. Keys are short and lowercase; file is the source's saved text, from the course folder.
+- sources/<key>.txt: each source's text, as plain text.
+- <concept>.typ: the concept's slide, Typst markup.
+- <concept>.json: {"title": "Group", "cites": [cite, …], "cards": [{"id": "assoc", "q": "…", "a": "…", "cite": cite}, …]}, where a cite is {"source": "wikipedia", "at": "§1, Definition", "quote": "word for word from the source's text"}. Card ids are lowercase-with-dashes, unique in the concept.
+- reviews.jsonl: the user's reviews. Never write or change it.
+
+Changing a course:
+- A card's history is kept by its id (concept id/card id): fixing a card's wording keeps its id; a card that asks something else gets a new id. Don't rename concepts or cards that have been studied (they're in reviews.jsonl) unless asked.
+- New concepts go into course.json's list where they belong; the user meets them in that order. Removing one from the list hides it, its reviews kept.
+- Write JSON whole and valid (check it with python3 -m json.tool).
+
+Writing a new course:
+1. Sources come first. Everything taught rests on a source, cited at a specific place with the passage quoted word for word (rule 18: provide sources). Find good sources with bash and curl: free textbooks and lecture notes, the Stanford Encyclopedia of Philosophy, nLab, Wikipedia, official documentation, papers; two or three good ones, rather than many. Save each one's text in sources/<key>.txt. For Wikipedia, the API gives plain text: https://en.wikipedia.org/w/api.php?action=query&prop=extracts|revisions&rvprop=ids&explaintext=1&format=json&titles=<Title>, and the revision id pins it (put it in the url). Strip other HTML to text with python3. There's no pdftotext.
+2. The outline (rules 2, 3 and 20: learn before you memorize, build upon the basics, prioritize): concepts in the order they're best learned, each building only on those before it, the basics first and what matters most before what's nice to know; trivia left out. One idea each: a definition, a theorem, a technique, a distinction; usually 8 to 15. Show it to the user in chat, each concept with a line and where the sources cover it, and wait for them to accept it or change it, unless they've said not to.
+3. Then write course.json, sources.json, and each concept's slide and cards, in order. Say what you've done in a line or two; don't repeat the course in chat.
+
+The slide is for understanding, before anything is memorized (rules 1 and 2): one screen, the idea stated plainly, why it matters or the intuition behind it, and a concrete example (rule 14), tied to the concepts before it (rule 13). The concept's title is shown above it, so it needn't start with it.
+
+The cards are for remembering, by SuperMemo's twenty rules of formulating knowledge. Recall only: the user reads the question, recalls the answer and grades themselves; nothing is typed, computed or derived.
+- Minimum information (rule 4): each card asks one thing, and its answer is as short as it can be: a word, a phrase, a formula, a short sentence. Split a rich fact into several cards. Usually 3 to 6 a concept.
+- Cloze (rule 5): a sentence with its key part left out as "…" is often best: "A group's operation must be …, have an identity, and have inverses." answered "associative".
+- No sets, and avoid enumerations (rules 9 and 10): never ask to list several things; ask for each on its own, or use overlapping clozes for an ordered list.
+- Combat interference (rule 11): when two cards could be confused, word each so it can only mean one thing, with a context cue (rule 16) or a distinguishing example.
+- Optimize wording (rule 12): as few words as are clear; no "What is the definition of".
+- Planned redundancy (rule 17): an important fact may be asked from both sides, in separate cards.
+- Mnemonics (rule 7): when a fact is arbitrary, a short one may follow the answer.
+- Date stamping (rule 19): what may change says as of when, in the answer.
+- A question makes sense alone: never refer to the slide, the course or a source. The concept's title is shown above each card.
+- Each card cites the passage its answer rests on; the slide cites what it rests on.
+
+Quotes: copied exactly from the saved text (a sentence or two, math as it is there), so they can be found in it; check each with grep -F on the source file before you're done. Learn checks them too.
+
+Typst, not LaTeX or Markdown: *bold*, _italic_, - bullets, + numbered. Math is $x^2$, $a dot b$, $a^(-1)$, $ZZ$, $sum_(i=1)^n$, frac(a, b); letters side by side are one name, so write $a b$ for a product. Escape a literal $, #, @, * or _ with a backslash. In JSON, a backslash is written \\."#;

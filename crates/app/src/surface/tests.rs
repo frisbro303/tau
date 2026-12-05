@@ -117,11 +117,19 @@ fn only_files_given_can_be_used() {
     assert!(usable(&picked, &path("out.typ")).is_err());
     assert!(usable(&picked, &path("in/../out.typ")).is_err(), "out by going up");
     assert!(usable(&picked, &path("in/..")).is_err());
+    assert!(usable(&picked, &path("in/new/newer/b.json")).is_ok(), "in folders not made yet");
+    assert!(usable(&picked, &path("in/new/../../out.typ")).is_err(), "nor up out of those");
     assert!(usable(&picked, "in/a.typ").is_err(), "not a full path");
+    let home = std::env::home_dir().unwrap();
+    assert_eq!(from_home("~/.tau/learn"), home.join(".tau/learn"));
+    assert_eq!(from_home("~"), home);
+    assert_eq!(from_home("~other/x"), PathBuf::from("~other/x"));
     assert!(usable(&Grant::all(), &path("out.typ")).is_ok(), "the manager's has all");
     write(&dir.join("in/a.typ"), "new").unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("in/a.typ")).unwrap(), "new");
-    assert_eq!(files(&dir.join("in")).unwrap(), ["a.typ", "deeper/"]);
+    write(&usable(&picked, &path("in/new/newer/b.json")).unwrap(), "{}").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("in/new/newer/b.json")).unwrap(), "{}");
+    assert_eq!(files(&dir.join("in")).unwrap(), ["a.typ", "deeper/", "new/"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -242,6 +250,27 @@ fn a_field_floating_over_a_session_has_its_own_enter_and_escape(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_surface_with_no_field_is_told_its_keys_but_not_those_with_cmd(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        crate::theme::install(gpui::WindowAppearance::Dark, cx);
+        crate::ui::text_field::bind_keys(cx);
+        bind_keys(cx);
+    });
+    let told = Told::default();
+    let plugin = Box::new(Scripted(told.clone(), Asks::default()));
+    let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![], None, None, window, cx));
+    surface.update_in(cx, |surface, window, cx| {
+        surface.lay_out(Node::Blocks { empty: None }, window, cx);
+        surface.show(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("g space shift-a enter tab up left cmd-g");
+    let told = told.lock().unwrap();
+    let keys: Vec<Key> = told.iter().filter_map(|e| if let Event::Key { field: None, key } = e { Some(*key) } else { None }).collect();
+    assert_eq!(keys, [Key::Char('g'), Key::Char(' '), Key::Char('A'), Key::Enter, Key::Tab, Key::Up, Key::Left], "{told:?}");
+}
+
+#[gpui::test]
 fn a_line_set_by_a_plugin_behind_what_was_typed_keeps_what_was_typed(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
     let (told, asks) = (Told::default(), Asks::default());
@@ -267,7 +296,7 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
     let (window, cx) = cx.add_window_view(Surface::window);
     cx.run_until_parked();
     window.update_in(cx, |this, window, cx| {
-        assert!(matches!(this.layout, Some(Node::Session { key: 0, .. })), "{:?}", this.layout);
+        assert!(matches!(&this.layout, Some(Node::Column(shown)) if matches!(shown[0], Node::Session { key: 0, .. })), "{:?}", this.layout);
         let chat = this.children[&0].view.read(cx);
         let owned: Vec<String> = chat.children.values().map(|child| child.view.read(cx).plugin.name().to_string()).collect();
         assert_eq!(owned, ["agent", "mistakes", "editors"], "a chat's helpers are its own");
@@ -281,7 +310,7 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     window.update(cx, |this, _| {
         assert_eq!(this.children.keys().copied().collect::<Vec<_>>(), [1], "the last closed, a new one's started");
-        assert!(matches!(this.layout, Some(Node::Session { key: 1, .. })));
+        assert!(matches!(&this.layout, Some(Node::Column(shown)) if matches!(shown[0], Node::Session { key: 1, .. })));
         assert_eq!(this.focused, Some(1));
     });
 }
@@ -424,4 +453,24 @@ fn the_tree_and_what_is_said_in_it_are_seen_only_if_given(cx: &mut gpui::TestApp
     let seen: Vec<(u64, u8)> = tree.iter().map(|instance| (instance.id, instance.depth)).collect();
     assert_eq!(seen, [(slots.0, 0), (slots.1, 1)], "from the root, itself in it");
     assert!(said.iter().any(|said| (said.from, said.to) == (slots.1, slots.0) && said.what.contains("seen")));
+}
+
+#[gpui::test]
+fn a_new_session_is_shown_laid_out(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+    let (window, cx) = cx.add_window_view(Surface::window);
+    cx.run_until_parked();
+    window.update_in(cx, |this, window, cx| {
+        this.children[&0].view.update(cx, |chat, cx| chat.tell(Event::Entered { field: "prompt".into(), text: "hi".into(), when: tau_protocol::When::Next }, window, cx));
+    });
+    cx.run_until_parked();
+    window.update_in(cx, |this, window, cx| this.key(Key::New, window, cx));
+    cx.run_until_parked();
+    window.update(cx, |this, cx| {
+        let keys: Vec<u64> = this.children.keys().copied().collect();
+        let new = *keys.last().unwrap();
+        let child = this.children[&new].view.read(cx);
+        assert!(child.shown && child.layout.is_some());
+        assert_eq!(this.focused, Some(new));
+    });
 }
