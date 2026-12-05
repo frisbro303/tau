@@ -43,23 +43,35 @@ pub struct Open {
     pub blank: bool,
 }
 
-/// What a session asks of tau's manager, which owns the sessions in the window: a message's
-/// body, as [`Request::body`] has it.
+/// What instances say to each other, along the tree of owners: to their owner, or to one
+/// they own. Each says what it's for, and who it goes to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Request {
+pub enum Message {
+    /// Words for whoever's told: shown, say.
+    Text(String),
+    /// To tau's manager: the finder, opened.
     Find,
+    /// To tau's manager: that session shown, or started.
     Go(Target),
+    /// To its owner: close me.
     Close,
-}
-
-impl Request {
-    pub fn body(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
-    }
-
-    pub fn from_body(body: &str) -> Option<Self> {
-        serde_json::from_str(body).ok()
-    }
+    /// To an editor: the file it's to open.
+    Open(String),
+    /// To an agent: what it's to do.
+    Command(Command),
+    /// From an agent: what it heard.
+    Heard(Heard),
+    /// To a session, from one it owns: a tool for its agent, called with `Call` and answered
+    /// with `Answer`, by the one that offered it.
+    Offer(Tool),
+    Call { call: String, name: String, input: String },
+    Answer { call: String, result: Result<String, String> },
+    /// To a session's agent, by way of the session: what the model's to know with what's sent
+    /// next. What's told under one `tag` goes in one block, after the latest `about`; told
+    /// `alone`, it's all there is under it.
+    Context { tag: String, about: String, text: String, alone: bool },
+    /// From a session, to those it owns: part of a reply of its didn't typeset, and why.
+    Untypeset { text: String, why: String },
 }
 
 /// Who a message is to, or from: the instance that owns this one (that started it), or one it
@@ -467,7 +479,7 @@ pub enum Event {
     /// A message from its owner or one it owns.
     Message {
         from: Peer,
-        body: String,
+        body: Message,
     },
     /// What `Start` started: it owns it.
     Started(u64),
@@ -555,7 +567,7 @@ pub enum Effect {
     /// A message to its owner or one it owns.
     Send {
         to: Peer,
-        body: String,
+        body: Message,
     },
     /// Some of what it may do, given one it owns, or taken back from it and all it owns.
     Grant {

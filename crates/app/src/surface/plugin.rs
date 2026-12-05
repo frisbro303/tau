@@ -4,8 +4,13 @@
 use super::*;
 
 impl Surface {
-    /// Its plugin's opened with what it saved, and told what it may do.
+    /// Its plugin's opened with what it saved, after it's told what it owns (restored with it),
+    /// and then told what it may do.
     pub(super) fn opened(&mut self, saved: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.root && !self.children.is_empty() {
+            let owned = self.retold(cx);
+            self.tell(owned, window, cx);
+        }
         self.tell(Event::Opened { saved }, window, cx);
         if let Some(memory) = self.memory() {
             self.tell(Event::Recalled(std::fs::read_to_string(memory).ok()), window, cx);
@@ -235,9 +240,9 @@ impl Surface {
                 Some(Event::Agent(id, Heard::Error(format!("It hasn't been given {what}."))))
             }
             Effect::Agent(id, command) => {
-                let ticking = self.working();
+                let ticking = self.agents.working();
                 let heard = self.agents.command(id, command);
-                if !ticking && self.working() {
+                if !ticking && self.agents.working() {
                     self.tick(cx);
                 }
                 heard.map(|heard| Event::Agent(id, heard))

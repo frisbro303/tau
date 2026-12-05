@@ -1,6 +1,6 @@
-//! Sezai: an editor for a Typst document, as in the Sezai app: an instance owned by the chat
-//! whose agent opened it, shown as a session of its own. Its owner tells it the file (a message,
-//! `{"open": path}`), and grants it that file and models only; its agents start once it has
+//! Sezai: an editor for a Typst document, as in the Sezai app: an instance owned by the editors
+//! of the chat whose agent opened it, shown as a session of its own. Its owner tells it the file
+//! (`Message::Open`), and grants it that file and models only; its agents start once it has
 //! those. What's typed is saved as it's typed; what
 //! changes the file meanwhile (the agent, say) comes into the editor, merged with what's typed.
 //! The text's styled as it'll be typeset (`look`), in a column like the page (`page`), and what
@@ -28,7 +28,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use ai::{Answer, Part};
-use tau_protocol::{Act, Effect, Event, Fill, Frame, Grant, Key, Look, MAIN, Mark, Node, Peer, Plugin, Problem, Request, Round, Style, Text, Tone};
+use tau_protocol::{Act, Effect, Event, Fill, Frame, Grant, Key, Look, MAIN, Mark, Message, Node, Peer, Plugin, Problem, Round, Style, Text, Tone};
 use typst_syntax::SyntaxNode;
 
 /// The editor's field, and the ⌘K prompt's.
@@ -148,12 +148,7 @@ impl Plugin for Sezai {
                 }
             }
             Event::Granted(Grant::Models) => ai::Agents::create(&mut out),
-            Event::Message { from: Peer::Owner, body } => {
-                let asked: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                if let Some(path) = asked["open"].as_str() {
-                    self.open(path.to_string(), &mut out);
-                }
-            }
+            Event::Message { from: Peer::Owner, body: Message::Open(path) } => self.open(path, &mut out),
             Event::Edited { field, from, to, text } if field == TEXT => self.typed(from, to, &text, &mut out),
             Event::Selected { field, from, to } if field == TEXT => {
                 self.selected = (from, to);
@@ -165,7 +160,7 @@ impl Plugin for Sezai {
             Event::Entered { field, text, .. } if field == INSTRUCTION => self.instructed(text, &mut out),
             Event::Key { field: Some(field), key: Key::Escape } if field == INSTRUCTION => self.reject(&mut out),
             Event::Key { field: Some(field), key: Key::Tab } if field == INSTRUCTION => self.accept(&mut out),
-            Event::Pressed(what) if what == "close" => out.push(Effect::Send { to: Peer::Owner, body: Request::Close.body() }),
+            Event::Pressed(what) if what == "close" => out.push(Effect::Send { to: Peer::Owner, body: Message::Close }),
             Event::Woke(tag) => self.woke(&tag, &mut out),
             Event::Read { path, text } if Some(&path) == self.path.as_ref() => self.read(text, &mut out),
             Event::Wrote { path, done } if Some(&path) == self.path.as_ref() => match done {
@@ -1030,7 +1025,7 @@ mod tests {
     use tau_protocol::{Command, Heard};
 
     fn open(sezai: &mut Sezai, path: &str) -> Vec<Effect> {
-        sezai.handle(Event::Message { from: Peer::Owner, body: serde_json::json!({ "open": path }).to_string() }, 0)
+        sezai.handle(Event::Message { from: Peer::Owner, body: Message::Open(path.into()) }, 0)
     }
 
     fn given(sezai: &mut Sezai, path: &str, text: &str) -> Vec<Effect> {

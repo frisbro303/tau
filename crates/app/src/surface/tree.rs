@@ -110,7 +110,7 @@ impl Surface {
                 this.sync(window, cx);
             }
             SurfaceEvent::Closed if !shown_only => {
-                if !child.read(cx).working() {
+                if !child.read(cx).working(cx) {
                     this.closing.retain(|closing| closing.view != *child);
                 }
                 this.ended(cx);
@@ -147,10 +147,19 @@ impl Surface {
             Target::New(name) => {
                 let plugin = tau_agent::sandboxed::named(&name).ok_or(format!("There's no plugin “{name}”."))?;
                 let model = match self.root {
-                    true => self.focused.and_then(|key| self.children.get(&key)).map(|child| child.view.read(cx).model().to_string()),
-                    false => Some(self.model().to_string()),
+                    true => self.focused.and_then(|key| self.children.get(&key)).map(|child| child.view.read(cx).model(cx)),
+                    false => Some(self.model(cx)),
                 };
-                Ok(self.create(plugin, model.filter(|m| !m.is_empty()), None, None, window, cx))
+                // Saved from before its agent was one it owns: the conversation, and the model
+                // it was to have, go to the first it starts.
+                let (wanted, restoring) = self.agents.hand_over();
+                let key = self.create(plugin, wanted.or(model.filter(|m| !m.is_empty())), None, None, window, cx);
+                if let Some(restoring) = restoring
+                    && let Some(child) = self.children.get(&key)
+                {
+                    child.view.update(cx, |child, _| child.agents.restore_later(restoring));
+                }
+                Ok(key)
             }
         }
     }
@@ -199,9 +208,9 @@ impl Surface {
                 key,
                 description: surface.description(),
                 plugin: surface.plugin.name().to_string(),
-                working: surface.working(),
-                waiting: surface.waiting(),
-                busy: surface.busy(),
+                working: surface.working(cx),
+                waiting: surface.waiting(cx),
+                busy: surface.busy(cx),
                 blank: surface.blank(cx),
             }
         };

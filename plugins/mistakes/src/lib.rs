@@ -1,15 +1,15 @@
 //! Mistakes: what broke the typesetting of its owner's replies, kept by kind across sessions
 //! (its plugin's memory), and told back as lessons for the model, the most common first.
 //!
-//! Its owner (chat) sends it `{"failed": {"text", "why"}}` for each part of a reply that
-//! didn't typeset; it answers `{"lessons": …}` whenever they change, and once it's recalled
-//! what it knew. It shows nothing.
+//! Its owner (chat) sends it `Untypeset` for each part of a reply that didn't typeset; it
+//! tells its owner's agent of it (`Context`, `typst-failed`), and the lessons whenever they
+//! change, and once it's recalled what it knew (`typst-lessons`). It shows nothing.
 
 #[cfg(target_arch = "wasm32")]
 mod guest;
 
 use serde_json::{Value, json};
-use tau_protocol::{Effect, Event, Peer, Plugin};
+use tau_protocol::{Effect, Event, Message, Peer, Plugin};
 
 /// How many kinds the lessons name.
 const TOLD: usize = 6;
@@ -45,13 +45,11 @@ impl Plugin for Mistakes {
                 self.kinds = memory.and_then(|memory| serde_json::from_str::<Value>(&memory).ok()).map(|memory| load(&memory)).unwrap_or_default();
                 self.tell(&mut out);
             }
-            Event::Message { from: Peer::Owner, body } => {
-                let asked: Value = serde_json::from_str(&body).unwrap_or_default();
-                if let (Some(text), Some(why)) = (asked["failed"]["text"].as_str(), asked["failed"]["why"].as_str()) {
-                    self.failed(text, why);
-                    out.push(Effect::Remember(self.memory().to_string()));
-                    self.tell(&mut out);
-                }
+            Event::Message { from: Peer::Owner, body: Message::Untypeset { text, why } } => {
+                self.failed(&text, &why);
+                out.push(Effect::Remember(self.memory().to_string()));
+                out.push(context("typst-failed", FAILED, format!("- {why}: {}", text.trim()), false));
+                self.tell(&mut out);
             }
             _ => {}
         }
@@ -79,7 +77,7 @@ impl Mistakes {
 
     fn tell(&self, out: &mut Vec<Effect>) {
         if let Some(lessons) = self.lessons() {
-            out.push(Effect::Send { to: Peer::Owner, body: json!({ "lessons": lessons }).to_string() });
+            out.push(context("typst-lessons", "", lessons, true));
         }
     }
 
@@ -102,6 +100,13 @@ impl Mistakes {
         let kinds: Vec<Value> = self.kinds.iter().map(|k| json!({ "message": k.message, "count": k.count, "why": k.why, "example": k.example })).collect();
         json!({ "kinds": kinds })
     }
+}
+
+/// What its owner's agent is told of what didn't typeset.
+const FAILED: &str = "These parts of your replies didn't typeset; the user saw their source instead:";
+
+fn context(tag: &str, about: &str, text: String, alone: bool) -> Effect {
+    Effect::Send { to: Peer::Owner, body: Message::Context { tag: tag.into(), about: about.into(), text, alone } }
 }
 
 fn load(memory: &Value) -> Vec<Kind> {
@@ -188,13 +193,13 @@ mod tests {
     use super::*;
 
     fn failed(mistakes: &mut Mistakes, text: &str, why: &str) -> Vec<Effect> {
-        let body = json!({ "failed": { "text": text, "why": why } }).to_string();
+        let body = Message::Untypeset { text: text.into(), why: why.into() };
         mistakes.handle(Event::Message { from: Peer::Owner, body }, 0)
     }
 
     fn lessons(out: &[Effect]) -> Option<String> {
         out.iter().find_map(|e| match e {
-            Effect::Send { to: Peer::Owner, body } => serde_json::from_str::<Value>(body).ok()?["lessons"].as_str().map(str::to_string),
+            Effect::Send { to: Peer::Owner, body: Message::Context { tag, text, .. } } if tag == "typst-lessons" => Some(text.clone()),
             _ => None,
         })
     }
@@ -210,6 +215,7 @@ mod tests {
         assert!(told.find("does not exist").unwrap() < told.find("unclosed").unwrap(), "{told}");
         assert!(told.contains("(2×)") && told.contains("\\@") && told.contains("a@b.org"), "{told}");
         assert!(out.iter().any(|e| matches!(e, Effect::Remember(_))));
+        assert!(out.contains(&context("typst-failed", FAILED, "- label `<b.org>` does not exist in the document: write to a@b.org".into(), false)));
     }
 
     #[test]

@@ -34,7 +34,7 @@ use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
 use tau_protocol::{
-    Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Listed, Mark, Node, Open, Peer, Pick, Plugin, Round, Scroll, Target, Text, Tone, When,
+    Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Listed, Mark, Message, Node, Open, Peer, Pick, Plugin, Round, Scroll, Target, Text, Tone, When,
 };
 
 mod blocks;
@@ -83,7 +83,7 @@ pub enum SurfaceEvent {
     /// It's the user's move.
     Idle,
     /// A message to its owner.
-    Message(String),
+    Message(Message),
     /// What the surface it's in put beside it was pressed.
     Pressed(String),
     /// One it, or one under it, owns is to be shown in the window: it, its owner, and its key there.
@@ -340,28 +340,38 @@ impl Surface {
         self.description.clone().unwrap_or_else(|| "New session".into())
     }
 
-    pub fn model(&self) -> &str {
-        self.agents.model()
+    /// Its agent's model, or that of the first it owns that has one.
+    pub fn model(&self, cx: &App) -> String {
+        match self.agents.model() {
+            "" => self.owned_views().find_map(|child| Some(child.read(cx).model(cx)).filter(|m| !m.is_empty())).unwrap_or_default(),
+            model => model.into(),
+        }
     }
 
-    pub fn working(&self) -> bool {
-        self.agents.working()
+    /// A turn of its own runs, or of one it owns that isn't a session of its own.
+    pub fn working(&self, cx: &App) -> bool {
+        self.agents.working() || self.owned_views().any(|child| child.read(cx).working(cx))
+    }
+
+    /// Those it owns, but not those shown in the window as sessions of their own.
+    fn owned_views(&self) -> impl Iterator<Item = &Entity<Surface>> {
+        self.children.values().filter(|child| !self.root && !child.present && child.presented.is_none()).map(|child| &child.view)
     }
 
     /// Its turn's ended while it wasn't shown: it's the user's move.
-    fn waiting(&self) -> bool {
-        self.unseen && !self.working()
+    fn waiting(&self, cx: &App) -> bool {
+        self.unseen && !self.working(cx)
     }
 
     /// A turn, or a background job of its own, is running.
-    fn busy(&self) -> bool {
-        self.working() || self.agents.jobs() > 0
+    fn busy(&self, cx: &App) -> bool {
+        self.agents.working() || self.agents.jobs() > 0 || self.owned_views().any(|child| child.read(cx).busy(cx))
     }
 
     /// Nothing said, typed or going on: it can give way without a trace.
     fn blank(&self, cx: &App) -> bool {
         let typed = self.fields.values().any(|field| !field.view.text(cx).is_empty());
-        self.session.is_none() && (self.asking.is_some() || self.saved.is_none()) && !self.busy() && !typed
+        self.session.is_none() && (self.asking.is_some() || self.saved.is_none()) && !self.busy(cx) && !typed
     }
 
     /// Something from tau itself: its plugin's told, as something that failed.
@@ -369,14 +379,22 @@ impl Surface {
         self.tell(Event::Failed(note), window, cx);
     }
 
-    /// The clocks (a turn's, and a running tool's) go on while it works.
+    /// The clocks (a turn's, and a running tool's) go on while it works: its own, and those
+    /// of the ones that own it, which show its turns.
     fn tick(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let going = this.update(cx, |this, cx| {
                     cx.notify();
-                    this.working()
+                    let mut owner = this.owner.clone();
+                    while let Some(up) = owner.upgrade() {
+                        owner = up.update(cx, |up, cx| {
+                            cx.notify();
+                            up.owner.clone()
+                        });
+                    }
+                    this.agents.working()
                 });
                 if !matches!(going, Ok(true)) {
                     break;
@@ -459,7 +477,7 @@ impl Host for Surface {
         if self.asking.is_some() {
             match what.as_str() {
                 "always" | "allow" => self.allow(what == "always", window, cx),
-                _ => cx.emit(SurfaceEvent::Message(tau_protocol::Request::Close.body())),
+                _ => cx.emit(SurfaceEvent::Message(Message::Close)),
             }
             return;
         }

@@ -50,10 +50,11 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// The plugins tau ships: chat, writing, and what chat learns from its replies that didn't typeset.
-pub const SHIPPED: [&str; 3] = ["chat", "sezai", "mistakes"];
+/// The plugins tau ships: chat, and what it owns: its agent, what it learns from its replies that
+/// didn't typeset, and the editors its agent opens, each a sezai.
+pub const SHIPPED: [&str; 5] = ["chat", "agent", "mistakes", "editors", "sezai"];
 /// Tau's own that other instances start (chat does), not the user.
-pub const GIVEN: [&str; 2] = ["sezai", "mistakes"];
+pub const GIVEN: [&str; 4] = ["agent", "mistakes", "editors", "sezai"];
 
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -209,9 +210,12 @@ mod tests {
         let mut inside = plugin.open();
         let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
         let opened = inside.handle(Event::Opened { saved: Some(saved.to_string()) }, 7);
-        assert!(opened.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Create(_)))));
+        assert!(opened.contains(&Effect::Start(tau_protocol::Target::New("agent".into()))));
+        inside.handle(Event::Open(vec![tau_protocol::Open { key: 0, plugin: "agent".into(), ..Default::default() }]), 7);
+        inside.handle(Event::Started(0), 7);
         let sent = inside.handle(Event::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
-        assert!(sent.contains(&Effect::Agent(MAIN, Command::Run("go".into()))), "{sent:?}");
+        let run = tau_protocol::Message::Command(Command::Run("go".into()));
+        assert!(sent.contains(&Effect::Send { to: tau_protocol::Peer::Child(0), body: run }), "{sent:?}");
         let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
         assert_eq!(again["items"].as_array().unwrap().len(), 3);
         assert_eq!(inside.name(), "chat");

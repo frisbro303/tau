@@ -172,10 +172,10 @@ fn messages_and_grants_go_only_along_the_tree(cx: &mut gpui::TestAppContext) {
         child.0.update(cx, |child, cx| child.adopt(grandchild.0.clone(), Some(0), None, window, cx));
         (child, grandchild)
     });
-    ask(&owner, &owner_asks, vec![Effect::Send { to: Peer::Child(4), body: "hi".into() }], cx);
-    assert!(child_told.lock().unwrap().contains(&Event::Message { from: Peer::Owner, body: "hi".into() }));
-    ask(&child, &child_asks, vec![Effect::Send { to: Peer::Owner, body: "back".into() }], cx);
-    assert!(owner_told.lock().unwrap().contains(&Event::Message { from: Peer::Child(4), body: "back".into() }));
+    ask(&owner, &owner_asks, vec![Effect::Send { to: Peer::Child(4), body: Message::Text("hi".into()) }], cx);
+    assert!(child_told.lock().unwrap().contains(&Event::Message { from: Peer::Owner, body: Message::Text("hi".into()) }));
+    ask(&child, &child_asks, vec![Effect::Send { to: Peer::Owner, body: Message::Text("back".into()) }], cx);
+    assert!(owner_told.lock().unwrap().contains(&Event::Message { from: Peer::Child(4), body: Message::Text("back".into()) }));
     assert!(!grandchild_told.lock().unwrap().iter().any(|e| matches!(e, Event::Message { .. })), "not past its owner");
 
     ask(&owner, &owner_asks, vec![Effect::Grant { to: 4, grant: Grant::Models }, Effect::Grant { to: 4, grant: Grant::Tools }], cx);
@@ -268,6 +268,10 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     window.update_in(cx, |this, window, cx| {
         assert!(matches!(this.layout, Some(Node::Session { key: 0, .. })), "{:?}", this.layout);
+        let chat = this.children[&0].view.read(cx);
+        let owned: Vec<String> = chat.children.values().map(|child| child.view.read(cx).plugin.name().to_string()).collect();
+        assert_eq!(owned, ["agent", "mistakes", "editors"], "a chat's helpers are its own");
+        assert!(chat.children[&0].view.read(cx).has(&Grant::Tools) && !chat.children[&1].view.read(cx).has(&Grant::Models), "each given its part");
         this.key(Key::Find, window, cx);
         assert!(this.overlaid() && this.fields.contains_key("find"));
         this.key(Key::Escape, window, cx);
@@ -353,4 +357,20 @@ fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(
         std::thread::sleep(std::time::Duration::from_millis(10));
         cx.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn a_conversation_saved_before_its_agent_was_its_own_goes_to_the_first_it_starts(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+    let (told, asks) = (Told::default(), Asks::default());
+    let plugin = Box::new(Scripted(told.clone(), asks.clone()));
+    let saved = serde_json::json!({ "agent": { "said": "hi" } });
+    let (owner, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![Grant::Models], None, Some((u64::MAX, saved)), window, cx));
+    cx.run_until_parked();
+    ask(&owner, &asks, vec![Effect::Start(Target::New("mistakes".into())), Effect::Start(Target::New("mistakes".into()))], cx);
+    owner.update(cx, |owner, cx| {
+        assert_eq!(owner.agents.save(), Value::Null, "no longer its own");
+        let saved: Vec<Value> = owner.children.values().map(|child| child.view.read(cx).agents.save()).collect();
+        assert_eq!(saved, [serde_json::json!({ "said": "hi" }), Value::Null], "the first's");
+    });
 }

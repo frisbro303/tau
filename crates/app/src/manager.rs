@@ -13,7 +13,7 @@
 //! The status bar of the one shown says how the others are getting on.
 
 use serde_json::{Value, json};
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Node, Open, Peer, Plugin, Request, Round, Target, Text, Tone};
+use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Message, Node, Open, Peer, Plugin, Round, Target, Text, Tone};
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
 const ROWS: usize = 12;
@@ -118,15 +118,15 @@ impl Manager {
                     self.take(ix, &mut out);
                 }
             }
-            Event::Message { from: Peer::Child(from), body } => match Request::from_body(&body) {
-                Some(Request::Find) => self.find(&mut out),
-                Some(Request::Go(target)) => self.go(target, &mut out),
-                Some(Request::Close) => self.close(from, &mut out),
-                None => {}
+            Event::Message { from: Peer::Child(from), body } => match body {
+                Message::Find => self.find(&mut out),
+                Message::Go(target) => self.go(target, &mut out),
+                Message::Close => self.close(from, &mut out),
+                _ => {}
             },
             Event::Failed(why) => {
                 if let Some(&key) = self.order.first() {
-                    out.push(Effect::Send { to: Peer::Child(key), body: why });
+                    out.push(Effect::Send { to: Peer::Child(key), body: Message::Text(why) });
                 }
             }
             _ => {}
@@ -153,7 +153,7 @@ impl Manager {
                 let Some(current) = self.current().cloned() else { return };
                 if current.busy && !self.confirming {
                     self.confirming = true;
-                    out.push(Effect::Send { to: Peer::Child(current.key), body: "Still working: ⌘W again to stop it and close.".into() });
+                    out.push(Effect::Send { to: Peer::Child(current.key), body: Message::Text("Still working: ⌘W again to stop it and close.".into()) });
                 } else {
                     self.close(current.key, out);
                 }
@@ -381,10 +381,10 @@ mod tests {
         let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
         s.handle(Event::Started(1));
-        let out = s.handle(Event::Message { from: Peer::Child(1), body: Request::Close.body() });
+        let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Close });
         assert!(out.contains(&Effect::CloseSession(1)));
         assert_eq!(focused(&out), Some(0));
-        let out = s.handle(Event::Message { from: Peer::Child(0), body: Request::Find.body() });
+        let out = s.handle(Event::Message { from: Peer::Child(0), body: Message::Find });
         assert!(out.contains(&Effect::ListSessions));
     }
 

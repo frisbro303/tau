@@ -50,6 +50,22 @@ impl Host {
         Self { agents: BTreeMap::new(), wanted, restoring, send: Arc::new(send) }
     }
 
+    /// What its main agent was to start with, if it hasn't been: the model wanted, and the
+    /// conversation to go on with. They're no longer its.
+    pub fn hand_over(&mut self) -> (Option<String>, Option<Value>) {
+        match self.agents.contains_key(&MAIN) {
+            true => (None, None),
+            false => (self.wanted.take(), self.restoring.take().filter(|saved| !saved.is_null())),
+        }
+    }
+
+    /// The conversation its main agent's to go on with, once it's created.
+    pub fn restore_later(&mut self, saved: Value) {
+        if !self.agents.contains_key(&MAIN) {
+            self.restoring = Some(saved);
+        }
+    }
+
     pub fn model(&self) -> &str {
         self.agents.get(&MAIN).map_or("", |hosted| &hosted.model)
     }
@@ -66,9 +82,12 @@ impl Host {
         self.agents.values().any(|hosted| job.owner == hosted.inbox)
     }
 
-    /// The main agent's conversation, to save.
+    /// The main agent's conversation, to save: as it was saved, till it's taken up.
     pub fn save(&self) -> Value {
-        self.agents.get(&MAIN).map(|hosted| lock(&hosted.agent).save()).unwrap_or_default()
+        match self.agents.get(&MAIN) {
+            Some(hosted) => lock(&hosted.agent).save(),
+            None => self.restoring.clone().unwrap_or_default(),
+        }
     }
 
     pub fn command(&mut self, id: AgentId, command: Command) -> Option<Heard> {

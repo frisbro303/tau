@@ -60,32 +60,42 @@ asks of an editor is moved past what's been typed since.
 
 Plugin instances make a tree. Each is owned by the one that started it (`Start`), runs on a
 thread of its own, and may message only its owner and those it owns (`Send`, told as
-`Message`). Beyond its own surface, it may do only what it's been granted (`Grant`): files under
+`Message`). Messages are typed (`Message` in `crates/protocol`): each variant says what it's
+for and who it goes to. Beyond its own surface, it may do only what it's been granted (`Grant`): files under
 a path, asking the user to pick one, agents on the user's models, tau's tools for them, the
 clipboard, and having those it owns shown in the window. Its owner grants it, of what the owner
 has, and can take it back, from it and all it owns. An instance is closed with its owner, and
-saved with it: a chat comes back with the editors it opened.
+saved with it: a chat comes back with its agent and the editors it opened. What it owns,
+restored, it's told of (`Open`) before it's opened.
 
 The root is tau's manager (`crates/app/src/manager.rs`), built in, with every grant: the window
 is its surface. It owns the sessions started from it (⌘T, ⌘P), with every grant, and shows
 those their owners present; which is shown, and what ⌘T, ⌘W, ⌘P and ⌃Tab do, are its. A session
-asks it for the finder, another session, or to be closed by message (`Request`). Chat
-(`plugins/chat`) is one: its conversation, the queue, the prompt and its command list, and its
-status bar are its layout. Sezai (`plugins/sezai`) is Sezai's editor for a Typst document. Chat's
-agent opens a file in one (its `open_editor` tool): chat starts it, grants it the file and
-models, tells it the file, and presents it, next to the chat in the window (⌥Tab goes to it);
-it's styled as it'll
+asks it for the finder, another session, or to be closed by message (`Find`, `Go`, `Close`).
+
+Chat (`plugins/chat`) is one: its conversation, the queue, the prompt and its command list, and
+its status bar are its layout. The rest is done by those it owns, each given only its part:
+
+- `agent` (`plugins/agent`), with the models and tau's tools: the model, set up as tau. Chat
+  sends it what to do (`Command`) and is told what it hears (`Heard`). Its tools are tau's and
+  those offered it by the others (`Offer`); chat calls them on whoever offered (`Call`,
+  `Answer`). What the others say the model's to know (`Context`) goes with what's sent next.
+  A session counts as working, for the manager, while its agent does.
+- `mistakes` (`plugins/mistakes`): when part of a reply doesn't typeset, tau tells chat
+  (`Untypeset`), which tells all it owns. Mistakes keeps them by kind in its plugin's memory
+  (`Remember`, in `~/.tau/memory/`, shared by all its instances), and tells the agent of each
+  (`typst-failed`) and the lessons, the most common first, each with an example and how to avoid
+  it (`typst-lessons`), once when they change.
+- `editors` (`plugins/editors`), with files, models and the window: it offers the agent
+  `open_editor`, and opens each file in a sezai of its own, which it grants the file and models,
+  tells the file, and presents, next to the chat in the window (⌥Tab goes to it).
+
+Sezai (`plugins/sezai`) is Sezai's editor for a Typst document. It's styled as it'll
 be typeset (markup hidden but where the cursor is, in a column like the document's page), saved
 as it's typed, checked by Typst, and what changes the file on disk comes into it. Its AI is
 Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for more), ⌘K to rewrite
 the selection as a diff, grammar and style suggestions underlined as you go, and ⌘R review notes;
 ⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
-
-Chat owns a `mistakes` too (`plugins/mistakes`): when part of a reply doesn't typeset, tau tells
-chat (`Untypeset`), which tells the model with what's sent next and passes it on. Mistakes keeps
-them by kind in its plugin's memory (`Remember`, in `~/.tau/memory/`, shared by all its
-instances), and answers with lessons, the most common first, each with an example and how to
-avoid it: chat gives the model those once when they change.
 
 The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
 looks (marks: styled, hidden, or shown as something else), how wide its page is, and what its
@@ -96,7 +106,7 @@ What the user picks for an instance (a file to open, a folder, or where to save 
 use too, given by the user. What it's been granted is kept with the session.
 
 Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
-`script/bundle` ships chat, sezai and mistakes in `Tau.app`.
+`script/bundle` ships chat, agent, mistakes, editors and sezai in `Tau.app`.
 
 ## Plugins
 
@@ -104,7 +114,7 @@ The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
 (`wit/plugin.wit`) gives the model tools, whichever provider runs. A session plugin
 (`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
 one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
-file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat, sezai and mistakes)
+file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat and those it starts)
 are allowed from the start.
 
 They're loaded in the background as tau starts (`crates/agent/src/plugins.rs`). Each is compiled

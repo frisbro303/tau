@@ -36,7 +36,7 @@ impl Surface {
     /// (its agents, and what's shown, stay tau's). Not while a turn runs.
     pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.from.as_ref().map(|from| from.name.clone()) else { return };
-        if self.working() {
+        if self.working(cx) {
             return self.say("Still working: reload the plugin (⌘R) once the turn has ended.".into(), window, cx);
         }
         let Some(plugin) = tau_agent::sandboxed::named(&name) else {
@@ -72,7 +72,7 @@ impl Surface {
     /// since, and they're idle.
     pub(super) fn check_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(from) = &self.from
-            && !self.working()
+            && !self.working(cx)
             && changed(from) != self.loaded
         {
             self.reload(window, cx);
