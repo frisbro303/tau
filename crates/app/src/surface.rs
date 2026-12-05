@@ -1619,7 +1619,7 @@ impl Render for Surface {
         }
         let width = f32::from(window.viewport_size().width);
         let drawn = layout.map(|layout| draw(self, &layout, &mut Place::new(self.slot, false), width, &theme, window, cx));
-        let overlaid = self.overlaid();
+        let overlaid = self.root && self.overlaid();
         let capture = move |key: Key| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if overlaid {
@@ -1912,6 +1912,28 @@ mod tests {
         assert!(editor_told.lock().unwrap().contains(&Event::Closing), "closed by its owner");
         assert!(owner_told.lock().unwrap().contains(&Event::Ended(0)));
         assert!(window.read_with(cx, |root, _| !root.children.values().any(|child| child.view == editor)));
+    }
+
+    #[gpui::test]
+    fn a_field_floating_over_a_session_has_its_own_enter_and_escape(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::install(gpui::WindowAppearance::Dark, cx);
+            crate::ui::text_field::bind_keys(cx);
+            bind_keys(cx);
+        });
+        let told = Told::default();
+        let plugin = Box::new(Scripted(told.clone(), Asks::default()));
+        let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![], None, None, window, cx));
+        surface.update_in(cx, |surface, window, cx| {
+            let field = Node::Field { id: "ask".into(), placeholder: String::new() };
+            surface.lay_out(Node::Over { under: Box::new(Node::Blocks { empty: None }), over: Box::new(field) }, window, cx);
+            surface.fields["ask"].view.focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("x enter escape");
+        let told = told.lock().unwrap();
+        assert!(told.iter().any(|e| matches!(e, Event::Entered { field, .. } if field == "ask")), "{told:?}");
+        assert!(told.contains(&Event::Key { field: Some("ask".into()), key: Key::Escape }), "{told:?}");
     }
 
     #[gpui::test]
