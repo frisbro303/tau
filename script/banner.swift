@@ -20,9 +20,6 @@ func line(_ s: String, _ font: CTFont, _ color: CGColor, kern: CGFloat = 0) -> C
     ]))
 }
 
-let card = CGPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: height), cornerWidth: 64, cornerHeight: 64, transform: nil)
-ctx.addPath(card)
-ctx.clip()
 ctx.drawLinearGradient(
     CGGradient(colorsSpace: space, colors: [rgb(0x262a33), rgb(0x1b1e24)] as CFArray, locations: [0, 1])!,
     start: CGPoint(x: 0, y: height), end: CGPoint(x: width, y: 0), options: [])

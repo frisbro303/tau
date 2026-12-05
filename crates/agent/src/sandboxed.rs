@@ -50,8 +50,9 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// The plugins tau ships: chat, and what it owns: its agent, what it learns from its replies that
-/// didn't typeset, and the editors its agent opens, each a sezai; and the inspector.
+/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships (chat, and what it
+/// owns: its agent, and the editors its agent opens, each a sezai), and those in
+/// `plugins/extended` it doesn't, found only where they're built.
 pub const SHIPPED: [&str; 6] = ["chat", "agent", "mistakes", "editors", "sezai", "inspector"];
 /// Tau's own that other instances start (chat does), not the user.
 pub const GIVEN: [&str; 4] = ["agent", "mistakes", "editors", "sezai"];
@@ -71,14 +72,15 @@ pub fn available() -> Vec<Available> {
     all
 }
 
-/// A plugin as tau ships it: in the app, or as it's built where tau was (`plugins/<name>`),
+/// A plugin as tau ships it: in the app, or as it's built where tau was (`plugins/*/<name>`),
 /// whichever's newer, so a plugin rebuilt is taken up without bundling tau again.
 fn shipped(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok()?;
     let bundled = exe.parent()?.parent()?.join(format!("Resources/plugins/{name}.wasm"));
-    let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/{name}/target/wasm32-unknown-unknown/release/{name}.wasm"));
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let built = ["core", "extended"].map(|kind| plugins.join(format!("{kind}/{name}/target/wasm32-unknown-unknown/release/{name}.wasm")));
     let made = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let mut both: Vec<PathBuf> = [bundled, built].into_iter().filter(|file| file.is_file()).collect();
+    let mut both: Vec<PathBuf> = std::iter::once(bundled).chain(built).filter(|file| file.is_file()).collect();
     both.sort_by_key(|file| std::cmp::Reverse(made(file)));
     both.iter().find(|file| fits(file)).or(both.first()).cloned()
 }
@@ -210,7 +212,7 @@ mod tests {
 
     /// Chat, as `script/plugin` builds it; the tests that need it say so if it isn't.
     fn chat() -> Vec<u8> {
-        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chat/target/wasm32-unknown-unknown/release/chat.wasm");
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/chat/target/wasm32-unknown-unknown/release/chat.wasm");
         std::fs::read(&built).unwrap_or_else(|_| panic!("build chat first: script/plugin (it's {})", built.display()))
     }
 

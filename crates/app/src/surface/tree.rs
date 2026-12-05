@@ -231,7 +231,7 @@ impl Surface {
         }
     }
 
-    /// What's saved and not open, then a new session of each plugin.
+    /// What's saved and not open, then a new session of each plugin, which the manager offers as commands.
     pub(super) fn listed(&self, cx: &App) -> Vec<Listed> {
         let open: Vec<u64> = self.children.values().filter_map(|child| child.view.read(cx).session).collect();
         let mut all = vec![];
@@ -243,8 +243,8 @@ impl Surface {
             }));
         }
         all.extend(available().into_iter().filter(|plugin| !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
-            let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
-            Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
+            let about = if plugin.allowed() { "" } else { "not run before" };
+            Listed { description: format!("New {}", plugin.name), about: about.into(), target: Target::New(plugin.name) }
         }));
         all
     }

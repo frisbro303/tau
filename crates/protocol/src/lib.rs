@@ -631,6 +631,8 @@ pub enum Effect {
     /// An instance of its own, told as `Started`: a new one of a plugin (`Target::New`), or
     /// for the manager, a saved one or one open already.
     Start(Target),
+    /// A new one of the plugin named, told as `Started`, if there's such a plugin; else nothing.
+    StartIfThere(String),
     /// The manager's: the session shown.
     Focus(u64),
     /// One it owns, closed, and all that one owns.

@@ -2,7 +2,7 @@
 //!
 //! - [`surface`]: a plugin on screen: what it lays out, its blocks, fields and agents,
 //!   and the surfaces in it. The window is one, of the `sessions` plugin.
-//! - `tau_agent::sandboxed`: session plugins, in WebAssembly, chat (`plugins/chat`) among them
+//! - `tau_agent::sandboxed`: session plugins, in WebAssembly, chat (`plugins/core/chat`) among them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
 //! - [`ui`]: shared widgets

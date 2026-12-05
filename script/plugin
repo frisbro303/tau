@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds a session plugin from plugins/<name> and puts it in ~/.tau/plugins/, where tau picks it
+# Builds a session plugin from plugins/core/<name> or plugins/extended/<name> and puts it in ~/.tau/plugins/, where tau picks it
 # up: sessions using it reload it once they're idle (⌘R reloads at once). Chat is the default;
 # yours stands in for the one Tau.app ships.
 #   script/plugin          chat
@@ -7,8 +7,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 name=${1:-chat}
-(cd "plugins/$name" && cargo build --release --target wasm32-unknown-unknown)
-built=plugins/$name/target/wasm32-unknown-unknown/release/$(echo "$name" | tr - _).wasm
+dir=$(ls -d plugins/core/"$name" plugins/extended/"$name" 2>/dev/null | head -1)
+[ -n "$dir" ] || { echo "no plugin $name in plugins/core or plugins/extended" >&2; exit 1; }
+(cd "$dir" && cargo build --release --target wasm32-unknown-unknown)
+built=$dir/target/wasm32-unknown-unknown/release/$(echo "$name" | tr - _).wasm
 mkdir -p ~/.tau/plugins
 # Whole or not at all: tau never reads half a plugin.
 cp "$built" ~/.tau/plugins/".$name.wasm.new"
