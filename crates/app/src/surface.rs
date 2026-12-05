@@ -1076,7 +1076,7 @@ impl Surface {
                 Listed { target: Target::Saved(s.id), description: s.description, about }
             }));
         }
-        all.extend(available().into_iter().filter(|plugin| plugin.name != WINDOW).map(|plugin| {
+        all.extend(available().into_iter().filter(|plugin| plugin.name != WINDOW && !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
             let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
             Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
         }));
