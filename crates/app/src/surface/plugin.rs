@@ -256,8 +256,8 @@ impl Surface {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 None
             }
-            Effect::ListPlugins => Some(Event::Plugins(match tau_agent::plugins::ready() {
-                Some(loaded) => tau_agent::plugins::report(&loaded),
+            Effect::ListPlugins => Some(Event::Plugins(match tau_host::plugins::ready() {
+                Some(loaded) => tau_host::plugins::report(&loaded),
                 None => "The plugins are still loading.".into(),
             })),
             Effect::YourTurn => {
@@ -268,8 +268,8 @@ impl Surface {
             Effect::ListSessions | Effect::Focus(_) | Effect::Reload(_) | Effect::Shortcuts(_) if !self.root => Some(self.refused("manage the window")),
             Effect::Start(Target::Open(_) | Target::Saved(_)) if !self.root => Some(self.refused("open sessions")),
             Effect::ListSessions => Some(Event::Sessions(self.listed(cx))),
-            Effect::ListOpeners => Some(Event::Openers(tau_agent::sandboxed::openers())),
-            Effect::StartIfThere(name) if tau_agent::sandboxed::named(&name).is_none() => None,
+            Effect::ListOpeners => Some(Event::Openers(tau_host::sandboxed::openers())),
+            Effect::StartIfThere(name) if tau_host::sandboxed::named(&name).is_none() => None,
             Effect::StartIfThere(name) => {
                 return match self.start(Target::New(name), window, cx) {
                     Ok(key) => vec![self.retold(cx), Event::Started(key)],

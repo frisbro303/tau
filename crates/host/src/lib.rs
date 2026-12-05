@@ -1,5 +1,6 @@
-//! The agent: a conversation with a model, which asks for tools, has them run, and goes
-//! on until it answers without asking for any.
+//! The host: what the agent plugins run on. The providers that run turns (under the Claude
+//! login, the Agent SDK's loop; with the API or an OpenAI-compatible server, tau's own: ask,
+//! run the tools, ask again), tau's tools and jobs, and the plugins' runtime.
 //!
 //! - [`provider`]: what runs turns, the models they have, and the list they make
 //! - [`sdk`] (`claude`), [`anthropic`], [`openai`]: the providers there are

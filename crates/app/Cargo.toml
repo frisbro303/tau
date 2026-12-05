@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-tau-agent.workspace = true
+tau-host.workspace = true
 tau-protocol.workspace = true
 
 futures.workspace = true

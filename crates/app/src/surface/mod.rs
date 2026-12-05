@@ -30,10 +30,10 @@ use gpui::{
     actions, div, prelude::*,
 };
 use serde_json::Value;
-use tau_agent::host::{Host as Agents, Incoming};
-use tau_agent::jobs;
-use tau_agent::sandboxed::{Available, available};
-use tau_agent::session::Store;
+use tau_host::host::{Host as Agents, Incoming};
+use tau_host::jobs;
+use tau_host::sandboxed::{Available, available};
+use tau_host::session::Store;
 use tau_protocol::{
     Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Listed, Mark, Message, Node, Open, Peer, Pick, Plugin, Round, Scroll, Target, Text, Tone, When,
 };

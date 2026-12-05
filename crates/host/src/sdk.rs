@@ -276,7 +276,7 @@ fn node() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    //! Live, under the user's Claude login: `cargo test -p tau-agent -- --ignored`.
+    //! Live, under the user's Claude login: `cargo test -p tau-host -- --ignored`.
 
     use super::*;
 

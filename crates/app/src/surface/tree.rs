@@ -38,7 +38,7 @@ impl Surface {
         for saved in children {
             let (Some(key), Some(id)) = (saved["key"].as_u64(), saved["session"].as_u64()) else { continue };
             let Some(session) = store.as_ref().and_then(|store| store.load(id).ok()) else { continue };
-            let Some(plugin) = session["plugin"].as_str().and_then(tau_agent::sandboxed::named) else { continue };
+            let Some(plugin) = session["plugin"].as_str().and_then(tau_host::sandboxed::named) else { continue };
             self.create(plugin, None, Some((id, session)), Some(key), window, cx);
             self.next = self.next.max(key + 1);
             if let Some(child) = self.children.get_mut(&key) {
@@ -141,11 +141,11 @@ impl Surface {
                 let saved = Store::new().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?;
                 let name = saved["plugin"].as_str().unwrap_or("chat").to_string();
                 let plugin =
-                    tau_agent::sandboxed::named(&name).ok_or(format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."))?;
+                    tau_host::sandboxed::named(&name).ok_or(format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."))?;
                 Ok(self.create(plugin, None, Some((id, saved)), None, window, cx))
             }
             Target::New(name) => {
-                let plugin = tau_agent::sandboxed::named(&name).ok_or(format!("There's no plugin “{name}”."))?;
+                let plugin = tau_host::sandboxed::named(&name).ok_or(format!("There's no plugin “{name}”."))?;
                 let model = match self.root {
                     true => self.focused.and_then(|key| self.children.get(&key)).map(|child| child.view.read(cx).model(cx)),
                     false => Some(self.model(cx)),
@@ -242,7 +242,7 @@ impl Surface {
                 Listed { target: Target::Saved(s.id), description: s.description, about }
             }));
         }
-        all.extend(available().into_iter().filter(|plugin| !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
+        all.extend(available().into_iter().filter(|plugin| !tau_host::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
             let about = if plugin.allowed() { "" } else { "not run before" };
             Listed { description: format!("New {}", plugin.name), about: about.into(), target: Target::New(plugin.name) }
         }));

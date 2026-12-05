@@ -3,14 +3,14 @@
 # Layered like ghostwrite: the pure crate at the bottom, the gpui app on top.
 # Nothing below `app` knows about the UI.
 #
-#   agent     the model's API, the loop (ask, run tools, ask again), and the tools
+#   host      the providers, the tools and jobs, and the plugins' runtime
 #   protocol  what passes between tau and what runs in a session
 #   app       the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
-members = ["crates/agent", "crates/app", "crates/protocol"]
+members = ["crates/host", "crates/app", "crates/protocol"]
 # Plugins build for wasm32-unknown-unknown, on their own.
-exclude = ["plugins", "crates/agent/tests/plugin", "vendor"]
+exclude = ["plugins", "crates/host/tests/plugin", "vendor"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -20,7 +20,7 @@ publish = false
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-tau-agent = { path = "crates/agent" }
+tau-host = { path = "crates/host" }
 tau-protocol = { path = "crates/protocol" }
 
 futures = "0.3"

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tau_agent::plugins::{self, Loaded};
+use tau_host::plugins::{self, Loaded};
 
 /// The probe, built (Cargo has it cached after the first time).
 fn probe() -> PathBuf {

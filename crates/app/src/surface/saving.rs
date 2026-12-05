@@ -39,7 +39,7 @@ impl Surface {
         if self.working(cx) {
             return self.say("Still working: reload the plugin once the turn has ended.".into(), window, cx);
         }
-        let Some(plugin) = tau_agent::sandboxed::named(&name) else {
+        let Some(plugin) = tau_host::sandboxed::named(&name) else {
             return self.say(format!("There's no plugin “{name}” to reload."), window, cx);
         };
         // What the one before owned and never saved was its own, not to be gone on with.
@@ -130,7 +130,7 @@ impl Surface {
                 let kept = reopen_file().ok_or("there's no home".to_string()).and_then(|file| std::fs::write(file, Value::from(saved).to_string()).map_err(|e| e.to_string()));
                 match kept.and_then(|()| relaunch().map_err(|e| e.to_string())) {
                     Ok(()) => {
-                        tau_agent::jobs::kill_all();
+                        tau_host::jobs::kill_all();
                         cx.quit();
                     }
                     Err(why) => this.say(format!("Couldn't relaunch: {why}."), window, cx),
@@ -160,7 +160,7 @@ impl Surface {
         if rebuilt() {
             return Event::Plugins("Tau itself has been rebuilt since it started: relaunch it to take up its plugins with it.".into());
         }
-        tau_agent::plugins::reload();
+        tau_host::plugins::reload();
         let mut newer = vec![];
         self.newer_plugins(&mut newer, cx);
         newer.sort();
@@ -173,7 +173,7 @@ impl Surface {
 
     fn newer_plugins(&mut self, newer: &mut Vec<String>, cx: &mut Context<Self>) {
         if let Some(from) = &self.from
-            && let Some(now) = tau_agent::sandboxed::named(&from.name)
+            && let Some(now) = tau_host::sandboxed::named(&from.name)
             && (now.file != from.file || changed(&now) != self.loaded)
         {
             newer.push(from.name.clone());

@@ -2,7 +2,7 @@
 //!
 //! - [`surface`]: a plugin on screen: what it lays out, its blocks, fields and agents,
 //!   and the surfaces in it. The window is one, of the `sessions` plugin.
-//! - `tau_agent::sandboxed`: session plugins, in WebAssembly, chat (`plugins/core/chat`) among them
+//! - `tau_host::sandboxed`: session plugins, in WebAssembly, chat (`plugins/core/chat`) among them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
 //! - [`ui`]: shared widgets
@@ -33,14 +33,14 @@ pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
 }
 
 fn main() {
-    if let Some(store) = tau_agent::session::Store::new() {
+    if let Some(store) = tau_host::session::Store::new() {
         store.adopt();
     }
     // Compiled ahead, so the first session needn't wait for it.
     std::thread::spawn(|| {
-        for name in tau_agent::sandboxed::SHIPPED {
-            if let Ok(wasm) = std::fs::read(tau_agent::sandboxed::ours(name).file) {
-                drop(tau_agent::plugins::Resident::open(&wasm));
+        for name in tau_host::sandboxed::SHIPPED {
+            if let Ok(wasm) = std::fs::read(tau_host::sandboxed::ours(name).file) {
+                drop(tau_host::plugins::Resident::open(&wasm));
             }
         }
     });
@@ -52,7 +52,7 @@ fn main() {
         zoom::load();
         keymap(cx, &[]);
         cx.on_action(|_: &Quit, cx| {
-            tau_agent::jobs::kill_all();
+            tau_host::jobs::kill_all();
             cx.quit();
         });
         cx.set_menus(vec![
@@ -77,7 +77,7 @@ fn main() {
         ]);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
-                tau_agent::jobs::kill_all();
+                tau_host::jobs::kill_all();
                 cx.quit();
             }
         })

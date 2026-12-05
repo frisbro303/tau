@@ -46,7 +46,7 @@ You can add other OpenAI-compatible servers under `"providers"` in `~/.tau/setti
 ## Architecture
 
 ```
-crates/agent     providers, the agent loop, tools, plugin loading
+crates/host     providers (Claude SDK, Anthropic, OpenAI-compatible), tools, jobs, the plugin runtime
 crates/protocol  the plain-data protocol between tau and plugins
 crates/app       the gpui app: window, surfaces, editor, Typst rendering
 plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown)
@@ -86,7 +86,7 @@ Sessions pick up a rebuilt plugin once they're idle, and keep their state. You c
 
 ```sh
 cargo test --workspace
-cargo test -p tau-agent -- --ignored   # live, uses your Claude login
+cargo test -p tau-host -- --ignored   # live, uses your Claude login
 ```
 
 ## License

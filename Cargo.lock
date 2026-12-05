@@ -6690,7 +6690,7 @@ dependencies = [
  "objc",
  "serde_json",
  "syntect",
- "tau-agent",
+ "tau-host",
  "tau-protocol",
  "typst",
  "typst-assets",
@@ -6699,7 +6699,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tau-agent"
+name = "tau-host"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
