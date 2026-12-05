@@ -11,6 +11,7 @@
 
 mod nodes;
 mod pick;
+mod running;
 mod surface;
 mod theme;
 mod transcript;

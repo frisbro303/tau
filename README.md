@@ -53,7 +53,10 @@ Tau tells the plugin what happens, and does what it asks, all in plain data (`cr
 it draws the plugin's layout of nodes (text, Typst, whole documents, code, diffs, rows, frames,
 buttons, columns, splits), and hosts the parts that place things: the blocks it shows (scrolled,
 typeset, selectable), the fields typed in, editors (`crates/app/src/ui/editor.rs`, their changes
-told as they happen), and other surfaces. It runs the plugin's agents, and saves what it gives.
+told as they happen), canvases it paints, and other surfaces. It runs the plugin's agents, and
+saves what it gives. Each plugin runs on a thread of its own (`crates/app/src/running.rs`): what
+it asks for is done on the window's as it comes, so none holds up the window or another; what it
+asks of an editor is moved past what's been typed since.
 
 The window is a surface of the `sessions` plugin (`plugins/sessions`): which sessions are open,
 which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is put together are its. The

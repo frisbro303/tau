@@ -10,7 +10,7 @@
 //! goes there too.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -21,9 +21,10 @@ use tau_agent::host::{Host as Agents, Incoming};
 use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
-use tau_protocol::{Bytes, Effect, Event, Fill, Frame, Key, Listed, Node, Open, Pick, Plugin, Pointer, Request, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Bytes, Effect, Event, Fill, Frame, Key, Listed, Mark, Node, Open, Pick, Plugin, Pointer, Request, Round, Scroll, Target, Text, Tone, When};
 
 use crate::nodes::{Host, Place, draw};
+use crate::running::{Answer, Runner};
 use crate::theme::theme;
 use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
@@ -57,6 +58,8 @@ pub enum SurfaceEvent {
     Ask(Request),
     /// What the surface it's in put beside it was pressed.
     Pressed(String),
+    /// Closed, its plugin's done what it asked for as it was.
+    Closed,
 }
 
 impl EventEmitter<SurfaceEvent> for Surface {}
@@ -122,7 +125,18 @@ struct Child {
 }
 
 pub struct Surface {
-    plugin: Box<dyn Plugin>,
+    plugin: Runner,
+    /// What its plugin last saved.
+    saved: Option<String>,
+    /// What its plugin's canvases are to show, come with its answer.
+    pixels: BTreeMap<String, Vec<u8>>,
+    /// The window's, opened: it starts a chat if its plugin doesn't start a session.
+    starting: bool,
+    /// Changes typed in its editors that its plugin hasn't answered yet: what it asks for in
+    /// them is moved past these. The event that told it, the editor, and what changed.
+    unanswered: Vec<(u64, String, Changed)>,
+    /// It's been closed: the event that told its plugin so.
+    closed: Option<u64>,
     /// Where its plugin came from, and when its file last changed, as it was loaded.
     from: Option<Available>,
     loaded: Option<SystemTime>,
@@ -166,7 +180,7 @@ pub struct Surface {
 impl Surface {
     /// A surface of `plugin`, on `model` if one's given; or `saved`, gone on with.
     pub fn new(
-        plugin: Box<dyn Plugin>,
+        plugin: Box<dyn Plugin + Send>,
         from: Option<Available>,
         model: Option<String>,
         saved: Option<(u64, Value)>,
@@ -188,8 +202,27 @@ impl Surface {
             }
         })
         .detach();
+        let plugin = if cfg!(test) {
+            Runner::inline(plugin)
+        } else {
+            let (answers, mut answered) = futures::channel::mpsc::unbounded::<Answer>();
+            cx.spawn_in(window, async move |this, cx| {
+                while let Some(answer) = answered.next().await {
+                    if this.update_in(cx, |this, window, cx| this.answered(answer, window, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            Runner::thread(plugin, move |answer| answers.unbounded_send(answer).is_ok())
+        };
         let mut surface = Self {
             plugin,
+            saved: None,
+            pixels: BTreeMap::new(),
+            starting: false,
+            unanswered: vec![],
+            closed: None,
             loaded: from.as_ref().and_then(changed),
             from: from.clone(),
             asking: None,
@@ -262,14 +295,9 @@ impl Surface {
             }
         })
         .detach();
+        this.starting = true;
         let open = this.retold(cx);
         this.tell(open, window, cx);
-        // Its plugin didn't start one: a chat, alone.
-        if this.children.is_empty()
-            && let Ok(key) = this.start(Target::New("chat".into()), window, cx)
-        {
-            this.focus(key, window, cx);
-        }
         this
     }
 
@@ -277,11 +305,66 @@ impl Surface {
         if self.asking.is_some() {
             return;
         }
-        let mut events = VecDeque::from([event]);
-        while let Some(event) = events.pop_front() {
-            for effect in self.plugin.handle(event, crate::nodes::now()) {
-                events.extend(self.perform(effect, window, cx));
+        let edited = match &event {
+            Event::Edited { field, from, to, text } => Some((field.clone(), Changed { from: *from, to: *to, len: text.len() })),
+            _ => None,
+        };
+        let closing = matches!(event, Event::Closing);
+        let (sent, answer) = self.plugin.tell(event);
+        if closing {
+            self.closed = Some(sent);
+        }
+        if let Some((field, changed)) = edited {
+            self.unanswered.push((sent, field, changed));
+        }
+        if let Some(answer) = answer {
+            self.answered(answer, window, cx);
+        }
+    }
+
+    /// `at` in editor `field`'s text as its plugin had it, where it is now.
+    fn moved(&self, field: &str, at: usize) -> usize {
+        self.unanswered.iter().filter(|(_, id, _)| id == field).fold(at, |at, (.., changed)| changed.moved(at))
+    }
+
+    /// What its plugin asks of an editor, moved past what's been typed since it was told.
+    fn rebased(&self, effect: Effect) -> Effect {
+        match effect {
+            Effect::Edit { id, from, to, text } => Effect::Edit { from: self.moved(&id, from), to: self.moved(&id, to), id, text },
+            Effect::Select { id, from, to } => Effect::Select { from: self.moved(&id, from), to: self.moved(&id, to), id },
+            Effect::Mark { id, marks } => {
+                let marks = marks.into_iter().map(|mark| Mark { from: self.moved(&id, mark.from), to: self.moved(&id, mark.to), ..mark }).collect();
+                Effect::Mark { id, marks }
             }
+            effect => effect,
+        }
+    }
+
+    /// What its plugin asked for, done; what comes of it, told.
+    fn answered(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(saved) = answer.saved {
+            self.saved = saved;
+        }
+        self.pixels.extend(answer.pixels);
+        self.unanswered.retain(|(sent, ..)| *sent > answer.told);
+        let mut events = vec![];
+        for effect in answer.effects {
+            let effect = self.rebased(effect);
+            events.extend(self.perform(effect, window, cx));
+        }
+        for event in events {
+            self.tell(event, window, cx);
+        }
+        if self.closed.is_some_and(|closed| answer.told >= closed) {
+            self.closed = None;
+            cx.emit(SurfaceEvent::Closed);
+        }
+        // Its plugin didn't start one: a chat, alone.
+        if std::mem::take(&mut self.starting)
+            && self.children.is_empty()
+            && let Ok(key) = self.start(Target::New("chat".into()), window, cx)
+        {
+            self.focus(key, window, cx);
         }
         cx.notify();
     }
@@ -305,7 +388,7 @@ impl Surface {
                 self.blocks.clear();
                 self.transcript.reset();
                 crate::pick::forget();
-                (self.session, self.description) = (None, None);
+                (self.session, self.description, self.saved) = (None, None, None);
                 None
             }
             Effect::Layout(node) => {
@@ -393,7 +476,7 @@ impl Surface {
                 Some(Event::Loaded { path, bytes })
             }
             Effect::Paint { canvas, width, height } => {
-                let mut pixels = self.plugin.pixels(&canvas);
+                let mut pixels = self.pixels.remove(&canvas).unwrap_or_default();
                 if pixels.len() == width as usize * height as usize * 4 {
                     for pixel in pixels.chunks_exact_mut(4) {
                         pixel.swap(0, 2);
@@ -696,7 +779,7 @@ impl Surface {
     /// Nothing said, typed or going on: it can give way without a trace.
     fn blank(&self, cx: &App) -> bool {
         let typed = self.fields.values().any(|field| !field.view.text(cx).is_empty());
-        self.session.is_none() && (self.asking.is_some() || self.plugin.save().is_none()) && !self.busy() && !typed
+        self.session.is_none() && (self.asking.is_some() || self.saved.is_none()) && !self.busy() && !typed
     }
 
     /// It's being closed.
@@ -710,7 +793,7 @@ impl Surface {
     }
 
     fn save_session(&mut self) -> Result<(), String> {
-        let (Some(state), Some(store)) = (self.plugin.save(), &self.store) else { return Ok(()) };
+        let (Some(state), Some(store)) = (self.saved.clone(), &self.store) else { return Ok(()) };
         let mut session: serde_json::Map<String, Value> = serde_json::from_str(&state).map_err(|e| e.to_string())?;
         session.insert("plugin".into(), self.plugin.name().into());
         session.insert("description".into(), self.description().into());
@@ -784,11 +867,11 @@ impl Surface {
         let Some(plugin) = tau_agent::sandboxed::named(&name) else {
             return self.say(format!("There's no plugin “{name}” to reload."), window, cx);
         };
+        let before = self.plugin.swap(Box::new(plugin.open()));
         let saved = match self.asking.take() {
             Some((_, saved)) => saved,
-            None => self.plugin.save(),
+            None => before,
         };
-        self.plugin = Box::new(plugin.open());
         (self.loaded, self.from) = (changed(&plugin), Some(plugin.clone()));
         (self.layout, self.pinned) = (None, true);
         self.blocks.clear();
@@ -850,6 +933,11 @@ impl Surface {
                 }
             }
             SurfaceEvent::Pressed(what) => this.tell(Event::Pressed(what.clone()), window, cx),
+            SurfaceEvent::Closed => {
+                if !child.read(cx).working() {
+                    this.closing.retain(|closing| closing.view != *child);
+                }
+            }
         });
         let changes = cx.observe_in(&view, window, |this, _, window, cx| this.sync(window, cx));
         self.children.insert(key, Child { view, _subscriptions: [events, changes] });
@@ -898,14 +986,11 @@ impl Surface {
 
     fn close_child(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(child) = self.children.remove(&key) else { return };
-        let working = child.view.read(cx).working();
         child.view.update(cx, |surface, cx| {
             surface.hide();
             surface.close(window, cx);
         });
-        if working {
-            self.closing.push(child);
-        }
+        self.closing.push(child);
         if self.focused == Some(key) {
             self.focused = None;
         }
@@ -1346,6 +1431,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_a_plugin_asks_of_an_editor_is_moved_past_what_was_typed_since() {
+        let typed = Changed { from: 4, to: 4, len: 3 };
+        assert_eq!([2, 4, 5].map(|at| typed.moved(at)), [2, 4, 8]);
+        let replaced = Changed { from: 2, to: 6, len: 1 };
+        assert_eq!([1, 3, 6, 9].map(|at| replaced.moved(at)), [1, 3, 3, 6]);
+    }
+
+    #[test]
     fn a_dropped_file_is_mentioned_from_home_and_quoted_if_need_be() {
         let home = std::path::Path::new("/Users/me");
         assert_eq!(mention(std::path::Path::new("/Users/me/notes/a.md"), home), "notes/a.md");
@@ -1353,7 +1446,7 @@ mod tests {
         assert_eq!(mention(home, home), "/Users/me");
     }
 
-    struct Shows(std::rc::Rc<std::cell::RefCell<Vec<Event>>>);
+    struct Shows(std::sync::Arc<std::sync::Mutex<Vec<Event>>>);
 
     impl Plugin for Shows {
         fn name(&self) -> &str {
@@ -1365,7 +1458,7 @@ mod tests {
         }
 
         fn handle(&mut self, event: Event, _: u64) -> Vec<Effect> {
-            self.0.borrow_mut().push(event.clone());
+            self.0.lock().unwrap().push(event.clone());
             if !matches!(event, Event::Opened { .. }) {
                 return vec![];
             }
@@ -1406,7 +1499,7 @@ mod tests {
     #[gpui::test]
     fn what_a_plugin_lays_out_is_drawn_and_what_happens_in_it_is_told(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
-        let told = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let told = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let plugin = Box::new(Shows(told.clone()));
         let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, None, None, window, cx));
         cx.run_until_parked();
@@ -1418,7 +1511,7 @@ mod tests {
             say.update(cx, |field, cx| field.insert("hi", cx));
         });
         cx.run_until_parked();
-        let told = told.borrow();
+        let told = told.lock().unwrap();
         assert!(told.contains(&Event::Pressed("open".into())));
         assert!(told.contains(&Event::Typed { field: "say".into(), text: "hi".into() }));
     }
@@ -1426,7 +1519,7 @@ mod tests {
     #[gpui::test]
     fn a_plugin_not_yet_allowed_is_told_nothing(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
-        let told = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let told = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let plugin = Box::new(Shows(told.clone()));
         let ask = Some(Available { name: "shows".into(), file: "/nowhere/shows.wasm".into(), fingerprint: "x".into() });
         let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, ask, None, None, window, cx));
@@ -1437,7 +1530,7 @@ mod tests {
             surface.close(window, cx);
             assert!(surface.blank(cx) && surface.blocks.is_empty());
         });
-        assert!(told.borrow().is_empty());
+        assert!(told.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1480,5 +1573,26 @@ mod tests {
             assert!(matches!(this.layout, Some(Node::Session { key: 1, .. })));
             assert_eq!(this.focused, Some(1));
         });
+    }
+}
+
+/// `from..to` of an editor's text became `len` long.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Changed {
+    from: usize,
+    to: usize,
+    len: usize,
+}
+
+impl Changed {
+    /// Where `at` is after it: in what was replaced, at its end.
+    fn moved(&self, at: usize) -> usize {
+        if at <= self.from {
+            at
+        } else if at >= self.to {
+            at + self.len - (self.to - self.from)
+        } else {
+            self.from + self.len
+        }
     }
 }
