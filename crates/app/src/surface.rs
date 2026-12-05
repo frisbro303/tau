@@ -353,12 +353,31 @@ impl Surface {
         self.pixels.extend(answer.pixels);
         self.unanswered.retain(|(sent, ..)| *sent > answer.told);
         let mut events = vec![];
+        let mut crossed = vec![];
         for effect in answer.effects {
+            if let Effect::Edit { id, .. } = &effect
+                && self.unanswered.iter().any(|(_, field, _)| field == id)
+                && !crossed.contains(id)
+            {
+                crossed.push(id.clone());
+            }
             let effect = self.rebased(effect);
             events.extend(self.perform(effect, window, cx));
         }
         for event in events {
             self.tell(event, window, cx);
+        }
+        // Its plugin changed an editor's text as it was before what's been typed since: what's
+        // typed will reach it as typed in the text without its change, so it's told the text
+        // as it is now, whole, after that (as long as its copy, whatever went where).
+        for field in crossed {
+            if let Some(Field { view: View::Text(editor), .. }) = self.fields.get(&field) {
+                let text = editor.read(cx).text().to_string();
+                let (_, answer) = self.plugin.tell(Event::Edited { field, from: 0, to: text.len(), text });
+                if let Some(answer) = answer {
+                    self.answered(answer, window, cx);
+                }
+            }
         }
         if self.closed.is_some_and(|closed| answer.told >= closed) {
             self.closed = None;
