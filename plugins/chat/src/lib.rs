@@ -207,8 +207,12 @@ impl Chat {
                 let input: Value = serde_json::from_str(&input).unwrap_or_default();
                 match input["path"].as_str() {
                     Some(path) if path.starts_with('/') => {
-                        let said = format!("{path} is open in an editor session of its own: the user goes to it with ⌥Tab.");
-                        if !self.editors.iter().any(|(_, open)| open == path) && !self.opening.iter().any(|open| open == path) {
+                        let already = self.editors.iter().any(|(_, open)| open == path) || self.opening.iter().any(|open| open == path);
+                        let said = match already {
+                            true => format!("{path} was open already, in an editor session of its own: the user goes to it with ⌥Tab."),
+                            false => format!("{path} is open in an editor session of its own: the user goes to it with ⌥Tab."),
+                        };
+                        if !already {
                             self.opening.push_back(path.into());
                             out.push(Effect::Start(Target::New("sezai".into())));
                         }
@@ -695,7 +699,9 @@ mod tests {
         ] {
             assert!(started.contains(&asked), "{asked:?}");
         }
-        assert!(!hear(&mut chat, ask("/d/a.typ"), 0).iter().any(|e| matches!(e, Effect::Start(_))), "open already");
+        let again = hear(&mut chat, ask("/d/a.typ"), 0);
+        assert!(!again.iter().any(|e| matches!(e, Effect::Start(_))), "open already");
+        assert!(again.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Return { result: Ok(said), .. }) if said.contains("was open already"))));
         assert_eq!(serde_json::from_str::<Value>(&chat.save().unwrap()).unwrap()["editors"], json!([[3, "/d/a.typ"]]));
         assert!(chat.handle(Event::Message { from: Peer::Child(3), body: Request::Close.body() }, 0).contains(&Effect::CloseSession(3)));
         chat.handle(Event::Ended(3), 0);
