@@ -487,7 +487,12 @@ pub enum Event {
         height: f32,
         scale: f32,
     },
-    /// What the pointer did in a canvas: where, in points from its top left; `now` in ms.
+    /// Whether a canvas can be seen: in view, in a session that's shown.
+    Shown {
+        canvas: String,
+        shown: bool,
+    },
+    /// What the pointer did in a canvas: where, in points from its top left.
     Pointer {
         canvas: String,
         pointer: Pointer,

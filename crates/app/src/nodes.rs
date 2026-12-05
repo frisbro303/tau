@@ -3,8 +3,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -34,8 +32,9 @@ pub trait Host: Sized + 'static {
     /// What canvas `id` was last painted with.
     fn painted(&self, id: &str) -> Option<Arc<RenderImage>>;
 
-    /// Canvas `id` is `width` by `height` points, at `scale` pixels to a point.
-    fn sized(&mut self, id: String, size: (f32, f32, f32), window: &mut Window, cx: &mut Context<Self>);
+    /// Canvas `id` was drawn `width` by `height` points, at `scale` pixels to a point, and in
+    /// view or not.
+    fn seen(&mut self, id: String, size: (f32, f32, f32), visible: bool, window: &mut Window, cx: &mut Context<Self>);
 
     fn pointer(&mut self, id: String, pointer: Pointer, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>);
 }
@@ -312,7 +311,6 @@ fn drawn_canvas<V: Host>(host: &V, id: String, height: f32, cx: &mut Context<V>)
     let this = cx.entity().downgrade();
     let key = (cx.entity_id(), id.clone());
     let size = move |bounds: Bounds<Pixels>, window: &Window| (f32::from(bounds.size.width), f32::from(bounds.size.height), window.scale_factor());
-    let told: Rc<Cell<Option<(f32, f32, f32)>>> = Rc::default();
     div()
         .w_full()
         .when(height > 0., |d| d.h(gpui::px(height)).flex_none())
@@ -321,15 +319,15 @@ fn drawn_canvas<V: Host>(host: &V, id: String, height: f32, cx: &mut Context<V>)
             canvas(
                 |bounds, _, _| bounds,
                 move |bounds, _, window, cx| {
-                    if let Some(image) = image {
+                    let visible = !bounds.intersect(&window.content_mask().bounds).is_empty();
+                    if let Some(image) = image.filter(|_| visible) {
                         window.paint_image(bounds, Corners::default(), image, 0, false).ok();
                     }
                     let now = size(bounds, window);
-                    if told.get() != Some(now) {
-                        told.set(Some(now));
+                    {
                         let (this, id) = (this.clone(), id.clone());
                         window.defer(cx, move |window, cx| {
-                            this.update(cx, |host, cx| host.sized(id, now, window, cx)).ok();
+                            this.update(cx, |host, cx| host.seen(id, now, visible, window, cx)).ok();
                         });
                     }
                     let pressed = move || PRESSED.with_borrow(|pressed| pressed.as_ref() == Some(&key));

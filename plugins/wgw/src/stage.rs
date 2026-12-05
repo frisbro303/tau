@@ -56,7 +56,7 @@ impl Target {
 }
 
 /// Most of an animation's frames kept, while the view's still: in bytes.
-const KEPT: usize = 96 << 20;
+const KEPT: usize = 48 << 20;
 
 /// A figure, drawn sharp, or rough (a quarter of the pixels) while it moves under the pointer.
 /// While the view's still, an animation's frames are kept as they're drawn, and shown again.

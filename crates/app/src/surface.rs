@@ -154,8 +154,11 @@ pub struct Surface {
     fields: BTreeMap<String, Field>,
     /// What the user's picked for its plugin: it can read and write these, and what's in them.
     granted: Vec<PathBuf>,
-    /// What its plugin's canvases were last painted with.
+    /// What its plugin's canvases were last painted with, and how they were last seen.
     painted: BTreeMap<String, std::sync::Arc<gpui::RenderImage>>,
+    canvases: BTreeMap<String, Seen>,
+    /// It's on screen: the window's, or in one that is (a session not shown isn't).
+    on_screen: bool,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -236,6 +239,8 @@ impl Surface {
             fields: BTreeMap::new(),
             granted: vec![],
             painted: BTreeMap::new(),
+            canvases: BTreeMap::new(),
+            on_screen: false,
             beside: vec![],
             shown: false,
             unseen: false,
@@ -733,6 +738,7 @@ impl Surface {
     /// shift held.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.shown, self.unseen) = (true, false);
+        self.set_on_screen(true, window, cx);
         // A selection is this surface's blocks, no one else's.
         crate::pick::forget();
         if let Some(field) = self.first_field().cloned() {
@@ -749,8 +755,41 @@ impl Surface {
         cx.notify();
     }
 
-    pub fn hide(&mut self) {
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = false;
+        self.set_on_screen(false, window, cx);
+    }
+
+    /// On screen or not, and the surfaces in it (but the window's, whose sessions are shown one
+    /// at a time).
+    fn set_on_screen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_screen = on;
+        self.tell_shown(window, cx);
+        if !self.root {
+            let children: Vec<Entity<Surface>> = self.children.values().map(|child| child.view.clone()).collect();
+            for child in children {
+                child.update(cx, |child, cx| child.set_on_screen(on, window, cx));
+            }
+        }
+    }
+
+    /// Its plugin's told which of its canvases can be seen, when that changes.
+    fn tell_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_screen = self.on_screen;
+        let changed: Vec<(String, bool)> = self
+            .canvases
+            .iter_mut()
+            .filter_map(|(canvas, seen)| {
+                let shown = seen.visible && on_screen;
+                (seen.told != Some(shown)).then(|| {
+                    seen.told = Some(shown);
+                    (canvas.clone(), shown)
+                })
+            })
+            .collect();
+        for (canvas, shown) in changed {
+            self.tell(Event::Shown { canvas, shown }, window, cx);
+        }
     }
 
     /// What it's listed as: as it's been described, or till then "New session".
@@ -916,6 +955,8 @@ impl Surface {
 impl Surface {
     fn create(&mut self, plugin: Available, model: Option<String>, saved: Option<(u64, Value)>, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         let view = cx.new(|cx| Surface::new(Box::new(plugin.open()), Some(plugin), model, saved, window, cx));
+        let on_screen = self.on_screen && !self.root;
+        view.update(cx, |child, cx| child.set_on_screen(on_screen, window, cx));
         self.adopt(view, window, cx)
     }
 
@@ -977,7 +1018,7 @@ impl Surface {
         }
         for (&other, child) in &self.children {
             if other != key {
-                child.view.update(cx, |surface, _| surface.hide());
+                child.view.update(cx, |surface, cx| surface.hide(window, cx));
             }
         }
         self.focused = Some(key);
@@ -987,7 +1028,7 @@ impl Surface {
     fn close_child(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(child) = self.children.remove(&key) else { return };
         child.view.update(cx, |surface, cx| {
-            surface.hide();
+            surface.hide(window, cx);
             surface.close(window, cx);
         });
         self.closing.push(child);
@@ -1129,8 +1170,15 @@ impl Host for Surface {
         self.painted.get(id).cloned()
     }
 
-    fn sized(&mut self, canvas: String, (width, height, scale): (f32, f32, f32), window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Event::Sized { canvas, width, height, scale }, window, cx);
+    fn seen(&mut self, canvas: String, size: (f32, f32, f32), visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let seen = self.canvases.entry(canvas.clone()).or_default();
+        let resized = seen.size != Some(size);
+        (seen.size, seen.visible) = (Some(size), visible);
+        if resized {
+            let (width, height, scale) = size;
+            self.tell(Event::Sized { canvas, width, height, scale }, window, cx);
+        }
+        self.tell_shown(window, cx);
     }
 
     fn pointer(&mut self, canvas: String, pointer: Pointer, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
@@ -1595,4 +1643,13 @@ impl Changed {
             self.from + self.len
         }
     }
+}
+
+/// How a canvas was last drawn: its size, whether it was in view, and whether its plugin was
+/// last told it can be seen.
+#[derive(Default)]
+struct Seen {
+    size: Option<(f32, f32, f32)>,
+    visible: bool,
+    told: Option<bool>,
 }

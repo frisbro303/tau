@@ -31,6 +31,8 @@ pub struct Wgw {
     drawn: Vec<u8>,
     /// A frame's been asked for.
     waking: bool,
+    /// It can be seen: while it can't, it doesn't play, and keeps no frames.
+    shown: bool,
     /// The pointer's held down on it, or when it let go.
     pressed: bool,
     released: Option<u64>,
@@ -109,7 +111,17 @@ impl Plugin for Wgw {
             }
             Event::Woke(tag) if tag == "frame" => {
                 self.waking = false;
-                self.draw(now, &mut out);
+                if self.shown {
+                    self.draw(now, &mut out);
+                }
+            }
+            Event::Shown { shown, .. } => {
+                self.shown = shown;
+                match &mut self.stage {
+                    Some(_) if shown => self.draw(now, &mut out),
+                    Some(stage) => stage.forget(),
+                    None => {}
+                }
             }
             _ => {}
         }
@@ -160,7 +172,7 @@ impl Wgw {
                 let (width, height, drawn) = stage.image();
                 self.drawn = drawn;
                 out.push(Effect::Paint { canvas: CANVAS.into(), width, height });
-                if moving && !self.waking {
+                if moving && self.shown && !self.waking {
                     self.waking = true;
                     let after = if still { stage.frame_time().unwrap_or(FRAME) } else { FRAME };
                     out.push(Effect::Wake { after, tag: "frame".into() });
@@ -195,6 +207,7 @@ mod tests {
             return eprintln!("no ~/Documents/Projects/wgw/examples/spot.wgw: skipped");
         }
         let mut wgw = Wgw::default();
+        wgw.handle(Event::Shown { canvas: CANVAS.into(), shown: true }, 0);
         let opened = wgw.handle(Event::Given("/f/spot.wgw".into()), 0);
         assert!(opened.contains(&Effect::Load("/f/spot.wgw".into())));
         wgw.handle(Event::Loaded { path: "/f/spot.wgw".into(), bytes: Ok(Bytes(bytes)) }, 0);
