@@ -58,14 +58,23 @@ saves what it gives. Each plugin runs on a thread of its own (`crates/app/src/ru
 it asks for is done on the window's as it comes, so none holds up the window or another; what it
 asks of an editor is moved past what's been typed since.
 
-The window is a surface of the `sessions` plugin (`plugins/sessions`): which sessions are open,
-which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is put together are its. The
-sessions are surfaces it places, each of its own plugin. Chat (`plugins/chat`) is one: its
-conversation, the queue, the prompt and its command list, and its status bar are its layout. A
-session's plugin can ask for the finder, for another session, or to be closed; the sessions
-plugin decides. Sezai (`plugins/sezai`) is another: Sezai's editor for a Typst document. Chat's
-agent opens a file in it, a session of its own next to the chat's (its `open_editor` tool; ⌥Tab
-goes to it); it's styled as it'll
+Plugin instances make a tree. Each is owned by the one that started it (`Start`), runs on a
+thread of its own, and may message only its owner and those it owns (`Send`, told as
+`Message`). Beyond its own surface, it may do only what it's been granted (`Grant`): files under
+a path, asking the user to pick one, agents on the user's models, tau's tools for them, the
+clipboard, and having those it owns shown in the window. Its owner grants it, of what the owner
+has, and can take it back, from it and all it owns. An instance is closed with its owner, and
+saved with it: a chat comes back with the editors it opened.
+
+The root is tau's manager (`crates/app/src/manager.rs`), built in, with every grant: the window
+is its surface. It owns the sessions started from it (⌘T, ⌘P), with every grant, and shows
+those their owners present; which is shown, and what ⌘T, ⌘W, ⌘P and ⌃Tab do, are its. A session
+asks it for the finder, another session, or to be closed by message (`Request`). Chat
+(`plugins/chat`) is one: its conversation, the queue, the prompt and its command list, and its
+status bar are its layout. Sezai (`plugins/sezai`) is Sezai's editor for a Typst document. Chat's
+agent opens a file in one (its `open_editor` tool): chat starts it, grants it the file and
+models, tells it the file, and presents it, next to the chat in the window (⌥Tab goes to it);
+it's styled as it'll
 be typeset (markup hidden but where the cursor is, in a column like the document's page), saved
 as it's typed, checked by Typst, and what changes the file on disk comes into it. Its AI is
 Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for more), ⌘K to rewrite
@@ -77,13 +86,11 @@ looks (marks: styled, hidden, or shown as something else), how wide its page is,
 keys do: each one bound to something the editor does (move, select, delete, undo), or told to
 the plugin. Sezai's keymap is in the plugin, so it changes with ⌘R.
 
-A plugin can't touch files, but for what the user picks for it (a file to open, a folder, or
-where to save one): those, and what's in them, it can read and write; and what the surface it's in gives it,
-of what that may use itself (or anything, from tau's own plugins: chat's agent can already
-read and write anywhere). What's been picked is kept with the session.
+What the user picks for an instance (a file to open, a folder, or where to save one) is its to
+use too, given by the user. What it's been granted is kept with the session.
 
 Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
-`script/bundle` ships chat, sessions and write in `Tau.app`.
+`script/bundle` ships chat and sezai in `Tau.app`.
 
 ## Plugins
 
@@ -91,7 +98,7 @@ The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
 (`wit/plugin.wit`) gives the model tools, whichever provider runs. A session plugin
 (`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
 one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
-file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat, sessions and write)
+file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat and sezai)
 are allowed from the start.
 
 They're loaded in the background as tau starts (`crates/agent/src/plugins.rs`). Each is compiled

@@ -43,17 +43,63 @@ pub struct Open {
     pub blank: bool,
 }
 
-/// What a session asks of the sessions plugin.
+/// What a session asks of tau's manager, which owns the sessions in the window: a message's
+/// body, as [`Request::body`] has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     Find,
     Go(Target),
     Close,
-    /// A session of `plugin`, given `path` (one the session asking may use).
-    Hand {
-        plugin: String,
-        path: String,
-    },
+}
+
+impl Request {
+    pub fn body(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_body(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+}
+
+/// Who a message is to, or from: the instance that owns this one (that started it), or one it
+/// owns. Messages go only so, along the tree of owners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Peer {
+    Owner,
+    Child(u64),
+}
+
+/// What an instance may do beyond itself: given it by its owner, who has it too. The manager
+/// has all of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Grant {
+    /// Read and write a file, or all in a folder: a full path.
+    Files(String),
+    /// Ask the user to pick a file or folder, which it may then use.
+    Pick,
+    /// Agents on the user's models.
+    Models,
+    /// Tau's tools for those agents: they read and change any file, and run any command.
+    Tools,
+    Clipboard,
+    /// Have the instances it owns shown in the window as sessions of their own.
+    Window,
+}
+
+impl Grant {
+    /// Whether having this means having `other`: a folder has what's in it.
+    pub fn covers(&self, other: &Grant) -> bool {
+        match (self, other) {
+            (Grant::Files(mine), Grant::Files(theirs)) => std::path::Path::new(theirs).starts_with(mine),
+            _ => self == other,
+        }
+    }
+
+    /// All there is: the manager's.
+    pub fn all() -> Vec<Grant> {
+        vec![Grant::Files("/".into()), Grant::Pick, Grant::Models, Grant::Tools, Grant::Clipboard, Grant::Window]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,7 +445,6 @@ pub enum Event {
     Agent(AgentId, Heard),
     Pressed(String),
     Plugins(String),
-    Notice(String),
     Failed(String),
     Sessions(Vec<Listed>),
     Closing,
@@ -419,11 +464,15 @@ pub enum Event {
         text: String,
         when: When,
     },
-    Request {
-        from: u64,
-        request: Request,
+    /// A message from its owner or one it owns.
+    Message {
+        from: Peer,
+        body: String,
     },
+    /// What `Start` started: it owns it.
     Started(u64),
+    /// One it owned is closed.
+    Ended(u64),
     /// In an editor, `from..to` of the text as it was is now `text` (byte offsets).
     Edited {
         field: String,
@@ -456,8 +505,9 @@ pub enum Event {
         field: String,
         keystroke: String,
     },
-    /// The surface it's in gave it a file or folder: it can read and write it, as if picked.
-    Given(String),
+    /// Its owner gave it more it may do, or took it back.
+    Granted(Grant),
+    Revoked(Grant),
     Woke(String),
     Checked {
         tag: u64,
@@ -482,19 +532,33 @@ pub enum Effect {
     Agent(AgentId, Command),
     Copy(String),
     ListPlugins,
-    FindSession,
+    /// The manager's: what's saved, and what can be started.
     ListSessions,
-    Go(Target),
-    Close,
     YourTurn,
     Layout(Node),
+    /// An instance of its own, told as `Started`: a new one of a plugin (`Target::New`), or
+    /// for the manager, a saved one or one open already.
     Start(Target),
+    /// The manager's: the session shown.
     Focus(u64),
+    /// One it owns, closed, and all that one owns.
     CloseSession(u64),
-    Say {
-        to: u64,
-        text: String,
+    /// A message to its owner or one it owns.
+    Send {
+        to: Peer,
+        body: String,
     },
+    /// Some of what it may do, given one it owns, or taken back from it and all it owns.
+    Grant {
+        to: u64,
+        grant: Grant,
+    },
+    Revoke {
+        to: u64,
+        grant: Grant,
+    },
+    /// One it owns, shown in the window as a session of its own, next to the one shown.
+    Present(u64),
     SetField {
         id: String,
         text: String,
@@ -527,16 +591,6 @@ pub enum Effect {
     },
     /// What's typed goes to the field `id`.
     FocusField(String),
-    /// A file or folder for a surface in it, `to`: one it may use itself, or any, if it's one of tau's own.
-    Give {
-        to: u64,
-        path: String,
-    },
-    /// A session of `plugin` given `path`, of what this may use: asked of the sessions plugin.
-    Hand {
-        plugin: String,
-        path: String,
-    },
     /// `Woke(tag)` told after `after` milliseconds.
     Wake {
         after: u64,
@@ -554,4 +608,19 @@ pub trait Plugin {
     fn name(&self) -> &str;
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect>;
     fn save(&self) -> Option<String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Grant;
+
+    #[test]
+    fn a_folder_given_covers_what_is_in_it_and_nothing_else() {
+        let given = Grant::Files("/d/notes".into());
+        assert!(given.covers(&Grant::Files("/d/notes/a.typ".into())));
+        assert!(given.covers(&Grant::Files("/d/notes".into())));
+        assert!(!given.covers(&Grant::Files("/d/notes-old/a.typ".into())), "by whole names");
+        assert!(!given.covers(&Grant::Models));
+        assert!(Grant::all().iter().any(|all| all.covers(&Grant::Files("/anywhere".into()))));
+    }
 }

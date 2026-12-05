@@ -20,6 +20,8 @@ pub struct Info {
     pub id: u64,
     pub description: String,
     pub saved: SystemTime,
+    /// It's owned by another session, saved with it: not one to resume on its own.
+    pub owned: bool,
 }
 
 impl Store {
@@ -74,7 +76,7 @@ impl Store {
                 let saved = fs::metadata(self.path(id)).and_then(|m| m.modified()).ok()?;
                 let session = self.load(id).ok()?;
                 let description = session["description"].as_str()?.to_string();
-                Some(Info { id, description, saved })
+                Some(Info { id, description, saved, owned: session["owned"].as_bool().unwrap_or(false) })
             })
             .collect();
         all.sort_by(|a, b| b.saved.cmp(&a.saved).then(b.id.cmp(&a.id)));

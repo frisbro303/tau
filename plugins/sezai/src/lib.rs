@@ -1,5 +1,7 @@
-//! Sezai: an editor for a Typst document, as in the Sezai app: a session of its own, of the file the
-//! chat's agent opens in it (tau lets it read and write that file only). What's typed is saved as it's typed; what
+//! Sezai: an editor for a Typst document, as in the Sezai app: an instance owned by the chat
+//! whose agent opened it, shown as a session of its own. Its owner tells it the file (a message,
+//! `{"open": path}`), and grants it that file and models only; its agents start once it has
+//! those. What's typed is saved as it's typed; what
 //! changes the file meanwhile (the agent, say) comes into the editor, merged with what's typed.
 //! The text's styled as it'll be typeset (`look`), in a column like the page (`page`), and what
 //! Typst finds wrong is underlined.
@@ -25,7 +27,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use ai::{Answer, Part};
-use tau_protocol::{Act, Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Text, Tone};
+use tau_protocol::{Act, Effect, Event, Fill, Frame, Grant, Key, Look, MAIN, Mark, Node, Peer, Plugin, Problem, Request, Round, Style, Text, Tone};
 use typst_syntax::SyntaxNode;
 
 /// The editor's field, and the ⌘K prompt's.
@@ -137,13 +139,18 @@ impl Plugin for Sezai {
         let mut out = vec![];
         match event {
             Event::Opened { saved } => {
-                ai::Agents::create(&mut out);
                 let saved: serde_json::Value = saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
                 if let Some(path) = saved["path"].as_str() {
                     self.open(path.to_string(), &mut out);
                 }
             }
-            Event::Given(path) => self.open(path, &mut out),
+            Event::Granted(Grant::Models) => ai::Agents::create(&mut out),
+            Event::Message { from: Peer::Owner, body } => {
+                let asked: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                if let Some(path) = asked["open"].as_str() {
+                    self.open(path.to_string(), &mut out);
+                }
+            }
             Event::Edited { field, from, to, text } if field == TEXT => self.typed(from, to, &text, &mut out),
             Event::Selected { field, from, to } if field == TEXT => {
                 self.selected = (from, to);
@@ -155,7 +162,7 @@ impl Plugin for Sezai {
             Event::Entered { field, text, .. } if field == INSTRUCTION => self.instructed(text, &mut out),
             Event::Key { field: Some(field), key: Key::Escape } if field == INSTRUCTION => self.reject(&mut out),
             Event::Key { field: Some(field), key: Key::Tab } if field == INSTRUCTION => self.accept(&mut out),
-            Event::Pressed(what) if what == "close" => out.push(Effect::Close),
+            Event::Pressed(what) if what == "close" => out.push(Effect::Send { to: Peer::Owner, body: Request::Close.body() }),
             Event::Woke(tag) => self.woke(&tag, &mut out),
             Event::Read { path, text } if Some(&path) == self.path.as_ref() => self.read(text, &mut out),
             Event::Wrote { path, done } if Some(&path) == self.path.as_ref() => match done {
@@ -1008,9 +1015,14 @@ mod tests {
     use super::*;
     use tau_protocol::{Command, Heard};
 
+    fn open(sezai: &mut Sezai, path: &str) -> Vec<Effect> {
+        sezai.handle(Event::Message { from: Peer::Owner, body: serde_json::json!({ "open": path }).to_string() }, 0)
+    }
+
     fn given(sezai: &mut Sezai, path: &str, text: &str) -> Vec<Effect> {
         let mut out = sezai.handle(Event::Opened { saved: None }, 0);
-        out.extend(sezai.handle(Event::Given(path.into()), 0));
+        out.extend(sezai.handle(Event::Granted(Grant::Models), 0));
+        out.extend(open(sezai, path));
         out.extend(sezai.handle(Event::Read { path: path.into(), text: Ok(text.into()) }, 0));
         out
     }
@@ -1077,7 +1089,7 @@ mod tests {
     #[test]
     fn a_file_that_is_not_there_is_made() {
         let mut sezai = Sezai::default();
-        sezai.handle(Event::Given("/d/new.typ".into()), 0);
+        open(&mut sezai, "/d/new.typ");
         let read = sezai.handle(Event::Read { path: "/d/new.typ".into(), text: Err("No such file or directory (os error 2)".into()) }, 0);
         assert!(read.contains(&Effect::Write { path: "/d/new.typ".into(), text: String::new() }));
     }

@@ -50,8 +50,8 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// The plugins tau ships: chat, the window (sessions), and writing.
-pub const SHIPPED: [&str; 3] = ["chat", "sessions", "sezai"];
+/// The plugins tau ships: chat, and writing.
+pub const SHIPPED: [&str; 2] = ["chat", "sezai"];
 /// Tau's own that show a file they're given (by chat's agent, say): not started on their own.
 pub const GIVEN: [&str; 1] = ["sezai"];
 

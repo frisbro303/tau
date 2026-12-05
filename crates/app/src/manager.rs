@@ -1,22 +1,19 @@
-//! `sessions`: what's open in tau's window, and how the window's put together. Tau hosts the
-//! sessions; this keeps them in the order they were last used (the first shown), and has
-//! what the keys do:
+//! The manager: tau's own, the root of the tree of instances. It owns the sessions in the
+//! window, started from it, and shows those their owners present; it keeps them in the order
+//! they were last used (the first shown), and has what the keys do:
 //!
 //! - ⌘T: a new chat session; ⌘W: close the one shown (busy, it asks for ⌘W again).
 //! - ⌃Tab or ⌥Tab: the open sessions, the one before first, while the key's held; let go to
 //!   take the one picked.
 //! - ⌘P, or a session asking (chat's `/resume`): find one, open or saved, by its description,
 //!   or start one of a plugin's.
-//! - A session asking for a file in one of its own (chat's agent opening an editor): it's
-//!   started next to the one shown, not shown itself, so ⌥Tab once goes to it; a file that's
-//!   open already isn't opened again.
+//! - One presented by its owner (an editor chat's agent opened): next to the one shown, not
+//!   shown itself, so ⌥Tab once goes to it.
 //!
 //! The status bar of the one shown says how the others are getting on.
 
-use std::cell::RefCell;
-
 use serde_json::{Value, json};
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Node, Open, Request, Round, Target, Text, Tone};
+use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Node, Open, Peer, Plugin, Request, Round, Target, Text, Tone};
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
 const ROWS: usize = 12;
@@ -31,7 +28,7 @@ struct List {
 }
 
 #[derive(Default)]
-pub struct Sessions {
+pub struct Manager {
     open: Vec<Open>,
     /// The last used first.
     order: Vec<u64>,
@@ -40,20 +37,27 @@ pub struct Sessions {
     confirming: bool,
     /// What's started (⌘T, or taken from the finder) takes a blank one's place.
     replacing: Option<u64>,
-    /// The file what's being started is to have, and the sessions that have one.
-    handing: Option<String>,
-    handed: Vec<(u64, String)>,
 }
 
-thread_local! {
-    static SESSIONS: RefCell<Sessions> = RefCell::default();
+impl Plugin for Manager {
+    fn name(&self) -> &str {
+        "manager"
+    }
+
+    fn handle(&mut self, event: Event, _: u64) -> Vec<Effect> {
+        Manager::handle(self, event)
+    }
+
+    fn save(&self) -> Option<String> {
+        Some(json!({ "order": self.order }).to_string())
+    }
 }
 
 fn text(text: impl Into<String>) -> Text {
     Text { text: text.into(), ..Text::default() }
 }
 
-impl Sessions {
+impl Manager {
     fn get(&self, key: u64) -> Option<&Open> {
         self.open.iter().find(|open| open.key == key)
     }
@@ -68,14 +72,13 @@ impl Sessions {
             Event::Opened { saved } => {
                 let saved: Value = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 self.order = saved["order"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
-                let handed = saved["handed"].as_array().into_iter().flatten();
-                self.handed = handed.filter_map(|h| Some((h[0].as_u64()?, h[1].as_str()?.to_string()))).collect();
             }
             Event::Open(open) => {
                 self.order.retain(|key| open.iter().any(|o| o.key == *key));
                 for o in &open {
+                    // Presented by its owner: next to the one shown.
                     if !self.order.contains(&o.key) {
-                        self.order.push(o.key);
+                        self.order.insert(1.min(self.order.len()), o.key);
                     }
                 }
                 let shown = self.order.first().copied();
@@ -87,13 +90,6 @@ impl Sessions {
                 if self.order.first().copied() != shown {
                     self.focus(&mut out);
                 }
-            }
-            Event::Started(key) if self.handing.is_some() => {
-                let path = self.handing.take().unwrap_or_default();
-                out.push(Effect::Give { to: key, path: path.clone() });
-                self.handed.push((key, path));
-                self.order.retain(|&k| k != key);
-                self.order.insert(1.min(self.order.len()), key);
             }
             Event::Started(key) => {
                 if let Some(blank) = self.replacing.take().filter(|&blank| blank != key) {
@@ -122,21 +118,15 @@ impl Sessions {
                     self.take(ix, &mut out);
                 }
             }
-            Event::Request { from, request } => match request {
-                Request::Find => self.find(&mut out),
-                Request::Go(target) => self.go(target, &mut out),
-                Request::Close => self.close(from, &mut out),
-                Request::Hand { plugin, path } => {
-                    self.handed.retain(|(key, _)| self.open.iter().any(|o| o.key == *key));
-                    if !self.handed.iter().any(|(_, open)| *open == path) {
-                        self.handing = Some(path);
-                        out.push(Effect::Start(Target::New(plugin)));
-                    }
-                }
+            Event::Message { from: Peer::Child(from), body } => match Request::from_body(&body) {
+                Some(Request::Find) => self.find(&mut out),
+                Some(Request::Go(target)) => self.go(target, &mut out),
+                Some(Request::Close) => self.close(from, &mut out),
+                None => {}
             },
             Event::Failed(why) => {
                 if let Some(&key) = self.order.first() {
-                    out.push(Effect::Say { to: key, text: why });
+                    out.push(Effect::Send { to: Peer::Child(key), body: why });
                 }
             }
             _ => {}
@@ -163,7 +153,7 @@ impl Sessions {
                 let Some(current) = self.current().cloned() else { return };
                 if current.busy && !self.confirming {
                     self.confirming = true;
-                    out.push(Effect::Say { to: current.key, text: "Still working: ⌘W again to stop it and close.".into() });
+                    out.push(Effect::Send { to: Peer::Child(current.key), body: "Still working: ⌘W again to stop it and close.".into() });
                 } else {
                     self.close(current.key, out);
                 }
@@ -321,10 +311,6 @@ impl Sessions {
         }
         out
     }
-
-    pub fn save(&self) -> String {
-        json!({ "order": self.order, "handed": self.handed }).to_string()
-    }
 }
 
 fn waiting_said(waiting: &[String]) -> Option<String> {
@@ -356,33 +342,6 @@ fn rank(description: &str, typed: &str) -> Option<u8> {
     typed.chars().filter(|c| !c.is_whitespace()).all(|c| letters.any(|l| l == c)).then_some(1)
 }
 
-#[cfg(target_arch = "wasm32")]
-mod guest {
-    wit_bindgen::generate!({ path: "../../wit", world: "session" });
-
-    struct Exported;
-
-    impl Guest for Exported {
-        fn name() -> String {
-            "sessions".into()
-        }
-
-        fn handle(event: String, _now: u64) -> String {
-            let effects = match serde_json::from_str(&event) {
-                Ok(event) => super::SESSIONS.with_borrow_mut(|sessions| sessions.handle(event)),
-                Err(_) => vec![],
-            };
-            serde_json::to_string(&effects).unwrap_or_else(|_| "[]".into())
-        }
-
-        fn save() -> Option<String> {
-            Some(super::SESSIONS.with_borrow(|sessions| sessions.save()))
-        }
-    }
-
-    export!(Exported);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,18 +355,25 @@ mod tests {
     }
 
     #[test]
-    fn a_file_handed_on_opens_next_to_the_one_shown_once() {
-        let mut s = Sessions::default();
+    fn one_presented_by_its_owner_is_put_next_to_the_one_shown() {
+        let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
         s.handle(Event::Started(0));
-        let hand = || Event::Request { from: 0, request: Request::Hand { plugin: "sezai".into(), path: "/d/a.typ".into() } };
-        assert!(s.handle(hand()).contains(&Effect::Start(Target::New("sezai".into()))));
-        s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "a.typ")]));
-        let started = s.handle(Event::Started(2));
-        assert!(started.contains(&Effect::Give { to: 2, path: "/d/a.typ".into() }));
-        assert_eq!(focused(&started), None, "not shown");
+        let out = s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "a.typ")]));
+        assert_eq!(focused(&out), None, "not shown");
         assert_eq!(s.order, [0, 2, 1], "⌥Tab once goes to it");
-        assert!(!s.handle(hand()).iter().any(|e| matches!(e, Effect::Start(_))), "open already");
+    }
+
+    #[test]
+    fn a_session_asks_by_message() {
+        let mut s = Manager::default();
+        s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
+        s.handle(Event::Started(1));
+        let out = s.handle(Event::Message { from: Peer::Child(1), body: Request::Close.body() });
+        assert!(out.contains(&Effect::CloseSession(1)));
+        assert_eq!(focused(&out), Some(0));
+        let out = s.handle(Event::Message { from: Peer::Child(0), body: Request::Find.body() });
+        assert!(out.contains(&Effect::ListSessions));
     }
 
     #[test]
@@ -431,7 +397,7 @@ mod tests {
 
     #[test]
     fn switching_goes_back_to_the_one_before_and_the_order_follows() {
-        let mut s = Sessions::default();
+        let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "c")]));
         s.handle(Event::Started(2));
         assert_eq!(s.order, [2, 0, 1]);
@@ -444,7 +410,7 @@ mod tests {
 
     #[test]
     fn found_and_taken_and_a_blank_one_gives_way() {
-        let mut s = Sessions::default();
+        let mut s = Manager::default();
         s.handle(Event::Open(vec![Open { blank: true, ..open(0, "New session") }]));
         let out = s.handle(Event::Key { field: None, key: Key::Find });
         assert!(out.contains(&Effect::ListSessions));
@@ -461,11 +427,11 @@ mod tests {
 
     #[test]
     fn a_busy_one_closes_on_the_second_ask() {
-        let mut s = Sessions::default();
+        let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "a"), Open { busy: true, ..open(1, "b") }]));
         s.handle(Event::Started(1));
         let out = s.handle(Event::Key { field: None, key: Key::Close });
-        assert!(matches!(out[0], Effect::Say { to: 1, .. }));
+        assert!(matches!(out[0], Effect::Send { to: Peer::Child(1), .. }));
         let out = s.handle(Event::Key { field: None, key: Key::Close });
         assert!(out.contains(&Effect::CloseSession(1)));
         assert_eq!(focused(&out), Some(0));

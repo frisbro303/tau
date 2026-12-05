@@ -9,6 +9,7 @@
 //! - [`theme`]: colors and fonts
 //! - [`zoom`]: everything bigger or smaller
 
+mod manager;
 mod nodes;
 mod pick;
 mod running;

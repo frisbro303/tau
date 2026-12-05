@@ -22,7 +22,9 @@ use std::collections::VecDeque;
 
 use commands::Suggestion;
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Model, Node, Plugin, Round, Scroll, Setup, Text, Tone, When};
+use tau_protocol::{
+    Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Model, Node, Peer, Plugin, Request, Round, Scroll, Setup, Target, Text, Tone, When,
+};
 
 use items::{Item, Tool};
 
@@ -110,6 +112,9 @@ pub struct Chat {
     dismissed: bool,
     /// The layout as it was last given.
     layout: Option<Node>,
+    /// The editors it owns, and their files; and the files of those being started.
+    editors: Vec<(u64, String)>,
+    opening: VecDeque<String>,
 }
 
 impl Plugin for Chat {
@@ -120,7 +125,11 @@ impl Plugin for Chat {
     fn save(&self) -> Option<String> {
         self.items.iter().any(|item| matches!(item, Item::User(_) | Item::Reply(_))).then(|| {
             let items: Vec<Value> = self.items.iter().map(Item::save).collect();
-            json!({ "usage": self.usage, "items": items }).to_string()
+            let mut saved = json!({ "usage": self.usage, "items": items });
+            if !self.editors.is_empty() {
+                saved["editors"] = json!(self.editors);
+            }
+            saved.to_string()
         })
     }
 
@@ -141,7 +150,25 @@ impl Plugin for Chat {
             Event::Key { key, .. } => self.key(key, &mut out),
             Event::Pressed(what) => self.pressed(&what, &mut out),
             Event::Plugins(report) => self.say(report, &mut out),
-            Event::Notice(note) => self.say(note, &mut out),
+            Event::Message { from: Peer::Owner, body } => self.say(body, &mut out),
+            Event::Message { from: Peer::Child(key), body } => {
+                if Request::from_body(&body) == Some(Request::Close) {
+                    out.push(Effect::CloseSession(key));
+                }
+            }
+            Event::Started(key) => {
+                if let Some(path) = self.opening.pop_front() {
+                    out.extend([
+                        Effect::Grant { to: key, grant: Grant::Files(path.clone()) },
+                        Effect::Grant { to: key, grant: Grant::Models },
+                        Effect::Send { to: Peer::Child(key), body: json!({ "open": path }).to_string() },
+                        Effect::Present(key),
+                    ]);
+                    self.editors.push((key, path));
+                    out.push(Effect::Save);
+                }
+            }
+            Event::Ended(key) => self.editors.retain(|(editor, _)| *editor != key),
             Event::Failed(why) => self.push(Item::Error(why), &mut out),
             Event::Closing => {
                 out.push(agent(Command::KillJobs));
@@ -181,7 +208,11 @@ impl Chat {
                 match input["path"].as_str() {
                     Some(path) if path.starts_with('/') => {
                         let said = format!("{path} is open in an editor session of its own: the user goes to it with ⌥Tab.");
-                        out.extend([Effect::Hand { plugin: "sezai".into(), path: path.into() }, agent(Command::Return { call, result: Ok(said) })]);
+                        if !self.editors.iter().any(|(_, open)| open == path) && !self.opening.iter().any(|open| open == path) {
+                            self.opening.push_back(path.into());
+                            out.push(Effect::Start(Target::New("sezai".into())));
+                        }
+                        out.push(agent(Command::Return { call, result: Ok(said) }));
                     }
                     _ => out.push(agent(Command::Return { call, result: Err("`path` is to be a full path.".into()) })),
                 }
@@ -222,6 +253,7 @@ impl Chat {
         let saved: Value = serde_json::from_str(saved).unwrap_or_default();
         self.items = saved["items"].as_array().into_iter().flatten().filter_map(Item::load).collect();
         self.usage = saved["usage"][0].as_u64().zip(saved["usage"][1].as_u64());
+        self.editors = serde_json::from_value(saved["editors"].clone()).unwrap_or_default();
         self.titled = !self.items.is_empty();
         out.extend((0..self.items.len()).map(|ix| self.show(ix)));
     }
@@ -476,7 +508,7 @@ impl Chat {
                 (self.usage, self.titled) = (None, false);
                 self.say("Started over.".into(), out);
             }
-            "resume" => out.push(Effect::FindSession),
+            "resume" => out.push(Effect::Send { to: Peer::Owner, body: Request::Find.body() }),
             "copy" => match self.items.iter().rev().find_map(|item| if let Item::Reply(text) = item { Some(text.clone()) } else { None }) {
                 Some(text) => {
                     out.push(Effect::Copy(text));
@@ -617,7 +649,7 @@ mod tests {
     #[test]
     fn commands_are_for_when_it_is_idle() {
         let mut chat = Chat::default();
-        assert!(send(&mut chat, "/resume", When::Next).contains(&Effect::FindSession));
+        assert!(send(&mut chat, "/resume", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Request::Find.body() }));
         chat.handle(Event::Typed { field: PROMPT.into(), text: "/".into() }, 0);
         assert!(!chat.suggestions().is_empty());
         let completed = send(&mut chat, "/", When::Next);
@@ -652,8 +684,22 @@ mod tests {
         let ask = |path: &str| Heard::Asks { call: "c".into(), name: OPEN_EDITOR.into(), input: json!({ "path": path }).to_string() };
         assert!(matches!(&hear(&mut chat, ask("notes.typ"), 0)[..], [Effect::Agent(MAIN, Command::Return { result: Err(_), .. }), ..]));
         let opened = hear(&mut chat, ask("/d/a.typ"), 0);
-        assert!(opened.contains(&Effect::Hand { plugin: "sezai".into(), path: "/d/a.typ".into() }));
+        assert!(opened.contains(&Effect::Start(Target::New("sezai".into()))));
         assert!(opened.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Return { result: Ok(_), .. }))));
+        let started = chat.handle(Event::Started(3), 0);
+        for asked in [
+            Effect::Grant { to: 3, grant: Grant::Files("/d/a.typ".into()) },
+            Effect::Grant { to: 3, grant: Grant::Models },
+            Effect::Send { to: Peer::Child(3), body: json!({ "open": "/d/a.typ" }).to_string() },
+            Effect::Present(3),
+        ] {
+            assert!(started.contains(&asked), "{asked:?}");
+        }
+        assert!(!hear(&mut chat, ask("/d/a.typ"), 0).iter().any(|e| matches!(e, Effect::Start(_))), "open already");
+        assert_eq!(serde_json::from_str::<Value>(&chat.save().unwrap()).unwrap()["editors"], json!([[3, "/d/a.typ"]]));
+        assert!(chat.handle(Event::Message { from: Peer::Child(3), body: Request::Close.body() }, 0).contains(&Effect::CloseSession(3)));
+        chat.handle(Event::Ended(3), 0);
+        assert!(hear(&mut chat, ask("/d/a.typ"), 0).contains(&Effect::Start(Target::New("sezai".into()))), "closed, it's opened anew");
     }
 
     #[test]

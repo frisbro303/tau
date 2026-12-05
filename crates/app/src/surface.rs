@@ -3,8 +3,14 @@
 //! shows (scrolled, typeset, selectable), the fields it's typed in, and other surfaces.
 //! It runs the plugin's agents, saves what it gives, and tells it what happens.
 //!
-//! The window is a surface, of the `sessions` plugin: the surfaces it places are the
-//! sessions, chat's and others'. It has the window's keys (⌘T, ⌘W, ⌘P, ⌃Tab).
+//! Each surface's plugin instance is owned by the one that started it, and runs on a thread
+//! of its own. It may message only its owner and those it owns, and do beyond itself only
+//! what it's been granted ([`Grant`]): by its owner, who has it too. Closed, all it owns
+//! closes with it; saved, it's saved with what it owns.
+//!
+//! The window is a surface of tau's manager (`manager`), the root, which has every grant: the
+//! surfaces it places are the sessions, those it owns and those their owners present. It has
+//! the window's keys (⌘T, ⌘W, ⌘P, ⌃Tab).
 //!
 //! Files dropped on a surface go into its first field, as paths. Shift held, what's selected
 //! goes there too.
@@ -15,13 +21,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
-use gpui::{AnyElement, App, Context, Entity, EventEmitter, KeyBinding, ModifiersChangedEvent, ScrollHandle, Subscription, Window, actions, div, prelude::*};
+use gpui::{
+    AnyElement, App, Context, Entity, EventEmitter, KeyBinding, ModifiersChangedEvent, ScrollHandle, Subscription, WeakEntity, Window, actions, div, prelude::*,
+};
 use serde_json::Value;
 use tau_agent::host::{Host as Agents, Incoming};
 use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Mark, Node, Open, Pick, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{
+    Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Listed, Mark, Node, Open, Peer, Pick, Plugin, Round, Scroll, Target, Text, Tone, When,
+};
 
 use crate::nodes::{Host, Place, draw};
 use crate::running::{Answer, Runner};
@@ -29,9 +39,6 @@ use crate::theme::theme;
 use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
 use crate::zoom::px;
-
-/// The plugin the window is.
-const WINDOW: &str = "sessions";
 
 actions!(surface, [Stop, CopySelected, ReloadPlugin, NewSession, CloseSession, FindSession, EarlierSession, LaterSession]);
 
@@ -51,15 +58,22 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// What a surface asks of the one it's in.
+/// What a surface tells the one that owns it, or the window it's presented in.
 pub enum SurfaceEvent {
     /// It's the user's move.
     Idle,
-    Ask(Request),
+    /// A message to its owner.
+    Message(String),
     /// What the surface it's in put beside it was pressed.
     Pressed(String),
-    /// Closed, its plugin's done what it asked for as it was.
+    /// One it, or one under it, owns is to be shown in the window: it, its owner, and its key there.
+    Present(Entity<Surface>, WeakEntity<Surface>, u64),
+    /// It's being closed: the window drops it.
+    Gone,
+    /// Closed, its plugin's done what it asked for as it was, and so have those it owned.
     Closed,
+    /// It's been saved for the first time: its owner's saved with it in.
+    Stored,
 }
 
 impl EventEmitter<SurfaceEvent> for Surface {}
@@ -121,6 +135,10 @@ impl View {
 
 struct Child {
     view: Entity<Surface>,
+    /// Owned: shown in the window too.
+    present: bool,
+    /// Not owned but shown in the window: its owner, and its key there.
+    presented: Option<(WeakEntity<Surface>, u64)>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -130,11 +148,13 @@ pub struct Surface {
     saved: Option<String>,
     /// The window's, opened: it starts a chat if its plugin doesn't start a session.
     starting: bool,
-    /// Changes typed in its editors that its plugin hasn't answered yet: what it asks for in
-    /// them is moved past these. The event that told it, the editor, and what changed.
-    unanswered: Vec<(u64, String, Changed)>,
-    /// It's been closed: the event that told its plugin so.
+    /// Changes typed in its fields that its plugin hasn't answered yet: what it asks for in
+    /// them is moved past these. The event that told it, the field, and what changed in an
+    /// editor (a line's changes are told whole).
+    unanswered: Vec<(u64, String, Option<Changed>)>,
+    /// It's been closed: the event that told its plugin so; and whether that's been answered.
     closed: Option<u64>,
+    ended: bool,
     /// Where its plugin came from, and when its file last changed, as it was loaded.
     from: Option<Available>,
     loaded: Option<SystemTime>,
@@ -150,8 +170,10 @@ pub struct Surface {
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
     fields: BTreeMap<String, Field>,
-    /// What the user's picked for its plugin: it can read and write these, and what's in them.
-    granted: Vec<PathBuf>,
+    /// What its plugin may do beyond itself.
+    grants: Vec<Grant>,
+    /// Owned by another than the manager: saved with it, not resumed on its own.
+    owned: bool,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -169,15 +191,18 @@ pub struct Surface {
     told: Vec<Open>,
     /// The window's: it has the window's keys.
     root: bool,
+    /// The one that owns it.
+    owner: WeakEntity<Surface>,
     slot: u64,
     drawn_blocks: RefCell<Option<AnyElement>>,
 }
 
 impl Surface {
-    /// A surface of `plugin`, on `model` if one's given; or `saved`, gone on with.
+    /// A surface of `plugin`, with `grants`, on `model` if one's given; or `saved`, gone on with.
     pub fn new(
         plugin: Box<dyn Plugin + Send>,
         from: Option<Available>,
+        grants: Vec<Grant>,
         model: Option<String>,
         saved: Option<(u64, Value)>,
         window: &mut Window,
@@ -198,7 +223,7 @@ impl Surface {
             }
         })
         .detach();
-        let plugin = if cfg!(test) {
+        let plugin = if cfg!(test) || from.is_none() {
             Runner::inline(plugin)
         } else {
             let (answers, mut answered) = futures::channel::mpsc::unbounded::<Answer>();
@@ -218,6 +243,7 @@ impl Surface {
             starting: false,
             unanswered: vec![],
             closed: None,
+            ended: false,
             loaded: from.as_ref().and_then(changed),
             from: from.clone(),
             asking: None,
@@ -229,7 +255,8 @@ impl Surface {
             pinned: false,
             ending: false,
             fields: BTreeMap::new(),
-            granted: vec![],
+            grants,
+            owned: false,
             beside: vec![],
             shown: false,
             unseen: false,
@@ -242,6 +269,7 @@ impl Surface {
             focused: None,
             told: vec![],
             root: false,
+            owner: WeakEntity::new_invalid(),
             slot: crate::nodes::next_slot(),
             drawn_blocks: RefCell::default(),
         };
@@ -249,9 +277,20 @@ impl Surface {
             surface.session = Some(id);
             surface.description = saved["description"].as_str().map(str::to_string);
             surface.pinned = true;
-            surface.granted = saved["granted"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(PathBuf::from)).collect();
+            let saved_grants: Vec<Grant> = serde_json::from_value(saved["grants"].clone()).unwrap_or_default();
+            for grant in saved_grants {
+                if !surface.has(&grant) {
+                    surface.grants.push(grant);
+                }
+            }
+            let granted = saved["granted"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            surface.grants.extend(granted.map(|path| Grant::Files(path.into())));
+            surface.owned = saved["owned"].as_bool().unwrap_or(false);
+            surface.next = saved["next"].as_u64().unwrap_or(0);
+            let children: Vec<Value> = saved["children"].as_array().cloned().unwrap_or_default();
+            surface.restore(&children, window, cx);
             if let Some(fields) = saved.as_object_mut() {
-                for ours in ["plugin", "description", "agent", "granted"] {
+                for ours in ["plugin", "description", "agent", "granted", "grants", "owned", "next", "children"] {
                     fields.remove(ours);
                 }
             }
@@ -259,15 +298,14 @@ impl Surface {
         });
         match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => surface.asking = Some((plugin, saved)),
-            None => surface.tell(Event::Opened { saved }, window, cx),
+            None => surface.opened(saved, window, cx),
         }
         surface
     }
 
-    /// The window: a surface of the `sessions` plugin, with the window's keys.
+    /// The window: a surface of tau's manager, with every grant and the window's keys.
     pub fn window(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let from = tau_agent::sandboxed::ours(WINDOW);
-        let mut this = Self::new(Box::new(from.open()), Some(from), None, None, window, cx);
+        let mut this = Self::new(Box::new(crate::manager::Manager::default()), None, Grant::all(), None, None, window, cx);
         (this.root, this.shown) = (true, true);
         let (finished_tx, mut finished_rx) = futures::channel::mpsc::unbounded::<jobs::Job>();
         jobs::on_finished(move |job| drop(finished_tx.unbounded_send(job.clone())));
@@ -295,12 +333,21 @@ impl Surface {
         this
     }
 
+    /// Its plugin's opened with what it saved, and told what it may do.
+    fn opened(&mut self, saved: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(Event::Opened { saved }, window, cx);
+        for grant in self.grants.clone() {
+            self.tell(Event::Granted(grant), window, cx);
+        }
+    }
+
     fn tell(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking.is_some() {
             return;
         }
         let edited = match &event {
-            Event::Edited { field, from, to, text } => Some((field.clone(), Changed { from: *from, to: *to, len: text.len() })),
+            Event::Edited { field, from, to, text } => Some((field.clone(), Some(Changed { from: *from, to: *to, len: text.len() }))),
+            Event::Typed { field, .. } => Some((field.clone(), None)),
             _ => None,
         };
         let closing = matches!(event, Event::Closing);
@@ -318,7 +365,7 @@ impl Surface {
 
     /// `at` in editor `field`'s text as its plugin had it, where it is now.
     fn moved(&self, field: &str, at: usize) -> usize {
-        self.unanswered.iter().filter(|(_, id, _)| id == field).fold(at, |at, (.., changed)| changed.moved(at))
+        self.unanswered.iter().filter(|(_, id, _)| id == field).filter_map(|(.., changed)| changed.as_ref()).fold(at, |at, changed| changed.moved(at))
     }
 
     /// What its plugin asks of an editor, moved past what's been typed since it was told.
@@ -336,6 +383,9 @@ impl Surface {
 
     /// What its plugin asked for, done; what comes of it, told.
     fn answered(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.plugin.current(&answer) {
+            return;
+        }
         if let Some(saved) = answer.saved {
             self.saved = saved;
         }
@@ -343,11 +393,13 @@ impl Surface {
         let mut events = vec![];
         let mut crossed = vec![];
         for effect in answer.effects {
-            if let Effect::Edit { id, .. } = &effect
-                && self.unanswered.iter().any(|(_, field, _)| field == id)
-                && !crossed.contains(id)
-            {
-                crossed.push(id.clone());
+            let typed_in = |id: &str| self.unanswered.iter().any(|(_, field, _)| field == id);
+            match &effect {
+                // A line set as it was before what's been typed since: what's typed stands,
+                // and its plugin's told it.
+                Effect::SetField { id, .. } if typed_in(id) && matches!(self.fields.get(id).map(|f| &f.view), Some(View::Line(_))) => continue,
+                Effect::Edit { id, .. } | Effect::SetField { id, .. } if typed_in(id) && !crossed.contains(id) => crossed.push(id.clone()),
+                _ => {}
             }
             let effect = self.rebased(effect);
             events.extend(self.perform(effect, window, cx));
@@ -368,8 +420,8 @@ impl Surface {
             }
         }
         if self.closed.is_some_and(|closed| answer.told >= closed) {
-            self.closed = None;
-            cx.emit(SurfaceEvent::Closed);
+            (self.closed, self.ended) = (None, true);
+            self.ended(cx);
         }
         // Its plugin didn't start one: a chat, alone.
         if std::mem::take(&mut self.starting)
@@ -437,21 +489,6 @@ impl Surface {
                 }
                 None
             }
-            Effect::Give { to, path } => match (self.may_give(&path), self.children.get(&to)) {
-                (Ok(real), Some(child)) => {
-                    child.view.update(cx, |child, cx| child.given(real, window, cx));
-                    None
-                }
-                (Err(why), _) => Some(Event::Failed(format!("Couldn't give it {path}: {why}"))),
-                (_, None) => None,
-            },
-            Effect::Hand { plugin, path } => match self.may_give(&path) {
-                Ok(real) => {
-                    cx.emit(SurfaceEvent::Ask(Request::Hand { plugin, path: real.display().to_string() }));
-                    None
-                }
-                Err(why) => Some(Event::Failed(format!("Couldn't open {path}: {why}"))),
-            },
             Effect::Wake { after, tag } => {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(after)).await;
@@ -471,20 +508,21 @@ impl Surface {
                 .detach();
                 None
             }
+            Effect::Pick(_) if !self.has(&Grant::Pick) => Some(self.refused("ask you to pick a file")),
             Effect::Pick(pick) => {
                 self.pick(pick, window, cx);
                 None
             }
             Effect::Read(path) => {
-                let text = granted(&self.granted, &path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
+                let text = self.may_use(&path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
                 Some(Event::Read { path, text })
             }
             Effect::Write { path, text } => {
-                let done = granted(&self.granted, &path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
+                let done = self.may_use(&path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
                 Some(Event::Wrote { path, done })
             }
             Effect::List(path) => {
-                let files = granted(&self.granted, &path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
+                let files = self.may_use(&path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
                 Some(Event::Files { path, files })
             }
             Effect::Scroll(scroll) => {
@@ -505,7 +543,11 @@ impl Surface {
                 self.description = Some(description);
                 None
             }
-            Effect::Save => self.save_session().err().map(|why| Event::Failed(format!("Couldn't save the conversation: {why}"))),
+            Effect::Save => self.save_session(cx).err().map(|why| Event::Failed(format!("Couldn't save the conversation: {why}"))),
+            Effect::Agent(id, Command::Create(setup)) if !self.has(&Grant::Models) || (setup.tools != Some(vec![]) && !self.has(&Grant::Tools)) => {
+                let what = if self.has(&Grant::Models) { "tau's tools" } else { "your models" };
+                Some(Event::Agent(id, Heard::Error(format!("It hasn't been given {what}."))))
+            }
             Effect::Agent(id, command) => {
                 let ticking = self.working();
                 let heard = self.agents.command(id, command);
@@ -514,6 +556,7 @@ impl Surface {
                 }
                 heard.map(|heard| Event::Agent(id, heard))
             }
+            Effect::Copy(_) if !self.has(&Grant::Clipboard) => Some(self.refused("use the clipboard")),
             Effect::Copy(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 None
@@ -527,18 +570,8 @@ impl Surface {
                 cx.emit(SurfaceEvent::Idle);
                 None
             }
-            Effect::FindSession => {
-                cx.emit(SurfaceEvent::Ask(Request::Find));
-                None
-            }
-            Effect::Go(target) => {
-                cx.emit(SurfaceEvent::Ask(Request::Go(target)));
-                None
-            }
-            Effect::Close => {
-                cx.emit(SurfaceEvent::Ask(Request::Close));
-                None
-            }
+            Effect::ListSessions | Effect::Focus(_) if !self.root => Some(self.refused("manage the window")),
+            Effect::Start(Target::Open(_) | Target::Saved(_)) if !self.root => Some(self.refused("open sessions")),
             Effect::ListSessions => Some(Event::Sessions(self.listed(cx))),
             Effect::Start(target) => {
                 return match self.start(target, window, cx) {
@@ -554,12 +587,42 @@ impl Surface {
                 self.close_child(key, window, cx);
                 Some(self.retold(cx))
             }
-            Effect::Say { to, text } => {
-                if let Some(child) = self.children.get(&to) {
-                    child.view.update(cx, |surface, cx| surface.say(text, window, cx));
+            Effect::Send { to: Peer::Owner, body } => {
+                if !self.root {
+                    cx.emit(SurfaceEvent::Message(body));
                 }
                 None
             }
+            Effect::Send { to: Peer::Child(key), body } => {
+                if let Some(child) = self.owned_child(key) {
+                    child.update(cx, |child, cx| child.tell(Event::Message { from: Peer::Owner, body }, window, cx));
+                }
+                None
+            }
+            Effect::Grant { to, grant } => match (self.owned_child(to), real(grant)) {
+                (_, Err(why)) => Some(Event::Failed(format!("Couldn't give that: {why}"))),
+                (Some(child), Ok(grant)) if self.has(&grant) => {
+                    child.update(cx, |child, cx| child.grant(grant, window, cx));
+                    None
+                }
+                _ => Some(self.refused("give that")),
+            },
+            Effect::Revoke { to, grant } => {
+                if let (Some(child), Ok(grant)) = (self.owned_child(to), real(grant)) {
+                    child.update(cx, |child, cx| child.revoke(&grant, window, cx));
+                }
+                None
+            }
+            Effect::Present(key) => match self.owned_child(key) {
+                Some(child) if self.has(&Grant::Window) && !self.root => {
+                    if let Some(owned) = self.children.get_mut(&key) {
+                        owned.present = true;
+                    }
+                    cx.emit(SurfaceEvent::Present(child, cx.entity().downgrade(), key));
+                    None
+                }
+                _ => Some(self.refused("show sessions in the window")),
+            },
         };
         event.into_iter().collect()
     }
@@ -588,33 +651,54 @@ impl Surface {
         .detach();
     }
 
-    /// `path`, if its plugin may hand it on: it's been picked for it or given it, or it's one of
-    /// tau's own (chat's agent can read and write anything anyway).
-    fn may_give(&self, path: &str) -> Result<PathBuf, String> {
-        let ours = self.from.as_ref().is_some_and(|plugin| tau_agent::sandboxed::SHIPPED.contains(&plugin.name.as_str()));
-        match resolved(Path::new(path)) {
-            Ok(real) if ours || granted(&self.granted, path).is_ok() => Ok(real),
-            Ok(real) => Err(format!("{} hasn't been picked", real.display())),
-            Err(why) => Err(why),
-        }
-    }
-
-    /// A file or folder the surface it's in gave it: its plugin may use it.
-    fn given(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.granted.contains(&path) {
-            self.granted.push(path.clone());
-        }
-        self.tell(Event::Given(path.display().to_string()), window, cx);
-    }
-
+    /// What the user picked: the user's to give, so its plugin may use it.
     fn picked(&mut self, picked: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = picked.and_then(|path| resolved(&path).ok());
+        let picked = picked.and_then(|path| resolved(&path).ok()).map(|path| path.display().to_string());
         if let Some(path) = &picked
-            && !self.granted.contains(path)
+            && !self.has(&Grant::Files(path.clone()))
         {
-            self.granted.push(path.clone());
+            self.grants.push(Grant::Files(path.clone()));
         }
-        self.tell(Event::Picked(picked.map(|path| path.display().to_string())), window, cx);
+        self.tell(Event::Picked(picked), window, cx);
+    }
+
+    fn has(&self, grant: &Grant) -> bool {
+        self.grants.iter().any(|mine| mine.covers(grant))
+    }
+
+    /// `path`, as it really is, if its plugin may read and write it.
+    fn may_use(&self, path: &str) -> Result<PathBuf, String> {
+        usable(&self.grants, path)
+    }
+
+    fn refused(&self, what: &str) -> Event {
+        Event::Failed(format!("It may not {what}: it hasn't been given that."))
+    }
+
+    /// More its plugin may do, from its owner.
+    fn grant(&mut self, grant: Grant, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has(&grant) {
+            self.grants.push(grant.clone());
+            self.tell(Event::Granted(grant), window, cx);
+        }
+    }
+
+    /// What `grant` covers, taken back from it and all it owns.
+    fn revoke(&mut self, grant: &Grant, window: &mut Window, cx: &mut Context<Self>) {
+        let (gone, kept) = std::mem::take(&mut self.grants).into_iter().partition(|mine| grant.covers(mine));
+        self.grants = kept;
+        for gone in gone {
+            self.tell(Event::Revoked(gone), window, cx);
+        }
+        let owned: Vec<Entity<Surface>> = self.children.values().filter(|child| child.presented.is_none()).map(|child| child.view.clone()).collect();
+        for child in owned {
+            child.update(cx, |child, cx| child.revoke(grant, window, cx));
+        }
+    }
+
+    /// One it owns, by its key.
+    fn owned_child(&self, key: u64) -> Option<Entity<Surface>> {
+        self.children.get(&key).filter(|child| child.presented.is_none()).map(|child| child.view.clone())
     }
 
     /// Its plugin's layout: the fields it has are made, and one new to it is typed in.
@@ -775,31 +859,58 @@ impl Surface {
         self.session.is_none() && (self.asking.is_some() || self.saved.is_none()) && !self.busy() && !typed
     }
 
-    /// It's being closed.
+    /// It's being closed, and all it owns.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(SurfaceEvent::Gone);
+        let owned: Vec<u64> = self.children.iter().filter(|(_, child)| child.presented.is_none()).map(|(&key, _)| key).collect();
+        for key in owned {
+            self.close_child(key, window, cx);
+        }
         self.tell(Event::Closing, window, cx);
+        if self.asking.is_some() {
+            self.ended = true;
+            self.ended(cx);
+        }
     }
 
-    /// A note from the surface it's in.
+    /// Closed, once its plugin and all it owned are done.
+    fn ended(&mut self, cx: &mut Context<Self>) {
+        if self.ended && self.closing.is_empty() {
+            cx.emit(SurfaceEvent::Closed);
+        }
+    }
+
+    /// Something from tau itself: its plugin's told, as something that failed.
     pub fn say(&mut self, note: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Event::Notice(note), window, cx);
+        self.tell(Event::Failed(note), window, cx);
     }
 
-    fn save_session(&mut self) -> Result<(), String> {
+    fn save_session(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let (Some(state), Some(store)) = (self.saved.clone(), &self.store) else { return Ok(()) };
         let mut session: serde_json::Map<String, Value> = serde_json::from_str(&state).map_err(|e| e.to_string())?;
         session.insert("plugin".into(), self.plugin.name().into());
         session.insert("description".into(), self.description().into());
         session.insert("agent".into(), self.agents.save());
-        if !self.granted.is_empty() {
-            session.insert("granted".into(), self.granted.iter().map(|path| path.display().to_string()).collect());
+        session.insert("grants".into(), serde_json::to_value(&self.grants).unwrap_or_default());
+        if self.owned {
+            session.insert("owned".into(), true.into());
         }
+        session.insert("next".into(), self.next.into());
+        let children: Vec<Value> = self
+            .children
+            .iter()
+            .filter(|(_, child)| child.presented.is_none())
+            .filter_map(|(&key, child)| Some(serde_json::json!({ "key": key, "session": child.view.read(cx).session?, "present": child.present })))
+            .collect();
+        session.insert("children".into(), children.into());
         let id = match self.session {
             Some(id) => id,
             None => store.create().map_err(|e| e.to_string())?,
         };
         store.save(id, &Value::Object(session)).map_err(|e| e.to_string())?;
-        self.session = Some(id);
+        if self.session.replace(id).is_none() {
+            cx.emit(SurfaceEvent::Stored);
+        }
         Ok(())
     }
 
@@ -860,10 +971,10 @@ impl Surface {
         let Some(plugin) = tau_agent::sandboxed::named(&name) else {
             return self.say(format!("There's no plugin “{name}” to reload."), window, cx);
         };
-        let before = self.plugin.swap(Box::new(plugin.open()));
+        self.plugin.swap(Box::new(plugin.open()));
         let saved = match self.asking.take() {
             Some((_, saved)) => saved,
-            None => before,
+            None => self.saved.clone(),
         };
         (self.loaded, self.from) = (changed(&plugin), Some(plugin.clone()));
         (self.layout, self.pinned) = (None, true);
@@ -872,7 +983,7 @@ impl Surface {
         self.transcript.reset();
         crate::pick::forget();
         if plugin.allowed() {
-            self.tell(Event::Opened { saved }, window, cx);
+            self.opened(saved, window, cx);
             self.sync(window, cx);
         } else {
             self.asking = Some((plugin, saved));
@@ -900,40 +1011,131 @@ impl Surface {
         if let Err(why) = plugin.allow(always) {
             eprintln!("tau: couldn't keep that {} is allowed: {why}", plugin.name);
         }
-        self.tell(Event::Opened { saved }, window, cx);
+        self.opened(saved, window, cx);
         self.show(window, cx);
     }
 }
 
-/// The surfaces in one.
+/// The surfaces in one: those it owns, and in the window, those presented.
 impl Surface {
-    fn create(&mut self, plugin: Available, model: Option<String>, saved: Option<(u64, Value)>, window: &mut Window, cx: &mut Context<Self>) -> u64 {
-        let view = cx.new(|cx| Surface::new(Box::new(plugin.open()), Some(plugin), model, saved, window, cx));
-        self.adopt(view, window, cx)
+    /// One of `plugin` it owns, as `key` if it's to have that one: the manager's own have every
+    /// grant, others none to begin with.
+    fn create(
+        &mut self,
+        plugin: Available,
+        model: Option<String>,
+        saved: Option<(u64, Value)>,
+        key: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let grants = if self.root { Grant::all() } else { vec![] };
+        let owned = !self.root;
+        let view = cx.new(|cx| {
+            let mut child = Surface::new(Box::new(plugin.open()), Some(plugin), grants, model, saved, window, cx);
+            child.owned = owned;
+            child
+        });
+        let key = self.adopt(view.clone(), key, None, window, cx);
+        if self.root {
+            let presented = view.read(cx).presented(cx);
+            for (child, owner, key) in presented {
+                self.adopt(child, None, Some((owner, key)), window, cx);
+            }
+        }
+        key
     }
 
-    fn adopt(&mut self, view: Entity<Surface>, window: &mut Window, cx: &mut Context<Self>) -> u64 {
-        let key = self.next;
-        self.next += 1;
+    /// Those it owns, saved with it, as they were: their keys, and whether they're presented.
+    fn restore(&mut self, children: &[Value], window: &mut Window, cx: &mut Context<Self>) {
+        let store = Store::new();
+        for saved in children {
+            let (Some(key), Some(id)) = (saved["key"].as_u64(), saved["session"].as_u64()) else { continue };
+            let Some(session) = store.as_ref().and_then(|store| store.load(id).ok()) else { continue };
+            let Some(plugin) = session["plugin"].as_str().and_then(tau_agent::sandboxed::named) else { continue };
+            self.create(plugin, None, Some((id, session)), Some(key), window, cx);
+            self.next = self.next.max(key + 1);
+            if let Some(child) = self.children.get_mut(&key) {
+                child.present = saved["present"].as_bool().unwrap_or(false);
+            }
+        }
+    }
+
+    /// Those it, and those it owns, present in the window: each, its owner, and its key there.
+    fn presented(&self, cx: &App) -> Vec<(Entity<Surface>, WeakEntity<Surface>, u64)> {
+        let mut all = vec![];
+        for (&key, child) in &self.children {
+            if child.presented.is_some() {
+                continue;
+            }
+            if child.present {
+                all.push((child.view.clone(), child.view.read(cx).owner.clone(), key));
+            }
+            all.extend(child.view.read(cx).presented(cx));
+        }
+        all
+    }
+
+    /// `view` as `key`, or the next: owned, or presented in the window for `presented`'s owner.
+    fn adopt(
+        &mut self,
+        view: Entity<Surface>,
+        key: Option<u64>,
+        presented: Option<(WeakEntity<Surface>, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let key = key.unwrap_or(self.next);
+        self.next = self.next.max(key + 1);
+        if presented.is_none() {
+            let me = cx.entity().downgrade();
+            view.update(cx, |child, _| child.owner = me);
+        }
+        let shown_only = presented.is_some();
         let events = cx.subscribe_in(&view, window, move |this, child, event, window, cx| match event {
             SurfaceEvent::Idle => {
                 this.closing.retain(|closing| closing.view != *child);
                 this.sync(window, cx);
+                this.ended(cx);
             }
-            SurfaceEvent::Ask(request) => {
+            SurfaceEvent::Message(body) if !shown_only => {
                 if this.children.contains_key(&key) {
-                    this.tell(Event::Request { from: key, request: request.clone() }, window, cx);
+                    this.tell(Event::Message { from: Peer::Child(key), body: body.clone() }, window, cx);
                 }
             }
-            SurfaceEvent::Pressed(what) => this.tell(Event::Pressed(what.clone()), window, cx),
-            SurfaceEvent::Closed => {
+            SurfaceEvent::Pressed(what) if this.root || !this.children.get(&key).is_some_and(|c| c.present) => {
+                this.tell(Event::Pressed(what.clone()), window, cx)
+            }
+            SurfaceEvent::Present(view, owner, at) if !shown_only => {
+                if this.root {
+                    if !this.children.values().any(|child| child.view == *view) {
+                        this.adopt(view.clone(), None, Some((owner.clone(), *at)), window, cx);
+                        this.sync(window, cx);
+                    }
+                } else if this.has(&Grant::Window) {
+                    cx.emit(SurfaceEvent::Present(view.clone(), owner.clone(), *at));
+                }
+            }
+            SurfaceEvent::Gone if shown_only => {
+                this.children.retain(|_, shown| shown.view != *child);
+                if this.focused.is_some_and(|focused| !this.children.contains_key(&focused)) {
+                    this.focused = None;
+                }
+                this.sync(window, cx);
+            }
+            SurfaceEvent::Closed if !shown_only => {
                 if !child.read(cx).working() {
                     this.closing.retain(|closing| closing.view != *child);
                 }
+                this.ended(cx);
             }
+            SurfaceEvent::Stored if !shown_only && this.saved.is_some() => {
+                this.save_session(cx).ok();
+            }
+            _ => {}
         });
         let changes = cx.observe_in(&view, window, |this, _, window, cx| this.sync(window, cx));
-        self.children.insert(key, Child { view, _subscriptions: [events, changes] });
+        self.children.insert(key, Child { view, present: false, presented, _subscriptions: [events, changes] });
         key
     }
 
@@ -948,18 +1150,21 @@ impl Surface {
                 // Closed a moment ago, and still stopping: it's back.
                 if let Some(ix) = self.closing.iter().position(is_it) {
                     let child = self.closing.remove(ix);
-                    return Ok(self.adopt(child.view, window, cx));
+                    return Ok(self.adopt(child.view, None, None, window, cx));
                 }
                 let saved = Store::new().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?;
                 let name = saved["plugin"].as_str().unwrap_or("chat").to_string();
                 let plugin =
                     tau_agent::sandboxed::named(&name).ok_or(format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."))?;
-                Ok(self.create(plugin, None, Some((id, saved)), window, cx))
+                Ok(self.create(plugin, None, Some((id, saved)), None, window, cx))
             }
             Target::New(name) => {
-                let plugin = tau_agent::sandboxed::named(&name).filter(|_| name != WINDOW).ok_or(format!("There's no plugin “{name}”."))?;
-                let model = self.focused.and_then(|key| self.children.get(&key)).map(|child| child.view.read(cx).model().to_string());
-                Ok(self.create(plugin, model.filter(|m| !m.is_empty()), None, window, cx))
+                let plugin = tau_agent::sandboxed::named(&name).ok_or(format!("There's no plugin “{name}”."))?;
+                let model = match self.root {
+                    true => self.focused.and_then(|key| self.children.get(&key)).map(|child| child.view.read(cx).model().to_string()),
+                    false => Some(self.model().to_string()),
+                };
+                Ok(self.create(plugin, model.filter(|m| !m.is_empty()), None, None, window, cx))
             }
         }
     }
@@ -977,15 +1182,24 @@ impl Surface {
         self.children[&key].view.update(cx, |surface, cx| surface.show(window, cx));
     }
 
+    /// One it owns, closed, and its plugin told; one presented, closed by its owner.
     fn close_child(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(child) = self.children.remove(&key) else { return };
+        if self.focused == Some(key) {
+            self.focused = None;
+        }
+        if let Some((owner, at)) = &child.presented {
+            child.view.update(cx, |surface, _| surface.hide());
+            owner.update(cx, |owner, cx| owner.close_child(*at, window, cx)).ok();
+            return;
+        }
         child.view.update(cx, |surface, cx| {
             surface.hide();
             surface.close(window, cx);
         });
         self.closing.push(child);
-        if self.focused == Some(key) {
-            self.focused = None;
+        if !self.root {
+            self.tell(Event::Ended(key), window, cx);
         }
     }
 
@@ -1025,17 +1239,15 @@ impl Surface {
         let mut all = vec![];
         if let Some(store) = Store::new() {
             let now = SystemTime::now();
-            all.extend(store.list().into_iter().filter(|s| !open.contains(&s.id)).map(|s| {
+            all.extend(store.list().into_iter().filter(|s| !open.contains(&s.id) && !s.owned).map(|s| {
                 let about = ago(now.duration_since(s.saved).unwrap_or_default());
                 Listed { target: Target::Saved(s.id), description: s.description, about }
             }));
         }
-        all.extend(available().into_iter().filter(|plugin| plugin.name != WINDOW && !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(
-            |plugin| {
-                let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
-                Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
-            },
-        ));
+        all.extend(available().into_iter().filter(|plugin| !tau_agent::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
+            let about = if plugin.allowed() { "plugin" } else { "plugin, not run before" };
+            Listed { description: format!("New {} session", plugin.name), about: about.into(), target: Target::New(plugin.name) }
+        }));
         all
     }
 
@@ -1079,7 +1291,7 @@ impl Host for Surface {
         if self.asking.is_some() {
             match what.as_str() {
                 "always" | "allow" => self.allow(what == "always", window, cx),
-                _ => cx.emit(SurfaceEvent::Ask(Request::Close)),
+                _ => cx.emit(SurfaceEvent::Message(tau_protocol::Request::Close.body())),
             }
             return;
         }
@@ -1127,12 +1339,20 @@ fn source_in(node: &mut Node) -> Option<&mut String> {
     }
 }
 
-/// `path`, if it's one of `granted` or in one: as it really is.
-fn granted(granted: &[PathBuf], path: &str) -> Result<PathBuf, String> {
-    let path = resolved(Path::new(path))?;
-    match granted.iter().any(|ok| path.starts_with(ok)) {
-        true => Ok(path),
-        false => Err(format!("{} hasn't been picked", path.display())),
+/// `grant`, its path as it really is.
+fn real(grant: Grant) -> Result<Grant, String> {
+    match grant {
+        Grant::Files(path) => Ok(Grant::Files(resolved(Path::new(&path))?.display().to_string())),
+        grant => Ok(grant),
+    }
+}
+
+/// `path`, as it really is, if `grants` have it.
+fn usable(grants: &[Grant], path: &str) -> Result<PathBuf, String> {
+    let real = resolved(Path::new(path))?;
+    match grants.iter().any(|grant| grant.covers(&Grant::Files(real.display().to_string()))) {
+        true => Ok(real),
+        false => Err(format!("{} hasn't been given it", real.display())),
     }
 }
 
@@ -1216,7 +1436,9 @@ fn consent(plugin: &Available) -> Node {
     let text = |text: String, tone: Option<Tone>, bold: bool, small: bool| Node::Text(Text { text, tone, bold, small, ..Text::default() });
     let can = [
         "show what it likes, and read what you type in it",
+        "read and change any of your files",
         "run agents on your models, with tau's tools: they can read and change any of your files and run any command",
+        "start other plugins, and give them any of this",
         "save its sessions",
     ];
     let button = |label: &str, press: &str| Node::Button { label: label.into(), press: press.into() };
@@ -1477,7 +1699,7 @@ mod tests {
         cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
         let told = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let plugin = Box::new(Shows(told.clone()));
-        let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, None, None, window, cx));
+        let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![], None, None, window, cx));
         cx.run_until_parked();
         surface.update_in(cx, |surface, window, cx| {
             assert!(matches!(&surface.blocks[1].node, Node::Typst(source) if source == "bc"));
@@ -1498,7 +1720,7 @@ mod tests {
         let told = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let plugin = Box::new(Shows(told.clone()));
         let ask = Some(Available { name: "shows".into(), file: "/nowhere/shows.wasm".into(), fingerprint: "x".into() });
-        let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, ask, None, None, window, cx));
+        let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, ask, vec![], None, None, window, cx));
         cx.run_until_parked();
         surface.update_in(cx, |surface, window, cx| {
             surface.say("hello".into(), window, cx);
@@ -1510,28 +1732,143 @@ mod tests {
     }
 
     #[test]
-    fn only_what_was_picked_can_be_used() {
+    fn only_files_given_can_be_used() {
         let dir = std::env::temp_dir().join(format!("tau-granted-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("in/deeper")).unwrap();
         std::fs::write(dir.join("in/a.typ"), "a").unwrap();
         std::fs::write(dir.join("out.typ"), "b").unwrap();
-        let picked = [resolved(&dir.join("in")).unwrap()];
+        let picked = [real(Grant::Files(dir.join("in").display().to_string())).unwrap(), Grant::Models];
         let path = |rest: &str| dir.join(rest).display().to_string();
-        assert!(granted(&picked, &path("in/a.typ")).is_ok());
-        assert!(granted(&picked, &path("in/new.typ")).is_ok(), "a new file in a picked folder");
-        assert!(granted(&picked, &path("in/deeper/../a.typ")).is_ok());
-        assert!(granted(&picked, &path("out.typ")).is_err());
-        assert!(granted(&picked, &path("in/../out.typ")).is_err(), "out by going up");
-        assert!(granted(&picked, &path("in/..")).is_err());
-        assert!(granted(&picked, "in/a.typ").is_err(), "not a full path");
+        assert!(usable(&picked, &path("in/a.typ")).is_ok());
+        assert!(usable(&picked, &path("in/new.typ")).is_ok(), "a new file in a given folder");
+        assert!(usable(&picked, &path("in/deeper/../a.typ")).is_ok());
+        assert!(usable(&picked, &path("out.typ")).is_err());
+        assert!(usable(&picked, &path("in/../out.typ")).is_err(), "out by going up");
+        assert!(usable(&picked, &path("in/..")).is_err());
+        assert!(usable(&picked, "in/a.typ").is_err(), "not a full path");
+        assert!(usable(&Grant::all(), &path("out.typ")).is_ok(), "the manager's has all");
         write(&dir.join("in/a.typ"), "new").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("in/a.typ")).unwrap(), "new");
         assert_eq!(files(&dir.join("in")).unwrap(), ["a.typ", "deeper/"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    type Told = std::sync::Arc<std::sync::Mutex<Vec<Event>>>;
+    type Asks = std::sync::Arc<std::sync::Mutex<Vec<Effect>>>;
+
+    /// Tells what it's told; pressed "go", asks for what's been put in `asks`.
+    struct Scripted(Told, Asks);
+
+    impl Plugin for Scripted {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+
+        fn save(&self) -> Option<String> {
+            None
+        }
+
+        fn handle(&mut self, event: Event, _: u64) -> Vec<Effect> {
+            let go = event == Event::Pressed("go".into());
+            self.0.lock().unwrap().push(event);
+            if go { std::mem::take(&mut *self.1.lock().unwrap()) } else { vec![] }
+        }
+    }
+
+    fn scripted(grants: Vec<Grant>, window: &mut Window, cx: &mut Context<Surface>) -> (Entity<Surface>, Told, Asks) {
+        let (told, asks) = (Told::default(), Asks::default());
+        let plugin = Box::new(Scripted(told.clone(), asks.clone()));
+        (cx.new(|cx| Surface::new(plugin, None, grants, None, None, window, cx)), told, asks)
+    }
+
+    fn ask(surface: &Entity<Surface>, asks: &Asks, effects: Vec<Effect>, cx: &mut gpui::VisualTestContext) {
+        asks.lock().unwrap().extend(effects);
+        surface.update_in(cx, |surface, window, cx| Host::press(surface, "go".into(), false, window, cx));
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
-    fn the_window_is_the_sessions_plugins(cx: &mut gpui::TestAppContext) {
+    fn messages_and_grants_go_only_along_the_tree(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+        let (owner_told, owner_asks) = (Told::default(), Asks::default());
+        let plugin = Box::new(Scripted(owner_told.clone(), owner_asks.clone()));
+        let (owner, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![Grant::Models, Grant::Files("/tmp".into())], None, None, window, cx));
+        let ((child, child_told, child_asks), (grandchild, grandchild_told, _)) = owner.update_in(cx, |owner, window, cx| {
+            let child = scripted(vec![], window, cx);
+            let grandchild = scripted(vec![], window, cx);
+            owner.adopt(child.0.clone(), Some(4), None, window, cx);
+            child.0.update(cx, |child, cx| child.adopt(grandchild.0.clone(), Some(0), None, window, cx));
+            (child, grandchild)
+        });
+        ask(&owner, &owner_asks, vec![Effect::Send { to: Peer::Child(4), body: "hi".into() }], cx);
+        assert!(child_told.lock().unwrap().contains(&Event::Message { from: Peer::Owner, body: "hi".into() }));
+        ask(&child, &child_asks, vec![Effect::Send { to: Peer::Owner, body: "back".into() }], cx);
+        assert!(owner_told.lock().unwrap().contains(&Event::Message { from: Peer::Child(4), body: "back".into() }));
+        assert!(!grandchild_told.lock().unwrap().iter().any(|e| matches!(e, Event::Message { .. })), "not past its owner");
+
+        ask(&owner, &owner_asks, vec![Effect::Grant { to: 4, grant: Grant::Models }, Effect::Grant { to: 4, grant: Grant::Tools }], cx);
+        assert!(child_told.lock().unwrap().contains(&Event::Granted(Grant::Models)));
+        assert!(!child_told.lock().unwrap().contains(&Event::Granted(Grant::Tools)), "what the owner hasn't, it can't give");
+        assert!(owner_told.lock().unwrap().iter().any(|e| matches!(e, Event::Failed(_))));
+        ask(&child, &child_asks, vec![Effect::Grant { to: 0, grant: Grant::Models }, Effect::Copy("x".into())], cx);
+        assert!(grandchild_told.lock().unwrap().contains(&Event::Granted(Grant::Models)));
+        assert!(child_told.lock().unwrap().iter().any(|e| matches!(e, Event::Failed(_))), "no clipboard");
+
+        ask(&owner, &owner_asks, vec![Effect::Revoke { to: 4, grant: Grant::Models }], cx);
+        assert!(grandchild.read_with(cx, |grandchild, _| !grandchild.has(&Grant::Models)), "taken from all it owns");
+        assert!(grandchild_told.lock().unwrap().contains(&Event::Revoked(Grant::Models)));
+
+        ask(&owner, &owner_asks, vec![Effect::CloseSession(4)], cx);
+        assert!(child_told.lock().unwrap().contains(&Event::Closing));
+        assert!(grandchild_told.lock().unwrap().contains(&Event::Closing), "closed with its owner");
+        assert!(owner_told.lock().unwrap().contains(&Event::Ended(4)));
+    }
+
+    #[gpui::test]
+    fn one_presented_is_shown_in_the_window_and_closed_by_its_owner(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+        let (window, cx) = cx.add_window_view(Surface::window);
+        cx.run_until_parked();
+        let ((owner, owner_told, owner_asks), (editor, editor_told, _)) = window.update_in(cx, |root, window, cx| {
+            let owner = scripted(Grant::all(), window, cx);
+            let editor = scripted(vec![], window, cx);
+            root.adopt(owner.0.clone(), None, None, window, cx);
+            owner.0.update(cx, |owner, cx| owner.adopt(editor.0.clone(), Some(0), None, window, cx));
+            (owner, editor)
+        });
+        ask(&owner, &owner_asks, vec![Effect::Present(0)], cx);
+        let shown_as =
+            window.read_with(cx, |root, _| root.children.iter().find(|(_, child)| child.view == editor).map(|(&key, child)| (key, child.presented.is_some())));
+        let Some((key, true)) = shown_as else { panic!("not presented: {shown_as:?}") };
+        window.update_in(cx, |root, window, cx| root.close_child(key, window, cx));
+        cx.run_until_parked();
+        assert!(editor_told.lock().unwrap().contains(&Event::Closing), "closed by its owner");
+        assert!(owner_told.lock().unwrap().contains(&Event::Ended(0)));
+        assert!(window.read_with(cx, |root, _| !root.children.values().any(|child| child.view == editor)));
+    }
+
+    #[gpui::test]
+    fn a_line_set_by_a_plugin_behind_what_was_typed_keeps_what_was_typed(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+        let (told, asks) = (Told::default(), Asks::default());
+        let plugin = Box::new(Scripted(told.clone(), asks.clone()));
+        let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![], None, None, window, cx));
+        surface.update_in(cx, |surface, window, cx| {
+            surface.lay_out(Node::Field { id: "say".into(), placeholder: String::new() }, window, cx);
+            surface.tell(Event::Pressed("ignored".into()), window, cx);
+            surface.unanswered.push((surface.plugin.tell(Event::Pressed("later".into())).0 + 5, "say".into(), None));
+            let answer = Answer { effects: vec![Effect::SetField { id: "say".into(), text: "stale".into() }], saved: None, told: 0, swaps: 0 };
+            surface.answered(answer, window, cx);
+            assert_eq!(surface.fields["say"].view.text(cx), "", "typed since: not set");
+            surface.unanswered.clear();
+            let answer = Answer { effects: vec![Effect::SetField { id: "say".into(), text: "now".into() }], saved: None, told: 9, swaps: 0 };
+            surface.answered(answer, window, cx);
+            assert_eq!(surface.fields["say"].view.text(cx), "now");
+        });
+    }
+
+    #[gpui::test]
+    fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
         let (window, cx) = cx.add_window_view(Surface::window);
         cx.run_until_parked();

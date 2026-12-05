@@ -1,6 +1,8 @@
 //! A surface's plugin, running on a thread of its own: what happens is sent to it, and what it
 //! asks for comes back ([`Answer`]) to be done on the window's thread, so no plugin holds up
 //! the window or another plugin. What it saves comes with its answer, when it asks to be saved.
+//! Reloaded, it's swapped on its thread too, after what it was told before: what the one
+//! before answered is then dropped.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,15 +18,23 @@ pub struct Answer {
     pub saved: Option<Option<String>>,
     /// The last event it had been told: what it asked for is of the world as it was then.
     pub told: u64,
+    /// How many times it had been swapped.
+    pub swaps: u64,
+}
+
+enum Order {
+    Tell(u64, Event),
+    Swap(Box<dyn Plugin + Send>),
 }
 
 pub struct Runner {
     plugin: Shared,
     name: String,
     /// Its thread; none, and it's told what happens at once, on the caller's (in tests).
-    thread: Option<Sender<(u64, Event)>>,
-    /// How many events it's been sent.
+    thread: Option<Sender<Order>>,
+    /// How many events it's been sent, and how many times it's been swapped.
     sent: u64,
+    swaps: u64,
 }
 
 impl Runner {
@@ -35,12 +45,12 @@ impl Runner {
         let (send, receive) = channel();
         let running = plugin.clone();
         std::thread::Builder::new().name(format!("tau-plugin-{name}")).spawn(move || run(&running, &receive, &answered)).expect("a thread for a plugin");
-        Self { plugin, name, thread: Some(send), sent: 0 }
+        Self { plugin, name, thread: Some(send), sent: 0, swaps: 0 }
     }
 
     pub fn inline(plugin: Box<dyn Plugin + Send>) -> Self {
         let name = plugin.name().to_string();
-        Self { plugin: Arc::new(Mutex::new(plugin)), name, thread: None, sent: 0 }
+        Self { plugin: Arc::new(Mutex::new(plugin)), name, thread: None, sent: 0, swaps: 0 }
     }
 
     pub fn name(&self) -> &str {
@@ -52,21 +62,27 @@ impl Runner {
         self.sent += 1;
         let answer = match &self.thread {
             Some(thread) => {
-                thread.send((self.sent, event)).ok();
+                thread.send(Order::Tell(self.sent, event)).ok();
                 None
             }
-            None => Some(answer(&mut **locked(&self.plugin), vec![event], self.sent)),
+            None => Some(answer(&mut **locked(&self.plugin), vec![event], self.sent, self.swaps)),
         };
         (self.sent, answer)
     }
 
-    /// It's `plugin` from now on: what was saved of the one before is returned.
-    pub fn swap(&mut self, plugin: Box<dyn Plugin + Send>) -> Option<String> {
+    /// It's `plugin` from now on, once what it's been told is answered.
+    pub fn swap(&mut self, plugin: Box<dyn Plugin + Send>) {
         self.name = plugin.name().to_string();
-        let mut running = locked(&self.plugin);
-        let saved = running.save();
-        *running = plugin;
-        saved
+        self.swaps += 1;
+        match &self.thread {
+            Some(thread) => drop(thread.send(Order::Swap(plugin))),
+            None => *locked(&self.plugin) = plugin,
+        }
+    }
+
+    /// Whether `answer` is of the plugin it is now.
+    pub fn current(&self, answer: &Answer) -> bool {
+        answer.swaps == self.swaps
     }
 }
 
@@ -74,24 +90,38 @@ fn locked(plugin: &Shared) -> MutexGuard<'_, Box<dyn Plugin + Send>> {
     plugin.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn run(plugin: &Shared, receive: &Receiver<(u64, Event)>, answered: &impl Fn(Answer) -> bool) {
+fn run(plugin: &Shared, receive: &Receiver<Order>, answered: &impl Fn(Answer) -> bool) {
+    let mut swaps = 0;
     while let Ok(first) = receive.recv() {
-        let mut events = vec![first];
-        events.extend(receive.try_iter());
-        let told = events.last().map_or(0, |(n, _)| *n);
-        let answer = answer(&mut **locked(plugin), events.into_iter().map(|(_, event)| event).collect(), told);
-        if !answered(answer) {
+        let mut events = vec![];
+        let mut told = 0;
+        for order in std::iter::once(first).chain(receive.try_iter()) {
+            match order {
+                Order::Tell(n, event) => {
+                    told = n;
+                    events.push(event);
+                }
+                Order::Swap(new) => {
+                    if !events.is_empty() && !answered(answer(&mut **locked(plugin), std::mem::take(&mut events), told, swaps)) {
+                        return;
+                    }
+                    *locked(plugin) = new;
+                    swaps += 1;
+                }
+            }
+        }
+        if !events.is_empty() && !answered(answer(&mut **locked(plugin), events, told, swaps)) {
             break;
         }
     }
 }
 
 /// What `plugin` asks for, told `events`.
-pub fn answer(plugin: &mut (dyn Plugin + Send), events: Vec<Event>, told: u64) -> Answer {
+pub fn answer(plugin: &mut (dyn Plugin + Send), events: Vec<Event>, told: u64, swaps: u64) -> Answer {
     let mut effects = vec![];
     for event in events {
         effects.extend(plugin.handle(event, crate::nodes::now()));
     }
     let saved = effects.iter().any(|effect| matches!(effect, Effect::Save)).then(|| plugin.save());
-    Answer { effects, saved, told }
+    Answer { effects, saved, told, swaps }
 }
