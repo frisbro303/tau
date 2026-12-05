@@ -306,8 +306,10 @@ impl Manager {
         }
         let waiting: Vec<String> = self.order.iter().skip(1).filter_map(|&key| self.get(key)).filter(|o| o.waiting).map(|o| o.description.clone()).collect();
         if let Some(said) = waiting_said(&waiting) {
-            let said = Node::Text(Text { tone: Some(Tone::Accent), bold: true, small: true, ..text(said) });
-            out.push(Node::Frame(Frame { children: vec![said], press: Some("waiting".into()), ..Frame::default() }));
+            let dot = Node::Text(Text { tone: Some(Tone::Accent), small: true, ..text("●".to_string()) });
+            let said = Node::Text(Text { tone: Some(Tone::Muted), small: true, ..text(said) });
+            let line = Node::Row { children: vec![dot, said], gap: 5, center: true };
+            out.push(Node::Frame(Frame { children: vec![line], press: Some("waiting".into()), ..Frame::default() }));
         }
         out
     }
@@ -316,13 +318,23 @@ impl Manager {
 fn waiting_said(waiting: &[String]) -> Option<String> {
     match waiting {
         [] => None,
-        [one] => {
-            let short: String = one.chars().take(24).collect();
-            let cut = if short.len() < one.len() { "…" } else { "" };
-            Some(format!("● {short}{cut} is waiting"))
-        }
-        many => Some(format!("● {} sessions are waiting", many.len())),
+        [one] => Some(format!("{} waiting", shortened(one, 24))),
+        many => Some(format!("{} waiting", many.len())),
     }
+}
+
+/// `said` in at most `most` letters, cut at a word where it can be.
+fn shortened(said: &str, most: usize) -> String {
+    let said = said.trim();
+    if said.chars().count() <= most {
+        return said.to_string();
+    }
+    let head: String = said.chars().take(most).collect();
+    let head = match head.rfind(' ') {
+        Some(at) if at > 0 => &head[..at],
+        _ => &head,
+    };
+    format!("{}…", head.trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation()))
 }
 
 /// Which of `all` have what's `typed` in them: as it is first, then its letters in order;
@@ -390,9 +402,10 @@ mod tests {
     #[test]
     fn whats_waiting_is_named_or_counted() {
         assert_eq!(waiting_said(&[]), None);
-        assert_eq!(waiting_said(&["Fix the build".into()]).as_deref(), Some("● Fix the build is waiting"));
-        assert_eq!(waiting_said(&["é".repeat(41)]), Some(format!("● {}… is waiting", "é".repeat(24))));
-        assert_eq!(waiting_said(&["a".into(), "b".into()]).as_deref(), Some("● 2 sessions are waiting"));
+        assert_eq!(waiting_said(&["Fix the build".into()]).as_deref(), Some("Fix the build waiting"));
+        assert_eq!(waiting_said(&["Seminal diffusion model papers".into()]).as_deref(), Some("Seminal diffusion model… waiting"));
+        assert_eq!(waiting_said(&["é".repeat(41)]), Some(format!("{}… waiting", "é".repeat(24))));
+        assert_eq!(waiting_said(&["a".into(), "b".into()]).as_deref(), Some("2 waiting"));
     }
 
     #[test]
