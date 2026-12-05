@@ -4,19 +4,18 @@ mod guest;
 pub mod course;
 pub mod edit;
 pub mod fsrs;
+pub mod guide;
 pub mod look;
 pub mod page;
-pub mod guide;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use course::{Card, Cite, Concept, Course, Outline, Review, Source, card_key, day, normalized, parse_reviews, reviews_text};
 use fsrs::Grade;
-use tau_protocol::{Action, Effect, Event, Fill, Frame, Key, Message, Node, Peer, Pick, Plugin, Round, Text, Tone};
+use tau_protocol::{Action, Effect, Event, Fill, Frame, Key, Message, Node, Peer, Pick, Plugin, Presence, Round, Shortcut, Text, Tone};
 
 pub const NEW_PER_DAY: usize = 3;
 pub const HOME: &str = "~/.tau/learn";
-pub const POLL: u64 = 3_000;
 pub const SHORTCUT: &str = "cmd-l";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,9 +51,8 @@ pub struct Learn {
     shown: Vec<Node>,
     bar: Option<Node>,
     texts: BTreeMap<String, String>,
-    told: Option<Vec<Action>>,
-    told_notice: Option<Option<String>>,
-    told_status: Option<Node>,
+    reading: bool,
+    stale: bool,
     editing: Option<edit::Editing>,
     later: Vec<Effect>,
 }
@@ -71,13 +69,7 @@ impl Plugin for Learn {
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect> {
         let mut out = vec![];
         match event {
-            Event::Opened { .. } => out.extend([
-                Effect::Describe("Learn".into()),
-                Effect::Clock,
-                Effect::Save,
-                Effect::Wake { after: POLL, tag: "poll".into() },
-                Effect::Send { to: Peer::Owner, body: Message::Shortcut { keys: SHORTCUT.into(), name: "Learn".into() } },
-            ]),
+            Event::Opened { .. } => out.extend([Effect::Describe("Learn".into()), Effect::Save]),
             Event::Clock { utc, offset } => self.clock = Some((utc as i64, now, offset)),
             Event::Recalled(root) => self.open_root(root.filter(|root| !root.trim().is_empty()).unwrap_or_else(|| HOME.into()), &mut out),
             Event::Picked(Some(root)) => {
@@ -86,20 +78,15 @@ impl Plugin for Learn {
             }
             Event::Files { path, files } if Some(&path) == self.root.as_ref() => self.listed(files, &mut out),
             Event::Read { path, text } if self.pending.contains(&path) => self.read(path, text, &mut out),
-            Event::Checked { tag, problems } if tag >= edit::CHECKS => {
+            Event::Checked { id, tag, problems } => {
                 if let Some(editing) = &mut self.editing {
-                    editing.checked(tag, problems, &mut out);
+                    editing.checked(&id, tag, problems, &mut out);
                 }
             }
+            Event::Changed(path) if Some(&path) == self.root.as_ref() => self.stale = true,
             Event::Woke(tag) if tag.starts_with("save:") => {
                 if self.editing.as_ref().is_some_and(|editing| tag == format!("save:{}", editing.version)) {
                     self.save_edit(&mut out);
-                }
-            }
-            Event::Woke(tag) if tag == "poll" => {
-                out.push(Effect::Wake { after: POLL, tag: "poll".into() });
-                if self.editing.is_none() && self.pending.is_empty() && !self.loading {
-                    self.refresh(&mut out);
                 }
             }
             Event::Edited { field, from, to, text } => {
@@ -119,6 +106,10 @@ impl Plugin for Learn {
             Event::Key { field: None, key } => self.key(key, now, &mut out),
             Event::Failed(why) => self.failed = Some(why),
             _ => {}
+        }
+        if self.stale && self.editing.is_none() && !self.reading {
+            self.stale = false;
+            self.refresh(&mut out);
         }
         self.render(now, &mut out);
         out.append(&mut self.later);
@@ -144,7 +135,10 @@ impl Learn {
     }
 
     fn open_root(&mut self, root: String, out: &mut Vec<Effect>) {
-        self.root = Some(root);
+        if let Some(old) = self.root.replace(root.clone()) {
+            out.push(Effect::Unwatch(old));
+        }
+        out.push(Effect::Watch(root));
         self.reload(out);
     }
 
@@ -156,6 +150,7 @@ impl Learn {
 
     fn refresh(&mut self, out: &mut Vec<Effect>) {
         let Some(root) = self.root.clone() else { return };
+        self.reading = true;
         self.files.clear();
         self.pending.clear();
         out.extend([Effect::List(root), Effect::Clock]);
@@ -213,6 +208,7 @@ impl Learn {
     }
 
     fn assemble(&mut self) {
+        self.reading = false;
         let offset = self.clock.map_or(0, |(_, _, offset)| offset);
         let folders: Vec<String> = self.files.keys().filter_map(|path| path.strip_suffix("/course.json")).map(str::to_string).collect();
         let mut courses = vec![];
@@ -594,25 +590,14 @@ impl Learn {
     }
 
     fn render(&mut self, now: u64, out: &mut Vec<Effect>) {
-        let actions = self.actions();
-        if self.told.as_ref() != Some(&actions) {
-            out.push(Effect::Send { to: Peer::Owner, body: Message::Actions(actions.clone()) });
-            self.told = Some(actions);
-        }
+        let mut presence = Presence { actions: self.actions(), shortcut: Some(Shortcut { keys: SHORTCUT.into(), name: "Learn".into() }), ..Presence::default() };
         if self.clock.is_some() && (!self.loading || !self.courses.is_empty()) {
             let due = self.review_due(self.today(now));
             let said = if due > 0 { format!("{due} due for review") } else { "nothing due".into() };
-            let notice = (due > 0).then(|| format!("{due} {} due", if due == 1 { "card" } else { "cards" }));
-            if self.told_notice.as_ref() != Some(&notice) {
-                out.push(Effect::Send { to: Peer::Owner, body: Message::Notify(notice.clone()) });
-                self.told_notice = Some(notice);
-            }
-            let status = text(&said, if due > 0 { Tone::Accent } else { Tone::Dim }, true);
-            if self.told_status.as_ref() != Some(&status) {
-                out.push(Effect::Send { to: Peer::Owner, body: Message::Status(status.clone()) });
-                self.told_status = Some(status);
-            }
+            presence.notice = (due > 0).then(|| format!("{due} {} due", if due == 1 { "card" } else { "cards" }));
+            presence.status = Some(text(&said, if due > 0 { Tone::Accent } else { Tone::Dim }, true));
         }
+        out.push(Effect::Send { to: Peer::Owner, body: Message::Presence(presence) });
         let (blocks, bar) = self.view(now);
         let laid = match &self.editing {
             Some(editing) => edit_layout(editing),
@@ -936,7 +921,11 @@ mod tests {
 
     fn opened(learn: &mut Learn) {
         let out = learn.handle(Event::Opened { saved: None }, 0);
-        assert!(out.contains(&Effect::Send { to: Peer::Owner, body: Message::Shortcut { keys: "cmd-l".into(), name: "Learn".into() } }));
+        let presence = out.iter().find_map(|e| match e {
+            Effect::Send { to: Peer::Owner, body: Message::Presence(presence) } => Some(presence.clone()),
+            _ => None,
+        });
+        assert_eq!(presence.and_then(|presence| presence.shortcut).map(|shortcut| shortcut.keys), Some("cmd-l".into()));
         learn.handle(Event::Clock { utc: 20_000 * DAY_MS + 12 * 3_600_000, offset: 60 }, 0);
     }
 
@@ -961,7 +950,7 @@ mod tests {
         let mut learn = Learn::default();
         opened(&mut learn);
         let out = learn.handle(Event::Recalled(Some("/c".into())), 0);
-        assert!(out.contains(&Effect::List("/c".into())));
+        assert!(out.contains(&Effect::List("/c".into())) && out.contains(&Effect::Watch("/c".into())));
         let mut learn = Learn::default();
         opened(&mut learn);
         let out = with_course(&mut learn);
@@ -1069,7 +1058,11 @@ mod tests {
         learn.handle(Event::Key { field: None, key: Key::Escape }, 1000);
         let later = 5 * day;
         let out = learn.handle(Event::Key { field: None, key: Key::Char('r') }, later);
-        assert!(out.contains(&Effect::Send { to: Peer::Owner, body: Message::Notify(Some("2 cards due".into())) }), "tau's told, to show it from anywhere: {out:?}");
+        let notice = out.iter().find_map(|e| match e {
+            Effect::Send { to: Peer::Owner, body: Message::Presence(presence) } => presence.notice.clone(),
+            _ => None,
+        });
+        assert_eq!(notice.as_deref(), Some("2 cards due"), "tau's told, to show it from anywhere");
         let study = learn.study.as_ref().unwrap();
         let mut shown: Vec<Item> = study.current.iter().cloned().chain(study.queue.iter().cloned()).collect();
         shown.sort_by_key(|item| format!("{item:?}"));
@@ -1122,8 +1115,9 @@ mod tests {
             learn.handle(Event::Key { field: None, key: Key::Char(key) }, 1000);
         }
         assert_eq!(learn.courses[0].reviews.len(), 1);
-        let out = learn.handle(Event::Woke("poll".into()), 4000);
-        assert!(out.contains(&Effect::List("/c".into())) && out.contains(&Effect::Wake { after: POLL, tag: "poll".into() }));
+        let out = learn.handle(Event::Changed("/c".into()), 4000);
+        assert!(out.contains(&Effect::List("/c".into())), "reread as soon as it changes");
+        assert!(!learn.handle(Event::Changed("/c".into()), 4000).contains(&Effect::List("/c".into())), "but not again while it's being read");
         learn.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into()]) }, 4000);
         let read = |path: &str, text: &str| Event::Read { path: path.into(), text: Ok(text.into()) };
         learn.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group"]}"#), 4000);
@@ -1139,7 +1133,7 @@ mod tests {
         assert_eq!(course.card("group/def").unwrap().1.q, "What is a group, really?");
         assert_eq!(course.reviews.len(), 1, "a review not yet on disk isn't lost");
         assert!(course.problems.is_empty(), "{:?}", course.problems);
-        learn.handle(Event::Woke("poll".into()), 8000);
+        learn.handle(Event::Changed("/c".into()), 8000);
         learn.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into()]) }, 8000);
         learn.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group"]}"#), 8000);
         let out = learn.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","file":"sources/df.txt"}}"#), 8000);

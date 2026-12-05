@@ -232,7 +232,7 @@ fn a_field_floating_over_a_session_has_its_own_enter_and_escape(cx: &mut gpui::T
     cx.update(|cx| {
         crate::theme::install(gpui::WindowAppearance::Dark, cx);
         crate::ui::text_field::bind_keys(cx);
-        bind_keys(cx);
+        bind_keys(cx, &[]);
     });
     let told = Told::default();
     let plugin = Box::new(Scripted(told.clone(), Asks::default()));
@@ -254,7 +254,7 @@ fn a_surface_with_no_field_is_told_its_keys_but_not_those_with_cmd(cx: &mut gpui
     cx.update(|cx| {
         crate::theme::install(gpui::WindowAppearance::Dark, cx);
         crate::ui::text_field::bind_keys(cx);
-        bind_keys(cx);
+        bind_keys(cx, &[]);
     });
     let told = Told::default();
     let plugin = Box::new(Scripted(told.clone(), Asks::default()));
@@ -266,7 +266,7 @@ fn a_surface_with_no_field_is_told_its_keys_but_not_those_with_cmd(cx: &mut gpui
     cx.run_until_parked();
     cx.simulate_keystrokes("g space shift-a enter tab up left cmd-g");
     let told = told.lock().unwrap();
-    let keys: Vec<Key> = told.iter().filter_map(|e| if let Event::Key { field: None, key } = e { Some(*key) } else { None }).collect();
+    let keys: Vec<Key> = told.iter().filter_map(|e| if let Event::Key { field: None, key } = e { Some(key.clone()) } else { None }).collect();
     assert_eq!(keys, [Key::Char('g'), Key::Char(' '), Key::Char('A'), Key::Enter, Key::Tab, Key::Up, Key::Left], "{told:?}");
 }
 
@@ -301,11 +301,11 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
         let owned: Vec<String> = chat.children.values().map(|child| child.view.read(cx).plugin.name().to_string()).collect();
         assert_eq!(owned, ["agent", "mistakes", "editors"], "a chat's helpers are its own");
         assert!(chat.children[&0].view.read(cx).has(&Grant::Tools) && !chat.children[&1].view.read(cx).has(&Grant::Models), "each given its part");
-        this.key(Key::Find, window, cx);
+        this.key(Key::Shortcut("cmd-p".into()), window, cx);
         assert!(this.overlaid() && this.fields.contains_key("find"));
         this.key(Key::Escape, window, cx);
         assert!(!this.overlaid());
-        this.key(Key::Close, window, cx);
+        this.key(Key::Shortcut("cmd-w".into()), window, cx);
     });
     cx.run_until_parked();
     window.update(cx, |this, _| {
@@ -464,7 +464,7 @@ fn a_new_session_is_shown_laid_out(cx: &mut gpui::TestAppContext) {
         this.children[&0].view.update(cx, |chat, cx| chat.tell(Event::Entered { field: "prompt".into(), text: "hi".into(), when: tau_protocol::When::Next }, window, cx));
     });
     cx.run_until_parked();
-    window.update_in(cx, |this, window, cx| this.key(Key::New, window, cx));
+    window.update_in(cx, |this, window, cx| this.key(Key::Shortcut("cmd-t".into()), window, cx));
     cx.run_until_parked();
     window.update(cx, |this, cx| {
         let keys: Vec<u64> = this.children.keys().copied().collect();

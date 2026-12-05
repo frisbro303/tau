@@ -4,7 +4,7 @@
 use super::*;
 
 impl Surface {
-    /// Its plugin's opened with what it saved, after it's told what it owns (restored with it),
+    /// Its plugin's opened with what it saved, and the time, after it's told what it owns (restored with it),
     /// and then told what it may do.
     pub(super) fn opened(&mut self, saved: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.root && !self.children.is_empty() {
@@ -12,6 +12,7 @@ impl Surface {
             self.tell(owned, window, cx);
         }
         self.tell(Event::Opened { saved }, window, cx);
+        self.tell(clock(), window, cx);
         if let Some(memory) = self.memory() {
             self.tell(Event::Recalled(std::fs::read_to_string(memory).ok()), window, cx);
         }
@@ -181,12 +182,12 @@ impl Surface {
                 .detach();
                 None
             }
-            Effect::Check { tag, source } => {
+            Effect::Check { id, tag, source } => {
                 let (send, found) = futures::channel::oneshot::channel();
-                crate::typeset::check(source, move |problems| drop(send.send(problems)));
+                crate::typeset::check((self.slot, id.clone()), source, move |problems| drop(send.send(problems)));
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(problems) = found.await {
-                        this.update_in(cx, |this, window, cx| this.tell(Event::Checked { tag, problems }, window, cx)).ok();
+                        this.update_in(cx, |this, window, cx| this.tell(Event::Checked { id, tag, problems }, window, cx)).ok();
                     }
                 })
                 .detach();
@@ -208,6 +209,11 @@ impl Surface {
             Effect::List(path) => {
                 let files = self.may_use(&path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
                 Some(Event::Files { path, files })
+            }
+            Effect::Watch(path) => self.watch(path, window, cx),
+            Effect::Unwatch(path) => {
+                self.unwatch(&path);
+                None
             }
             Effect::Scroll(scroll) => {
                 let page = self.scroll.bounds().size.height * 0.5;
@@ -251,7 +257,7 @@ impl Surface {
                 None
             }
             Effect::ListPlugins => Some(Event::Plugins(match tau_agent::plugins::ready() {
-                Some(loaded) => tau_agent::plugins::report(loaded),
+                Some(loaded) => tau_agent::plugins::report(&loaded),
                 None => "The plugins are still loading.".into(),
             })),
             Effect::YourTurn => {
@@ -273,7 +279,7 @@ impl Surface {
                 None
             }
             Effect::Shortcuts(keys) => {
-                self.shortcuts = keys.iter().map(|keys| gpui::Keystroke::parse(keys).ok()).collect();
+                crate::keymap(cx, &keys);
                 None
             }
             Effect::Reload(key) => {
@@ -289,7 +295,11 @@ impl Surface {
                 self.close_child(key, window, cx);
                 Some(self.retold(cx))
             }
+            Effect::Send { to: Peer::Owner, body: Message::Presence(presence) } if self.presence.as_ref() == Some(&presence) => None,
             Effect::Send { to: Peer::Owner, body } => {
+                if let Message::Presence(presence) = &body {
+                    self.presence = Some(presence.clone());
+                }
                 if !self.root {
                     inspect::said(self.slot, self.owner_slot, &body);
                     cx.emit(SurfaceEvent::Message(body));

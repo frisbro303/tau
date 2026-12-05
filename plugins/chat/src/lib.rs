@@ -28,7 +28,7 @@ mod items;
 use std::collections::VecDeque;
 
 use serde_json::{Value, json};
-use tau_protocol::{Action, Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Message, Model, Node, Open, Peer, Plugin, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Message, Model, Node, Open, Peer, Plugin, Presence, Scroll, Target, Text, Tone, When};
 
 use items::{Item, Tool};
 
@@ -86,8 +86,6 @@ pub struct Chat {
     for_agent: Vec<Message>,
     /// How many items it was opened with: what of those doesn't typeset was told before.
     loaded: usize,
-    told: Option<Vec<Action>>,
-    told_status: Option<Node>,
 }
 
 impl Plugin for Chat {
@@ -362,16 +360,8 @@ impl Chat {
     }
 
     fn refresh(&mut self, out: &mut Vec<Effect>) {
-        let actions = commands::actions(&self.models, &self.model);
-        if self.told.as_ref() != Some(&actions) {
-            out.push(Effect::Send { to: Peer::Owner, body: Message::Actions(actions.clone()) });
-            self.told = Some(actions);
-        }
-        let status = self.status();
-        if self.told_status.as_ref() != Some(&status) {
-            out.push(Effect::Send { to: Peer::Owner, body: Message::Status(status.clone()) });
-            self.told_status = Some(status);
-        }
+        let presence = Presence { actions: commands::actions(&self.models, &self.model), status: Some(self.status()), ..Presence::default() };
+        out.push(Effect::Send { to: Peer::Owner, body: Message::Presence(presence) });
         let layout = self.layout();
         if self.layout.as_ref() != Some(&layout) {
             self.layout = Some(layout.clone());
@@ -534,6 +524,10 @@ fn tokens(n: u64) -> String {
 mod tests {
     use super::*;
 
+    fn but_presence(out: Vec<Effect>) -> Vec<Effect> {
+        out.into_iter().filter(|e| !matches!(e, Effect::Send { body: Message::Presence(_), .. })).collect::<Vec<_>>()
+    }
+
     /// A chat whose agent, mistakes and editors are 0, 1 and 2.
     fn with_owned() -> Chat {
         let mut chat = Chat::default();
@@ -614,7 +608,7 @@ mod tests {
     fn commands_come_from_taus_list_and_what_is_typed_is_a_prompt() {
         let opened = Chat::default().handle(Event::Opened { saved: None }, 0);
         let mut chat = with_owned();
-        assert!(opened.iter().any(|e| matches!(e, Effect::Send { to: Peer::Owner, body: Message::Actions(actions) } if actions.iter().any(|a| a.id == "clear"))));
+        assert!(opened.iter().any(|e| matches!(e, Effect::Send { to: Peer::Owner, body: Message::Presence(presence) } if presence.actions.iter().any(|a| a.id == "clear"))));
         let done = chat.handle(Event::Message { from: Peer::Owner, body: Message::Do("model claude/sonnet".into()) }, 0);
         assert!(done.contains(&agent(Command::SetModel("claude/sonnet".into()))));
         assert_eq!(started(&send(&mut chat, "/clear", When::Next)), Some("/clear"), "typed, it's said to the model");
@@ -668,11 +662,11 @@ mod tests {
             assert!(failed.contains(&Effect::Send { to: Peer::Child(key), body: told.clone() }));
         }
         let context = Message::Context { tag: "typst-lessons".into(), about: String::new(), text: "escape $".into(), alone: true };
-        assert_eq!(from(&mut chat, 1, context.clone()), [Effect::Send { to: Peer::Child(0), body: context }]);
+        assert_eq!(but_presence(from(&mut chat, 1, context.clone())), [Effect::Send { to: Peer::Child(0), body: context }]);
         let mut again = with_owned();
         again.handle(Event::Opened { saved: chat.save() }, 0);
         let reopened = again.handle(Event::Untypeset { block: reply, text: "It costs $5.".into(), why: "unclosed delimiter".into() }, 0);
-        assert!(!reopened.iter().any(|e| matches!(e, Effect::Send { .. })), "a reply from before isn't told again");
+        assert!(!reopened.iter().any(|e| matches!(e, Effect::Send { to: Peer::Child(_), .. })), "a reply from before isn't told again");
     }
 
     #[test]
@@ -710,7 +704,7 @@ mod tests {
         let mut chat = with_owned();
         send(&mut chat, "go", When::Next);
         assert!(shown(&hear(&mut chat, Heard::Text("Hel".into()), 0)).contains("growing: true"));
-        assert_eq!(hear(&mut chat, Heard::Text("lo".into()), 0), [Effect::Append { block: 1, text: "lo".into() }]);
+        assert_eq!(but_presence(hear(&mut chat, Heard::Text("lo".into()), 0)), [Effect::Append { block: 1, text: "lo".into() }]);
         assert!(shown(&done(&mut chat, &[])).contains("growing: false"));
     }
 }

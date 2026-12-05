@@ -16,7 +16,7 @@
 //! and its links clicked ([`crate::pick`]).
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -482,26 +482,35 @@ fn next(receive: &Receiver<Job>) -> Option<Vec<Job>> {
     Some(newest)
 }
 
-/// What Typst finds wrong in `source`, in the background: told to `done`, unless a newer one's
-/// asked first.
-pub fn check(source: String, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
-    type Asked = (String, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
+/// What Typst finds wrong in `source`, in the background: told to `done`, unless a newer one of
+/// the same `key` (whose it is, and which of theirs) is asked before it's begun.
+pub fn check(key: (u64, String), source: String, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
+    type Asked = ((u64, String), String, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
     static CHECKER: OnceLock<Mutex<Sender<Asked>>> = OnceLock::new();
     let checker = CHECKER.get_or_init(|| {
         let (send, receive) = channel::<Asked>();
         std::thread::spawn(move || {
             let mut world = world::Doc::new();
-            while let Ok(mut asked) = receive.recv() {
-                while let Ok(newer) = receive.try_recv() {
-                    asked = newer;
+            let mut waiting: VecDeque<Asked> = VecDeque::new();
+            loop {
+                if waiting.is_empty() {
+                    let Ok(asked) = receive.recv() else { return };
+                    waiting.push_back(asked);
                 }
-                let (source, done) = asked;
-                done(world.check(&source));
+                while let Ok(newer) = receive.try_recv() {
+                    match waiting.iter_mut().find(|asked| asked.0 == newer.0) {
+                        Some(older) => *older = newer,
+                        None => waiting.push_back(newer),
+                    }
+                }
+                if let Some((_, source, done)) = waiting.pop_front() {
+                    done(world.check(&source));
+                }
             }
         });
         Mutex::new(send)
     });
-    checker.lock().unwrap_or_else(|e| e.into_inner()).send((source, Box::new(done))).ok();
+    checker.lock().unwrap_or_else(|e| e.into_inner()).send((key, source, Box::new(done))).ok();
 }
 
 /// Below a page's last baseline, in points: room for descenders, which Typst's height

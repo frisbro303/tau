@@ -77,11 +77,22 @@ pub enum Message {
     Context { tag: String, about: String, text: String, alone: bool },
     /// From a session, to those it owns: part of a reply of its didn't typeset, and why.
     Untypeset { text: String, why: String },
-    Actions(Vec<Action>),
+    Presence(Presence),
     Do(String),
-    Status(Node),
-    Notify(Option<String>),
-    Shortcut { keys: String, name: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Presence {
+    pub actions: Vec<Action>,
+    pub status: Option<Node>,
+    pub notice: Option<String>,
+    pub shortcut: Option<Shortcut>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub keys: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -158,13 +169,8 @@ impl Grant {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Key {
-    New,
-    Close,
-    Find,
-    Earlier,
-    Later,
     Up,
     Down,
     Left,
@@ -177,9 +183,8 @@ pub enum Key {
     BackTab,
     /// ⌃ and ⌥ let go.
     LetGo,
-    Commands,
     Char(char),
-    Shortcut(u8),
+    Shortcut(String),
 }
 
 /// What the user's asked to pick: a file to open, a folder, or where to save one (named so to
@@ -592,9 +597,11 @@ pub enum Event {
         said: Vec<Said>,
     },
     Checked {
+        id: String,
         tag: u64,
         problems: Vec<Problem>,
     },
+    Changed(String),
     Clock { utc: u64, offset: i32 },
 }
 
@@ -684,11 +691,15 @@ pub enum Effect {
     /// What its plugin's to remember, for all its instances, now and later: told as `Recalled`
     /// when one's opened.
     Remember(String),
-    /// What Typst makes of `source`, told as `Checked`.
+    /// What Typst makes of `source`, told as `Checked`; a newer one of the same `id` takes the
+    /// place of one not yet begun.
     Check {
+        id: String,
         tag: u64,
         source: String,
     },
+    Watch(String),
+    Unwatch(String),
     Scroll(Scroll),
     /// The tree of instances, and what's been said in it, told as `Inspected` (`Grant::Inspect`).
     Inspect,

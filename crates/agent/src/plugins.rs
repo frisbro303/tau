@@ -17,7 +17,7 @@ use crate::sandboxed::Available;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -145,8 +145,8 @@ fn session_plugin(file: &Path) -> Result<Option<String>, String> {
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);
-static LOADED: OnceLock<Loaded> = OnceLock::new();
-static NONE: Loaded = Loaded { plugins: Vec::new(), sessions: Vec::new(), skills: Vec::new(), problems: Vec::new() };
+static LOADED: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
+static LOADING: Mutex<()> = Mutex::new(());
 
 /// Load the plugins, in the background. Only the first call counts.
 pub fn start() {
@@ -157,17 +157,44 @@ pub fn start() {
     }
 }
 
-/// The plugins, waiting for them if they're still loading; none if not [`start`]ed.
-pub fn loaded() -> &'static Loaded {
-    if !STARTED.load(Ordering::SeqCst) {
-        return &NONE;
+/// Load them again, in the background: what's loaded now is used till they are.
+pub fn reload() {
+    if STARTED.load(Ordering::SeqCst) {
+        let _ = std::thread::Builder::new().name("tau-plugins".into()).spawn(|| {
+            let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = Arc::new(load_home());
+            *LOADED.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh);
+        });
     }
-    LOADED.get_or_init(|| load(&home().map(|h| h.join("plugins")).into_iter().collect::<Vec<_>>()))
+}
+
+fn load_home() -> Loaded {
+    load(&home().map(|h| h.join("plugins")).into_iter().collect::<Vec<_>>())
+}
+
+/// The plugins, waiting for them if they're still loading; none if not [`start`]ed.
+pub fn loaded() -> Arc<Loaded> {
+    if !STARTED.load(Ordering::SeqCst) {
+        return Arc::default();
+    }
+    if let Some(loaded) = ready() {
+        return loaded;
+    }
+    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(loaded) = ready() {
+        return loaded;
+    }
+    let fresh = Arc::new(load_home());
+    *LOADED.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
+    fresh
 }
 
 /// The plugins, if they've loaded (none if not [`start`]ed): without waiting.
-pub fn ready() -> Option<&'static Loaded> {
-    if STARTED.load(Ordering::SeqCst) { LOADED.get() } else { Some(&NONE) }
+pub fn ready() -> Option<Arc<Loaded>> {
+    if !STARTED.load(Ordering::SeqCst) {
+        return Some(Arc::default());
+    }
+    LOADED.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// What's loaded, and what isn't and why, for the user.
@@ -192,7 +219,8 @@ pub fn schema() -> Vec<Value> {
 
 /// Run plugin tool `name`, if there's one: what it says, or the error the model's shown.
 pub fn call(name: &str, input: &Value, cancel: &AtomicBool) -> Option<Result<String, String>> {
-    let (plugin, tool) = find(&loaded().plugins, name)?;
+    let loaded = loaded();
+    let (plugin, tool) = find(&loaded.plugins, name)?;
     Some(plugin.call(&tool.own, input, cancel))
 }
 

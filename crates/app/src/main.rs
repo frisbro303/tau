@@ -24,6 +24,14 @@ use gpui::{AppContext as _, Application, Bounds, KeyBinding, Menu, MenuItem, Tit
 
 actions!(tau, [Quit]);
 
+pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
+    cx.clear_key_bindings();
+    ui::text_field::bind_keys(cx);
+    zoom::bind_keys(cx);
+    surface::bind_keys(cx, shortcuts);
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+}
+
 fn main() {
     if let Some(store) = tau_agent::session::Store::new() {
         store.adopt();
@@ -41,24 +49,21 @@ fn main() {
         dock_icon();
         theme::install(cx.window_appearance(), cx);
         cx.text_system().add_fonts(typst_assets::fonts().map(std::borrow::Cow::Borrowed).collect()).ok();
-        ui::text_field::bind_keys(cx);
         zoom::load();
-        zoom::bind_keys(cx);
-        surface::bind_keys(cx);
+        keymap(cx, &[]);
         cx.on_action(|_: &Quit, cx| {
             tau_agent::jobs::kill_all();
             cx.quit();
         });
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![
             Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)] },
             Menu {
                 name: "Session".into(),
                 items: vec![
-                    MenuItem::action("New Session", surface::NewSession),
-                    MenuItem::action("Open Session…", surface::FindSession),
-                    MenuItem::action("Commands…", surface::ListCommands),
-                    MenuItem::action("Close Session", surface::CloseSession),
+                    MenuItem::action("New Session", surface::Shortcut { keys: "cmd-t".into() }),
+                    MenuItem::action("Open Session…", surface::Shortcut { keys: "cmd-p".into() }),
+                    MenuItem::action("Commands…", surface::Shortcut { keys: "cmd-shift-p".into() }),
+                    MenuItem::action("Close Session", surface::Shortcut { keys: "cmd-w".into() }),
                 ],
             },
             Menu {

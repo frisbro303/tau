@@ -167,7 +167,7 @@ impl Plugin for Sezai {
                 Ok(()) => (self.on_disk, self.failed) = (self.writing.take(), None),
                 Err(why) => (self.writing, self.failed) = (None, Some(format!("Couldn't save: {why}"))),
             },
-            Event::Checked { tag, problems } if tag == self.version => self.problems = problems,
+            Event::Checked { tag, problems, .. } if tag == self.version => self.problems = problems,
             Event::Agent(agent, heard) if agent != MAIN => {
                 if let Some(answer) = self.agents.heard(agent, heard, &mut out) {
                     self.answered(answer, &mut out);
@@ -342,7 +342,7 @@ impl Sezai {
         if self.edited() {
             out.push(Effect::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
         }
-        out.push(Effect::Check { tag: self.version, source: self.text.clone() });
+        out.push(Effect::Check { id: "text".into(), tag: self.version, source: self.text.clone() });
         out.push(Effect::Wake { after: IDLE, tag: format!("suggest:{}", self.version) });
     }
 

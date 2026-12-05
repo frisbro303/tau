@@ -43,7 +43,7 @@ Card ids are stable: editing a card's text keeps its history, a new card gets a 
 
 FSRS-6, written in the plugin (about 80 lines; the `fsrs` crate brings in `burn`, too heavy for
 a plugin with nothing linked in). The 21 default weights, desired retention 0.9. Same-day reviews
-use FSRS-6's short-term stability formula. The time of day comes from tau (`Effect::Clock`: UTC and the time zone), and a day
+use FSRS-6's short-term stability formula. The time of day comes from tau (`Event::Clock`, told as it opens and asked again as it rereads: UTC and the time zone), and a day
 begins at 4 in the morning. Each card's state (stability, difficulty, last review, due) is replayed from the log on open and updated as reviews are added. Fitting the weights to
 the log comes later, outside the plugin.
 
@@ -63,8 +63,8 @@ Courses introduce; review retains. The two are kept apart.
 - From anywhere in tau: ⌘L shows learn (a key it asks the manager for), and tau's status bar says
   how many cards are due while another session is shown.
 - Home: Review first, with what's due across every course; then the courses, each with concepts
-  seen / total. `r` reviews; Space opens the one picked. The files are reread every few seconds,
-  so what chat writes shows up, and what's wrong with a course is shown on its row (a quote not
+  seen / total. `r` reviews; Space opens the one picked. Tau watches the course folder and learn
+  rereads it when it changes, so what chat writes shows up, and what's wrong with a course is shown on its row (a quote not
   found in its source's saved text, say).
 - Study: one thing at a time, a slide or a card. ← goes back through what's been seen this session
   (cards shown with their answers and grades), → forward; ↑↓ scroll. On a card, Space or Enter

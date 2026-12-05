@@ -7,7 +7,8 @@
 //!   take the one picked.
 //! - ⌘P, or a session asking: find one, open or saved, by its description, or start one of a
 //!   plugin's.
-//! - A session's own key, asked for with `Shortcut`: shows it, wherever the focus is.
+//! - A session's own key, in its `Presence`: shows it, wherever the focus is. The keys, its own
+//!   and theirs, are told the window as data (`Effect::Shortcuts`), which binds them.
 //! - One presented by its owner (an editor chat's agent opened): next to the one shown, not
 //!   shown itself, so ⌥Tab once goes to it.
 //!
@@ -16,10 +17,10 @@
 //!   once); and have every instance take up its plugin's newest build.
 //!
 //! Its status bar, under the one shown, says how the others are getting on and what waits in them
-//! (`Notify`), and has the shown one's own status (`Status`).
+//! (each one's `Presence`), and has the shown one's own status.
 
 use serde_json::{Value, json};
-use tau_protocol::{Action, Effect, Event, Fill, Frame, Key, Listed, Message, Node, Open, Peer, Plugin, Round, Target, Text, Tone};
+use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Message, Node, Open, Peer, Plugin, Presence, Round, Shortcut, Target, Text, Tone};
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
 const ROWS: usize = 12;
@@ -32,9 +33,36 @@ enum Pick {
     ReloadPlugins,
     Do(u64, String),
     ReloadShown,
+    Own(Own),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Own {
     New,
-    Find,
     Close,
+    Find,
+    Commands,
+    Earlier,
+    Later,
+}
+
+const KEYS: [(&str, Own); 8] = [
+    ("cmd-t", Own::New),
+    ("cmd-w", Own::Close),
+    ("cmd-p", Own::Find),
+    ("cmd-shift-p", Own::Commands),
+    ("ctrl-tab", Own::Earlier),
+    ("alt-tab", Own::Earlier),
+    ("ctrl-shift-tab", Own::Later),
+    ("alt-shift-tab", Own::Later),
+];
+
+fn own_key(keys: &str) -> Option<Own> {
+    KEYS.iter().find(|(had, _)| *had == keys).map(|(_, own)| *own)
+}
+
+fn keys_of(own: Own) -> String {
+    KEYS.iter().find(|(_, had)| *had == own).map(|(keys, _)| pretty(keys)).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,9 +90,9 @@ fn commands() -> [Row; 2] {
 fn own_commands() -> Vec<Row> {
     let row = |pick, description: &str, about: &str| Row { pick, description: description.into(), about: about.into() };
     let mut all = vec![
-        row(Pick::New, "New session", "⌘T"),
-        row(Pick::Find, "Find a session", "⌘P"),
-        row(Pick::Close, "Close this session", "⌘W"),
+        row(Pick::Own(Own::New), "New session", &keys_of(Own::New)),
+        row(Pick::Own(Own::Find), "Find a session", &keys_of(Own::Find)),
+        row(Pick::Own(Own::Close), "Close this session", &keys_of(Own::Close)),
     ];
     all.extend(commands());
     all.push(row(Pick::ReloadShown, "Reload this session's plugin", "at once, from its file as it is now"));
@@ -93,10 +121,8 @@ pub struct Manager {
     replacing: Option<u64>,
     /// It's to relaunch once nothing's working.
     relaunching: bool,
-    actions: Vec<(u64, Vec<Action>)>,
-    statuses: Vec<(u64, Node)>,
-    notices: Vec<(u64, String)>,
-    shortcuts: Vec<(u64, String, String)>,
+    presences: Vec<(u64, Presence)>,
+    told_keys: Option<Vec<String>>,
 }
 
 impl Plugin for Manager {
@@ -135,14 +161,7 @@ impl Manager {
             }
             Event::Open(open) => {
                 self.order.retain(|key| open.iter().any(|o| o.key == *key));
-                self.actions.retain(|(key, _)| open.iter().any(|o| o.key == *key));
-                self.statuses.retain(|(key, _)| open.iter().any(|o| o.key == *key));
-                self.notices.retain(|(key, _)| open.iter().any(|o| o.key == *key));
-                let had = self.shortcuts.len();
-                self.shortcuts.retain(|(key, ..)| open.iter().any(|o| o.key == *key));
-                if self.shortcuts.len() != had {
-                    out.push(self.shortcut_keys());
-                }
+                self.presences.retain(|(key, _)| open.iter().any(|o| o.key == *key));
                 for o in &open {
                     // Presented by its owner: next to the one shown.
                     if !self.order.contains(&o.key) {
@@ -195,70 +214,94 @@ impl Manager {
                 Message::Close => self.close(from, &mut out),
                 Message::Relaunch => self.relaunch(&mut out),
                 Message::ReloadPlugins => out.push(Effect::ReloadPlugins),
-                Message::Actions(actions) => {
-                    self.actions.retain(|(key, _)| *key != from);
-                    self.actions.push((from, actions));
-                }
-                Message::Status(status) => {
-                    self.statuses.retain(|(key, _)| *key != from);
-                    self.statuses.push((from, status));
-                }
-                Message::Notify(notice) => {
-                    self.notices.retain(|(key, _)| *key != from);
-                    self.notices.extend(notice.filter(|notice| !notice.trim().is_empty()).map(|notice| (from, notice)));
-                }
-                Message::Shortcut { keys, name } => {
-                    self.shortcuts.retain(|(key, had, _)| *key != from && *had != keys);
-                    if !keys.trim().is_empty() {
-                        self.shortcuts.push((from, keys, name));
-                    }
-                    out.push(self.shortcut_keys());
+                Message::Presence(presence) => {
+                    self.presences.retain(|(key, _)| *key != from);
+                    self.presences.push((from, presence));
                 }
                 _ => {}
             },
             Event::Failed(said) | Event::Plugins(said) => self.say(said, &mut out),
             _ => {}
         }
+        let keys = self.keys();
+        if self.told_keys.as_ref() != Some(&keys) {
+            out.push(Effect::Shortcuts(keys.clone()));
+            self.told_keys = Some(keys);
+        }
         out.push(Effect::Layout(self.layout()));
         out
     }
 
-    fn key(&mut self, key: Key, out: &mut Vec<Effect>) {
-        if !matches!(key, Key::Close) {
-            self.confirming = false;
+    fn presence(&self, key: u64) -> Option<&Presence> {
+        self.presences.iter().find(|(by, _)| *by == key).map(|(_, presence)| presence)
+    }
+
+    fn shortcuts(&self) -> Vec<(u64, &Shortcut)> {
+        let mut all: Vec<(u64, &Shortcut)> = vec![];
+        for (key, presence) in &self.presences {
+            if let Some(shortcut) = &presence.shortcut
+                && own_key(&shortcut.keys).is_none()
+                && !all.iter().any(|(_, had)| had.keys == shortcut.keys)
+            {
+                all.push((*key, shortcut));
+            }
         }
-        let count = self.rows().len();
-        match key {
-            Key::New => {
+        all
+    }
+
+    fn keys(&self) -> Vec<String> {
+        KEYS.iter().map(|(keys, _)| keys.to_string()).chain(self.shortcuts().into_iter().map(|(_, shortcut)| shortcut.keys.clone())).collect()
+    }
+
+    fn own(&mut self, own: Own, out: &mut Vec<Effect>) {
+        match own {
+            Own::New => {
                 self.list = None;
                 if !self.current().is_some_and(|current| current.blank) {
                     self.replacing = None;
                     out.push(Effect::Start(Target::New("chat".into())));
                 }
             }
-            Key::Close if self.list.is_some() => self.list = None,
-            Key::Close => {
+            Own::Close if self.list.is_some() => self.list = None,
+            Own::Close => {
                 let Some(current) = self.current().cloned() else { return };
                 if current.busy && !self.confirming {
                     self.confirming = true;
-                    out.push(Effect::Send { to: Peer::Child(current.key), body: Message::Text("Still working: ⌘W again to stop it and close.".into()) });
+                    let said = format!("Still working: {} again to stop it and close.", keys_of(Own::Close));
+                    out.push(Effect::Send { to: Peer::Child(current.key), body: Message::Text(said) });
                 } else {
                     self.close(current.key, out);
                 }
             }
-            Key::Find if self.list.as_ref().is_some_and(|list| list.finding) => self.list = None,
-            Key::Find => self.find(out),
-            Key::Commands if self.list.as_ref().is_some_and(|list| list.commands) => self.list = None,
-            Key::Commands => self.list = Some(List { commands: true, ..List::default() }),
-            Key::Earlier | Key::Later if self.order.len() < 2 => {}
-            Key::Earlier | Key::Later => {
-                let by = if key == Key::Earlier { 1 } else { -1 };
+            Own::Find if self.list.as_ref().is_some_and(|list| list.finding) => self.list = None,
+            Own::Find => self.find(out),
+            Own::Commands if self.list.as_ref().is_some_and(|list| list.commands) => self.list = None,
+            Own::Commands => self.list = Some(List { commands: true, ..List::default() }),
+            Own::Earlier | Own::Later if self.order.len() < 2 => {}
+            Own::Earlier | Own::Later => {
+                let by = if own == Own::Earlier { 1 } else { -1 };
                 let list = self.list.get_or_insert_with(List::default);
                 if list.finding || list.commands {
                     *list = List::default();
                 }
                 list.picked = (list.picked as isize + by).rem_euclid(self.order.len() as isize) as usize;
             }
+        }
+    }
+
+    fn key(&mut self, key: Key, out: &mut Vec<Effect>) {
+        let own = match &key {
+            Key::Shortcut(keys) => own_key(keys),
+            _ => None,
+        };
+        if own != Some(Own::Close) {
+            self.confirming = false;
+        }
+        if let Some(own) = own {
+            return self.own(own, out);
+        }
+        let count = self.rows().len();
+        match key {
             Key::Tab | Key::BackTab if count > 0 => {
                 let by = if key == Key::Tab { 1 } else { -1 };
                 if let Some(list) = &mut self.list {
@@ -287,8 +330,8 @@ impl Manager {
                 self.take(picked, out);
             }
             Key::Escape => self.list = None,
-            Key::Shortcut(at) => {
-                if let Some(&(key, ..)) = self.shortcuts.get(at as usize) {
+            Key::Shortcut(keys) => {
+                if let Some((key, _)) = self.shortcuts().into_iter().find(|(_, shortcut)| shortcut.keys == keys) {
                     self.show(key, out);
                 }
             }
@@ -296,9 +339,7 @@ impl Manager {
         }
     }
 
-    fn shortcut_keys(&self) -> Effect {
-        Effect::Shortcuts(self.shortcuts.iter().map(|(_, keys, _)| keys.clone()).collect())
-    }
+
 
     /// Something for the user, in the session shown.
     fn say(&self, said: String, out: &mut Vec<Effect>) {
@@ -330,11 +371,15 @@ impl Manager {
     fn rows(&self) -> Vec<Row> {
         let Some(list) = &self.list else { return vec![] };
         if list.commands {
-            let theirs = self.order.first().and_then(|shown| self.actions.iter().find(|(key, _)| key == shown));
-            let theirs = theirs.into_iter().flat_map(|(key, actions)| {
-                actions.iter().map(|action| Row { pick: Pick::Do(*key, action.id.clone()), description: action.name.clone(), about: action.about.clone() })
+            let shown = self.order.first().copied();
+            let theirs = shown.and_then(|key| Some((key, self.presence(key)?))).into_iter().flat_map(|(key, presence)| {
+                presence.actions.iter().map(move |action| Row { pick: Pick::Do(key, action.id.clone()), description: action.name.clone(), about: action.about.clone() })
             });
-            let goes = self.shortcuts.iter().map(|(key, keys, name)| Row { pick: Pick::Go(Target::Open(*key)), description: format!("Go to {name}"), about: pretty(keys) });
+            let goes = self.shortcuts().into_iter().map(|(key, shortcut)| Row {
+                pick: Pick::Go(Target::Open(key)),
+                description: format!("Go to {}", shortcut.name),
+                about: pretty(&shortcut.keys),
+            });
             let all: Vec<Row> = theirs.chain(goes).chain(own_commands()).collect();
             let descriptions: Vec<&str> = all.iter().map(|row| row.description.as_str()).collect();
             return matching(&descriptions, &list.typed).into_iter().map(|ix| all[ix].clone()).collect();
@@ -375,9 +420,7 @@ impl Manager {
                     out.push(Effect::Reload(key));
                 }
             }
-            Pick::New => self.key(Key::New, out),
-            Pick::Find => self.find(out),
-            Pick::Close => self.key(Key::Close, out),
+            Pick::Own(own) => self.own(own, out),
         }
     }
 
@@ -448,14 +491,18 @@ impl Manager {
         Node::Over { under: Box::new(session), over: Box::new(over) }
     }
 
+    fn notice(&self, key: u64) -> Option<&str> {
+        self.presence(key)?.notice.as_deref().filter(|notice| !notice.trim().is_empty())
+    }
+
     fn waits(&self, key: u64) -> bool {
-        self.get(key).is_some_and(|o| o.waiting) || self.notices.iter().any(|(by, _)| *by == key)
+        self.get(key).is_some_and(|o| o.waiting) || self.notice(key).is_some()
     }
 
     fn waiting_for(&self, key: u64) -> Option<String> {
         let o = self.get(key)?;
-        Some(match self.notices.iter().find(|(by, _)| *by == key) {
-            Some((_, notice)) => format!("{}: {}", shortened(&o.description, 24), shortened(notice, 48)),
+        Some(match self.notice(key) {
+            Some(notice) => format!("{}: {}", shortened(&o.description, 24), shortened(notice, 48)),
             None => format!("{} waiting", shortened(&o.description, 24)),
         })
     }
@@ -463,7 +510,7 @@ impl Manager {
     fn bar(&self, key: u64) -> Node {
         let mut children = self.status();
         children.push(Node::Space);
-        children.extend(self.statuses.iter().find(|(by, _)| *by == key).map(|(_, status)| status.clone()));
+        children.extend(self.presence(key).and_then(|presence| presence.status.clone()));
         let row = Node::Row { children, gap: 12, center: true };
         Node::Frame(Frame { children: vec![row], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() })
     }
@@ -541,6 +588,7 @@ fn rank(description: &str, typed: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tau_protocol::Action;
 
     fn open(key: u64, description: &str) -> Open {
         Open { key, description: description.into(), plugin: "chat".into(), ..Open::default() }
@@ -589,9 +637,10 @@ mod tests {
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
         s.handle(Event::Started(1));
         let action = |id: &str, name: &str| Action { id: id.into(), name: name.into(), about: String::new() };
-        s.handle(Event::Message { from: Peer::Child(0), body: Message::Actions(vec![action("x", "Not this one's")]) });
-        s.handle(Event::Message { from: Peer::Child(1), body: Message::Actions(vec![action("new", "New course"), action("pick", "Change folder")]) });
-        s.handle(Event::Key { field: None, key: Key::Commands });
+        let actions = |actions| Message::Presence(Presence { actions, ..Presence::default() });
+        s.handle(Event::Message { from: Peer::Child(0), body: actions(vec![action("x", "Not this one's")]) });
+        s.handle(Event::Message { from: Peer::Child(1), body: actions(vec![action("new", "New course"), action("pick", "Change folder")]) });
+        s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-shift-p".into()) });
         let names: Vec<String> = s.rows().into_iter().map(|row| row.description).collect();
         assert_eq!(names[..3], ["New course", "Change folder", "New session"]);
         assert!(!names.contains(&"Not this one's".to_string()));
@@ -609,7 +658,7 @@ mod tests {
         let out = s.handle(Event::Key { field: None, key: Key::Enter });
         assert!(out.contains(&Effect::Send { to: Peer::Child(1), body: Message::Do("pick".into()) }), "{out:?}");
         assert!(s.list.is_none());
-        s.handle(Event::Key { field: None, key: Key::Commands });
+        s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-shift-p".into()) });
         s.handle(Event::Typed { field: "command".into(), text: "relaunch".into() });
         assert!(s.handle(Event::Key { field: None, key: Key::Enter }).iter().any(|e| matches!(e, Effect::Relaunch { .. })));
     }
@@ -634,14 +683,19 @@ mod tests {
         let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "Chat"), open(1, "Learn")]));
         s.handle(Event::Started(0));
-        let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Shortcut { keys: "cmd-l".into(), name: "Learn".into() } });
-        assert!(out.contains(&Effect::Shortcuts(vec!["cmd-l".into()])), "the window's told which keys to pass on");
-        let out = s.handle(Event::Key { field: None, key: Key::Shortcut(0) });
+        let shortcut = Some(Shortcut { keys: "cmd-l".into(), name: "Learn".into() });
+        let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Presence(Presence { shortcut, ..Presence::default() }) });
+        let keys = |out: &[Effect]| out.iter().find_map(|e| if let Effect::Shortcuts(keys) = e { Some(keys.clone()) } else { None });
+        assert_eq!(keys(&out).unwrap().last().map(String::as_str), Some("cmd-l"), "the window's told which keys are bound");
+        let taken = Some(Shortcut { keys: "cmd-t".into(), name: "Mine".into() });
+        let out = s.handle(Event::Message { from: Peer::Child(0), body: Message::Presence(Presence { shortcut: taken, ..Presence::default() }) });
+        assert_eq!(keys(&out), None, "tau's own aren't taken");
+        let out = s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-l".into()) });
         assert!(out.contains(&Effect::Focus(1)));
-        s.handle(Event::Key { field: None, key: Key::Commands });
+        s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-shift-p".into()) });
         assert!(s.rows().iter().any(|row| row.description == "Go to Learn" && row.about == "⌘L"));
         let out = s.handle(Event::Open(vec![open(0, "Chat")]));
-        assert!(out.contains(&Effect::Shortcuts(vec![])), "closed, its key's free");
+        assert!(!keys(&out).unwrap().contains(&"cmd-l".to_string()), "closed, its key's free");
     }
 
     #[test]
@@ -650,15 +704,16 @@ mod tests {
         s.handle(Event::Open(vec![open(0, "Chat"), open(1, "Learn")]));
         s.handle(Event::Started(0));
         let status = Node::Text(Text { text: "opus".into(), ..Text::default() });
-        s.handle(Event::Message { from: Peer::Child(0), body: Message::Status(status.clone()) });
-        let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Notify(Some("The outline to accept".into())) });
+        s.handle(Event::Message { from: Peer::Child(0), body: Message::Presence(Presence { status: Some(status), ..Presence::default() }) });
+        let notice = Some("The outline to accept".into());
+        let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Presence(Presence { notice, ..Presence::default() }) });
         let said = format!("{:?}", out.last());
         assert!(said.contains("opus") && said.contains("Learn: The outline to accept"), "{said}");
         let out = s.handle(Event::Pressed("waiting".into()));
         assert_eq!(focused(&out), Some(1));
         let said = format!("{:?}", out.last());
         assert!(!said.contains("opus") && !said.contains("outline"), "its own isn't told it, and the chat's status is the chat's: {said}");
-        s.handle(Event::Message { from: Peer::Child(1), body: Message::Notify(None) });
+        s.handle(Event::Message { from: Peer::Child(1), body: Message::Presence(Presence::default()) });
         assert!(!s.waits(1));
     }
 
@@ -668,7 +723,7 @@ mod tests {
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "c")]));
         s.handle(Event::Started(2));
         assert_eq!(s.order, [2, 0, 1]);
-        s.handle(Event::Key { field: None, key: Key::Earlier });
+        s.handle(Event::Key { field: None, key: Key::Shortcut("ctrl-tab".into()) });
         let out = s.handle(Event::Key { field: None, key: Key::LetGo });
         assert_eq!(focused(&out), Some(0));
         assert_eq!(s.order, [0, 2, 1]);
@@ -679,7 +734,7 @@ mod tests {
     fn found_and_taken_and_a_blank_one_gives_way() {
         let mut s = Manager::default();
         s.handle(Event::Open(vec![Open { blank: true, ..open(0, "New session") }]));
-        let out = s.handle(Event::Key { field: None, key: Key::Find });
+        let out = s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-p".into()) });
         assert!(out.contains(&Effect::ListSessions));
         assert!(matches!(out.last(), Some(Effect::Layout(Node::Over { .. }))));
         s.handle(Event::Sessions(vec![Listed { target: Target::Saved(7), description: "Fix the build".into(), about: "1h ago".into() }]));
@@ -712,7 +767,7 @@ mod tests {
     fn taus_commands_are_found_too() {
         let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "a")]));
-        s.handle(Event::Key { field: None, key: Key::Find });
+        s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-p".into()) });
         s.handle(Event::Typed { field: "find".into(), text: "reload".into() });
         assert!(s.handle(Event::Key { field: None, key: Key::Enter }).contains(&Effect::ReloadPlugins));
     }
@@ -722,9 +777,9 @@ mod tests {
         let mut s = Manager::default();
         s.handle(Event::Open(vec![open(0, "a"), Open { busy: true, ..open(1, "b") }]));
         s.handle(Event::Started(1));
-        let out = s.handle(Event::Key { field: None, key: Key::Close });
+        let out = s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-w".into()) });
         assert!(matches!(out[0], Effect::Send { to: Peer::Child(1), .. }));
-        let out = s.handle(Event::Key { field: None, key: Key::Close });
+        let out = s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-w".into()) });
         assert!(out.contains(&Effect::CloseSession(1)));
         assert_eq!(focused(&out), Some(0));
     }

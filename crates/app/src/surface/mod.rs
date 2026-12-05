@@ -47,6 +47,7 @@ mod saving;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod watching;
 
 use blocks::*;
 use fields::*;
@@ -62,22 +63,18 @@ use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
 use crate::zoom::px;
 
-actions!(surface, [Stop, CopySelected, NewSession, CloseSession, FindSession, ListCommands, EarlierSession, LaterSession]);
+actions!(surface, [Stop, CopySelected]);
 
-pub fn bind_keys(cx: &mut App) {
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = surface, no_json)]
+pub struct Shortcut {
+    pub keys: String,
+}
+
+pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
     let ctx = Some("Surface");
-    cx.bind_keys([
-        KeyBinding::new("escape", Stop, ctx),
-        KeyBinding::new("cmd-c", CopySelected, ctx),
-        KeyBinding::new("cmd-t", NewSession, ctx),
-        KeyBinding::new("cmd-w", CloseSession, ctx),
-        KeyBinding::new("cmd-p", FindSession, ctx),
-        KeyBinding::new("cmd-shift-p", ListCommands, ctx),
-        KeyBinding::new("ctrl-tab", EarlierSession, ctx),
-        KeyBinding::new("alt-tab", EarlierSession, ctx),
-        KeyBinding::new("ctrl-shift-tab", LaterSession, ctx),
-        KeyBinding::new("alt-shift-tab", LaterSession, ctx),
-    ]);
+    cx.bind_keys([KeyBinding::new("escape", Stop, ctx), KeyBinding::new("cmd-c", CopySelected, ctx)]);
+    cx.bind_keys(shortcuts.iter().filter(|keys| gpui::Keystroke::parse(keys).is_ok()).map(|keys| KeyBinding::new(keys, Shortcut { keys: keys.clone() }, ctx)));
 }
 
 /// What a surface tells the one that owns it, or the window it's presented in.
@@ -160,7 +157,6 @@ pub struct Surface {
     told: Vec<Open>,
     /// The window's: it has the window's keys.
     root: bool,
-    shortcuts: Vec<Option<gpui::Keystroke>>,
     /// The one that owns it, and its slot.
     owner: WeakEntity<Surface>,
     owner_slot: u64,
@@ -170,6 +166,8 @@ pub struct Surface {
     slot: u64,
     drawn_blocks: RefCell<Option<AnyElement>>,
     keys: FocusHandle,
+    watches: Vec<watching::Watch>,
+    presence: Option<tau_protocol::Presence>,
 }
 
 impl Surface {
@@ -233,13 +231,14 @@ impl Surface {
             focused: None,
             told: vec![],
             root: false,
-            shortcuts: vec![],
             owner: WeakEntity::new_invalid(),
             owner_slot: 0,
             settling: Default::default(),
             slot: crate::nodes::next_slot(),
             drawn_blocks: RefCell::default(),
             keys: cx.focus_handle(),
+            watches: vec![],
+            presence: None,
         };
         let saved = saved.map(|(id, mut saved)| {
             surface.session = Some(id);
@@ -472,13 +471,6 @@ impl Surface {
         }
     }
 
-    fn shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let stroke = &event.keystroke;
-        let Some(at) = self.shortcuts.iter().position(|had| had.as_ref().is_some_and(|had| had.modifiers == stroke.modifiers && had.key == stroke.key)) else { return };
-        cx.stop_propagation();
-        self.key(Key::Shortcut(at as u8), window, cx);
-    }
-
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.keys.is_focused(window) {
             return;
@@ -509,9 +501,10 @@ impl Surface {
         self.key(key, window, cx);
     }
 
-    /// ⌃Tab, and with nothing held to let go of (from the menu, say), taken at once.
-    fn step(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.key(key, window, cx);
+    /// A key the manager declared; with nothing held to let go of (from the menu, say, or not
+    /// ⌃Tab), let go of at once.
+    fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.key(Key::Shortcut(keys), window, cx);
         let held = window.modifiers();
         if !held.control && !held.alt {
             self.key(Key::LetGo, window, cx);
@@ -621,7 +614,7 @@ impl Render for Surface {
         let capture = move |key: Key| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if overlaid {
-                    this.key(key, window, cx);
+                    this.key(key.clone(), window, cx);
                     cx.stop_propagation();
                 }
             }
@@ -639,14 +632,8 @@ impl Render for Surface {
                 crate::pick::copy(cx);
             })
             .when(root, |d| {
-                d.on_action(cx.listener(|this, _: &NewSession, window, cx| this.key(Key::New, window, cx)))
-                    .on_action(cx.listener(|this, _: &CloseSession, window, cx| this.key(Key::Close, window, cx)))
-                    .on_action(cx.listener(|this, _: &FindSession, window, cx| this.key(Key::Find, window, cx)))
-                    .on_action(cx.listener(|this, _: &ListCommands, window, cx| this.key(Key::Commands, window, cx)))
-                    .on_action(cx.listener(|this, _: &EarlierSession, window, cx| this.step(Key::Earlier, window, cx)))
-                    .on_action(cx.listener(|this, _: &LaterSession, window, cx| this.step(Key::Later, window, cx)))
+                d.on_action(cx.listener(|this, shortcut: &Shortcut, window, cx| this.shortcut(shortcut.keys.clone(), window, cx)))
                     .on_modifiers_changed(cx.listener(Self::modifiers_changed))
-                    .capture_key_down(cx.listener(Self::shortcut))
             })
             .capture_action(cx.listener(move |this, _: &Up, window, cx| up(this, window, cx)))
             .capture_action(cx.listener(move |this, _: &Down, window, cx| down(this, window, cx)))

@@ -160,12 +160,13 @@ impl Surface {
         if rebuilt() {
             return Event::Plugins("Tau itself has been rebuilt since it started: relaunch it to take up its plugins with it.".into());
         }
+        tau_agent::plugins::reload();
         let mut newer = vec![];
         self.newer_plugins(&mut newer, cx);
         newer.sort();
         newer.dedup();
         Event::Plugins(match newer.is_empty() {
-            true => "Every plugin is as it was built last.".into(),
+            true => "Every session's plugin is as it was built last; tools and skills are read again.".into(),
             false => format!("Reloading {} with their new builds, each once it's idle.", newer.join(", ")),
         })
     }

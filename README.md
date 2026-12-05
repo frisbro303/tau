@@ -35,20 +35,24 @@ Commands run in your home folder, and relative paths are from there.
 
 ## Sessions
 
-Several can be open at once, and the hidden ones go on working. The status bar, under whichever is
+Several can be open at once, and the hidden ones go on working. Each tells the manager how it
+stands (`Presence`, sent as often as it likes; tau passes it on only when it's changed): its
+commands, its status, what waits in it, and a key of its own. The status bar, under whichever is
 shown, is the manager's: how many are open and working, and what's waiting for you in the others
-(click it to go there): a turn ended unseen, or what a session says waits in it (`Notify`:
-learn's cards due, say). On its right is the shown session's own status, which it sends
-(`Status`): chat's model and context, learn's cards due.
+(click it to go there): a turn ended unseen, or what a session says waits in it (learn's cards
+due, say). On its right is the shown session's own status: chat's model and context, learn's
+cards due.
+
+Every key that works wherever you are is the manager's, declared as data (`Effect::Shortcuts`),
+which tau binds; its own come first, so no session can take them.
 
 - ⌘T: a new session. ⌘W: close it (it stays saved); while it's working, press twice.
 - ⌃Tab or ⌥Tab: the session used before. Keep ⌃ or ⌥ held to go further back (⇧: the other way).
 - ⌃J / ⌃K: down and up in a list of sessions or commands; with no list open, scroll the conversation.
 - ⌃U / ⌃D: the same, faster: six rows in a list, half a screen in the conversation.
-- ⌘⇧P: the commands, over whatever's shown: the shown session's first (each session tells the
-  manager which it has, `Actions`, and is sent the one picked, `Do`), then tau's own.
-- A session's own key, which it asks the manager for (`Shortcut`): shows it from anywhere, and is
-  in ⌘⇧P as "Go to …". ⌘L: learn.
+- ⌘⇧P: the commands, over whatever's shown: the shown session's first (sent the one picked,
+  `Do`), then tau's own.
+- A session's own key: shows it from anywhere, and is in ⌘⇧P as "Go to …". ⌘L: learn.
 - ⌘P: find a session, open or saved, by its description, or start one of a plugin's. Which are
   open is each run of tau's own.
 
@@ -60,7 +64,9 @@ it draws the plugin's layout of nodes (text, Typst, whole documents, code, diffs
 buttons, columns, splits), and hosts the parts that place things: the blocks it shows (scrolled,
 typeset, selectable), the fields typed in, editors (`crates/app/src/ui/editor.rs`, their changes
 told as they happen), and other surfaces. It runs the plugin's agents, and
-saves what it gives.
+saves what it gives. It tells the plugin the time when it opens (`Clock`), watches the files it
+asks it to (`Watch`, told as `Changed` once they've been quiet a moment), and checks its Typst
+(`Check`: a newer check of the same id takes the place of one not yet begun).
 
 The kit has two rules, so a layout means one thing. In a row, each node is as wide as it needs;
 those that grow (fields, editors, blocks, sessions, what's typeset, text marked to, `Space`, and
@@ -179,7 +185,8 @@ take up what's been built:
   place), the sessions that were open reopened, the one shown first.
 - Reload plugins: tau's own plugins are the app's or the ones built in
   `plugins/<name>` where tau was built, whichever is newer; every instance whose plugin has a
-  newer build takes it up once it's idle, keeping what it saved. So
+  newer build takes it up once it's idle, keeping what it saved; and the tool plugins and every
+  plugin's skills are read again from `~/.tau/plugins/`. So
   `(cd plugins/chat && cargo build --release --target wasm32-unknown-unknown)`, then this.
 
 Once tau itself has been rebuilt, it takes up no plugin till it's relaunched: they may be the new

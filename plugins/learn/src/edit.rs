@@ -4,7 +4,6 @@ use crate::look;
 use crate::page;
 
 pub const SAVE_AFTER: u64 = 500;
-pub const CHECKS: u64 = 1 << 40;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
@@ -19,6 +18,7 @@ pub struct Field {
     pub selected: (usize, usize),
     pub problems: Vec<Problem>,
     pub marked: Vec<Mark>,
+    pub edits: u64,
 }
 
 #[derive(Debug)]
@@ -67,6 +67,7 @@ impl Editing {
         field.text.replace_range(from..to, text);
         let cursor = from + text.len();
         field.selected = (cursor, cursor);
+        field.edits += 1;
         self.version += 1;
         out.push(Effect::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
         self.check(at, out);
@@ -80,11 +81,8 @@ impl Editing {
         self.mark(at, out);
     }
 
-    pub fn checked(&mut self, tag: u64, problems: Vec<Problem>, out: &mut Vec<Effect>) {
-        let at = ((tag - CHECKS) % 4) as usize;
-        if (tag - CHECKS) / 4 != self.version || at >= self.fields.len() {
-            return;
-        }
+    pub fn checked(&mut self, id: &str, tag: u64, problems: Vec<Problem>, out: &mut Vec<Effect>) {
+        let Some(at) = self.fields.iter().position(|field| field.id == id && field.edits == tag) else { return };
         self.fields[at].problems = problems;
         self.mark(at, out);
     }
@@ -94,7 +92,8 @@ impl Editing {
     }
 
     fn check(&self, at: usize, out: &mut Vec<Effect>) {
-        out.push(Effect::Check { tag: CHECKS + self.version * 4 + at as u64, source: self.fields[at].text.clone() });
+        let field = &self.fields[at];
+        out.push(Effect::Check { id: field.id.clone(), tag: field.edits, source: field.text.clone() });
     }
 
     fn mark(&mut self, at: usize, out: &mut Vec<Effect>) {
