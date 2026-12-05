@@ -97,12 +97,15 @@ those their owners present; which is shown, and what ⌘T, ⌘W, ⌘P and ⌃Tab
 asks it for the finder, another session, or to be closed by message (`Find`, `Go`, `Close`).
 
 Chat (`plugins/chat`) is one: its conversation, the queue and the prompt are its layout, and its
-status is told the manager. The rest is done by those it owns, each given only its part:
+status is told the manager. The rest is done by those it owns, each given only its part of what
+chat's been given, as it's given it (a chat another session starts is given its grants after it
+opens):
 
 - `agent` (`plugins/agent`), with the models and tau's tools: the model, set up as tau. Chat
   sends it what to do (`Command`) and is told what it hears (`Heard`). Its tools are tau's and
   those offered it by the others (`Offer`); chat calls them on whoever offered (`Call`,
-  `Answer`). What the others say the model's to know (`Context`) goes with what's sent next.
+  `Answer`). What the others say the model's to know (`Context`) goes with what's sent next; a
+  chat's owner may tell it too (learn tells a chat it owns what's being studied).
   A session counts as working, for the manager, while its agent does.
 - `mistakes` (`plugins/mistakes`): when part of a reply doesn't typeset, tau tells chat
   (`Untypeset`), which tells all it owns. Mistakes keeps them by kind in its plugin's memory

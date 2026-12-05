@@ -2,7 +2,7 @@ pub const NAME: &str = "learn-courses";
 
 pub const DESCRIPTION: &str = "Write a course for Learn, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
 
-pub const GUIDE: &str = r#"Learn is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Learn rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
+pub const GUIDE: &str = r#"Learn is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then cards on it: recall cards, and exercises), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Learn rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
 
 Where: each folder in ~/.tau/learn/ with a course.json is a course (the user may keep them elsewhere: if they say so, use that).
 
@@ -11,8 +11,8 @@ The files of a course folder, say ~/.tau/learn/groups/:
 - sources.json: {"wikipedia": {"title": "Group (mathematics)", "authors": ["Wikipedia contributors"], "year": 2026, "kind": "encyclopedia", "url": "https://en.wikipedia.org/w/index.php?title=…&oldid=…", "file": "sources/wikipedia.txt"}}. Keys are short and lowercase; file is the source's saved text, from the course folder.
 - sources/<key>.txt: each source's text, as plain text.
 - <concept>.typ: the concept's slide, Typst markup.
-- <concept>.json: {"title": "Group", "cites": [cite, …], "cards": [{"id": "assoc", "q": "…", "a": "…", "cite": cite}, …]}, where a cite is {"source": "wikipedia", "at": "§1, Definition", "quote": "word for word from the source's text"}. Card ids are lowercase-with-dashes, unique in the concept.
-- reviews.jsonl: the user's reviews. Never write or change it.
+- <concept>.json: {"title": "Group", "cites": [cite, …], "cards": [{"id": "assoc", "q": "…", "a": "…", "cite": cite}, …]}, where a cite is {"source": "wikipedia", "at": "§1, Definition", "quote": "word for word from the source's text"}. Card ids are lowercase-with-dashes, unique in the concept. A card is a recall card unless it has a "kind" (exercises, below).
+- reviews.jsonl: the user's reviews; answers.jsonl: what they wrote for exercises, and the feedback. Never write or change either.
 
 Changing a course:
 - A card's history is kept by its id (concept id/card id): fixing a card's wording keeps its id; a card that asks something else gets a new id. Don't rename concepts or cards that have been studied (they're in reviews.jsonl) unless asked.
@@ -37,6 +37,11 @@ The cards are for remembering, by SuperMemo's twenty rules of formulating knowle
 - Date stamping (rule 19): what may change says as of when, in the answer.
 - A question makes sense alone: never refer to the slide, the course or a source. The concept's title is shown above each card.
 - Each card cites the passage its answer rests on; the slide cites what it rests on.
+
+Exercises are cards too, scheduled like the others, listed after a concept's recall cards; one or two a concept, where there's something to work out or understand, not for every concept. They're for understanding and fluency, where recall cards are for memory:
+- A worked problem, "kind": "problem": a short computation or derivation the user does on paper, then sees "steps" one at a time, then "a", the result, and grades themselves. {"id": "gauss-score", "kind": "problem", "q": "Compute the score of $cal(N)(mu, sigma^2 I)$.", "steps": ["Write $log p(x) = -norm(x - mu)^2 \\/ (2 sigma^2) + c$.", "Differentiate in $x$: the constant goes."], "a": "$-(x - mu) \\/ sigma^2$", "cite": cite}. Each step one move, small enough to check against; 2 to 5 steps.
+- A written answer, "kind": "write": the user writes an explanation or an argument, and an AI grader checks it against the slide, "a" (a model answer, written as a good student would) and "points" (what a full answer must make, each one checkable), and suggests a grade. {"id": "why-no-z", "kind": "write", "q": "Explain why a score-based model needs no normalizing constant.", "a": "…", "points": ["$log Z_theta$ is a constant in $x$", "so its gradient in $x$ is zero"], "cite": cite}. Ask what can be explained in a few sentences: why something holds, why a method is built so, how two ideas differ, a short proof. "Explain why …", "Show that …", "How does … differ from …?" The points are what's graded, so make them the substance, not the wording; 2 to 4 of them.
+The rules for recall cards (minimum information, one thing per card) don't apply to exercises, but each still asks one question that makes sense alone, and cites its source.
 
 Quotes: copied exactly from the saved text (a sentence or two, math as it is there), so they can be found in it; check each with grep -F on the source file before you're done. Learn checks them too.
 

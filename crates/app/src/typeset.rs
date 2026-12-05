@@ -584,7 +584,7 @@ mod world {
     use typst::{Library, LibraryExt, World};
     use typst_layout::PagedDocument;
 
-    use super::{Glyph, Link, Look, Page, preamble, tm_theme};
+    use super::{BELOW, Glyph, Link, Look, Page, preamble, tm_theme};
 
     const SYSTEM_FONTS: &[&str] = &["/System/Library/Fonts/HelveticaNeue.ttc", "/System/Library/Fonts/Menlo.ttc"];
 
@@ -629,10 +629,7 @@ mod world {
 
         /// `source`, typeset as `look` says, or why not.
         pub fn typeset(&mut self, source: &str, look: &Look) -> Result<Page, String> {
-            self.main = Source::new(id("/main.typ"), format!("{}{source}\n", preamble(look)));
-            self.theme.1 = Bytes::new(tm_theme(look).into_bytes());
-            let compiled = typst::compile::<PagedDocument>(&*self).output;
-            let document = compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))?;
+            let document = self.laid_out(source, look)?;
             let page = document.pages().first().ok_or("nothing typeset")?;
             // Zoomed, a point is more pixels; drawn at the screen's resolution.
             let zoom = look.zoom_x100 as f32 / 100.;
@@ -662,6 +659,58 @@ mod world {
                 glyphs: std::sync::Arc::new(in_reading_order(glyphs)),
                 links: std::sync::Arc::new(links),
             })
+        }
+    }
+
+    impl Doc {
+        /// `source` laid out: with more room above or below, if what's in it reaches past
+        /// its page (tall math on the first line, say), so none of it is cut off.
+        pub(super) fn laid_out(&mut self, source: &str, look: &Look) -> Result<PagedDocument, String> {
+            self.theme.1 = Bytes::new(tm_theme(look).into_bytes());
+            let document = self.compile(&format!("{}{source}\n", preamble(look)))?;
+            let (above, below) = spill(&document);
+            if above < 0.25 && below < 0.25 {
+                return Ok(document);
+            }
+            let (top, under) = (if look.bare { 0. } else { 2. }, BELOW as f64);
+            let roomier = format!("#set page(margin: (x: 0pt, top: {}pt, bottom: {}pt))\n", top + above + 0.5, under + below + 0.5);
+            self.compile(&format!("{}{roomier}{source}\n", preamble(look)))
+        }
+
+        pub(super) fn compile(&mut self, main: &str) -> Result<PagedDocument, String> {
+            self.main = Source::new(id("/main.typ"), main.to_string());
+            let compiled = typst::compile::<PagedDocument>(&*self).output;
+            compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))
+        }
+    }
+
+    /// How far what's on the first page reaches past its top and its bottom, in points.
+    pub(super) fn spill(document: &PagedDocument) -> (f64, f64) {
+        let Some(page) = document.pages().first() else { return (0., 0.) };
+        let height = page.frame.size().y.to_pt();
+        let (mut top, mut bottom) = (0f64, height);
+        ink(&page.frame, Transform::identity(), &mut top, &mut bottom);
+        ((-top).max(0.), (bottom - height).max(0.))
+    }
+
+    /// How far the text in `frame`, placed by `ts`, reaches up and down: `top` and `bottom`
+    /// taken as far as it goes past them.
+    fn ink(frame: &Frame, ts: Transform, top: &mut f64, bottom: &mut f64) {
+        for (at, item) in frame.items() {
+            let here = ts.pre_concat(Transform::translate(at.x, at.y));
+            match item {
+                FrameItem::Group(group) => ink(&group.frame, here.pre_concat(group.transform), top, bottom),
+                FrameItem::Text(text) => {
+                    let bbox = text.bbox();
+                    for corner in [bbox.min, bbox.max] {
+                        let y = corner.transform(here).y.to_pt();
+                        if y.is_finite() {
+                            (*top, *bottom) = (top.min(y), bottom.max(y));
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -828,6 +877,22 @@ mod tests {
             let lowest = page.glyphs.iter().map(|g| g.y + g.h).fold(0., f32::max);
             assert!(lowest <= page.height, "{what}: glyphs reach {lowest}, the page {}", page.height);
         }
+    }
+
+    #[test]
+    fn tall_math_gets_the_room_it_needs_instead_of_being_cut_off() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let reply = look(600., 2., 1., &theme);
+        let tall = "$bb(E)_(p(x)) [ norm(nabla_x log p(x) - s_theta (x))_2^2 ]$";
+        let first = doc.laid_out("plain words", &reply).unwrap();
+        assert_eq!(world::spill(&first), (0., 0.), "plain text fits as it is");
+        let naive = doc.compile(&format!("{}{tall}\n", preamble(&reply))).unwrap();
+        assert!(world::spill(&naive).0 > 0.5, "as it was, the square reached above the page: {:?}", world::spill(&naive));
+        let laid = doc.laid_out(tall, &reply).unwrap();
+        let (above, below) = world::spill(&laid);
+        assert!(above < 0.01 && below < 0.01, "{above} {below}");
+        assert!(laid.pages()[0].frame.size().y > first.pages()[0].frame.size().y, "it's given more room");
     }
 
     #[test]

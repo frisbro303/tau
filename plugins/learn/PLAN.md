@@ -7,7 +7,10 @@ time, as slides with recall cards between them, reviewed with FSRS. It replaces 
 
 - A course is fixed once written: plain files, editable by hand.
 - One concept at a time: its slide, then its cards, then the next.
-- Cards are recall only: one ask, nothing to compute, no reference to the slide or a source.
+- Recall cards are recall only: one ask, nothing to compute, no reference to the slide or a source.
+- Exercises are for understanding and fluency: a problem worked on paper, its steps then shown
+  one at a time; or an explanation or argument written out and checked by an AI grader. They're
+  scheduled like the other cards.
 - Cards are worded by SuperMemo's twenty rules of formulating knowledge: understanding first (the
   slide), minimum information, cloze, no sets or enumerations, interference avoided, wording
   optimized, planned redundancy, sources, date stamps, priorities.
@@ -28,16 +31,21 @@ Courses are kept in `~/.tau/learn`, or another folder picked (iCloud Drive, say,
   sources.json    { "<key>": { "title", "authors", "year", "kind", "url", "file" } }
   sources/        what was fetched of them, kept: PDFs, pages as text
   <id>.typ        the concept's slide, Typst
-  <id>.json       { "title", "cites": [cite], "cards": [{ "id", "q", "a", "cite" }] }
+  <id>.json       { "title", "cites": [cite], "cards": [{ "id", "kind"?, "q", "steps"?, "a", "points"?, "cite" }] }
   reviews.jsonl   one line per review: { "card": "<concept>/<card>", "at": unix ms, "grade": 1..4 }
+  answers.jsonl   one line per answer checked: { "card", "at", "answer", "feedback", "grade" (the grader's) }
 ```
+
+A card's `kind` is `recall` (left out), `problem` (with `steps`, shown one at a time before `a`,
+the result) or `write` (graded against `a`, a model answer, and `points`, what a full answer
+makes).
 
 q and a are Typst. A cite is `{ "source": "<key>", "at": "p. 42" | "§3.2" | "Thm 4.1", "quote" }`:
 where in the source, and the passage it rests on, short, so it can be checked without the source
 open. A slide's `cites` are what it draws on; each card has the one its answer rests on.
 
 Card ids are stable: editing a card's text keeps its history, a new card gets a new id.
-`reviews.jsonl` is only appended to, so two devices' logs merge by union, sorted by `at`.
+`reviews.jsonl` and `answers.jsonl` are only appended to, so two devices' logs merge by union, sorted by `at`.
 
 ## Scheduling
 
@@ -72,6 +80,18 @@ Courses introduce; review retains. The two are kept apart.
   buttons). On a slide, Space or → goes on. A slide ends with its references; a card's shows under
   its answer, small, never in the question. `s` shows the cited passage, and opens the source at
   its place if it's kept.
+- A problem: Space shows its steps one at a time, then its answer; graded as a card is.
+- A written answer: an editor under the question, Typst as everywhere (math in `$…$`), its draft
+  kept till it's graded. ⌘↵ sends it to the grader, an agent of learn's own (Opus, no tools),
+  with the slide, the model answer, the points and the cited passage. Its verdict and feedback
+  stream in, and it suggests a grade: Space takes it, 1–4 another, `t` revises the answer and
+  checks it again (the grader remembers the first). Without models it says so, and the answer
+  is shown to grade by hand.
+- Asking: `?` (or "Ask about this in chat") opens a chat that learn owns, shown next to it, and
+  tells its agent what's in front of the user (the slide, or the card, its answer, what they
+  wrote and the grader's feedback; the answer not to be given away before it's shown), as it
+  changes. Asked to fix a slide or a card, the agent changes the course's files, which learn
+  rereads.
 - Sources: a course's references, each with what cites it.
 - Editing: clicking a slide, a question or an answer opens it in place, the cursor there, in
   sezai's editor: its page, its highlighting and Typst problems marked. A card is its question
@@ -99,4 +119,5 @@ which every agent's system prompt lists; the model reads it when asked for a cou
 3. Done: the study loop and home.
 4. Done: writing and changing courses in chat, through learn's skill; learn rereads the files.
 5. Done: editing in place, as sezai does.
-6. Later: weights fitted to the log; sync and the iPad app on the same files.
+6. Done: exercises (worked problems; written answers checked by an AI grader) and asking in chat.
+7. Later: weights fitted to the log; sync and the iPad app on the same files.

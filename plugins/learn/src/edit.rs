@@ -9,6 +9,7 @@ pub const SAVE_AFTER: u64 = 500;
 pub enum Part {
     Slide,
     Card(String),
+    Answer,
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +110,16 @@ impl Editing {
 }
 
 pub fn editor(id: &str) -> tau_protocol::Editor {
+    styled(id, keys())
+}
+
+pub fn answer_editor(id: &str) -> tau_protocol::Editor {
+    let mut keys: Vec<(String, Act)> = keys().into_iter().filter(|(key, _)| key != "tab" && key != "shift-tab" && key != "cmd-s").collect();
+    keys.extend([("tab".to_string(), Act::Indent), ("cmd-enter".to_string(), Act::Tell)]);
+    styled(id, keys)
+}
+
+fn styled(id: &str, keys: Vec<(String, Act)>) -> tau_protocol::Editor {
     let page = page::read("");
     tau_protocol::Editor {
         id: id.into(),
@@ -117,7 +128,7 @@ pub fn editor(id: &str) -> tau_protocol::Editor {
         font: Some(page.font.clone()),
         size: Some(page.size.round() as u8),
         leading: Some((page.leading * 100.).round() as u16),
-        keys: keys(),
+        keys,
         ..tau_protocol::Editor::default()
     }
 }

@@ -38,11 +38,32 @@ pub struct Cite {
     pub quote: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Recall,
+    Problem,
+    Write,
+}
+
+impl Kind {
+    fn recall(&self) -> bool {
+        *self == Kind::Recall
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Card {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Kind::recall")]
+    pub kind: Kind,
     pub q: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
     pub a: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<String>,
     pub cite: Option<Cite>,
 }
 
@@ -65,6 +86,15 @@ pub struct Review {
     pub grade: u8,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub card: String,
+    pub at: i64,
+    pub answer: String,
+    pub feedback: String,
+    pub grade: Option<u8>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct State {
     pub memory: Memory,
@@ -80,6 +110,7 @@ pub struct Course {
     pub sources: BTreeMap<String, Source>,
     pub concepts: Vec<Concept>,
     pub reviews: Vec<Review>,
+    pub attempts: Vec<Attempt>,
     pub states: HashMap<String, State>,
     pub problems: Vec<String>,
 }
@@ -101,6 +132,17 @@ pub fn parse_reviews(text: &str) -> Vec<Review> {
 
 pub fn reviews_text(reviews: &[Review]) -> String {
     reviews.iter().filter_map(|review| serde_json::to_string(review).ok()).map(|line| line + "\n").collect()
+}
+
+pub fn parse_attempts(text: &str) -> Vec<Attempt> {
+    let mut attempts: Vec<Attempt> = text.lines().filter_map(|line| serde_json::from_str(line.trim()).ok()).collect();
+    attempts.sort_by_key(|attempt| attempt.at);
+    attempts.dedup();
+    attempts
+}
+
+pub fn attempts_text(attempts: &[Attempt]) -> String {
+    attempts.iter().filter_map(|attempt| serde_json::to_string(attempt).ok()).map(|line| line + "\n").collect()
 }
 
 impl Course {
@@ -196,6 +238,13 @@ impl Course {
             }
             let mut cites: Vec<(String, &Cite)> = concept.cites.iter().map(|cite| (format!("{}'s slide", concept.id), cite)).collect();
             for card in &concept.cards {
+                let key = card_key(&concept.id, &card.id);
+                if card.kind == Kind::Problem && card.steps.is_empty() {
+                    problems.push(format!("problem {key} has no steps"));
+                }
+                if card.kind == Kind::Write && card.a.trim().is_empty() && card.points.is_empty() {
+                    problems.push(format!("{key} has nothing to grade by: no answer or points"));
+                }
                 match &card.cite {
                     Some(cite) => cites.push((format!("card {}", card_key(&concept.id, &card.id)), cite)),
                     None => problems.push(format!("card {} cites nothing", card_key(&concept.id, &card.id))),
@@ -244,7 +293,7 @@ mod tests {
     use super::*;
 
     fn course() -> Course {
-        let card = |id: &str| Card { id: id.into(), q: "q".into(), a: "a".into(), cite: None };
+        let card = |id: &str| Card { id: id.into(), q: "q".into(), a: "a".into(), ..Card::default() };
         let concept = |id: &str, cards: Vec<Card>| Concept { id: id.into(), title: id.into(), cites: vec![], cards, slide: String::new() };
         Course { concepts: vec![concept("one", vec![card("a"), card("b")]), concept("two", vec![card("c")])], ..Course::default() }
     }

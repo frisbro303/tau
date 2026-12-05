@@ -82,6 +82,7 @@ pub struct Chat {
     /// Those it owns; the tools offered its agent, and who offered them; and what's for the
     /// agent before it's there.
     owned: Vec<Open>,
+    granted: Vec<Grant>,
     offers: Vec<(String, u64)>,
     for_agent: Vec<Message>,
     /// How many items it was opened with: what of those doesn't typeset was told before.
@@ -121,6 +122,7 @@ impl Plugin for Chat {
             Event::Pressed(what) => self.pressed(&what, &mut out),
             Event::Plugins(report) => self.say(report, &mut out),
             Event::Message { from: Peer::Owner, body: Message::Text(said) } => self.say(said, &mut out),
+            Event::Message { from: Peer::Owner, body: body @ Message::Context { .. } } => self.to_agent(body, &mut out),
             Event::Message { from: Peer::Owner, body: Message::Do(what) } => {
                 if let Some((name, arg)) = commands::parse(&what) {
                     self.run_command(name, arg, &mut out);
@@ -133,11 +135,17 @@ impl Plugin for Chat {
                 }
             }
             Event::Started(key) => {
-                let plugin = self.owned.iter().find(|owned| owned.key == key).map(|owned| owned.plugin.clone());
-                let given = helpers().into_iter().find(|(helper, _)| plugin.as_deref() == Some(*helper)).map(|(_, given)| given);
-                out.extend(given.into_iter().flatten().map(|grant| Effect::Grant { to: key, grant }));
+                let has = |grant: &Grant| self.granted.iter().any(|mine| mine.covers(grant));
+                out.extend(self.due(key).into_iter().filter(has).map(|grant| Effect::Grant { to: key, grant }));
                 self.to_agent_waiting(&mut out);
             }
+            Event::Granted(grant) => {
+                for owned in &self.owned {
+                    out.extend(self.due(owned.key).into_iter().filter(|due| grant.covers(due)).map(|due| Effect::Grant { to: owned.key, grant: due }));
+                }
+                self.granted.push(grant);
+            }
+            Event::Revoked(grant) => self.granted.retain(|mine| !grant.covers(mine)),
             Event::Ended(key) => self.offers.retain(|(_, by)| *by != key),
             Event::Failed(why) => self.push(Item::Error(why), &mut out),
             Event::Closing => {
@@ -152,6 +160,11 @@ impl Plugin for Chat {
 }
 
 impl Chat {
+    fn due(&self, key: u64) -> Vec<Grant> {
+        let plugin = self.owned.iter().find(|owned| owned.key == key).map(|owned| owned.plugin.as_str());
+        helpers().into_iter().find(|(helper, _)| plugin == Some(*helper)).map(|(_, due)| due).unwrap_or_default()
+    }
+
     fn owned_of(&self, plugin: &str) -> Option<u64> {
         self.owned.iter().find(|owned| owned.plugin == plugin).map(|owned| owned.key)
     }
@@ -634,6 +647,9 @@ mod tests {
     fn it_starts_what_it_owns_and_gives_each_its_part() {
         let mut chat = Chat::default();
         let opened = chat.handle(Event::Opened { saved: None }, 0);
+        for grant in [Grant::Models, Grant::Tools] {
+            chat.handle(Event::Granted(grant), 0);
+        }
         let started: Vec<&Effect> = opened.iter().filter(|e| matches!(e, Effect::Start(_))).collect();
         let new = |plugin: &str| Effect::Start(Target::New(plugin.into()));
         assert_eq!(started, [&new("agent"), &new("mistakes"), &new("editors")], "the agent first");
@@ -650,6 +666,22 @@ mod tests {
     }
 
     #[test]
+    fn what_it_is_given_late_it_passes_on_to_those_due_it() {
+        let mut chat = Chat::default();
+        chat.handle(Event::Opened { saved: None }, 0);
+        chat.handle(Event::Open(vec![Open { key: 5, plugin: "agent".into(), ..Open::default() }]), 0);
+        let given = chat.handle(Event::Started(5), 0);
+        assert!(!given.iter().any(|e| matches!(e, Effect::Grant { .. })), "it gives only what it has");
+        let given = chat.handle(Event::Granted(Grant::Models), 0);
+        assert!(given.contains(&Effect::Grant { to: 5, grant: Grant::Models }), "given models, its agent gets them");
+        let given = chat.handle(Event::Granted(Grant::Clipboard), 0);
+        assert!(!given.iter().any(|e| matches!(e, Effect::Grant { .. })), "but nothing it isn't due");
+        chat.handle(Event::Revoked(Grant::Models), 0);
+        chat.handle(Event::Open(vec![Open { key: 5, plugin: "agent".into(), ..Open::default() }, Open { key: 6, plugin: "agent".into(), ..Open::default() }]), 0);
+        assert!(!chat.handle(Event::Started(6), 0).contains(&Effect::Grant { to: 6, grant: Grant::Models }), "taken back, it's not given");
+    }
+
+    #[test]
     fn what_didnt_typeset_goes_to_all_it_owns_and_what_they_say_to_the_agent() {
         let mut chat = with_owned();
         send(&mut chat, "price?", When::Next);
@@ -663,6 +695,9 @@ mod tests {
         }
         let context = Message::Context { tag: "typst-lessons".into(), about: String::new(), text: "escape $".into(), alone: true };
         assert_eq!(but_presence(from(&mut chat, 1, context.clone())), [Effect::Send { to: Peer::Child(0), body: context }]);
+        let learning = Message::Context { tag: "learn".into(), about: "What's studied".into(), text: "the slide".into(), alone: true };
+        let told = chat.handle(Event::Message { from: Peer::Owner, body: learning.clone() }, 0);
+        assert_eq!(but_presence(told), [Effect::Send { to: Peer::Child(0), body: learning }], "a chat's owner tells its agent what's in front of the user, too");
         let mut again = with_owned();
         again.handle(Event::Opened { saved: chat.save() }, 0);
         let reopened = again.handle(Event::Untypeset { block: reply, text: "It costs $5.".into(), why: "unclosed delimiter".into() }, 0);
