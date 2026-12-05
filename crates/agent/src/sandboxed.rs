@@ -78,7 +78,22 @@ fn shipped(name: &str) -> Option<PathBuf> {
     let bundled = exe.parent()?.parent()?.join(format!("Resources/plugins/{name}.wasm"));
     let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/{name}/target/wasm32-unknown-unknown/release/{name}.wasm"));
     let made = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    [bundled, built].into_iter().filter(|file| file.is_file()).max_by_key(made)
+    let mut both: Vec<PathBuf> = [bundled, built].into_iter().filter(|file| file.is_file()).collect();
+    both.sort_by_key(|file| std::cmp::Reverse(made(file)));
+    both.iter().find(|file| fits(file)).or(both.first()).cloned()
+}
+
+fn fits(file: &PathBuf) -> bool {
+    static FITS: std::sync::Mutex<Vec<(PathBuf, Option<std::time::SystemTime>, bool)>> = std::sync::Mutex::new(Vec::new());
+    let made = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let mut known = FITS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((.., fits)) = known.iter().find(|(had, when, _)| had == file && *when == made) {
+        return *fits;
+    }
+    let fits = std::fs::read(file).is_ok_and(|wasm| crate::plugins::Resident::fits(&wasm));
+    known.retain(|(had, ..)| had != file);
+    known.push((file.clone(), made, fits));
+    fits
 }
 
 /// One of tau's own, `name`. If there's none, opening it says so.
@@ -151,6 +166,7 @@ impl Sandboxed {
             let text = format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name);
             let said = Node::Text(Text { text, tone: Some(Tone::Danger), ..Text::default() });
             let node = Node::Frame(Frame { children: vec![said], fill: Some(Fill::Failure), pad: (12, 8), ..Frame::default() });
+            out.push(Effect::Layout(Node::Column(vec![Node::Blocks { empty: None }])));
             out.push(Effect::Show { block: u64::MAX, node, growing: false });
             out.push(Effect::Agent(MAIN, Command::Cancel));
         }
@@ -207,6 +223,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_built_for_another_tau_says_so_where_it_is_seen() {
+        let (dir, plugin) = scratch("another", b"\0asm\x01\0\0\0");
+        let mut inside = plugin.open();
+        let out = inside.handle(Event::Opened { saved: None }, 0);
+        assert!(matches!(&out[0], Effect::Layout(Node::Column(laid)) if laid == &[Node::Blocks { empty: None }]), "{out:?}");
+        assert!(format!("{out:?}").contains("built for another version of tau: relaunch tau"));
+        assert!(!fits(&plugin.file));
+        assert!(fits(&dir.join("chat.wasm")) == fits(&plugin.file));
+        std::fs::write(&plugin.file, chat()).unwrap();
+        assert!(fits(&plugin.file), "known again once it's changed");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn chat_in_the_sandbox_goes_on_with_what_was_saved() {
         let (dir, plugin) = scratch("chat", &chat());
         let mut inside = plugin.open();
@@ -229,7 +259,7 @@ mod tests {
         let (dir, plugin) = scratch("broken", b"not wasm");
         let mut broken = plugin.open();
         let first = broken.handle(Event::Opened { saved: None }, 0);
-        assert!(matches!(first[0], Effect::Show { .. }), "{first:?}");
+        assert!(matches!(first[..2], [Effect::Layout(_), Effect::Show { .. }]), "laid out, so it's seen: {first:?}");
         assert_eq!(broken.save(), None);
         assert_eq!(broken.handle(Event::Key { field: None, key: Key::Escape }, 0), [Effect::Agent(MAIN, Command::Cancel)]);
         std::fs::remove_dir_all(dir).unwrap();

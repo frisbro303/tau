@@ -145,7 +145,9 @@ The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
 (`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
 one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
 file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat and those it starts)
-are allowed from the start.
+are allowed from the start. A session plugin says which protocol it was built against
+(`protocol`, from `crates/protocol`'s source); one built for another tau isn't run, and says so,
+and of tau's own the newer build is taken only if it fits the tau that's running.
 
 Either kind may register skills too (the `skilled` and `skilled-session` worlds): instructions
 for a kind of task, each a name, a line on when it's for, and its text. Every agent's system prompt

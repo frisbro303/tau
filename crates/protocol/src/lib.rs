@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+include!(concat!(env!("OUT_DIR"), "/protocol.rs"));
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub provider: String,

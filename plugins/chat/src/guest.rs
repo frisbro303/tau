@@ -26,6 +26,10 @@ impl Guest for Exported {
     fn save() -> Option<String> {
         CHAT.with_borrow(|chat| chat.save())
     }
+
+    fn protocol() -> String {
+        tau_protocol::PROTOCOL.into()
+    }
 }
 
 export!(Exported);

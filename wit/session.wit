@@ -4,6 +4,7 @@ world session {
   export name: func() -> string;
   export handle: func(event: string, now: u64) -> string;
   export save: func() -> option<string>;
+  export protocol: func() -> string;
 }
 
 world skilled-session {

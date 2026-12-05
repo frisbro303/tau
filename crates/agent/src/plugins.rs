@@ -42,6 +42,8 @@ const TICK: Duration = Duration::from_millis(50);
 
 const ANSWER: Duration = Duration::from_secs(10);
 
+const ANOTHER_TAU: &str = "it was built for another version of tau: relaunch tau, or build it again";
+
 pub struct Resident {
     store: Store<State>,
     session: session_wit::Session,
@@ -52,9 +54,15 @@ impl Resident {
         let component = compiled_bytes(wasm.to_vec())?;
         let mut store = store(Arc::new(AtomicBool::new(false)));
         store.data_mut().deadline = Instant::now() + ANSWER;
-        let session =
-            session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|e| format!("not a tau session plugin: {e}"))?;
+        let session = session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|_| ANOTHER_TAU.to_string())?;
+        if session.call_protocol(&mut store).map_err(|e| e.to_string())? != tau_protocol::PROTOCOL {
+            return Err(ANOTHER_TAU.to_string());
+        }
         Ok(Self { store, session })
+    }
+
+    pub fn fits(wasm: &[u8]) -> bool {
+        Self::open(wasm).is_ok()
     }
 
     pub fn name(&mut self) -> Result<String, String> {

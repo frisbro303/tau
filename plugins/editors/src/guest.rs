@@ -28,6 +28,10 @@ impl Guest for Exported {
     fn save() -> Option<String> {
         PLUGIN.with_borrow(|plugin| plugin.save())
     }
+
+    fn protocol() -> String {
+        tau_protocol::PROTOCOL.into()
+    }
 }
 
 export!(Exported);

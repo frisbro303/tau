@@ -26,6 +26,10 @@ impl Guest for Exported {
     fn save() -> Option<String> {
         SEZAI.with_borrow(|sezai| sezai.save())
     }
+
+    fn protocol() -> String {
+        tau_protocol::PROTOCOL.into()
+    }
 }
 
 export!(Exported);

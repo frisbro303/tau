@@ -29,6 +29,10 @@ impl Guest for Exported {
         PLUGIN.with_borrow(|plugin| plugin.save())
     }
 
+    fn protocol() -> String {
+        tau_protocol::PROTOCOL.into()
+    }
+
     fn skills() -> Vec<Skill> {
         vec![Skill { name: crate::guide::NAME.into(), description: crate::guide::DESCRIPTION.into(), text: crate::guide::GUIDE.into() }]
     }
