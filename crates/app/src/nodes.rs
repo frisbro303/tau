@@ -3,8 +3,15 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, FontWeight, Hsla, Window, div, img, prelude::*};
-use tau_protocol::{Fill, Node, Round, Text, Tone, elapsed};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Bounds, Context, Corners, DispatchPhase, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage,
+    ScrollWheelEvent, Window, canvas, div, img, prelude::*,
+};
+use tau_protocol::{Fill, Node, Pointer, Round, Text, Tone, elapsed};
 
 use crate::theme::Theme;
 use crate::zoom::px;
@@ -17,10 +24,20 @@ pub trait Host: Sized + 'static {
 
     fn field(&self, id: &str) -> AnyElement;
 
+    fn editor(&self, id: &str) -> Option<gpui::Entity<crate::ui::editor::Editor>>;
+
     /// What the host it's in puts where it has [`Node::Beside`].
     fn beside(&self) -> &[Node];
 
     fn blocks(&self) -> AnyElement;
+
+    /// What canvas `id` was last painted with.
+    fn painted(&self, id: &str) -> Option<Arc<RenderImage>>;
+
+    /// Canvas `id` is `width` by `height` points, at `scale` pixels to a point.
+    fn sized(&mut self, id: String, size: (f32, f32, f32), window: &mut Window, cx: &mut Context<Self>);
+
+    fn pointer(&mut self, id: String, pointer: Pointer, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// Slots given out so far. What's typeset and selected is known by slot, so no two
@@ -161,8 +178,17 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             }
         }
         Node::Session { key, .. } => host.session(*key),
-        Node::Field { id, .. } | Node::Editor(tau_protocol::Editor { id, .. }) => host.field(id),
+        Node::Field { id, .. } => host.field(id),
+        Node::Editor(tau_protocol::Editor { id, .. }) => {
+            if let Some(editor) = host.editor(id) {
+                let below = editor.read(cx).below();
+                let drawn = below.iter().map(|node| draw(host, node, place, width, theme, window, cx)).collect();
+                editor.update(cx, |editor, _| editor.set_below(drawn));
+            }
+            host.field(id)
+        }
         Node::Blocks { .. } => host.blocks(),
+        Node::Canvas { id, height } => drawn_canvas(host, id.clone(), f32::from(*height) * zoom, cx),
         Node::Column(children) => {
             place.in_row = false;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, width, theme, window, cx)).collect();
@@ -272,4 +298,81 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
             .child(div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
             .into_any_element(),
     }
+}
+
+thread_local! {
+    /// The canvas the pointer was pressed in, while it's held: by its host, and its id.
+    static PRESSED: std::cell::RefCell<Option<(gpui::EntityId, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A canvas: what its plugin painted, stretched to it; its size told when it changes, and the
+/// pointer while it's pressed in it (drags go on outside it).
+fn drawn_canvas<V: Host>(host: &V, id: String, height: f32, cx: &mut Context<V>) -> AnyElement {
+    let image = host.painted(&id);
+    let this = cx.entity().downgrade();
+    let key = (cx.entity_id(), id.clone());
+    let size = move |bounds: Bounds<Pixels>, window: &Window| (f32::from(bounds.size.width), f32::from(bounds.size.height), window.scale_factor());
+    let told: Rc<Cell<Option<(f32, f32, f32)>>> = Rc::default();
+    div()
+        .w_full()
+        .h(gpui::px(height))
+        .flex_none()
+        .child(
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, cx| {
+                    if let Some(image) = image {
+                        window.paint_image(bounds, Corners::default(), image, 0, false).ok();
+                    }
+                    let now = size(bounds, window);
+                    if told.get() != Some(now) {
+                        told.set(Some(now));
+                        let (this, id) = (this.clone(), id.clone());
+                        window.defer(cx, move |window, cx| {
+                            this.update(cx, |host, cx| host.sized(id, now, window, cx)).ok();
+                        });
+                    }
+                    let pressed = move || PRESSED.with_borrow(|pressed| pressed.as_ref() == Some(&key));
+                    let at = move |position: gpui::Point<Pixels>| (f32::from(position.x - bounds.origin.x), f32::from(position.y - bounds.origin.y));
+                    let tell = {
+                        let (this, id) = (this.clone(), id.clone());
+                        move |pointer: Pointer, xy: (f32, f32), window: &mut Window, cx: &mut gpui::App| {
+                            this.update(cx, |host, cx| host.pointer(id.clone(), pointer, xy, window, cx)).ok();
+                        }
+                    };
+                    let (down, tell_down) = ((this.entity_id(), id.clone()), tell.clone());
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left && bounds.contains(&event.position) {
+                            PRESSED.set(Some(down.clone()));
+                            tell_down(Pointer::Down, at(event.position), window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                    let (moving, tell_move) = (pressed.clone(), tell.clone());
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && moving() {
+                            tell_move(Pointer::Move, at(event.position), window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                    let (up, tell_up) = (pressed, tell.clone());
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && up() {
+                            PRESSED.set(None);
+                            tell_up(Pointer::Up, at(event.position), window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && bounds.contains(&event.position) && event.modifiers.platform {
+                            let delta = event.delta.pixel_delta(gpui::px(16.));
+                            tell(Pointer::Scroll { dx: f32::from(delta.x), dy: f32::from(delta.y) }, at(event.position), window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }

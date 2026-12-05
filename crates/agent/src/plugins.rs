@@ -69,6 +69,10 @@ impl Resident {
         self.ask(|session, store| session.call_save(store))
     }
 
+    pub fn pixels(&mut self, canvas: &str) -> Result<Vec<u8>, String> {
+        self.ask(|session, store| session.call_pixels(store, canvas))
+    }
+
     fn ask<R>(&mut self, call: impl FnOnce(&session_wit::Session, &mut Store<State>) -> wasmtime::Result<R>) -> Result<R, String> {
         self.store.data_mut().deadline = Instant::now() + ANSWER;
         self.store.set_epoch_deadline(1);

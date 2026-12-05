@@ -21,7 +21,7 @@ use tau_agent::host::{Host as Agents, Incoming};
 use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Node, Open, Pick, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Bytes, Effect, Event, Fill, Frame, Key, Listed, Node, Open, Pick, Plugin, Pointer, Request, Round, Scroll, Target, Text, Tone, When};
 
 use crate::nodes::{Host, Place, draw};
 use crate::theme::theme;
@@ -140,6 +140,8 @@ pub struct Surface {
     fields: BTreeMap<String, Field>,
     /// What the user's picked for its plugin: it can read and write these, and what's in them.
     granted: Vec<PathBuf>,
+    /// What its plugin's canvases were last painted with.
+    painted: BTreeMap<String, std::sync::Arc<gpui::RenderImage>>,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -200,6 +202,7 @@ impl Surface {
             ending: false,
             fields: BTreeMap::new(),
             granted: vec![],
+            painted: BTreeMap::new(),
             beside: vec![],
             shown: false,
             unseen: false,
@@ -384,6 +387,25 @@ impl Surface {
             Effect::Write { path, text } => {
                 let done = granted(&self.granted, &path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
                 Some(Event::Wrote { path, done })
+            }
+            Effect::Load(path) => {
+                let bytes = granted(&self.granted, &path).and_then(|file| std::fs::read(file).map(Bytes).map_err(|e| e.to_string()));
+                Some(Event::Loaded { path, bytes })
+            }
+            Effect::Paint { canvas, width, height } => {
+                let mut pixels = self.plugin.pixels(&canvas);
+                if pixels.len() == width as usize * height as usize * 4 {
+                    for pixel in pixels.chunks_exact_mut(4) {
+                        pixel.swap(0, 2);
+                    }
+                    if let Some(frame) = image::RgbaImage::from_raw(width, height, pixels) {
+                        let image = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)]));
+                        if let Some(old) = self.painted.insert(canvas, image) {
+                            cx.drop_image(old, Some(window));
+                        }
+                    }
+                }
+                None
             }
             Effect::List(path) => {
                 let files = granted(&self.granted, &path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
@@ -1003,12 +1025,31 @@ impl Host for Surface {
         }
     }
 
+    fn editor(&self, id: &str) -> Option<Entity<Editor>> {
+        match self.fields.get(id).map(|field| &field.view) {
+            Some(View::Text(editor)) => Some(editor.clone()),
+            _ => None,
+        }
+    }
+
     fn beside(&self) -> &[Node] {
         &self.beside
     }
 
     fn blocks(&self) -> AnyElement {
         self.drawn_blocks.borrow_mut().take().unwrap_or_else(|| div().flex_1().into_any_element())
+    }
+
+    fn painted(&self, id: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        self.painted.get(id).cloned()
+    }
+
+    fn sized(&mut self, canvas: String, (width, height, scale): (f32, f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(Event::Sized { canvas, width, height, scale }, window, cx);
+    }
+
+    fn pointer(&mut self, canvas: String, pointer: Pointer, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(Event::Pointer { canvas, pointer, x, y }, window, cx);
     }
 }
 

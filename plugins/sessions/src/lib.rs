@@ -378,6 +378,10 @@ mod guest {
         fn save() -> Option<String> {
             Some(super::SESSIONS.with_borrow(|sessions| sessions.save()))
         }
+
+        fn pixels(_: String) -> Vec<u8> {
+            Vec::new()
+        }
     }
 
     export!(Exported);

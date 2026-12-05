@@ -178,6 +178,10 @@ impl Plugin for Sandboxed {
     fn save(&self) -> Option<String> {
         self.call(Resident::save).flatten()
     }
+
+    fn pixels(&mut self, canvas: &str) -> Vec<u8> {
+        self.call(|instance| instance.pixels(canvas)).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

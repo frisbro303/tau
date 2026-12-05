@@ -275,6 +275,12 @@ pub enum Node {
     /// (Edited), and where the selection is (Selected); `SetField` sets it all anew, `Edit`
     /// part of it, and `Mark` says how it looks.
     Editor(Editor),
+    /// Pixels its plugin paints (`Paint`), as wide as it's given and `height` tall: its size
+    /// is told (`Sized`), and what the pointer does in it (`Pointer`).
+    Canvas {
+        id: String,
+        height: u16,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -361,6 +367,11 @@ pub enum Look {
     Show {
         text: String,
         style: Style,
+    },
+    /// `node`, `height` tall, under the line the mark ends on.
+    Below {
+        node: Box<Node>,
+        height: u16,
     },
 }
 
@@ -463,6 +474,72 @@ pub enum Event {
         tag: u64,
         problems: Vec<Problem>,
     },
+    /// A file's bytes, as `Load` asked.
+    Loaded {
+        path: String,
+        bytes: Result<Bytes, String>,
+    },
+    /// A canvas's size, in points, and how many pixels are a point there.
+    Sized {
+        canvas: String,
+        width: f32,
+        height: f32,
+        scale: f32,
+    },
+    /// What the pointer did in a canvas: where, in points from its top left; `now` in ms.
+    Pointer {
+        canvas: String,
+        pointer: Pointer,
+        x: f32,
+        y: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Pointer {
+    Down,
+    Move,
+    Up,
+    /// The wheel, or two fingers: by how much.
+    Scroll {
+        dx: f32,
+        dy: f32,
+    },
+}
+
+/// Bytes, as base64 between tau and its plugins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bytes(pub Vec<u8>);
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+impl Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(self.0.len().div_ceil(3) * 4);
+        for chunk in self.0.chunks(3) {
+            let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+            for i in 0..4 {
+                out.push(if i <= chunk.len() { BASE64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        serializer.serialize_str(&out)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let value = |c: u8| BASE64.iter().position(|&b| b == c).map(|v| v as u32);
+        let mut out = Vec::with_capacity(text.len() / 4 * 3);
+        for chunk in text.trim_end_matches('=').as_bytes().chunks(4) {
+            let mut n = 0;
+            for (i, &c) in chunk.iter().enumerate() {
+                n |= value(c).ok_or_else(|| serde::de::Error::custom("not base64"))? << (18 - 6 * i);
+            }
+            out.extend((0..chunk.len().saturating_sub(1)).map(|i| (n >> (16 - 8 * i)) as u8));
+        }
+        Ok(Bytes(out))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -548,10 +625,38 @@ pub enum Effect {
         source: String,
     },
     Scroll(Scroll),
+    /// A file's bytes, told as `Loaded`.
+    Load(String),
+    /// Canvas `canvas` is to show what `pixels` gives for it now: `width` by `height` pixels.
+    Paint {
+        canvas: String,
+        width: u32,
+        height: u32,
+    },
 }
 
 pub trait Plugin {
     fn name(&self) -> &str;
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect>;
     fn save(&self) -> Option<String>;
+    /// What a canvas it painted shows: RGBA, top row first.
+    fn pixels(&mut self, _canvas: &str) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod bytes {
+    use super::Bytes;
+
+    #[test]
+    fn bytes_go_as_base64_and_come_back() {
+        for n in 0..7 {
+            let bytes = Bytes((0..n).map(|i| (i * 97 + 13) as u8).collect());
+            let sent = serde_json::to_string(&bytes).unwrap();
+            assert_eq!(serde_json::from_str::<Bytes>(&sent).unwrap(), bytes);
+        }
+        assert_eq!(serde_json::to_string(&Bytes(b"Man".to_vec())).unwrap(), "\"TWFu\"");
+        assert_eq!(serde_json::to_string(&Bytes(b"Ma".to_vec())).unwrap(), "\"TWE=\"");
+    }
 }

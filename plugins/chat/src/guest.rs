@@ -26,6 +26,10 @@ impl Guest for Exported {
     fn save() -> Option<String> {
         CHAT.with_borrow(|chat| chat.save())
     }
+
+    fn pixels(canvas: String) -> Vec<u8> {
+        CHAT.with_borrow_mut(|chat| chat.pixels(&canvas))
+    }
 }
 
 export!(Exported);
