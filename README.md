@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="tau: a small coding agent, in a window" width="100%">
+  <img src="assets/banner.png" alt="tau" width="100%">
 </p>
 
 <p align="center">

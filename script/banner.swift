@@ -42,11 +42,7 @@ let restInk = CTLineGetImageBounds(rest, ctx)
 let gap: CGFloat = -10
 let wordWidth = ink.width + gap + restInk.maxX
 
-let tagline = line("A small coding agent, in a window.", NSFont.systemFont(ofSize: 64, weight: .regular) as CTFont, rgb(0x9aa1ad))
-let tagInk = CTLineGetImageBounds(tagline, ctx)
-let spacing: CGFloat = 90
-let blockHeight = xHeight + spacing + tagInk.height
-let baseline = (height + blockHeight) / 2 - xHeight
+let baseline = (height - xHeight) / 2
 let left = (width - wordWidth) / 2
 
 let backdrop = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "turn"
@@ -58,7 +54,7 @@ case "glow":
 case "turn":
     ctx.setStrokeColor(rgb(0xa798d7, 0.14))
     ctx.setLineWidth(4)
-    ctx.addEllipse(in: CGRect(x: centre.x - 540, y: centre.y - 540, width: 1080, height: 1080))
+    ctx.addEllipse(in: CGRect(x: centre.x - 420, y: centre.y - 420, width: 840, height: 840))
     ctx.strokePath()
 case "dots":
     ctx.setFillColor(rgb(0xa798d7, 0.10))
@@ -76,8 +72,6 @@ ctx.textPosition = CGPoint(x: left - ink.minX, y: baseline - ink.minY)
 CTLineDraw(tau, ctx)
 ctx.textPosition = CGPoint(x: left + ink.width + gap, y: baseline)
 CTLineDraw(rest, ctx)
-ctx.textPosition = CGPoint(x: (width - tagInk.width) / 2 - tagInk.minX, y: baseline - spacing - tagInk.maxY)
-CTLineDraw(tagline, ctx)
 
 let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out))
