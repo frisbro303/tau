@@ -33,13 +33,14 @@ ctx.drawLinearGradient(
 let violet = rgb(0xa798d7)
 let sans = NSFont.systemFont(ofSize: 280, weight: .semibold) as CTFont
 let xHeight = CTFontGetXHeight(sans)
-let math = { (size: CGFloat) in line("\u{1D70F}", CTFontCreateWithName("STIX Two Math" as CFString, size, nil), violet, stroke: -4) }
+let math = { (size: CGFloat) in line("\u{1D70F}", CTFontCreateWithName("STIX Two Math" as CFString, size, nil), violet, stroke: -3) }
 let probe = CTLineGetImageBounds(math(100), ctx)
-let tau = math(100 * xHeight * 1.12 / probe.height)
+let overshoot = xHeight * 0.02
+let tau = math(100 * (xHeight + 3 * overshoot) / probe.height)
 let ink = CTLineGetImageBounds(tau, ctx)
 let rest = line("au", sans, rgb(0xeceef2), kern: -4)
 let restInk = CTLineGetImageBounds(rest, ctx)
-let gap: CGFloat = -10
+let gap: CGFloat = 2
 let wordWidth = ink.width + gap + restInk.maxX
 
 let baseline = (height - xHeight) / 2
@@ -68,7 +69,7 @@ default:
     break
 }
 
-ctx.textPosition = CGPoint(x: left - ink.minX, y: baseline - ink.minY)
+ctx.textPosition = CGPoint(x: left - ink.minX, y: baseline - overshoot - ink.minY)
 CTLineDraw(tau, ctx)
 ctx.textPosition = CGPoint(x: left + ink.width + gap, y: baseline)
 CTLineDraw(rest, ctx)
