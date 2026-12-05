@@ -130,6 +130,10 @@ pub struct Write {
     next_figure: u64,
     /// The version of the text they're of.
     figured: Option<u64>,
+    /// The document's project, for paths from its root; until it's known, the folders it could
+    /// be, nearest first, with whether each is one, once that's known.
+    root: Option<String>,
+    roots: Vec<(String, Option<bool>)>,
 }
 
 /// A figure, under a call to `#widget`, in a session of its own once that's started.
@@ -185,6 +189,7 @@ impl Plugin for Write {
                 }
             }
             Event::Started(key) => self.figure_started(key, &mut out),
+            Event::Files { path, files } => self.looked_for_root(&path, files.as_deref().is_ok_and(figures::marks_a_project)),
             Event::Closing => {
                 if self.edited() {
                     self.write(&mut out);
@@ -234,7 +239,11 @@ impl Write {
         self.checked.clear();
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         (self.path, self.on_disk, self.writing, self.loading, self.failed) = (Some(path.clone()), None, None, true, None);
-        out.extend([Effect::Describe(name), Effect::Read(path), Effect::Save]);
+        out.extend([Effect::Describe(name), Effect::Read(path.clone()), Effect::Save]);
+        self.root = None;
+        self.roots = figures::candidates(&path).into_iter().map(|folder| (folder, None)).collect();
+        out.extend(self.roots.iter().map(|(folder, _)| Effect::List(folder.clone())));
+        self.figured = None;
         if !std::mem::replace(&mut self.looking, true) {
             out.push(Effect::Wake { after: LOOK_EVERY, tag: "look".into() });
         }
@@ -785,7 +794,7 @@ impl Write {
         self.figured = Some(self.version);
         let Some(document) = self.path.clone() else { return };
         let calls: Vec<figures::Call> =
-            figures::calls(self.tree()).into_iter().filter_map(|call| Some(figures::Call { src: figures::resolved(&call.src, &document)?, ..call })).collect();
+            figures::calls(self.tree()).into_iter().filter_map(|call| Some(figures::Call { src: figures::resolved(&call.src, &document, self.root.as_deref())?, ..call })).collect();
         let mut had = std::mem::take(&mut self.figures);
         for call in calls {
             match had.iter().position(|figure| figure.call.src == call.src) {
@@ -807,6 +816,19 @@ impl Write {
             }
         }
         out.extend(had.into_iter().filter_map(|gone| gone.key).map(Effect::CloseSession));
+    }
+
+    /// Whether `folder` is a project's: the project's the nearest that is, once all nearer are
+    /// known not to be (or the document's folder, if none is).
+    fn looked_for_root(&mut self, folder: &str, project: bool) {
+        let Some(ix) = self.roots.iter().position(|(candidate, _)| candidate == folder) else { return };
+        self.roots[ix].1 = Some(project);
+        let found = match self.roots.iter().position(|(_, project)| *project != Some(false)) {
+            Some(ix) if self.roots[ix].1 == Some(true) => Some(self.roots[ix].0.clone()),
+            Some(_) => return,
+            None => self.roots.first().map(|(folder, _)| folder.clone()),
+        };
+        (self.root, self.roots, self.figured) = (found, vec![], None);
     }
 
     /// A figure's session has started: it's given the figure's file, and told how to show it.
@@ -1104,6 +1126,20 @@ mod tests {
 
     fn key(write: &mut Write, keystroke: &str) -> Vec<Effect> {
         write.handle(Event::Keystroke { field: TEXT.into(), keystroke: keystroke.into() }, 0)
+    }
+
+    #[test]
+    fn a_figure_from_the_projects_root_waits_for_the_root_to_be_found() {
+        let mut write = Write::default();
+        let opened = given(&mut write, "/Users/me/blog/posts/a/main.typ", "#widget(\"/shared/x.wgw\")\n");
+        assert!(opened.contains(&Effect::List("/Users/me/blog/posts".into())));
+        assert!(!opened.iter().any(|e| matches!(e, Effect::Start(_))), "not till the root's known");
+        let none = Ok(vec!["main.typ".to_string()]);
+        write.handle(Event::Files { path: "/Users/me/blog/posts/a".into(), files: none.clone() }, 0);
+        write.handle(Event::Files { path: "/Users/me/blog/posts".into(), files: none }, 0);
+        let found = write.handle(Event::Files { path: "/Users/me/blog".into(), files: Ok(vec![".git/".into(), "site.typ".into()]) }, 0);
+        assert!(found.contains(&Effect::Start(Target::New("wgw".into()))));
+        assert!(write.handle(Event::Started(3), 0).contains(&Effect::Give { to: 3, path: "/Users/me/blog/shared/x.wgw".into() }));
     }
 
     #[test]

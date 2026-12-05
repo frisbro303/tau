@@ -1,7 +1,8 @@
 //! wgw figures, live: under each `#widget(path("figures/x.wgw"), …)` (tdg's figure for wgw),
 //! the figure as the page will have it, a session of the `wgw` plugin that turns as it's
-//! dragged, as in Sezai. Its file is next to the document; what it reads of the call: `view`
-//! (a turn and tilt, then a scale), `up` and `height`.
+//! dragged, as in Sezai. Its file is next to the document, or (a path starting with `/`) in
+//! its project, as in Typst; what it reads of the call: `view` (a turn and tilt, then a
+//! scale), `up`, `pick` and `height`.
 
 use serde_json::{Value, json};
 use typst_syntax::ast::{self, Expr};
@@ -54,6 +55,7 @@ fn read(call: ast::FuncCall, to: usize) -> Option<Call> {
                     view["view"] = json!(numbers);
                 }
                 ("up", Expr::Str(up)) => view["up"] = json!(up.get().as_str()),
+                ("pick", Expr::Str(pick)) => view["pick"] = json!(pick.get().as_str()),
                 ("height", expr) => height = length(expr).unwrap_or(HEIGHT),
                 _ => {}
             },
@@ -109,12 +111,32 @@ fn length(expr: Expr) -> Option<f64> {
     }
 }
 
-/// A figure's file: next to the document (none from its project's root, for now).
-pub fn resolved(src: &str, document: &str) -> Option<String> {
-    if src.starts_with('/') {
-        return None;
+/// What marks a project's folder.
+const MARKERS: [&str; 7] = [".git/", "package.json", "Cargo.toml", "typst.toml", "pyproject.toml", "go.mod", ".sezai/"];
+
+/// The folders a document's project could be, nearest first: its own and up to five above
+/// it, none of them a home folder or above one.
+pub fn candidates(document: &str) -> Vec<String> {
+    let mut folder = document.rsplit_once('/').map_or("", |(folder, _)| folder).to_string();
+    let mut out = vec![];
+    while out.len() < 6 && folder.matches('/').count() > 2 {
+        out.push(folder.clone());
+        folder = folder.rsplit_once('/').map_or("", |(above, _)| above).to_string();
     }
-    let folder = document.rsplit_once('/').map_or("", |(folder, _)| folder);
+    out
+}
+
+/// A folder with these in it is a project's.
+pub fn marks_a_project(files: &[String]) -> bool {
+    files.iter().any(|file| MARKERS.contains(&file.as_str()))
+}
+
+/// A figure's file: next to the document, or in its project (`root`) if it starts with `/`.
+pub fn resolved(src: &str, document: &str, root: Option<&str>) -> Option<String> {
+    let folder = match src.strip_prefix('/') {
+        Some(_) => root?,
+        None => document.rsplit_once('/').map_or("", |(folder, _)| folder),
+    };
     let mut parts: Vec<&str> = folder.split('/').collect();
     for part in src.split('/') {
         match part {
@@ -136,7 +158,7 @@ mod tests {
         let found = calls(&typst_syntax::parse(text));
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].src, "figures/hook.wgw");
-        assert_eq!(found[0].view, json!({ "view": [-30.0, 89.0, 1.5], "height": 440 }));
+        assert_eq!(found[0].view, json!({ "view": [-30.0, 89.0, 1.5], "pick": "none", "height": 440 }));
         assert_eq!(&text[found[0].to - 1..found[0].to], ")");
         assert_eq!(found[1].height, 380);
         assert_eq!(found[1].view["up"], "y");
@@ -144,8 +166,11 @@ mod tests {
 
     #[test]
     fn a_figure_is_found_next_to_its_document() {
-        assert_eq!(resolved("figures/a.wgw", "/blog/post/main.typ").as_deref(), Some("/blog/post/figures/a.wgw"));
-        assert_eq!(resolved("../shared/a.wgw", "/blog/post/main.typ").as_deref(), Some("/blog/shared/a.wgw"));
-        assert_eq!(resolved("/figures/a.wgw", "/blog/post/main.typ"), None);
+        assert_eq!(resolved("figures/a.wgw", "/blog/post/main.typ", None).as_deref(), Some("/blog/post/figures/a.wgw"));
+        assert_eq!(resolved("../shared/a.wgw", "/blog/post/main.typ", None).as_deref(), Some("/blog/shared/a.wgw"));
+        assert_eq!(resolved("/figures/a.wgw", "/blog/post/main.typ", None), None);
+        assert_eq!(resolved("/figures/a.wgw", "/blog/post/main.typ", Some("/blog")).as_deref(), Some("/blog/figures/a.wgw"));
+        assert_eq!(candidates("/Users/me/blog/posts/a/main.typ"), ["/Users/me/blog/posts/a", "/Users/me/blog/posts", "/Users/me/blog"]);
+        assert!(marks_a_project(&["src/".into(), ".git/".into()]) && !marks_a_project(&["git".into()]));
     }
 }

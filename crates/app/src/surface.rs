@@ -430,7 +430,7 @@ impl Surface {
                 }
                 None
             }
-            Effect::Give { to, path } => match (self.may_give(&path), self.children.get(&to)) {
+            Effect::Give { to, path } => match (self.may_use(&path), self.children.get(&to)) {
                 (Ok(real), Some(child)) => {
                     child.view.update(cx, |child, cx| child.given(real, window, cx));
                     None
@@ -438,7 +438,7 @@ impl Surface {
                 (Err(why), _) => Some(Event::Failed(format!("Couldn't give it {path}: {why}"))),
                 (_, None) => None,
             },
-            Effect::Hand { plugin, path } => match self.may_give(&path) {
+            Effect::Hand { plugin, path } => match self.may_use(&path) {
                 Ok(real) => {
                     cx.emit(SurfaceEvent::Ask(Request::Hand { plugin, path: real.display().to_string() }));
                     None
@@ -469,15 +469,15 @@ impl Surface {
                 None
             }
             Effect::Read(path) => {
-                let text = granted(&self.granted, &path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
+                let text = self.may_use(&path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
                 Some(Event::Read { path, text })
             }
             Effect::Write { path, text } => {
-                let done = granted(&self.granted, &path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
+                let done = self.may_use(&path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
                 Some(Event::Wrote { path, done })
             }
             Effect::Load(path) => {
-                let bytes = granted(&self.granted, &path).and_then(|file| std::fs::read(file).map(Bytes).map_err(|e| e.to_string()));
+                let bytes = self.may_use(&path).and_then(|file| std::fs::read(file).map(Bytes).map_err(|e| e.to_string()));
                 Some(Event::Loaded { path, bytes })
             }
             Effect::Paint { canvas, width, height } => {
@@ -496,7 +496,7 @@ impl Surface {
                 None
             }
             Effect::List(path) => {
-                let files = granted(&self.granted, &path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
+                let files = self.may_use(&path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
                 Some(Event::Files { path, files })
             }
             Effect::Scroll(scroll) => {
@@ -602,13 +602,11 @@ impl Surface {
 
     /// `path`, if its plugin may hand it on: it's been picked for it or given it, or it's one of
     /// tau's own (chat's agent can read and write anything anyway).
-    fn may_give(&self, path: &str) -> Result<PathBuf, String> {
+    /// `path`, if its plugin may read and write it: tau's own may use any file, as chat's agent
+    /// can; others what's been picked for them, or given them.
+    fn may_use(&self, path: &str) -> Result<PathBuf, String> {
         let ours = self.from.as_ref().is_some_and(|plugin| tau_agent::sandboxed::SHIPPED.contains(&plugin.name.as_str()));
-        match resolved(Path::new(path)) {
-            Ok(real) if ours || granted(&self.granted, path).is_ok() => Ok(real),
-            Ok(real) => Err(format!("{} hasn't been picked", real.display())),
-            Err(why) => Err(why),
-        }
+        if ours { resolved(Path::new(path)) } else { granted(&self.granted, path) }
     }
 
     /// A file or folder the surface it's in gave it: its plugin may use it.
