@@ -122,6 +122,8 @@ pub struct Chat {
     /// if they've changed since they were told.
     untypeset: Vec<(String, String)>,
     lessons_told: bool,
+    /// How many items it was opened with: what of those doesn't typeset was told before.
+    loaded: usize,
 }
 
 /// An instance being started.
@@ -178,7 +180,7 @@ impl Plugin for Chat {
                     out.push(Effect::CloseSession(key));
                 }
             }
-            Event::Untypeset { block, text, why } if matches!(self.items.get(block as usize), Some(Item::Reply(_))) => {
+            Event::Untypeset { block, text, why } if block as usize >= self.loaded && matches!(self.items.get(block as usize), Some(Item::Reply(_))) => {
                 if let Some(mistakes) = self.mistakes {
                     out.push(Effect::Send { to: Peer::Child(mistakes), body: json!({ "failed": { "text": text, "why": why } }).to_string() });
                 }
@@ -289,6 +291,7 @@ impl Chat {
         self.usage = saved["usage"][0].as_u64().zip(saved["usage"][1].as_u64());
         self.editors = serde_json::from_value(saved["editors"].clone()).unwrap_or_default();
         self.titled = !self.items.is_empty();
+        self.loaded = self.items.len();
         out.extend((0..self.items.len()).map(|ix| self.show(ix)));
     }
 
@@ -750,6 +753,11 @@ mod tests {
         done(&mut chat, &[]);
         let after = started(&send(&mut chat, "thanks", When::Next)).unwrap().to_string();
         assert_eq!(after, "thanks", "told once");
+        let mut again = Chat::default();
+        again.handle(Event::Opened { saved: chat.save() }, 0);
+        again.handle(Event::Started(1), 0);
+        let reopened = again.handle(Event::Untypeset { block: reply, text: "It costs $5.".into(), why: "unclosed delimiter".into() }, 0);
+        assert!(!reopened.iter().any(|e| matches!(e, Effect::Send { .. })), "a reply from before isn't told again");
     }
 
     #[test]
