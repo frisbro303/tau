@@ -34,6 +34,8 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "jobs", about: "list the background jobs", args: Args::None },
     Command { name: "model", about: "switch model (any provider's), going on with the conversation", args: Args::Model },
     Command { name: "plugins", about: "list the plugins, their tools, and what they may do", args: Args::None },
+    Command { name: "relaunch", about: "relaunch tau from its app as it is now, once nothing's working", args: Args::None },
+    Command { name: "reload", about: "every session takes up its plugins' new builds, once it's idle", args: Args::None },
     Command { name: "resume", about: "find a session, open or saved", args: Args::None },
 ];
 
@@ -110,7 +112,7 @@ mod tests {
     #[test]
     fn commands_complete_and_so_do_their_arguments() {
         let all: Vec<String> = suggestions("/").into_iter().map(|s| s.label).collect();
-        assert_eq!(all, ["/clear", "/copy", "/jobs", "/model", "/plugins", "/resume"]);
+        assert_eq!(all, ["/clear", "/copy", "/jobs", "/model", "/plugins", "/relaunch", "/reload", "/resume"]);
         let c: Vec<String> = suggestions("/c").into_iter().map(|s| s.text).collect();
         assert_eq!(c, ["/clear", "/copy"]);
         let model = &suggestions("/mo")[0];

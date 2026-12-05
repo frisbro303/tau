@@ -304,6 +304,12 @@ impl Surface {
                 }
                 None
             }
+            Effect::Relaunch { .. } | Effect::ReloadPlugins if !self.root => Some(self.refused("relaunch tau or reload its plugins")),
+            Effect::Relaunch { open } => {
+                self.relaunch(open, window, cx);
+                None
+            }
+            Effect::ReloadPlugins => Some(self.reload_plugins(cx)),
             Effect::Inspect if !self.has(&Grant::Inspect) => Some(self.refused("see the tree")),
             Effect::Inspect => Some(self.inspected(cx.entity_id(), cx)),
             Effect::Present(key) => match self.owned_child(key) {

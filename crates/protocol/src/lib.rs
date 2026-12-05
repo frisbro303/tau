@@ -55,6 +55,11 @@ pub enum Message {
     Go(Target),
     /// To its owner: close me.
     Close,
+    /// To tau's manager: tau relaunched, from its app as it is now (rebuilt, say), with the
+    /// sessions open reopened; once nothing's working, or at once if asked again.
+    Relaunch,
+    /// To tau's manager: every instance takes up its plugin's newest build, once it's idle.
+    ReloadPlugins,
     /// To an editor: the file it's to open.
     Open(String),
     /// To an agent: what it's to do.
@@ -668,6 +673,12 @@ pub enum Effect {
     Scroll(Scroll),
     /// The tree of instances, and what's been said in it, told as `Inspected` (`Grant::Inspect`).
     Inspect,
+    /// The manager's: tau quits, and opens again from its app as it is, the sessions open
+    /// reopened, the one shown first.
+    Relaunch { open: Vec<u64> },
+    /// The manager's: every instance takes up its plugin's newest build once it's idle, told
+    /// as `Plugins` (which).
+    ReloadPlugins,
 }
 
 impl Node {

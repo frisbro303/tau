@@ -10,6 +10,11 @@
 //! - One presented by its owner (an editor chat's agent opened): next to the one shown, not
 //!   shown itself, so ⌥Tab once goes to it.
 //!
+//! - Tau's own commands, in the finder too, or asked for by a session (chat's `/relaunch`,
+//!   `/reload`): relaunch tau from its app as it is now, the sessions open reopened, once
+//!   nothing's working (asked again, at once); and have every instance take up its plugin's
+//!   newest build.
+//!
 //! The status bar of the one shown says how the others are getting on.
 
 use serde_json::{Value, json};
@@ -17,6 +22,36 @@ use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Message, Node, Open,
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
 const ROWS: usize = 12;
+
+/// What a row of a list is for: a session to go to or start, or one of tau's own commands.
+#[derive(Clone, Debug, PartialEq)]
+enum Pick {
+    Go(Target),
+    Relaunch,
+    ReloadPlugins,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    pick: Pick,
+    description: String,
+    about: String,
+}
+
+impl From<Listed> for Row {
+    fn from(listed: Listed) -> Self {
+        Row { pick: Pick::Go(listed.target), description: listed.description, about: listed.about }
+    }
+}
+
+/// Tau's own commands, as the finder lists them.
+fn commands() -> [Row; 2] {
+    let row = |pick, description: &str, about: &str| Row { pick, description: description.into(), about: about.into() };
+    [
+        row(Pick::Relaunch, "Relaunch tau", "from its app as it is now, the sessions open reopened"),
+        row(Pick::ReloadPlugins, "Reload plugins from their builds", "each instance once it's idle"),
+    ]
+}
 
 #[derive(Default)]
 struct List {
@@ -37,6 +72,8 @@ pub struct Manager {
     confirming: bool,
     /// What's started (⌘T, or taken from the finder) takes a blank one's place.
     replacing: Option<u64>,
+    /// It's to relaunch once nothing's working.
+    relaunching: bool,
 }
 
 impl Plugin for Manager {
@@ -90,6 +127,9 @@ impl Manager {
                 if self.order.first().copied() != shown {
                     self.focus(&mut out);
                 }
+                if self.relaunching && !self.open.iter().any(|o| o.busy) {
+                    self.relaunch(&mut out);
+                }
             }
             Event::Started(key) => {
                 if let Some(blank) = self.replacing.take().filter(|&blank| blank != key) {
@@ -122,13 +162,11 @@ impl Manager {
                 Message::Find => self.find(&mut out),
                 Message::Go(target) => self.go(target, &mut out),
                 Message::Close => self.close(from, &mut out),
+                Message::Relaunch => self.relaunch(&mut out),
+                Message::ReloadPlugins => out.push(Effect::ReloadPlugins),
                 _ => {}
             },
-            Event::Failed(why) => {
-                if let Some(&key) = self.order.first() {
-                    out.push(Effect::Send { to: Peer::Child(key), body: Message::Text(why) });
-                }
-            }
+            Event::Failed(said) | Event::Plugins(said) => self.say(said, &mut out),
             _ => {}
         }
         out.push(Effect::Layout(self.layout()));
@@ -195,6 +233,26 @@ impl Manager {
         }
     }
 
+    /// Something for the user, in the session shown.
+    fn say(&self, said: String, out: &mut Vec<Effect>) {
+        if let Some(&key) = self.order.first() {
+            out.push(Effect::Send { to: Peer::Child(key), body: Message::Text(said) });
+        }
+    }
+
+    /// Relaunched: now, if nothing's working or it's been asked for again; else once nothing is.
+    fn relaunch(&mut self, out: &mut Vec<Effect>) {
+        let working: Vec<&str> = self.open.iter().filter(|o| o.busy).map(|o| o.description.as_str()).collect();
+        if working.is_empty() || self.relaunching {
+            self.relaunching = false;
+            out.push(Effect::Relaunch { open: self.order.clone() });
+            return;
+        }
+        self.relaunching = true;
+        let said = format!("Relaunching once nothing's working ({}): ask again to relaunch now.", working.join(", "));
+        self.say(said, out);
+    }
+
     fn find(&mut self, out: &mut Vec<Effect>) {
         self.list = Some(List { finding: true, ..List::default() });
         out.push(Effect::ListSessions);
@@ -202,7 +260,7 @@ impl Manager {
 
     /// The rows of the list that's open: the open sessions while switching; while finding, the
     /// others open, then the one shown, then what tau listed, those matching what's typed.
-    fn rows(&self) -> Vec<Listed> {
+    fn rows(&self) -> Vec<Row> {
         let Some(list) = &self.list else { return vec![] };
         let state = |o: &Open| {
             if o.working {
@@ -215,14 +273,14 @@ impl Manager {
         };
         let row = |key: u64, about: &str| {
             let o = self.get(key)?;
-            Some(Listed { target: Target::Open(key), description: o.description.clone(), about: about.into() })
+            Some(Row { pick: Pick::Go(Target::Open(key)), description: o.description.clone(), about: about.into() })
         };
         if !list.finding {
             return self.order.iter().enumerate().filter_map(|(ix, &key)| row(key, if ix == 0 { "this one" } else { state(self.get(key)?) })).collect();
         }
         let others = self.order.iter().skip(1).filter_map(|&key| row(key, state(self.get(key)?)));
         let this = self.order.first().and_then(|&key| row(key, "this one"));
-        let all: Vec<Listed> = others.chain(this).chain(list.more.iter().cloned()).collect();
+        let all: Vec<Row> = others.chain(this).chain(list.more.iter().cloned().map(Row::from)).chain(commands()).collect();
         let descriptions: Vec<&str> = all.iter().map(|l| l.description.as_str()).collect();
         matching(&descriptions, &list.typed).into_iter().map(|ix| all[ix].clone()).collect()
     }
@@ -230,7 +288,11 @@ impl Manager {
     fn take(&mut self, picked: usize, out: &mut Vec<Effect>) {
         let Some(row) = self.rows().into_iter().nth(picked) else { return };
         self.list = None;
-        self.go(row.target, out);
+        match row.pick {
+            Pick::Go(target) => self.go(target, out),
+            Pick::Relaunch => self.relaunch(out),
+            Pick::ReloadPlugins => out.push(Effect::ReloadPlugins),
+        }
     }
 
     fn go(&mut self, target: Target, out: &mut Vec<Effect>) {
@@ -436,6 +498,31 @@ mod tests {
         let out = s.handle(Event::Started(1));
         assert!(out.contains(&Effect::CloseSession(0)), "the blank one gave way");
         assert_eq!(focused(&out), Some(1));
+    }
+
+    #[test]
+    fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
+        let mut s = Manager::default();
+        s.handle(Event::Open(vec![open(0, "a"), Open { busy: true, ..open(1, "b") }]));
+        s.handle(Event::Started(1));
+        let relaunched = |out: &[Effect]| out.iter().find_map(|e| if let Effect::Relaunch { open } = e { Some(open.clone()) } else { None });
+        let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Relaunch });
+        assert_eq!(relaunched(&out), None);
+        assert!(matches!(&out[0], Effect::Send { to: Peer::Child(1), body: Message::Text(said) } if said.contains("(b)")));
+        let out = s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
+        assert_eq!(relaunched(&out), Some(vec![1, 0]), "the one shown first");
+        s.handle(Event::Open(vec![open(0, "a"), Open { busy: true, ..open(1, "b") }]));
+        s.handle(Event::Message { from: Peer::Child(1), body: Message::Relaunch });
+        assert!(relaunched(&s.handle(Event::Message { from: Peer::Child(1), body: Message::Relaunch })).is_some(), "asked again: now");
+    }
+
+    #[test]
+    fn taus_commands_are_found_too() {
+        let mut s = Manager::default();
+        s.handle(Event::Open(vec![open(0, "a")]));
+        s.handle(Event::Key { field: None, key: Key::Find });
+        s.handle(Event::Typed { field: "find".into(), text: "reload".into() });
+        assert!(s.handle(Event::Key { field: None, key: Key::Enter }).contains(&Effect::ReloadPlugins));
     }
 
     #[test]

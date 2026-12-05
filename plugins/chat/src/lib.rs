@@ -516,6 +516,8 @@ impl Chat {
                 self.say("Started over.".into(), out);
             }
             "resume" => out.push(Effect::Send { to: Peer::Owner, body: Message::Find }),
+            "relaunch" => out.push(Effect::Send { to: Peer::Owner, body: Message::Relaunch }),
+            "reload" => out.push(Effect::Send { to: Peer::Owner, body: Message::ReloadPlugins }),
             "copy" => match self.items.iter().rev().find_map(|item| if let Item::Reply(text) = item { Some(text.clone()) } else { None }) {
                 Some(text) => {
                     out.push(Effect::Copy(text));
@@ -673,6 +675,8 @@ mod tests {
     fn commands_are_for_when_it_is_idle() {
         let mut chat = with_owned();
         assert!(send(&mut chat, "/resume", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Message::Find }));
+        assert!(send(&mut chat, "/relaunch", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Message::Relaunch }));
+        assert!(send(&mut chat, "/reload", When::Next).contains(&Effect::Send { to: Peer::Owner, body: Message::ReloadPlugins }));
         chat.handle(Event::Typed { field: PROMPT.into(), text: "/".into() }, 0);
         assert!(!chat.suggestions().is_empty());
         let completed = send(&mut chat, "/", When::Next);

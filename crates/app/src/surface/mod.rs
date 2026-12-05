@@ -304,6 +304,7 @@ impl Surface {
             }
         })
         .detach();
+        this.reopen(window, cx);
         this.starting = true;
         let open = this.retold(cx);
         this.tell(open, window, cx);

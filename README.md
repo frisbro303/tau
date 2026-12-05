@@ -156,4 +156,15 @@ installed the same way.
 
 `script/bundle` builds `target/release/Tau.app`, with its icon (τ, drawn by `script/icon.swift`).
 
+Working on tau in tau, two of the manager's commands (in ⌘P, or chat's `/relaunch` and `/reload`)
+take up what's been built:
+
+- Relaunch tau: once nothing's working (asked again, at once), what each session last gave is
+  saved, tau quits, and opens again from its app as it is now (`script/bundle` builds it in
+  place), the sessions that were open reopened, the one shown first.
+- Reload plugins from their builds: tau's own plugins are the app's or the ones built in
+  `plugins/<name>` where tau was built, whichever is newer; every instance whose plugin has a
+  newer build takes it up once it's idle, keeping what it saved. So
+  `(cd plugins/chat && cargo build --release --target wasm32-unknown-unknown)`, then this.
+
 Tests: `cargo test --workspace`; live, under your login: `cargo test -p tau-agent -- --ignored`.

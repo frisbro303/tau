@@ -71,12 +71,14 @@ pub fn available() -> Vec<Available> {
     all
 }
 
-/// A plugin as tau ships it: in the app, or for `cargo run`, as `script/plugin` builds it.
+/// A plugin as tau ships it: in the app, or as it's built where tau was (`plugins/<name>`),
+/// whichever's newer, so a plugin rebuilt is taken up without bundling tau again.
 fn shipped(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok()?;
     let bundled = exe.parent()?.parent()?.join(format!("Resources/plugins/{name}.wasm"));
     let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/{name}/target/wasm32-unknown-unknown/release/{name}.wasm"));
-    [bundled, built].into_iter().find(|file| file.is_file())
+    let made = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    [bundled, built].into_iter().filter(|file| file.is_file()).max_by_key(made)
 }
 
 /// One of tau's own, `name`. If there's none, opening it says so.

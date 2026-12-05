@@ -93,6 +93,105 @@ impl Surface {
     }
 }
 
+/// Where the sessions open when tau relaunched are kept, for it to reopen.
+fn reopen_file() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".tau/reopen.json"))
+}
+
+impl Surface {
+    /// What its plugin last gave, saved, and so for all it owns: those saved before.
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.save_session(cx).ok();
+        }
+        let owned: Vec<Entity<Surface>> = self.children.values().filter(|child| child.presented.is_none()).chain(&self.closing).map(|child| child.view.clone()).collect();
+        for child in owned {
+            child.update(cx, |child, cx| child.save_all(cx));
+        }
+    }
+
+    /// The window's: tau quits and opens again from its app as it is now, the sessions `open`
+    /// (by key, the one shown first) reopened. A moment first, for what's on its way to be saved.
+    pub(super) fn relaunch(&mut self, open: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update_in(cx, |this, window, cx| {
+                this.save_all(cx);
+                let saved: Vec<u64> = open
+                    .iter()
+                    .filter_map(|key| this.children.get(key))
+                    .filter(|child| child.presented.is_none())
+                    .filter_map(|child| child.view.read(cx).session)
+                    .collect();
+                let kept = reopen_file().ok_or("there's no home".to_string()).and_then(|file| std::fs::write(file, Value::from(saved).to_string()).map_err(|e| e.to_string()));
+                match kept.and_then(|()| launch_again().map_err(|e| e.to_string())) {
+                    Ok(()) => {
+                        tau_agent::jobs::kill_all();
+                        cx.quit();
+                    }
+                    Err(why) => this.say(format!("Couldn't relaunch: {why}."), window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The window's, opened: the sessions open when tau relaunched, reopened.
+    pub(super) fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = reopen_file() else { return };
+        let Ok(kept) = std::fs::read_to_string(&file) else { return };
+        std::fs::remove_file(&file).ok();
+        let ids: Vec<u64> = serde_json::from_str(&kept).unwrap_or_default();
+        for id in ids {
+            if let Err(why) = self.start(Target::Saved(id), window, cx) {
+                eprintln!("tau: couldn't reopen session {id}: {why}");
+            }
+        }
+    }
+
+    /// The window's: every instance takes up its plugin's newest build once it's idle; what
+    /// will, said.
+    pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) -> Event {
+        let mut newer = vec![];
+        self.newer_plugins(&mut newer, cx);
+        newer.sort();
+        newer.dedup();
+        Event::Plugins(match newer.is_empty() {
+            true => "Every plugin is as it was built last.".into(),
+            false => format!("Reloading {} with their new builds, each once it's idle.", newer.join(", ")),
+        })
+    }
+
+    fn newer_plugins(&mut self, newer: &mut Vec<String>, cx: &mut Context<Self>) {
+        if let Some(from) = &self.from
+            && let Some(now) = tau_agent::sandboxed::named(&from.name)
+            && (now.file != from.file || changed(&now) != self.loaded)
+        {
+            newer.push(from.name.clone());
+            self.loaded = None;
+        }
+        let owned: Vec<Entity<Surface>> = self.children.values().filter(|child| child.presented.is_none()).map(|child| child.view.clone()).collect();
+        for child in owned {
+            child.update(cx, |child, cx| child.newer_plugins(newer, cx));
+        }
+    }
+}
+
+/// Tau, opened again once this one's quit: its app, or as it was run.
+fn launch_again() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    let exe = std::env::current_exe()?;
+    let app = exe.ancestors().nth(3).filter(|app| app.extension().is_some_and(|ext| ext == "app"));
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\""]).arg(std::process::id().to_string());
+    match app {
+        Some(app) => command.arg("/usr/bin/open").arg("-n").arg(app),
+        None => command.arg(&exe),
+    };
+    command.process_group(0).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(drop)
+}
+
 /// Tau's own question, before a plugin it hasn't been allowed to runs: the plugin has no part in it.
 pub(super) fn consent(plugin: &Available) -> Node {
     let text = |text: String, tone: Option<Tone>, bold: bool, small: bool| Node::Text(Text { text, tone, bold, small, ..Text::default() });
