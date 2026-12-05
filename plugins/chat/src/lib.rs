@@ -418,7 +418,7 @@ impl Chat {
         let rows = suggestions.into_iter().enumerate().skip(from).take(ROWS).map(|(ix, suggestion)| {
             let picked = ix == self.suggested;
             let label =
-                Node::Text(Text { text: suggestion.label, tone: Some(if picked { Tone::Foreground } else { Tone::Accent }), small: true, ..Text::default() });
+                Node::Text(Text { text: suggestion.label, tone: Some(if picked { Tone::Foreground } else { Tone::Accent }), small: true, grow: true, ..Text::default() });
             let about = Node::Text(Text { text: suggestion.about, tone: Some(Tone::Muted), small: true, grow: true, ..Text::default() });
             let label = Node::Frame(Frame { children: vec![label], mono: true, ..Frame::default() });
             let row = Node::Row { children: vec![label, about], gap: 12, center: true };
@@ -437,7 +437,7 @@ impl Chat {
         footer.push(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
         let rule = Some(if self.working { Tone::Accent } else { Tone::Border });
         let footer = Node::Frame(Frame { children: footer, fill: Some(Fill::Surface), pad: (16, 12), gap: 8, rule, ..Frame::default() });
-        let bar = Node::Row { children: vec![Node::Beside, Node::Text(Text { grow: true, ..Text::default() }), self.status()], gap: 12, center: true };
+        let bar = Node::Row { children: vec![Node::Beside, Node::Space, self.status()], gap: 12, center: true };
         let bar = Node::Frame(Frame { children: vec![bar], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() });
         Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer, bar])
     }

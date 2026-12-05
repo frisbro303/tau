@@ -164,9 +164,7 @@ impl Surface {
                 None
             }
             Effect::FocusField(id) => {
-                if let Some(field) = self.fields.get(&id) {
-                    field.view.focus(window, cx);
-                }
+                self.focus_field(&id, window, cx);
                 None
             }
             Effect::Mark { id, marks } => {

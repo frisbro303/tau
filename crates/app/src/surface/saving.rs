@@ -116,7 +116,7 @@ pub(super) fn consent(plugin: &Available) -> Node {
         true,
     ));
     let buttons = vec![
-        Node::Text(Text { grow: true, ..Text::default() }),
+        Node::Space,
         button("Close", "refuse"),
         button("Always allow this file", "always"),
         button("Allow this version", "allow"),

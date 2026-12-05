@@ -374,3 +374,29 @@ fn a_conversation_saved_before_its_agent_was_its_own_goes_to_the_first_it_starts
         assert_eq!(saved, [serde_json::json!({ "said": "hi" }), Value::Null], "the first's");
     });
 }
+
+#[gpui::test]
+fn what_is_typed_goes_to_the_field_last_asked_for_or_come_and_back_when_it_goes(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+    let (told, asks) = (Told::default(), Asks::default());
+    let plugin = Box::new(Scripted(told.clone(), asks.clone()));
+    let (surface, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![], None, None, window, cx));
+    let field = |id: &str| Node::Field { id: id.into(), placeholder: String::new() };
+    let column = |ids: &[&str]| Effect::Layout(Node::Column(ids.iter().map(|id| field(id)).collect()));
+    let typing_in = |surface: &Entity<Surface>, cx: &mut gpui::VisualTestContext| {
+        surface.update_in(cx, |surface, window, cx| {
+            let focused: Vec<&String> = surface.fields.iter().filter(|(_, f)| matches!(&f.view, View::Line(l) if gpui::Focusable::focus_handle(l.read(cx), cx).is_focused(window))).map(|(id, _)| id).collect();
+            assert_eq!(focused.len(), 1, "one field takes what's typed");
+            (surface.focus_order.last().cloned(), focused[0].clone())
+        })
+    };
+    surface.update_in(cx, |surface, window, cx| surface.show(window, cx));
+    ask(&surface, &asks, vec![column(&["prompt"])], cx);
+    assert_eq!(typing_in(&surface, cx), (Some("prompt".into()), "prompt".into()));
+    ask(&surface, &asks, vec![column(&["prompt", "box"])], cx);
+    assert_eq!(typing_in(&surface, cx).1, "box", "the one that came");
+    ask(&surface, &asks, vec![Effect::FocusField("prompt".into())], cx);
+    assert_eq!(typing_in(&surface, cx).1, "prompt", "the one asked for");
+    ask(&surface, &asks, vec![Effect::FocusField("box".into()), column(&["prompt"])], cx);
+    assert_eq!(typing_in(&surface, cx), (Some("prompt".into()), "prompt".into()), "gone, the one before takes it back");
+}

@@ -65,14 +65,25 @@ impl Place {
     }
 }
 
+/// `node`, drawn: in a row, as wide as it needs or sharing what's left, as [`Node::grows`] says.
 pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme: &Theme, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    let in_row = place.in_row;
+    let drawn = draw_one(host, node, place, width, theme, window, cx);
+    if !in_row {
+        return drawn;
+    }
+    match node {
+        Node::Text(Text { width: Some(fixed), .. }) => div().flex_none().w(px(f32::from(*fixed))).child(drawn).into_any_element(),
+        node if node.grows() => div().flex_1().min_w_0().child(drawn).into_any_element(),
+        _ => div().flex_none().child(drawn).into_any_element(),
+    }
+}
+
+fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme: &Theme, window: &Window, cx: &mut Context<V>) -> AnyElement {
     let zoom = crate::zoom::get();
     let in_row = place.in_row;
     match node {
-        Node::Text(Text { text, tone, bold, small, size, width: fixed, grow, room: _ }) => div()
-            .when(in_row && fixed.is_none() && !grow, |d| d.flex_none())
-            .when_some(*fixed, |d, fixed| d.flex_none().w(px(f32::from(fixed))))
-            .when(*grow, |d| d.flex_1().min_w_0())
+        Node::Text(Text { text, tone, bold, small, size, width: _, grow: _, room: _ }) => div()
             .when_some(*tone, |d, tone| d.text_color(color(tone, theme)))
             .when(*bold, |d| d.font_weight(FontWeight::BOLD))
             .when(*small, |d| d.text_sm())
@@ -80,7 +91,6 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             .child(text.clone())
             .into_any_element(),
         Node::Since { before, at, tone } => div()
-            .when(in_row, |d| d.flex_none())
             .text_color(color(*tone, theme))
             .child(format!("{before}{}", elapsed(now().saturating_sub(*at), false)))
             .into_any_element(),
@@ -90,29 +100,28 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let (name, id) = place.typeset();
             let blocks = crate::typeset::reply(&name, source, place.growing, width, window.scale_factor(), zoom, theme);
             let pieces = blocks.into_iter().enumerate().map(|(i, shown)| render_shown(id + i as u64, shown, theme.foreground, theme));
-            div().when(in_row, |d| d.flex_1().min_w_0()).flex().flex_col().gap(px(5.)).children(pieces).into_any_element()
+            div().flex().flex_col().gap(px(5.)).children(pieces).into_any_element()
         }
         Node::Document(source) => {
             let (name, id) = place.typeset();
             let shown = crate::typeset::document(&name, source, width, window, theme);
-            div().when(in_row, |d| d.flex_1().min_w_0()).child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
+            div().child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
         }
         Node::Code { text, lang, tone } => {
             let (name, id) = place.typeset();
             let color = color(*tone, theme);
             let shown = crate::typeset::code(&name, text, lang.as_deref(), color, width, window, theme);
-            div().when(in_row, |d| d.flex_1().min_w_0()).child(render_shown(id, shown, color, theme)).into_any_element()
+            div().child(render_shown(id, shown, color, theme)).into_any_element()
         }
         Node::Diff { text, lang } => {
             let (name, id) = place.typeset();
             let shown = crate::typeset::diff(&name, text, lang.as_deref(), width, window, theme);
-            div().when(in_row, |d| d.flex_1().min_w_0()).child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
+            div().child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
         }
         Node::Button { label, press } => {
             let (press, outer) = (press.clone(), place.outer);
             div()
                 .id(("button", place.pressed()))
-                .flex_none()
                 .px_2()
                 .rounded_sm()
                 .text_sm()
@@ -129,10 +138,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             place.in_row = true;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, beside, theme, window, cx)).collect();
             place.in_row = in_row;
-            let grows = children.iter().any(grows);
             div()
-                .when(in_row && grows, |d| d.flex_1().min_w_0())
-                .when(in_row && !grows, |d| d.flex_none())
                 .flex()
                 .gap(px(f32::from(*gap)))
                 .when(*center, |d| d.items_center())
@@ -145,7 +151,6 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let drawn: Vec<AnyElement> = frame.children.iter().map(|child| draw(host, child, place, inner, theme, window, cx)).collect();
             place.in_row = in_row;
             let framed = div()
-                .when(in_row, |d| d.flex_1().min_w_0())
                 .when_some(frame.fill, |d, fill| d.bg(filled(fill, theme)))
                 .px(px(f32::from(frame.pad.0)))
                 .py(px(f32::from(frame.pad.1)))
@@ -192,8 +197,9 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let outer = std::mem::replace(&mut place.outer, true);
             let drawn: Vec<AnyElement> = host.beside().iter().map(|node| draw(host, node, place, width, theme, window, cx)).collect();
             place.outer = outer;
-            div().flex_none().flex().gap_3().items_center().children(drawn).into_any_element()
+            div().flex().gap_3().items_center().children(drawn).into_any_element()
         }
+        Node::Space => div().into_any_element(),
         Node::Over { under, over } => {
             let under = draw(host, under, place, width, theme, window, cx);
             let over = draw(host, over, place, 520f32.min(width), theme, window, cx);
@@ -221,18 +227,6 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 )
                 .into_any_element()
         }
-    }
-}
-
-/// Whether `node` takes what room a row has: a row in a row is only as wide as what's in it,
-/// unless something in it takes the room.
-fn grows(node: &Node) -> bool {
-    match node {
-        Node::Text(text) => text.grow,
-        Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().any(grows),
-        Node::Frame(frame) => frame.children.iter().any(grows),
-        Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Session { .. } | Node::Document(_) | Node::Typst(_) => true,
-        _ => false,
     }
 }
 

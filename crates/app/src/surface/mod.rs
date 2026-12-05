@@ -135,6 +135,8 @@ pub struct Surface {
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
     fields: BTreeMap<String, Field>,
+    /// Its fields in the order they were focused: the last takes what's typed.
+    focus_order: Vec<String>,
     /// What its plugin may do beyond itself.
     grants: Vec<Grant>,
     /// Owned by another than the manager: saved with it, not resumed on its own.
@@ -211,6 +213,7 @@ impl Surface {
             untypeset: Default::default(),
             ending: false,
             fields: BTreeMap::new(),
+            focus_order: vec![],
             grants,
             owned: false,
             beside: vec![],
@@ -311,22 +314,22 @@ impl Surface {
         self.scroll.set_offset(offset);
     }
 
-    /// It's the one on screen: its first field takes what's typed, and what's selected with
-    /// shift held.
+    /// It's the one on screen: its focused field takes what's typed, and its first line what's
+    /// selected with shift held.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.shown, self.unseen) = (true, false);
         // A selection is this surface's blocks, no one else's.
         crate::pick::forget();
+        if let Some(field) = self.focused_field() {
+            field.view.focus(window, cx);
+        }
         if let Some(field) = self.first_field().cloned() {
-            field.read(cx).focus(window);
             let surface = cx.entity().downgrade();
             crate::pick::on_into_prompt(move |text, window, cx| {
                 field.update(cx, |field, cx| field.insert(&text, cx));
                 field.read(cx).focus(window);
                 surface.update(cx, |_, cx| cx.notify()).ok();
             });
-        } else if let Some(field) = self.any_field() {
-            field.view.focus(window, cx);
         }
         cx.notify();
     }

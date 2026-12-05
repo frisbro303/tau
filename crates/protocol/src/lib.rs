@@ -295,11 +295,17 @@ pub enum Node {
         label: String,
         press: String,
     },
+    /// Side by side, from its start, as wide as it's given. Each is as wide as it needs, but
+    /// those that grow (see [`Node::grows`]) share the room that's left, equally. `center`
+    /// lines them up on their middles, not their tops.
     Row {
         children: Vec<Node>,
         gap: u8,
         center: bool,
     },
+    /// In a row, the room that's left: what's after it is at the row's end.
+    Space,
+    /// One under another (with `gap`), in a box. In a row, it's as wide as what's in it.
     Frame(Frame),
     /// Takes the height there is, its children one under another: blocks, sessions and what's
     /// over them in it take what's left.
@@ -610,7 +616,9 @@ pub enum Effect {
         from: usize,
         to: usize,
     },
-    /// What's typed goes to the field `id`.
+    /// What's typed goes to the field `id`. Each surface has one field that takes what's typed:
+    /// the one last asked for so, or else the one that last came into its layout, or else its
+    /// first; when that one leaves the layout, the one that had it before takes it back.
     FocusField(String),
     /// `Woke(tag)` told after `after` milliseconds.
     Wake {
@@ -628,6 +636,30 @@ pub enum Effect {
     Scroll(Scroll),
 }
 
+impl Node {
+    /// Whether it takes what room a row has: fields, editors, blocks, sessions, documents,
+    /// what's typeset (replies, code, diffs), text marked to, and space; and whatever has
+    /// one of these in it. The rest are as wide as they need.
+    pub fn grows(&self) -> bool {
+        match self {
+            Node::Text(text) => text.grow,
+            Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().any(Node::grows),
+            Node::Frame(frame) => frame.children.iter().any(Node::grows),
+            Node::Over { under, .. } => under.grows(),
+            Node::Field { .. }
+            | Node::Editor(_)
+            | Node::Blocks { .. }
+            | Node::Session { .. }
+            | Node::Document(_)
+            | Node::Typst(_)
+            | Node::Code { .. }
+            | Node::Diff { .. }
+            | Node::Space => true,
+            Node::Since { .. } | Node::Button { .. } | Node::Beside => false,
+        }
+    }
+}
+
 pub trait Plugin {
     fn name(&self) -> &str;
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect>;
@@ -636,7 +668,16 @@ pub trait Plugin {
 
 #[cfg(test)]
 mod tests {
-    use super::Grant;
+    use super::{Frame, Grant, Node, Text};
+
+    #[test]
+    fn in_a_row_what_grows_is_what_has_room_to_fill_in_it() {
+        let text = |grow| Node::Text(Text { text: "a".into(), grow, ..Text::default() });
+        let framed = |children| Node::Frame(Frame { children, ..Frame::default() });
+        assert!(!framed(vec![text(false)]).grows(), "a frame is as wide as what's in it");
+        assert!(framed(vec![Node::Row { children: vec![text(false), Node::Space], gap: 0, center: false }]).grows());
+        assert!(Node::Field { id: "f".into(), placeholder: String::new() }.grows() && !Node::Beside.grows());
+    }
 
     #[test]
     fn a_folder_given_covers_what_is_in_it_and_nothing_else() {

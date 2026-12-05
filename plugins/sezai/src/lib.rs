@@ -924,7 +924,7 @@ impl Sezai {
             None => {}
         }
         let card = self.card().map(|(text, tone)| Node::Text(Text { text, tone: Some(tone), small: true, grow: true, ..Text::default() }));
-        bar.push(card.unwrap_or(Node::Text(Text { grow: true, ..Text::default() })));
+        bar.push(card.unwrap_or(Node::Space));
         let words = look::words(self.tree());
         bar.push(small(format!("{words} {}", if words == 1 { "word" } else { "words" }), Tone::Dim));
         let errors = self.problems.iter().filter(|problem| problem.error).count();

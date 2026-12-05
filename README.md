@@ -48,13 +48,22 @@ to go to it.
 
 ## Surfaces: tau is the vessel
 
-Everything on screen is a surface: a plugin, and what it lays out (`crates/app/src/surface.rs`).
+Everything on screen is a surface: a plugin, and what it lays out (`crates/app/src/surface/`).
 Tau tells the plugin what happens, and does what it asks, all in plain data (`crates/protocol`):
 it draws the plugin's layout of nodes (text, Typst, whole documents, code, diffs, rows, frames,
 buttons, columns, splits), and hosts the parts that place things: the blocks it shows (scrolled,
 typeset, selectable), the fields typed in, editors (`crates/app/src/ui/editor.rs`, their changes
 told as they happen), and other surfaces. It runs the plugin's agents, and
-saves what it gives. Each plugin runs on a thread of its own (`crates/app/src/running.rs`): what
+saves what it gives.
+
+The kit has two rules, so a layout means one thing. In a row, each node is as wide as it needs;
+those that grow (fields, editors, blocks, sessions, what's typeset, text marked to, `Space`, and
+whatever has one of these in it: `Node::grows`) share what's left, and `Space` puts what follows
+at the row's end. And one field of a surface takes what's typed: the one its plugin last asked
+for (`FocusField`), or else the one that last came into its layout; when that one goes, the one
+that had it before takes it back.
+
+Each plugin runs on a thread of its own (`crates/app/src/running.rs`): what
 it asks for is done on the window's as it comes, so none holds up the window or another; what it
 asks of an editor is moved past what's been typed since.
 

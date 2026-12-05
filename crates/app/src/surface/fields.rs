@@ -3,7 +3,8 @@
 use super::*;
 
 impl Surface {
-    /// Its plugin's layout: the fields it has are made, and one new to it is typed in.
+    /// Its plugin's layout: the fields it has are made. What's typed goes to the one last asked
+    /// for, or else that came last; one gone, to the one that had it before (`focus_order`).
     pub(super) fn lay_out(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
         let mut wanted = vec![];
         fields_in(&node, &mut wanted);
@@ -30,20 +31,41 @@ impl Surface {
                 _ => {}
             }
         }
-        let new = wanted.iter().find(|(id, _)| !had.iter().any(|(was, _)| was == id));
-        if let Some((id, _)) = new
-            && self.shown
-        {
-            if self.root {
-                self.fields[id].view.set_text(String::new(), cx);
+        let before = self.focus_order.last().cloned();
+        self.focus_order.retain(|id| wanted.iter().any(|(want, _)| want == id));
+        let new: Vec<&String> = wanted.iter().map(|(id, _)| id).filter(|id| !had.iter().any(|(was, _)| was == *id)).collect();
+        for id in new.iter().rev() {
+            self.focus_order.retain(|had| had != *id);
+            self.focus_order.push(id.to_string());
+        }
+        let now = self.focus_order.last().cloned();
+        if !self.shown || now == before {
+            return;
+        }
+        match now {
+            Some(id) => {
+                if self.root && new.contains(&&id) {
+                    self.fields[&id].view.set_text(String::new(), cx);
+                }
+                self.fields[&id].view.focus(window, cx);
             }
-            self.fields[id].view.focus(window, cx);
-        } else if self.root
-            && wanted.is_empty()
-            && !had.is_empty()
-            && let Some(key) = self.focused
-        {
-            self.focus(key, window, cx);
+            None => {
+                if self.root
+                    && let Some(key) = self.focused
+                {
+                    self.focus(key, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The field that takes what's typed: moved to the end of the order, and focused if it's shown.
+    pub(super) fn focus_field(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.get(id) else { return };
+        self.focus_order.retain(|had| had != id);
+        self.focus_order.push(id.to_string());
+        if self.shown {
+            field.view.focus(window, cx);
         }
     }
 
@@ -94,11 +116,9 @@ impl Surface {
         })
     }
 
-    /// The first field it lays out, of whatever kind.
-    pub(super) fn any_field(&self) -> Option<&Field> {
-        let mut all = vec![];
-        fields_in(self.layout.as_ref()?, &mut all);
-        all.iter().find_map(|(id, _)| self.fields.get(id))
+    /// The field that takes what's typed.
+    pub(super) fn focused_field(&self) -> Option<&Field> {
+        self.focus_order.last().and_then(|id| self.fields.get(id))
     }
 }
 
