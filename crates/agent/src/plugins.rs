@@ -124,6 +124,25 @@ pub struct Skill {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, wasmtime::component::ComponentType, wasmtime::component::Lift)]
+#[component(record)]
+pub struct Opener {
+    pub name: String,
+    pub description: String,
+    #[component(name = "input-schema")]
+    pub input_schema: String,
+    pub file: Option<String>,
+    pub models: bool,
+}
+
+pub fn openers(file: &Path) -> Vec<Opener> {
+    let Ok(component) = compiled(file) else { return vec![] };
+    let mut store = store(Arc::new(AtomicBool::new(false)));
+    let Ok(instance) = Linker::new(engine()).instantiate(&mut store, &component) else { return vec![] };
+    let Ok(openers) = instance.get_typed_func::<(), (Vec<Opener>,)>(&mut store, "openers") else { return vec![] };
+    openers.call(&mut store, ()).map(|(openers,)| openers).unwrap_or_default()
+}
+
 pub fn fingerprint(bytes: &[u8]) -> String {
     let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3));
     format!("{hash:016x}-{}", bytes.len())

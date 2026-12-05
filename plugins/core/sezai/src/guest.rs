@@ -4,7 +4,7 @@ use tau_protocol::Plugin as _;
 
 use crate::Sezai;
 
-wit_bindgen::generate!({ path: "../../../wit", world: "session" });
+wit_bindgen::generate!({ path: "../../../wit", world: "opening-session" });
 
 thread_local! {
     static SEZAI: RefCell<Sezai> = RefCell::default();
@@ -29,6 +29,11 @@ impl Guest for Exported {
 
     fn protocol() -> String {
         tau_protocol::PROTOCOL.into()
+    }
+
+    fn openers() -> Vec<Opener> {
+        let tool = crate::opener();
+        vec![Opener { name: tool.name, description: tool.description, input_schema: tool.schema, file: Some("path".into()), models: true }]
     }
 }
 

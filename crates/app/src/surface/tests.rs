@@ -299,7 +299,7 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
         assert!(matches!(&this.layout, Some(Node::Column(shown)) if matches!(shown[0], Node::Session { key: 0, .. })), "{:?}", this.layout);
         let chat = this.children[&0].view.read(cx);
         let owned: Vec<String> = chat.children.values().map(|child| child.view.read(cx).plugin.name().to_string()).collect();
-        assert_eq!(owned, ["agent", "mistakes", "editors"], "a chat's helpers are its own");
+        assert_eq!(owned, ["agent", "mistakes"], "a chat's helpers are its own");
         assert!(chat.children[&0].view.read(cx).has(&Grant::Tools) && !chat.children[&1].view.read(cx).has(&Grant::Models), "each given its part");
         this.key(Key::Shortcut("cmd-p".into()), window, cx);
         assert!(this.overlaid() && this.fields.contains_key("find"));

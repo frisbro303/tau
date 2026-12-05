@@ -268,6 +268,7 @@ impl Surface {
             Effect::ListSessions | Effect::Focus(_) | Effect::Reload(_) | Effect::Shortcuts(_) if !self.root => Some(self.refused("manage the window")),
             Effect::Start(Target::Open(_) | Target::Saved(_)) if !self.root => Some(self.refused("open sessions")),
             Effect::ListSessions => Some(Event::Sessions(self.listed(cx))),
+            Effect::ListOpeners => Some(Event::Openers(tau_agent::sandboxed::openers())),
             Effect::StartIfThere(name) if tau_agent::sandboxed::named(&name).is_none() => None,
             Effect::StartIfThere(name) => {
                 return match self.start(Target::New(name), window, cx) {

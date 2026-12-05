@@ -62,7 +62,7 @@ pub enum Message {
     Relaunch,
     /// To tau's manager: every instance takes up its plugin's newest build, once it's idle.
     ReloadPlugins,
-    /// To an editor: the file it's to open.
+    /// To a session started by its plugin's opener: the input the model called it with (JSON).
     Open(String),
     /// To an agent: what it's to do.
     Command(Command),
@@ -231,6 +231,14 @@ pub struct Tool {
     pub name: String,
     pub description: String,
     pub schema: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Opener {
+    pub plugin: String,
+    pub tool: Tool,
+    pub file: Option<String>,
+    pub models: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -522,6 +530,7 @@ pub enum Event {
     Plugins(String),
     Failed(String),
     Sessions(Vec<Listed>),
+    Openers(Vec<Opener>),
     Closing,
     Open(Vec<Open>),
     /// A key, in a field or not.
@@ -624,6 +633,7 @@ pub enum Effect {
     Agent(AgentId, Command),
     Copy(String),
     ListPlugins,
+    ListOpeners,
     /// The manager's: what's saved, and what can be started.
     ListSessions,
     YourTurn,
@@ -631,7 +641,6 @@ pub enum Effect {
     /// An instance of its own, told as `Started`: a new one of a plugin (`Target::New`), or
     /// for the manager, a saved one or one open already.
     Start(Target),
-    /// A new one of the plugin named, told as `Started`, if there's such a plugin; else nothing.
     StartIfThere(String),
     /// The manager's: the session shown.
     Focus(u64),

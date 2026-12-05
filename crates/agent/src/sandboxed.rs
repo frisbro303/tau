@@ -51,11 +51,11 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships (chat, and what it
-/// owns: its agent, and the editors its agent opens, each a sezai), and those in
+/// owns: its agent, and the sezais its agent opens), and those in
 /// `plugins/extended` it doesn't, found only where they're built.
-pub const SHIPPED: [&str; 6] = ["chat", "agent", "mistakes", "editors", "sezai", "inspector"];
+pub const SHIPPED: [&str; 5] = ["chat", "agent", "mistakes", "sezai", "inspector"];
 /// Tau's own that other instances start (chat does), not the user.
-pub const GIVEN: [&str; 4] = ["agent", "mistakes", "editors", "sezai"];
+pub const GIVEN: [&str; 3] = ["agent", "mistakes", "sezai"];
 
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -96,6 +96,29 @@ fn fits(file: &PathBuf) -> bool {
     known.retain(|(had, ..)| had != file);
     known.push((file.clone(), made, fits));
     fits
+}
+
+pub fn openers() -> Vec<tau_protocol::Opener> {
+    static KNOWN: std::sync::Mutex<Vec<(String, Vec<tau_protocol::Opener>)>> = std::sync::Mutex::new(Vec::new());
+    let mut all = vec![];
+    for plugin in available().into_iter().filter(Available::allowed) {
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if !known.iter().any(|(fingerprint, _)| *fingerprint == plugin.fingerprint) {
+            let openers = crate::plugins::openers(&plugin.file)
+                .into_iter()
+                .filter(|opener| serde_json::from_str::<Value>(&opener.input_schema).is_ok_and(|schema| schema["type"] == "object"))
+                .map(|opener| tau_protocol::Opener {
+                    plugin: plugin.name.clone(),
+                    tool: tau_protocol::Tool { name: opener.name, description: opener.description, schema: opener.input_schema },
+                    file: opener.file,
+                    models: opener.models,
+                })
+                .collect();
+            known.push((plugin.fingerprint.clone(), openers));
+        }
+        all.extend(known.iter().find(|(fingerprint, _)| *fingerprint == plugin.fingerprint).map(|(_, openers)| openers.clone()).unwrap_or_default());
+    }
+    all
 }
 
 /// One of tau's own, `name`. If there's none, opening it says so.
@@ -214,6 +237,20 @@ mod tests {
     fn chat() -> Vec<u8> {
         let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/chat/target/wasm32-unknown-unknown/release/chat.wasm");
         std::fs::read(&built).unwrap_or_else(|_| panic!("build chat first: script/plugin (it's {})", built.display()))
+    }
+
+    #[test]
+    fn a_session_plugin_registers_its_openers() {
+        let sezai = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/sezai/target/wasm32-unknown-unknown/release/sezai.wasm");
+        assert!(sezai.is_file(), "build sezai first: script/plugin sezai");
+        let openers = crate::plugins::openers(&sezai);
+        assert_eq!(openers.iter().map(|opener| opener.name.as_str()).collect::<Vec<_>>(), ["open_sezai"]);
+        assert_eq!((openers[0].file.as_deref(), openers[0].models), (Some("path"), true));
+        assert!(crate::plugins::openers(&chat_file()).is_empty(), "chat has none");
+    }
+
+    fn chat_file() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/chat/target/wasm32-unknown-unknown/release/chat.wasm")
     }
 
     fn scratch(name: &str, wasm: &[u8]) -> (PathBuf, Available) {

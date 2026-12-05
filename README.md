@@ -59,10 +59,9 @@ Each plugin describes its UI as a tree of plain-data nodes, and tau draws it. Pl
 
 | Core | |
 | --- | --- |
-| `chat` | The conversation. Owns `agent`, `editors`, and `mistakes` if installed |
+| `chat` | The conversation. Owns `agent`, `mistakes` if installed, and the sessions its agent opens |
 | `agent` | Runs the model with tau's tools and any tools other plugins offer |
-| `editors` | Gives the model `open_editor`, which opens files in Sezai |
-| `sezai` | A Typst editor with inline AI: continuations, rewrites, review |
+| `sezai` | A Typst editor with inline AI. The model opens files in it with `open_sezai` |
 
 | Extended | |
 | --- | --- |
@@ -80,7 +79,7 @@ rustup target add wasm32-unknown-unknown
 script/plugin learn           # build plugins/extended/learn into ~/.tau/plugins/
 ```
 
-Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. Plugins can also register *skills*: task instructions that the model reads on demand.
+Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. Plugins can also register *skills*, task instructions that the model reads on demand, and *openers*, tools that open a session of the plugin beside the chat (as `open_sezai` does).
 
 ## Tests
 

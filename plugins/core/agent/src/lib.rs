@@ -192,10 +192,10 @@ mod tests {
     #[test]
     fn what_is_offered_it_is_taken_up_between_turns() {
         let mut agent = opened();
-        told(&mut agent, Message::Offer(tool("open_editor")));
+        told(&mut agent, Message::Offer(tool("open_sezai")));
         agent.handle(Event::Granted(Grant::Models), 0);
         let setup = created(&agent.handle(Event::Granted(Grant::Tools), 0)).cloned().unwrap();
-        assert_eq!(setup.offered, [tool("open_editor")]);
+        assert_eq!(setup.offered, [tool("open_sezai")]);
         told(&mut agent, Message::Command(Command::Run("go".into())));
         assert!(created(&told(&mut agent, Message::Offer(tool("more")))).is_none(), "not while a turn runs");
         let done = agent.handle(Event::Agent(MAIN, Heard::Done { left: vec![] }), 0);

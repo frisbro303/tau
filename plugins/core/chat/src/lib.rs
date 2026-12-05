@@ -15,10 +15,10 @@
 //!
 //! It's a session: what it shows is its own, and the rest is done by those it owns, each with
 //! only what it's given: its agent (`agent`: the models and tau's tools), what it learns from
-//! replies that didn't typeset (`mistakes`, if it's installed: tau doesn't ship it), and the files its agent opens (`editors`: files,
-//! models, and the window). It's the way between them: tools offered its agent go to it, and
-//! its calls to them back; what they say the model's to know goes to the agent; what didn't
-//! typeset goes to all of them.
+//! replies that didn't typeset (`mistakes`, if it's installed: tau doesn't ship it), and the
+//! sessions its agent opens with the plugins' openers (a sezai, say), shown beside it. It's the
+//! way between them: tools offered its agent go to it, and its calls to them back; what they say
+//! the model's to know goes to the agent; what didn't typeset goes to all of them.
 
 mod commands;
 #[cfg(target_arch = "wasm32")]
@@ -28,18 +28,14 @@ mod items;
 use std::collections::VecDeque;
 
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Message, Model, Node, Open, Peer, Plugin, Presence, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Message, Model, Node, Open, Opener, Peer, Plugin, Presence, Scroll, Target, Text, Tone, When};
 
 use items::{Item, Tool};
 
 /// Those it starts, in order (the agent first, to take up a conversation saved from before it
 /// was one it owns), and what each is given.
-fn helpers() -> [(&'static str, Vec<Grant>); 3] {
-    [
-        ("agent", vec![Grant::Models, Grant::Tools]),
-        ("mistakes", vec![]),
-        ("editors", vec![Grant::Files("/".into()), Grant::Models, Grant::Window]),
-    ]
+fn helpers() -> [(&'static str, Vec<Grant>); 2] {
+    [("agent", vec![Grant::Models, Grant::Tools]), ("mistakes", vec![])]
 }
 
 const OPTIONAL: [&str; 1] = ["mistakes"];
@@ -87,6 +83,9 @@ pub struct Chat {
     granted: Vec<Grant>,
     offers: Vec<(String, u64)>,
     for_agent: Vec<Message>,
+    openers: Vec<Opener>,
+    opening: VecDeque<(Opener, String, Option<String>)>,
+    opened: Vec<(u64, String, Option<String>)>,
     /// How many items it was opened with: what of those doesn't typeset was told before.
     loaded: usize,
 }
@@ -108,6 +107,7 @@ impl Plugin for Chat {
         let mut out = vec![];
         match event {
             Event::Opened { saved } => {
+                out.push(Effect::ListOpeners);
                 for (plugin, _) in helpers() {
                     if self.owned_of(plugin).is_none() {
                         out.push(if OPTIONAL.contains(&plugin) { Effect::StartIfThere(plugin.into()) } else { Effect::Start(Target::New(plugin.into())) });
@@ -118,6 +118,12 @@ impl Plugin for Chat {
                 }
             }
             Event::Open(owned) => self.owned = owned,
+            Event::Openers(openers) => {
+                for opener in &openers {
+                    self.to_agent(Message::Offer(opener.tool.clone()), &mut out);
+                }
+                self.openers = openers;
+            }
             Event::Entered { text, when, .. } => self.entered(text, when, &mut out),
             Event::Typed { text, .. } => self.typed = text,
             Event::Key { key, .. } => self.key(key, &mut out),
@@ -139,6 +145,7 @@ impl Plugin for Chat {
             Event::Started(key) => {
                 let has = |grant: &Grant| self.granted.iter().any(|mine| mine.covers(grant));
                 out.extend(self.due(key).into_iter().filter(has).map(|grant| Effect::Grant { to: key, grant }));
+                self.opened_one(key, &mut out);
                 self.to_agent_waiting(&mut out);
             }
             Event::Granted(grant) => {
@@ -148,7 +155,10 @@ impl Plugin for Chat {
                 self.granted.push(grant);
             }
             Event::Revoked(grant) => self.granted.retain(|mine| !grant.covers(mine)),
-            Event::Ended(key) => self.offers.retain(|(_, by)| *by != key),
+            Event::Ended(key) => {
+                self.offers.retain(|(_, by)| *by != key);
+                self.opened.retain(|(opened, ..)| *opened != key);
+            }
             Event::Failed(why) => self.push(Item::Error(why), &mut out),
             Event::Closing => {
                 self.followups.clear();
@@ -165,6 +175,44 @@ impl Chat {
     fn due(&self, key: u64) -> Vec<Grant> {
         let plugin = self.owned.iter().find(|owned| owned.key == key).map(|owned| owned.plugin.as_str());
         helpers().into_iter().find(|(helper, _)| plugin == Some(*helper)).map(|(_, due)| due).unwrap_or_default()
+    }
+
+    fn open(&mut self, name: &str, input: String, out: &mut Vec<Effect>) -> Result<String, String> {
+        let Some(opener) = self.openers.iter().find(|opener| opener.tool.name == name).cloned() else {
+            return Err(format!("nothing here answers `{name}`"));
+        };
+        let file = match &opener.file {
+            Some(field) => {
+                let given: Value = serde_json::from_str(&input).unwrap_or_default();
+                match given[field].as_str().filter(|path| path.starts_with('/')) {
+                    Some(path) => Some(path.to_string()),
+                    None => return Err(format!("`{field}` is to be a full path.")),
+                }
+            }
+            None => None,
+        };
+        let what = file.clone().unwrap_or_else(|| opener.plugin.clone());
+        let already = |(_, plugin, had): &(u64, String, Option<String>)| *plugin == opener.plugin && file.is_some() && *had == file;
+        if self.opened.iter().any(already) || self.opening.iter().any(|(o, _, had)| o.plugin == opener.plugin && file.is_some() && *had == file) {
+            return Ok(format!("{what} was open already, in a session of its own beside this one: the user goes to it with ⌥Tab."));
+        }
+        out.push(Effect::Start(Target::New(opener.plugin.clone())));
+        self.opening.push_back((opener, input, file));
+        Ok(format!("{what} is open in a session of its own beside this one: the user goes to it with ⌥Tab."))
+    }
+
+    fn opened_one(&mut self, key: u64, out: &mut Vec<Effect>) {
+        let plugin = self.owned.iter().find(|owned| owned.key == key).map(|owned| owned.plugin.clone());
+        let Some(ix) = self.opening.iter().position(|(opener, ..)| Some(&opener.plugin) == plugin.as_ref()) else { return };
+        let Some((opener, input, file)) = self.opening.remove(ix) else { return };
+        let has = |grant: &Grant| self.granted.iter().any(|mine| mine.covers(grant));
+        let mut grants: Vec<Grant> = file.iter().map(|path| Grant::Files(path.clone())).collect();
+        if opener.models {
+            grants.push(Grant::Models);
+        }
+        out.extend(grants.into_iter().filter(has).map(|grant| Effect::Grant { to: key, grant }));
+        out.extend([Effect::Send { to: Peer::Child(key), body: Message::Open(input) }, Effect::Present(key)]);
+        self.opened.push((key, opener.plugin, file));
     }
 
     fn owned_of(&self, plugin: &str) -> Option<u64> {
@@ -227,6 +275,10 @@ impl Chat {
                 if !self.working {
                     self.start_turn(String::new(), out);
                 }
+            }
+            Heard::Asks { call, name, input } if self.openers.iter().any(|opener| opener.tool.name == name) => {
+                let result = self.open(&name, input, out);
+                self.agent(Command::Return { call, result }, out);
             }
             Heard::Asks { call, name, input } => match self.offers.iter().find(|(offered, _)| *offered == name) {
                 Some(&(_, by)) => out.push(Effect::Send { to: Peer::Child(by), body: Message::Call { call, name, input } }),
@@ -543,11 +595,11 @@ mod tests {
         out.into_iter().filter(|e| !matches!(e, Effect::Send { body: Message::Presence(_), .. })).collect::<Vec<_>>()
     }
 
-    /// A chat whose agent, mistakes and editors are 0, 1 and 2.
+    /// A chat whose agent, mistakes and a sezai are 0, 1 and 2.
     fn with_owned() -> Chat {
         let mut chat = Chat::default();
         let open = |key, plugin: &str| Open { key, plugin: plugin.into(), ..Open::default() };
-        chat.handle(Event::Open(vec![open(0, "agent"), open(1, "mistakes"), open(2, "editors")]), 0);
+        chat.handle(Event::Open(vec![open(0, "agent"), open(1, "mistakes"), open(2, "sezai")]), 0);
         chat
     }
 
@@ -654,7 +706,8 @@ mod tests {
         }
         let started: Vec<&Effect> = opened.iter().filter(|e| matches!(e, Effect::Start(_) | Effect::StartIfThere(_))).collect();
         let new = |plugin: &str| Effect::Start(Target::New(plugin.into()));
-        assert_eq!(started, [&new("agent"), &Effect::StartIfThere("mistakes".into()), &new("editors")], "the agent first");
+        assert_eq!(started, [&new("agent"), &Effect::StartIfThere("mistakes".into())], "the agent first");
+        assert!(opened.contains(&Effect::ListOpeners));
         let early = send(&mut chat, "hi", When::Next);
         assert!(!early.iter().any(|e| matches!(e, Effect::Send { to: Peer::Child(_), .. })), "the agent isn't there yet");
         chat.handle(Event::Open(vec![Open { key: 5, plugin: "agent".into(), ..Open::default() }]), 0);
@@ -664,7 +717,7 @@ mod tests {
         let mut restored = Chat::default();
         restored.handle(Event::Open(vec![Open { key: 0, plugin: "agent".into(), ..Open::default() }]), 0);
         let opened = restored.handle(Event::Opened { saved: None }, 0);
-        assert!(!opened.contains(&new("agent")) && opened.contains(&new("editors")), "what it owns, saved, is there");
+        assert!(!opened.contains(&new("agent")) && opened.contains(&Effect::StartIfThere("mistakes".into())), "what it owns, saved, is there");
     }
 
     #[test]
@@ -709,18 +762,58 @@ mod tests {
     #[test]
     fn a_tool_offered_is_called_on_who_offered_it() {
         let mut chat = with_owned();
-        let tool = tau_protocol::Tool { name: "open_editor".into(), description: String::new(), schema: "{}".into() };
+        let tool = tau_protocol::Tool { name: "look".into(), description: String::new(), schema: "{}".into() };
         assert!(from(&mut chat, 2, Message::Offer(tool.clone())).contains(&Effect::Send { to: Peer::Child(0), body: Message::Offer(tool) }));
         send(&mut chat, "write", When::Next);
         let asks = |name: &str| Heard::Asks { call: "c".into(), name: name.into(), input: "{}".into() };
-        let call = Message::Call { call: "c".into(), name: "open_editor".into(), input: "{}".into() };
-        assert!(hear(&mut chat, asks("open_editor"), 0).contains(&Effect::Send { to: Peer::Child(2), body: call }));
+        let call = Message::Call { call: "c".into(), name: "look".into(), input: "{}".into() };
+        assert!(hear(&mut chat, asks("look"), 0).contains(&Effect::Send { to: Peer::Child(2), body: call }));
         let answered = from(&mut chat, 2, Message::Answer { call: "c".into(), result: Ok("open".into()) });
         assert!(answered.contains(&agent(Command::Return { call: "c".into(), result: Ok("open".into()) })));
         assert!(matches!(&hear(&mut chat, asks("else"), 0)[..], [Effect::Send { body: Message::Command(Command::Refuse { .. }), .. }, ..]));
         chat.handle(Event::Ended(2), 0);
-        assert!(matches!(&hear(&mut chat, asks("open_editor"), 0)[..], [Effect::Send { body: Message::Command(Command::Refuse { .. }), .. }, ..]), "gone");
+        assert!(matches!(&hear(&mut chat, asks("look"), 0)[..], [Effect::Send { body: Message::Command(Command::Refuse { .. }), .. }, ..]), "gone");
         assert!(from(&mut chat, 7, Message::Close).contains(&Effect::CloseSession(7)));
+    }
+
+    #[test]
+    fn an_opener_called_starts_its_plugin_beside_the_chat_with_the_file_alone() {
+        let mut chat = with_owned();
+        for grant in [Grant::Files("/".into()), Grant::Models, Grant::Window] {
+            chat.handle(Event::Granted(grant), 0);
+        }
+        let tool = tau_protocol::Tool { name: "open_sezai".into(), description: String::new(), schema: r#"{"type": "object"}"#.into() };
+        let opener = Opener { plugin: "sezai".into(), tool: tool.clone(), file: Some("path".into()), models: true };
+        let told = chat.handle(Event::Openers(vec![opener]), 0);
+        assert!(told.contains(&Effect::Send { to: Peer::Child(0), body: Message::Offer(tool) }));
+        send(&mut chat, "write", When::Next);
+        let asks = |path: &str| Heard::Asks { call: "c".into(), name: "open_sezai".into(), input: json!({ "path": path }).to_string() };
+        let returned = |effects: &[Effect]| {
+            effects.iter().find_map(|e| match e {
+                Effect::Send { body: Message::Command(Command::Return { result, .. }), .. } => Some(result.clone()),
+                _ => None,
+            })
+        };
+        let asked = hear(&mut chat, asks("a.typ"), 0);
+        assert!(matches!(returned(&asked), Some(Err(_))), "a full path");
+        let asked = hear(&mut chat, asks("/d/a.typ"), 0);
+        assert!(asked.contains(&Effect::Start(Target::New("sezai".into()))));
+        assert!(matches!(returned(&asked), Some(Ok(said)) if said.contains("/d/a.typ")));
+        chat.handle(Event::Open(vec![open_one(0, "agent"), open_one(1, "mistakes"), open_one(2, "sezai"), open_one(5, "sezai")]), 0);
+        let started = chat.handle(Event::Started(5), 0);
+        assert!(started.contains(&Effect::Grant { to: 5, grant: Grant::Files("/d/a.typ".into()) }));
+        assert!(started.contains(&Effect::Grant { to: 5, grant: Grant::Models }));
+        assert!(!started.iter().any(|e| matches!(e, Effect::Grant { grant: Grant::Window | Grant::Files(_), .. } if *e != Effect::Grant { to: 5, grant: Grant::Files("/d/a.typ".into()) })));
+        assert!(started.contains(&Effect::Send { to: Peer::Child(5), body: Message::Open(json!({ "path": "/d/a.typ" }).to_string()) }));
+        assert!(started.contains(&Effect::Present(5)));
+        let again = hear(&mut chat, asks("/d/a.typ"), 0);
+        assert!(!again.iter().any(|e| matches!(e, Effect::Start(_))), "open already");
+        chat.handle(Event::Ended(5), 0);
+        assert!(hear(&mut chat, asks("/d/a.typ"), 0).contains(&Effect::Start(Target::New("sezai".into()))), "closed, it opens again");
+    }
+
+    fn open_one(key: u64, plugin: &str) -> Open {
+        Open { key, plugin: plugin.into(), ..Open::default() }
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! Sezai: an editor for a Typst document, as in the Sezai app: an instance owned by the editors
-//! of the chat whose agent opened it, shown as a session of its own. Its owner tells it the file
-//! (`Message::Open`), and grants it that file and models only; its agents start once it has
-//! those. What's typed is saved as it's typed; what
+//! Sezai: an editor for a Typst document, as in the Sezai app: an instance owned by the chat
+//! whose agent opened it (`open_sezai`, its opener), shown as a session of its own. Its owner
+//! tells it the file (`Message::Open`, the call's input), and grants it that file and models
+//! only; its agents start once it has those. What's typed is saved as it's typed; what
 //! changes the file meanwhile (the agent, say) comes into the editor, merged with what's typed.
 //! The text's styled as it'll be typeset (`look`), in a column like the page (`page`), and what
 //! Typst finds wrong is underlined.
@@ -148,7 +148,11 @@ impl Plugin for Sezai {
                 }
             }
             Event::Granted(Grant::Models) => ai::Agents::create(&mut out),
-            Event::Message { from: Peer::Owner, body: Message::Open(path) } => self.open(path, &mut out),
+            Event::Message { from: Peer::Owner, body: Message::Open(input) } => {
+                if let Some(path) = serde_json::from_str::<serde_json::Value>(&input).ok().and_then(|input| input["path"].as_str().map(String::from)) {
+                    self.open(path, &mut out);
+                }
+            }
             Event::Edited { field, from, to, text } if field == TEXT => self.typed(from, to, &text, &mut out),
             Event::Selected { field, from, to } if field == TEXT => {
                 self.selected = (from, to);
@@ -1019,13 +1023,31 @@ fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
     }
 }
 
+pub const OPEN_SEZAI: &str = "open_sezai";
+
+pub fn opener() -> tau_protocol::Tool {
+    tau_protocol::Tool {
+        name: OPEN_SEZAI.into(),
+        description: "Open a file in Sezai, an editor of its own beside this session that the user goes to with ⌥Tab: a Typst \
+                      document, say. What they type is saved to the file as they go, so read it again before you change it. Your own \
+                      edits to it show up in the editor."
+            .into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "path": { "type": "string", "description": "The file's full path. It's made if it isn't there." } },
+            "required": ["path"],
+        })
+        .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tau_protocol::{Command, Heard};
 
     fn open(sezai: &mut Sezai, path: &str) -> Vec<Effect> {
-        sezai.handle(Event::Message { from: Peer::Owner, body: Message::Open(path.into()) }, 0)
+        sezai.handle(Event::Message { from: Peer::Owner, body: Message::Open(serde_json::json!({ "path": path }).to_string()) }, 0)
     }
 
     fn given(sezai: &mut Sezai, path: &str, text: &str) -> Vec<Effect> {

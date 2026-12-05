@@ -18,3 +18,17 @@ world skilled-session {
 
   export skills: func() -> list<skill>;
 }
+
+world opening-session {
+  include session;
+
+  record opener {
+    name: string,
+    description: string,
+    input-schema: string,
+    file: option<string>,
+    models: bool,
+  }
+
+  export openers: func() -> list<opener>;
+}
