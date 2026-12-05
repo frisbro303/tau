@@ -20,6 +20,7 @@ const FRAME: u64 = 16;
 const GLIDING: u64 = 600;
 const STILL: u64 = 2000;
 
+#[derive(Default)]
 pub struct Wgw {
     path: Option<String>,
     view: View,
@@ -36,22 +37,6 @@ pub struct Wgw {
     failed: Option<String>,
 }
 
-impl Default for Wgw {
-    fn default() -> Self {
-        Self {
-            path: None,
-            view: View::default(),
-            source: None,
-            size: None,
-            stage: None,
-            drawn: vec![],
-            waking: false,
-            pressed: false,
-            released: None,
-            failed: None,
-        }
-    }
-}
 
 impl Plugin for Wgw {
     fn name(&self) -> &str {
