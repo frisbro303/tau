@@ -437,6 +437,13 @@ impl Editor {
         self.told(cx);
     }
 
+    /// `text` typed at `at`, as the user would.
+    #[cfg(test)]
+    pub fn typed_at(&mut self, at: usize, text: &str, cx: &mut Context<Self>) {
+        self.move_to(at, cx);
+        self.type_in(text, cx);
+    }
+
     fn type_in(&mut self, text: &str, cx: &mut Context<Self>) {
         let range = self.selected.clone();
         let typing = range.is_empty() && !text.contains('\n') && text.chars().count() == 1;

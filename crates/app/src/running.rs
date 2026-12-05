@@ -13,7 +13,8 @@ pub type Shared = Arc<Mutex<Box<dyn Plugin + Send>>>;
 
 /// What a plugin asked for, told some events.
 pub struct Answer {
-    pub effects: Vec<Effect>,
+    /// What it asked for, each with the event it answered.
+    pub effects: Vec<(u64, Effect)>,
     /// What it saves, if it asked to be saved.
     pub saved: Option<Option<String>>,
     /// The last event it had been told: what it asked for is of the world as it was then.
@@ -65,7 +66,7 @@ impl Runner {
                 thread.send(Order::Tell(self.sent, event)).ok();
                 None
             }
-            None => Some(answer(&mut **locked(&self.plugin), vec![event], self.sent, self.swaps)),
+            None => Some(answer(&mut **locked(&self.plugin), vec![(self.sent, event)], self.swaps)),
         };
         (self.sent, answer)
     }
@@ -94,15 +95,11 @@ fn run(plugin: &Shared, receive: &Receiver<Order>, answered: &impl Fn(Answer) ->
     let mut swaps = 0;
     while let Ok(first) = receive.recv() {
         let mut events = vec![];
-        let mut told = 0;
         for order in std::iter::once(first).chain(receive.try_iter()) {
             match order {
-                Order::Tell(n, event) => {
-                    told = n;
-                    events.push(event);
-                }
+                Order::Tell(n, event) => events.push((n, event)),
                 Order::Swap(new) => {
-                    if !events.is_empty() && !answered(answer(&mut **locked(plugin), std::mem::take(&mut events), told, swaps)) {
+                    if !events.is_empty() && !answered(answer(&mut **locked(plugin), std::mem::take(&mut events), swaps)) {
                         return;
                     }
                     *locked(plugin) = new;
@@ -110,18 +107,51 @@ fn run(plugin: &Shared, receive: &Receiver<Order>, answered: &impl Fn(Answer) ->
                 }
             }
         }
-        if !events.is_empty() && !answered(answer(&mut **locked(plugin), events, told, swaps)) {
+        if !events.is_empty() && !answered(answer(&mut **locked(plugin), events, swaps)) {
             break;
         }
     }
 }
 
-/// What `plugin` asks for, told `events`.
-pub fn answer(plugin: &mut (dyn Plugin + Send), events: Vec<Event>, told: u64, swaps: u64) -> Answer {
+/// What `plugin` asks for, told `events`, each with its number.
+pub fn answer(plugin: &mut (dyn Plugin + Send), events: Vec<(u64, Event)>, swaps: u64) -> Answer {
+    let told = events.last().map_or(0, |(n, _)| *n);
     let mut effects = vec![];
-    for event in events {
-        effects.extend(plugin.handle(event, crate::nodes::now()));
+    for (n, event) in events {
+        effects.extend(plugin.handle(event, crate::nodes::now()).into_iter().map(|effect| (n, effect)));
     }
-    let saved = effects.iter().any(|effect| matches!(effect, Effect::Save)).then(|| plugin.save());
+    let saved = effects.iter().any(|(_, effect)| matches!(effect, Effect::Save)).then(|| plugin.save());
     Answer { effects, saved, told, swaps }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Echo;
+
+    impl Plugin for Echo {
+        fn name(&self) -> &str {
+            "echo"
+        }
+
+        fn handle(&mut self, event: Event, _: u64) -> Vec<Effect> {
+            match event {
+                Event::Pressed(what) => vec![Effect::Describe(what)],
+                _ => vec![],
+            }
+        }
+
+        fn save(&self) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn what_a_batch_asks_for_is_of_the_event_it_answered() {
+        let pressed = |what: &str| Event::Pressed(what.into());
+        let answer = answer(&mut Echo, vec![(4, pressed("a")), (5, Event::Closing), (6, pressed("b"))], 0);
+        assert_eq!(answer.effects, [(4, Effect::Describe("a".into())), (6, Effect::Describe("b".into()))]);
+        assert_eq!(answer.told, 6);
+    }
 }

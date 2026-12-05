@@ -38,17 +38,24 @@ impl Surface {
     }
 
     /// `at` in editor `field`'s text as its plugin had it, where it is now.
-    pub(super) fn moved(&self, field: &str, at: usize) -> usize {
-        self.unanswered.iter().filter(|(_, id, _)| id == field).filter_map(|(.., changed)| changed.as_ref()).fold(at, |at, changed| changed.moved(at))
+    pub(super) fn moved(&self, field: &str, at: usize, since: u64) -> usize {
+        self.typed_since(field, since).fold(at, |at, changed| changed.moved(at))
     }
 
-    /// What its plugin asks of an editor, moved past what's been typed since it was told.
-    pub(super) fn rebased(&self, effect: Effect) -> Effect {
+    /// What's been typed in editor `field` since event `since` was told.
+    fn typed_since(&self, field: &str, since: u64) -> impl Iterator<Item = &Changed> {
+        self.unanswered.iter().filter(move |(sent, id, _)| *sent > since && id == field).filter_map(|(.., changed)| changed.as_ref())
+    }
+
+    /// What its plugin asks of an editor, answering event `since`: moved past what's been
+    /// typed since.
+    pub(super) fn rebased(&self, effect: Effect, since: u64) -> Effect {
+        let moved = |id: &str, at| self.moved(id, at, since);
         match effect {
-            Effect::Edit { id, from, to, text } => Effect::Edit { from: self.moved(&id, from), to: self.moved(&id, to), id, text },
-            Effect::Select { id, from, to } => Effect::Select { from: self.moved(&id, from), to: self.moved(&id, to), id },
+            Effect::Edit { id, from, to, text } => Effect::Edit { from: moved(&id, from), to: moved(&id, to), id, text },
+            Effect::Select { id, from, to } => Effect::Select { from: moved(&id, from), to: moved(&id, to), id },
             Effect::Mark { id, marks } => {
-                let marks = marks.into_iter().map(|mark| Mark { from: self.moved(&id, mark.from), to: self.moved(&id, mark.to), ..mark }).collect();
+                let marks = marks.into_iter().map(|mark| Mark { from: moved(&id, mark.from), to: moved(&id, mark.to), ..mark }).collect();
                 Effect::Mark { id, marks }
             }
             effect => effect,
@@ -63,11 +70,10 @@ impl Surface {
         if let Some(saved) = answer.saved {
             self.saved = saved;
         }
-        self.unanswered.retain(|(sent, ..)| *sent > answer.told);
         let mut events = vec![];
         let mut crossed = vec![];
-        for effect in answer.effects {
-            let typed_in = |id: &str| self.unanswered.iter().any(|(_, field, _)| field == id);
+        for (since, effect) in answer.effects {
+            let typed_in = |id: &str| self.unanswered.iter().any(|(sent, field, _)| *sent > since && field == id);
             match &effect {
                 // A line set as it was before what's been typed since: what's typed stands,
                 // and its plugin's told it.
@@ -75,9 +81,10 @@ impl Surface {
                 Effect::Edit { id, .. } | Effect::SetField { id, .. } if typed_in(id) && !crossed.contains(id) => crossed.push(id.clone()),
                 _ => {}
             }
-            let effect = self.rebased(effect);
+            let effect = self.rebased(effect, since);
             events.extend(self.perform(effect, window, cx));
         }
+        self.unanswered.retain(|(sent, ..)| *sent > answer.told);
         for event in events {
             self.tell(event, window, cx);
         }

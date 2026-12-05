@@ -251,11 +251,11 @@ fn a_line_set_by_a_plugin_behind_what_was_typed_keeps_what_was_typed(cx: &mut gp
         surface.lay_out(Node::Field { id: "say".into(), placeholder: String::new() }, window, cx);
         surface.tell(Event::Pressed("ignored".into()), window, cx);
         surface.unanswered.push((surface.plugin.tell(Event::Pressed("later".into())).0 + 5, "say".into(), None));
-        let answer = Answer { effects: vec![Effect::SetField { id: "say".into(), text: "stale".into() }], saved: None, told: 0, swaps: 0 };
+        let answer = Answer { effects: vec![(0, Effect::SetField { id: "say".into(), text: "stale".into() })], saved: None, told: 0, swaps: 0 };
         surface.answered(answer, window, cx);
         assert_eq!(surface.fields["say"].view.text(cx), "", "typed since: not set");
         surface.unanswered.clear();
-        let answer = Answer { effects: vec![Effect::SetField { id: "say".into(), text: "now".into() }], saved: None, told: 9, swaps: 0 };
+        let answer = Answer { effects: vec![(9, Effect::SetField { id: "say".into(), text: "now".into() })], saved: None, told: 9, swaps: 0 };
         surface.answered(answer, window, cx);
         assert_eq!(surface.fields["say"].view.text(cx), "now");
     });
@@ -280,4 +280,77 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
         assert!(matches!(this.layout, Some(Node::Session { key: 1, .. })));
         assert_eq!(this.focused, Some(1));
     });
+}
+
+/// Tells what it's told; pressed "late", it waits, then appends "!" to the editor's text as it
+/// had it.
+struct Late(Told, std::sync::Arc<std::sync::Mutex<String>>);
+
+impl Plugin for Late {
+    fn name(&self) -> &str {
+        "late"
+    }
+
+    fn save(&self) -> Option<String> {
+        None
+    }
+
+    fn handle(&mut self, event: Event, _: u64) -> Vec<Effect> {
+        self.0.lock().unwrap().push(event.clone());
+        let mut text = self.1.lock().unwrap();
+        match event {
+            Event::Edited { from, to, text: typed, .. } => {
+                text.replace_range(from..to, &typed);
+                vec![]
+            }
+            Event::Pressed(what) if what == "late" => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let end = text.len();
+                text.push('!');
+                vec![Effect::Edit { id: "text".into(), from: end, to: end, text: "!".into() }]
+            }
+            _ => vec![],
+        }
+    }
+}
+
+#[gpui::test]
+fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
+    let (told, copy) = (Told::default(), std::sync::Arc::new(std::sync::Mutex::new(String::new())));
+    let plugin = Box::new(Late(told.clone(), copy.clone()));
+    let (surface, cx) = cx.add_window_view(|window, cx| {
+        let mut surface = Surface::new(Box::new(Scripted(Told::default(), Asks::default())), None, vec![], None, None, window, cx);
+        surface.plugin = Surface::threaded(plugin, window, cx);
+        surface
+    });
+    let editor = surface.update_in(cx, |surface, window, cx| {
+        surface.lay_out(Node::Editor(tau_protocol::Editor { id: "text".into(), ..Default::default() }), window, cx);
+        let Some(Field { view: View::Text(editor), .. }) = surface.fields.get("text") else { panic!("no editor") };
+        let editor = editor.clone();
+        editor.update(cx, |editor, cx| editor.typed_at(0, "abc", cx));
+        editor
+    });
+    cx.run_until_parked();
+    surface.update_in(cx, |surface, window, cx| {
+        Host::press(surface, "late".into(), false, window, cx);
+        editor.update(cx, |editor, cx| editor.typed_at(0, "123", cx));
+    });
+    let started = std::time::Instant::now();
+    while !editor.read_with(cx, |editor, _| editor.text().contains('!')) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it never answered");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.text().to_string()),
+        "123abc!",
+        "its \"end\" was before what was typed since: {:?}",
+        told.lock().unwrap()
+    );
+    while copy.lock().unwrap().as_str() != "123abc!" {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "its copy is {:?}", copy.lock().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
 }

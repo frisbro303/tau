@@ -191,20 +191,7 @@ impl Surface {
             }
         })
         .detach();
-        let plugin = if cfg!(test) || from.is_none() {
-            Runner::inline(plugin)
-        } else {
-            let (answers, mut answered) = futures::channel::mpsc::unbounded::<Answer>();
-            cx.spawn_in(window, async move |this, cx| {
-                while let Some(answer) = answered.next().await {
-                    if this.update_in(cx, |this, window, cx| this.answered(answer, window, cx)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-            Runner::thread(plugin, move |answer| answers.unbounded_send(answer).is_ok())
-        };
+        let plugin = if cfg!(test) || from.is_none() { Runner::inline(plugin) } else { Self::threaded(plugin, window, cx) };
         let mut surface = Self {
             plugin,
             saved: None,
@@ -271,6 +258,20 @@ impl Surface {
             None => surface.opened(saved, window, cx),
         }
         surface
+    }
+
+    /// `plugin` on a thread of its own: what it asks for is done here as it comes.
+    fn threaded(plugin: Box<dyn Plugin + Send>, window: &mut Window, cx: &mut Context<Self>) -> Runner {
+        let (answers, mut answered) = futures::channel::mpsc::unbounded::<Answer>();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(answer) = answered.next().await {
+                if this.update_in(cx, |this, window, cx| this.answered(answer, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Runner::thread(plugin, move |answer| answers.unbounded_send(answer).is_ok())
     }
 
     /// The window: a surface of tau's manager, with every grant and the window's keys.
