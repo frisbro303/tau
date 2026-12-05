@@ -1,7 +1,7 @@
-# Write: tau's editor for a Typst document, as Sezai's: the file the chat's agent gives it, styled as
+# Sezai: tau's editor for a Typst document, as Sezai's: the file the chat's agent gives it, styled as
 # it's written, saved as it changes. It ships inside Tau.app (`script/bundle`).
 [package]
-name = "write"
+name = "sezai"
 version = "0.1.0"
 edition = "2024"
 publish = false

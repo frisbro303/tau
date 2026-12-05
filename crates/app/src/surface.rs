@@ -21,7 +21,7 @@ use tau_agent::host::{Host as Agents, Incoming};
 use tau_agent::jobs;
 use tau_agent::sandboxed::{Available, available};
 use tau_agent::session::Store;
-use tau_protocol::{Bytes, Effect, Event, Fill, Frame, Key, Listed, Mark, Node, Open, Pick, Plugin, Pointer, Request, Round, Scroll, Target, Text, Tone, When};
+use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Mark, Node, Open, Pick, Plugin, Request, Round, Scroll, Target, Text, Tone, When};
 
 use crate::nodes::{Host, Place, draw};
 use crate::running::{Answer, Runner};
@@ -128,8 +128,6 @@ pub struct Surface {
     plugin: Runner,
     /// What its plugin last saved.
     saved: Option<String>,
-    /// What its plugin's canvases are to show, come with its answer.
-    pixels: BTreeMap<String, Vec<u8>>,
     /// The window's, opened: it starts a chat if its plugin doesn't start a session.
     starting: bool,
     /// Changes typed in its editors that its plugin hasn't answered yet: what it asks for in
@@ -154,11 +152,6 @@ pub struct Surface {
     fields: BTreeMap<String, Field>,
     /// What the user's picked for its plugin: it can read and write these, and what's in them.
     granted: Vec<PathBuf>,
-    /// What its plugin's canvases were last painted with, and how they were last seen.
-    painted: BTreeMap<String, std::sync::Arc<gpui::RenderImage>>,
-    canvases: BTreeMap<String, Seen>,
-    /// It's on screen: the window's, or in one that is (a session not shown isn't).
-    on_screen: bool,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -222,7 +215,6 @@ impl Surface {
         let mut surface = Self {
             plugin,
             saved: None,
-            pixels: BTreeMap::new(),
             starting: false,
             unanswered: vec![],
             closed: None,
@@ -238,9 +230,6 @@ impl Surface {
             ending: false,
             fields: BTreeMap::new(),
             granted: vec![],
-            painted: BTreeMap::new(),
-            canvases: BTreeMap::new(),
-            on_screen: false,
             beside: vec![],
             shown: false,
             unseen: false,
@@ -350,7 +339,6 @@ impl Surface {
         if let Some(saved) = answer.saved {
             self.saved = saved;
         }
-        self.pixels.extend(answer.pixels);
         self.unanswered.retain(|(sent, ..)| *sent > answer.told);
         let mut events = vec![];
         let mut crossed = vec![];
@@ -449,7 +437,7 @@ impl Surface {
                 }
                 None
             }
-            Effect::Give { to, path } => match (self.may_use(&path), self.children.get(&to)) {
+            Effect::Give { to, path } => match (self.may_give(&path), self.children.get(&to)) {
                 (Ok(real), Some(child)) => {
                     child.view.update(cx, |child, cx| child.given(real, window, cx));
                     None
@@ -457,7 +445,7 @@ impl Surface {
                 (Err(why), _) => Some(Event::Failed(format!("Couldn't give it {path}: {why}"))),
                 (_, None) => None,
             },
-            Effect::Hand { plugin, path } => match self.may_use(&path) {
+            Effect::Hand { plugin, path } => match self.may_give(&path) {
                 Ok(real) => {
                     cx.emit(SurfaceEvent::Ask(Request::Hand { plugin, path: real.display().to_string() }));
                     None
@@ -488,34 +476,15 @@ impl Surface {
                 None
             }
             Effect::Read(path) => {
-                let text = self.may_use(&path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
+                let text = granted(&self.granted, &path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
                 Some(Event::Read { path, text })
             }
             Effect::Write { path, text } => {
-                let done = self.may_use(&path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
+                let done = granted(&self.granted, &path).and_then(|file| write(&file, &text).map_err(|e| e.to_string()));
                 Some(Event::Wrote { path, done })
             }
-            Effect::Load(path) => {
-                let bytes = self.may_use(&path).and_then(|file| std::fs::read(file).map(Bytes).map_err(|e| e.to_string()));
-                Some(Event::Loaded { path, bytes })
-            }
-            Effect::Paint { canvas, width, height } => {
-                let mut pixels = self.pixels.remove(&canvas).unwrap_or_default();
-                if pixels.len() == width as usize * height as usize * 4 {
-                    for pixel in pixels.chunks_exact_mut(4) {
-                        pixel.swap(0, 2);
-                    }
-                    if let Some(frame) = image::RgbaImage::from_raw(width, height, pixels) {
-                        let image = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)]));
-                        if let Some(old) = self.painted.insert(canvas, image) {
-                            cx.drop_image(old, Some(window));
-                        }
-                    }
-                }
-                None
-            }
             Effect::List(path) => {
-                let files = self.may_use(&path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
+                let files = granted(&self.granted, &path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
                 Some(Event::Files { path, files })
             }
             Effect::Scroll(scroll) => {
@@ -621,11 +590,13 @@ impl Surface {
 
     /// `path`, if its plugin may hand it on: it's been picked for it or given it, or it's one of
     /// tau's own (chat's agent can read and write anything anyway).
-    /// `path`, if its plugin may read and write it: tau's own may use any file, as chat's agent
-    /// can; others what's been picked for them, or given them.
-    fn may_use(&self, path: &str) -> Result<PathBuf, String> {
+    fn may_give(&self, path: &str) -> Result<PathBuf, String> {
         let ours = self.from.as_ref().is_some_and(|plugin| tau_agent::sandboxed::SHIPPED.contains(&plugin.name.as_str()));
-        if ours { resolved(Path::new(path)) } else { granted(&self.granted, path) }
+        match resolved(Path::new(path)) {
+            Ok(real) if ours || granted(&self.granted, path).is_ok() => Ok(real),
+            Ok(real) => Err(format!("{} hasn't been picked", real.display())),
+            Err(why) => Err(why),
+        }
     }
 
     /// A file or folder the surface it's in gave it: its plugin may use it.
@@ -755,7 +726,6 @@ impl Surface {
     /// shift held.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.shown, self.unseen) = (true, false);
-        self.set_on_screen(true, window, cx);
         // A selection is this surface's blocks, no one else's.
         crate::pick::forget();
         if let Some(field) = self.first_field().cloned() {
@@ -772,41 +742,8 @@ impl Surface {
         cx.notify();
     }
 
-    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn hide(&mut self) {
         self.shown = false;
-        self.set_on_screen(false, window, cx);
-    }
-
-    /// On screen or not, and the surfaces in it (but the window's, whose sessions are shown one
-    /// at a time).
-    fn set_on_screen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.on_screen = on;
-        self.tell_shown(window, cx);
-        if !self.root {
-            let children: Vec<Entity<Surface>> = self.children.values().map(|child| child.view.clone()).collect();
-            for child in children {
-                child.update(cx, |child, cx| child.set_on_screen(on, window, cx));
-            }
-        }
-    }
-
-    /// Its plugin's told which of its canvases can be seen, when that changes.
-    fn tell_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on_screen = self.on_screen;
-        let changed: Vec<(String, bool)> = self
-            .canvases
-            .iter_mut()
-            .filter_map(|(canvas, seen)| {
-                let shown = seen.visible && on_screen;
-                (seen.told != Some(shown)).then(|| {
-                    seen.told = Some(shown);
-                    (canvas.clone(), shown)
-                })
-            })
-            .collect();
-        for (canvas, shown) in changed {
-            self.tell(Event::Shown { canvas, shown }, window, cx);
-        }
     }
 
     /// What it's listed as: as it's been described, or till then "New session".
@@ -972,8 +909,6 @@ impl Surface {
 impl Surface {
     fn create(&mut self, plugin: Available, model: Option<String>, saved: Option<(u64, Value)>, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         let view = cx.new(|cx| Surface::new(Box::new(plugin.open()), Some(plugin), model, saved, window, cx));
-        let on_screen = self.on_screen && !self.root;
-        view.update(cx, |child, cx| child.set_on_screen(on_screen, window, cx));
         self.adopt(view, window, cx)
     }
 
@@ -1035,7 +970,7 @@ impl Surface {
         }
         for (&other, child) in &self.children {
             if other != key {
-                child.view.update(cx, |surface, cx| surface.hide(window, cx));
+                child.view.update(cx, |surface, _| surface.hide());
             }
         }
         self.focused = Some(key);
@@ -1045,7 +980,7 @@ impl Surface {
     fn close_child(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(child) = self.children.remove(&key) else { return };
         child.view.update(cx, |surface, cx| {
-            surface.hide(window, cx);
+            surface.hide();
             surface.close(window, cx);
         });
         self.closing.push(child);
@@ -1170,42 +1105,12 @@ impl Host for Surface {
         }
     }
 
-    fn editor(&self, id: &str) -> Option<Entity<Editor>> {
-        match self.fields.get(id).map(|field| &field.view) {
-            Some(View::Text(editor)) => Some(editor.clone()),
-            _ => None,
-        }
-    }
-
     fn beside(&self) -> &[Node] {
         &self.beside
     }
 
     fn blocks(&self) -> AnyElement {
         self.drawn_blocks.borrow_mut().take().unwrap_or_else(|| div().flex_1().into_any_element())
-    }
-
-    fn painted(&self, id: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        self.painted.get(id).cloned()
-    }
-
-    fn seen(&mut self, canvas: String, size: (f32, f32, f32), visible: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let seen = self.canvases.entry(canvas.clone()).or_default();
-        let resized = seen.size != Some(size);
-        (seen.size, seen.visible) = (Some(size), visible);
-        if resized {
-            let (width, height, scale) = size;
-            self.tell(Event::Sized { canvas, width, height, scale }, window, cx);
-        }
-        self.tell_shown(window, cx);
-    }
-
-    fn pointer(&mut self, canvas: String, pointer: Pointer, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Event::Pointer { canvas, pointer, x, y }, window, cx);
-    }
-
-    fn slid(&mut self, id: String, value: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Event::Slid { id, value }, window, cx);
     }
 }
 
@@ -1666,13 +1571,4 @@ impl Changed {
             self.from + self.len
         }
     }
-}
-
-/// How a canvas was last drawn: its size, whether it was in view, and whether its plugin was
-/// last told it can be seen.
-#[derive(Default)]
-struct Seen {
-    size: Option<(f32, f32, f32)>,
-    visible: bool,
-    told: Option<bool>,
 }

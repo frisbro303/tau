@@ -324,6 +324,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sezai"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tau-protocol",
+ "typst-syntax",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -616,16 +626,6 @@ dependencies = [
  "serde_json",
  "unicode-ident",
  "wasmparser",
-]
-
-[[package]]
-name = "write"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tau-protocol",
- "typst-syntax",
- "wit-bindgen",
 ]
 
 [[package]]

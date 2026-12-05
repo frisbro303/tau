@@ -113,10 +113,6 @@ impl Guest for Exported {
     fn save() -> Option<String> {
         ASK.with_borrow(|ask| (!ask.said.is_empty()).then(|| json!({ "said": ask.said }).to_string()))
     }
-
-    fn pixels(_: String) -> Vec<u8> {
-        Vec::new()
-    }
 }
 
 export!(Exported);

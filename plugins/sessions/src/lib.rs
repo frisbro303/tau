@@ -378,10 +378,6 @@ mod guest {
         fn save() -> Option<String> {
             Some(super::SESSIONS.with_borrow(|sessions| sessions.save()))
         }
-
-        fn pixels(_: String) -> Vec<u8> {
-            Vec::new()
-        }
     }
 
     export!(Exported);
@@ -404,8 +400,8 @@ mod tests {
         let mut s = Sessions::default();
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b")]));
         s.handle(Event::Started(0));
-        let hand = || Event::Request { from: 0, request: Request::Hand { plugin: "write".into(), path: "/d/a.typ".into() } };
-        assert!(s.handle(hand()).contains(&Effect::Start(Target::New("write".into()))));
+        let hand = || Event::Request { from: 0, request: Request::Hand { plugin: "sezai".into(), path: "/d/a.typ".into() } };
+        assert!(s.handle(hand()).contains(&Effect::Start(Target::New("sezai".into()))));
         s.handle(Event::Open(vec![open(0, "a"), open(1, "b"), open(2, "a.typ")]));
         let started = s.handle(Event::Started(2));
         assert!(started.contains(&Effect::Give { to: 2, path: "/d/a.typ".into() }));

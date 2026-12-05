@@ -13,12 +13,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, Keystroke, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, Keystroke, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div,
+    fill, point, prelude::*, px, relative, size,
 };
-use tau_protocol::{Act, Look, Mark, Node, Style};
+use tau_protocol::{Act, Look, Mark, Style};
 
 use crate::theme::{Theme, theme};
 
@@ -85,8 +85,6 @@ struct Plan {
     size: Pixels,
     line_height: Pixels,
     pieces: Vec<Piece>,
-    /// What's under it: which of the nodes below, and how tall.
-    below: Vec<(usize, Pixels)>,
 }
 
 /// A line as it was laid out: its plan, its top, and its shape.
@@ -97,17 +95,11 @@ struct Shaped {
     line_height: Pixels,
     line: WrappedLine,
     pieces: Vec<Piece>,
-    below: Vec<(usize, Pixels)>,
 }
 
 impl Shaped {
     fn height(&self) -> Pixels {
         self.line_height * (self.line.wrap_boundaries().len() + 1) as f32
-    }
-
-    /// As tall as it is with what's under it.
-    fn extent(&self) -> Pixels {
-        self.below.iter().fold(self.height(), |sum, (_, height)| sum + *height)
     }
 
     /// Where `at` (in the text) is shown, on this line.
@@ -171,7 +163,7 @@ impl Laid {
     }
 
     fn bottom(&self) -> Pixels {
-        self.lines.last().map_or(px(0.), |line| line.top + line.extent())
+        self.lines.last().map_or(px(0.), |line| line.top + line.height())
     }
 }
 
@@ -197,8 +189,6 @@ pub struct Editor {
     room: Pixels,
     keys: Vec<(String, Keystroke, Act)>,
     marks: Vec<Mark>,
-    /// The nodes its marks put under lines, drawn by its owner for the next frame.
-    below: Vec<AnyElement>,
     told: Range<usize>,
     _intercepting: Subscription,
 }
@@ -249,7 +239,6 @@ impl Editor {
             room: px(0.),
             keys: vec![],
             marks: vec![],
-            below: vec![],
             told: 0..0,
             _intercepting: intercepting,
         };
@@ -267,25 +256,6 @@ impl Editor {
             self.look = look;
             cx.notify();
         }
-    }
-
-    /// The nodes its marks put under lines, in the text's order.
-    pub fn below(&self) -> Vec<Node> {
-        let mut below: Vec<(usize, &Node)> = self
-            .marks
-            .iter()
-            .filter_map(|mark| match &mark.look {
-                Look::Below { node, .. } => Some((mark.to, &**node)),
-                _ => None,
-            })
-            .collect();
-        below.sort_by_key(|(to, _)| *to);
-        below.into_iter().map(|(_, node)| node.clone()).collect()
-    }
-
-    /// Those nodes, drawn, for the next frame.
-    pub fn set_below(&mut self, drawn: Vec<AnyElement>) {
-        self.below = drawn;
     }
 
     pub fn set_marks(&mut self, marks: Vec<Mark>, cx: &mut Context<Self>) {
@@ -734,7 +704,6 @@ struct Prepainted {
     origin: Point<Pixels>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
-    below: Vec<AnyElement>,
 }
 
 /// What a line's text is shown in: the editor's own, as styled.
@@ -793,22 +762,8 @@ fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, base: &Base, 
         to: range.end,
         look: Look::Style(Style { underline: Some(tau_protocol::Tone::Foreground), ..Style::default() }),
     });
-    let mut below: Vec<(usize, u16)> = marks
-        .iter()
-        .filter_map(|mark| match mark.look {
-            Look::Below { height, .. } => Some((mark.to, height)),
-            _ => None,
-        })
-        .collect();
-    below.sort_by_key(|(to, _)| *to);
-    let mut under: Vec<Vec<(usize, Pixels)>> = vec![vec![]; starts.len()];
-    for (ix, (to, height)) in below.into_iter().enumerate() {
-        let line = starts.partition_point(|&start| start <= to).saturating_sub(1);
-        under[line].push((ix, px(f32::from(height)) * base.scale));
-    }
     let mut on_line: Vec<Vec<&Mark>> = vec![vec![]; starts.len()];
-    let shown = |mark: &&Mark| !matches!(mark.look, Look::Below { .. });
-    for mark in marks.iter().filter(shown).chain(composing.as_ref()).filter(|mark| mark.from <= mark.to && ok(mark.from) && ok(mark.to)) {
+    for mark in marks.iter().chain(composing.as_ref()).filter(|mark| mark.from <= mark.to && ok(mark.from) && ok(mark.to)) {
         let first = starts.partition_point(|&start| start <= mark.from).saturating_sub(1);
         let last = starts.partition_point(|&start| start < mark.to.max(mark.from + 1)).saturating_sub(1).max(first);
         for line in &mut on_line[first..=last] {
@@ -820,7 +775,7 @@ fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, base: &Base, 
         .enumerate()
         .map(|(ix, &start)| {
             let end = starts.get(ix + 1).map_or(text.len(), |next| next - 1);
-            Plan { below: std::mem::take(&mut under[ix]), ..plan_line(text, start, end, &on_line[ix], base, theme) }
+            plan_line(text, start, end, &on_line[ix], base, theme)
         })
         .collect()
 }
@@ -869,7 +824,7 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
     }
     text_piece(at, end, &mut shown, &mut runs, &mut pieces);
     let size = size.map_or(base.size, |size| px(f32::from(size)) * base.scale);
-    Plan { start, end, shown: shown.into(), runs, line_height: base.line_height * (size / base.size), size, pieces, below: vec![] }
+    Plan { start, end, shown: shown.into(), runs, line_height: base.line_height * (size / base.size), size, pieces }
 }
 
 /// Each line, shaped and wrapped at `width`, under the one before.
@@ -880,9 +835,8 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
         .map(|plan| {
             let shaped = window.text_system().shape_text(plan.shown.clone(), plan.size, &plan.runs, Some(width.max(px(20.))), None);
             let line = shaped.ok().and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0))).unwrap_or_default();
-            let laid =
-                Shaped { start: plan.start, end: plan.end, top, line_height: plan.line_height, line, pieces: plan.pieces.clone(), below: plan.below.clone() };
-            top += laid.extent();
+            let laid = Shaped { start: plan.start, end: plan.end, top, line_height: plan.line_height, line, pieces: plan.pieces.clone() };
+            top += laid.height();
             laid
         })
         .collect()
@@ -896,7 +850,7 @@ fn column(look: Option<u16>, scale: f32, width: Pixels) -> (Pixels, Pixels) {
 }
 
 impl Element for EditorElement {
-    type RequestLayoutState = (Rc<Vec<Plan>>, Vec<AnyElement>);
+    type RequestLayoutState = Rc<Vec<Plan>>;
     type PrepaintState = Prepainted;
 
     fn id(&self) -> Option<ElementId> {
@@ -913,8 +867,7 @@ impl Element for EditorElement {
         _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, (Rc<Vec<Plan>>, Vec<AnyElement>)) {
-        let below = self.editor.update(cx, |editor, _| std::mem::take(&mut editor.below));
+    ) -> (LayoutId, Rc<Vec<Plan>>) {
         let editor = self.editor.read(cx);
         let theme = theme(cx);
         let style = window.text_style();
@@ -933,10 +886,10 @@ impl Element for EditorElement {
             });
             let Some(width) = width else { return size(px(0.), line_height) };
             let (column, _) = column(look, scale, width);
-            let height = shape(&measured, column, window).last().map_or(line_height, |line| line.top + line.extent());
+            let height = shape(&measured, column, window).last().map_or(line_height, |line| line.top + line.height());
             size(width, height + pad().y * 2. + line_height * MARGIN_LINES)
         });
-        (layout, (plans, below))
+        (layout, plans)
     }
 
     fn prepaint(
@@ -944,7 +897,7 @@ impl Element for EditorElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (plans, below): &mut (Rc<Vec<Plan>>, Vec<AnyElement>),
+        plans: &mut Rc<Vec<Plan>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Prepainted {
@@ -1000,20 +953,7 @@ impl Element for EditorElement {
                 window.request_animation_frame();
             }
         }
-        let mut below: Vec<Option<AnyElement>> = std::mem::take(below).into_iter().map(Some).collect();
-        let mut placed = vec![];
-        for line in &laid.lines {
-            let mut top = origin.y + line.top + line.height();
-            for (ix, height) in &line.below {
-                if let Some(element) = below.get_mut(*ix).and_then(Option::take) {
-                    let mut element = div().w(width).h(*height).flex().flex_col().child(element).into_any_element();
-                    element.prepaint_as_root(point(origin.x, top), size(width, *height).map(gpui::AvailableSpace::Definite), window, cx);
-                    placed.push(element);
-                }
-                top += *height;
-            }
-        }
-        Prepainted { lines: laid.lines, origin, cursor, selection, below: placed }
+        Prepainted { lines: laid.lines, origin, cursor, selection }
     }
 
     fn paint(
@@ -1021,7 +961,7 @@ impl Element for EditorElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (Rc<Vec<Plan>>, Vec<AnyElement>),
+        _: &mut Rc<Vec<Plan>>,
         prepainted: &mut Prepainted,
         window: &mut Window,
         cx: &mut App,
@@ -1043,9 +983,6 @@ impl Element for EditorElement {
         for line in prepainted.lines.iter().filter(|line| visible(line)) {
             let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
             line.line.paint(at, line.line_height, TextAlign::Left, None, window, cx).ok();
-        }
-        for element in &mut prepainted.below {
-            element.paint(window, cx);
         }
         if focus.is_focused(window)
             && let Some(cursor) = prepainted.cursor.take()

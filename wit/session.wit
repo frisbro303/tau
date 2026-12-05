@@ -4,5 +4,4 @@ world session {
   export name: func() -> string;
   export handle: func(event: string, now: u64) -> string;
   export save: func() -> option<string>;
-  export pixels: func(canvas: string) -> list<u8>;
 }

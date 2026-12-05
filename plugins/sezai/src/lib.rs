@@ -1,4 +1,4 @@
-//! Write: an editor for a Typst document, as Sezai's: a session of its own, of the file the
+//! Sezai: an editor for a Typst document, as in the Sezai app: a session of its own, of the file the
 //! chat's agent opens in it (tau lets it read and write that file only). What's typed is saved as it's typed; what
 //! changes the file meanwhile (the agent, say) comes into the editor, merged with what's typed.
 //! The text's styled as it'll be typeset (`look`), in a column like the page (`page`), and what
@@ -16,17 +16,16 @@
 //!   cursor in one, it's in the bar. ⌘' and ⌘⇧' go to the next and the last of all these.
 
 mod ai;
-pub mod figures;
 #[cfg(target_arch = "wasm32")]
 mod guest;
 pub mod look;
 pub mod page;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::ops::Range;
 
 use ai::{Answer, Part};
-use tau_protocol::{Act, Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Target, Text, Tone};
+use tau_protocol::{Act, Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Text, Tone};
 use typst_syntax::SyntaxNode;
 
 /// The editor's field, and the ⌘K prompt's.
@@ -34,8 +33,6 @@ const TEXT: &str = "text";
 const INSTRUCTION: &str = "instruction";
 /// How long after the last change it's saved, and how often the file's looked at.
 const SAVE_AFTER: u64 = 500;
-/// Between a figure and the text around it.
-const FIGURE_GAP: u16 = 16;
 const LOOK_EVERY: u64 = 1000;
 /// How long a pause is before a continuation's asked for, and before paragraphs are checked.
 const PAUSE: u64 = 650;
@@ -89,7 +86,7 @@ struct Note {
 }
 
 #[derive(Default)]
-pub struct Write {
+pub struct Sezai {
     path: Option<String>,
     text: String,
     /// The text as the file has it, as far as is known; and what's being written.
@@ -124,28 +121,11 @@ pub struct Write {
     reviewing: Option<Option<Range<usize>>>,
     /// What the AI's doing, or what went wrong.
     said: Option<String>,
-    /// The wgw figures under its `#widget` calls, and those whose sessions are starting.
-    figures: Vec<Figure>,
-    starting: VecDeque<u64>,
-    next_figure: u64,
-    /// The version of the text they're of.
-    figured: Option<u64>,
-    /// The document's project, for paths from its root; until it's known, the folders it could
-    /// be, nearest first, with whether each is one, once that's known.
-    root: Option<String>,
-    roots: Vec<(String, Option<bool>)>,
 }
 
-/// A figure, under a call to `#widget`, in a session of its own once that's started.
-struct Figure {
-    id: u64,
-    call: figures::Call,
-    key: Option<u64>,
-}
-
-impl Plugin for Write {
+impl Plugin for Sezai {
     fn name(&self) -> &str {
-        "write"
+        "sezai"
     }
 
     /// Which file: what's in it is saved as it's written.
@@ -188,8 +168,6 @@ impl Plugin for Write {
                     self.answered(answer, &mut out);
                 }
             }
-            Event::Started(key) => self.figure_started(key, &mut out),
-            Event::Files { path, files } => self.looked_for_root(&path, files.as_deref().is_ok_and(figures::marks_a_project)),
             Event::Closing => {
                 if self.edited() {
                     self.write(&mut out);
@@ -200,7 +178,6 @@ impl Plugin for Write {
             }
             _ => {}
         }
-        self.figure(&mut out);
         self.mark(&mut out);
         let layout = self.layout();
         if self.laid.as_ref() != Some(&layout) {
@@ -222,7 +199,7 @@ fn moved(at: usize, from: usize, to: usize, len: usize) -> usize {
     }
 }
 
-impl Write {
+impl Sezai {
     /// `path`, given to it: what was open is saved first.
     fn open(&mut self, path: String, out: &mut Vec<Effect>) {
         if self.path.as_ref() == Some(&path) {
@@ -239,11 +216,7 @@ impl Write {
         self.checked.clear();
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         (self.path, self.on_disk, self.writing, self.loading, self.failed) = (Some(path.clone()), None, None, true, None);
-        out.extend([Effect::Describe(name), Effect::Read(path.clone()), Effect::Save]);
-        self.root = None;
-        self.roots = figures::candidates(&path).into_iter().map(|folder| (folder, None)).collect();
-        out.extend(self.roots.iter().map(|(folder, _)| Effect::List(folder.clone())));
-        self.figured = None;
+        out.extend([Effect::Describe(name), Effect::Read(path), Effect::Save]);
         if !std::mem::replace(&mut self.looking, true) {
             out.push(Effect::Wake { after: LOOK_EVERY, tag: "look".into() });
         }
@@ -774,74 +747,9 @@ impl Write {
         let page = self.page.clone().unwrap_or_else(|| page::read(""));
         let mut marks = look::marks(&self.text, &tree, selected, &page, &self.problems);
         self.ai_marks(&mut marks);
-        marks.extend(self.figures.iter().filter_map(|figure| {
-            let key = figure.key?;
-            let node = Box::new(Node::Session { key, beside: vec![] });
-            Some(Mark { from: figure.call.to, to: figure.call.to, look: Look::Below { node, height: figure.call.height + FIGURE_GAP } })
-        }));
         if marks != self.marked {
             self.marked = marks.clone();
             out.push(Effect::Mark { id: TEXT.into(), marks });
-        }
-    }
-
-    /// A figure for each call to `#widget`, as the text is now: those that were kept, a session
-    /// started for each new one, and those that are gone closed.
-    fn figure(&mut self, out: &mut Vec<Effect>) {
-        if self.figured == Some(self.version) {
-            return;
-        }
-        self.figured = Some(self.version);
-        let Some(document) = self.path.clone() else { return };
-        let calls: Vec<figures::Call> = figures::calls(self.tree())
-            .into_iter()
-            .filter_map(|call| Some(figures::Call { src: figures::resolved(&call.src, &document, self.root.as_deref())?, ..call }))
-            .collect();
-        let mut had = std::mem::take(&mut self.figures);
-        for call in calls {
-            match had.iter().position(|figure| figure.call.src == call.src) {
-                Some(ix) => {
-                    let mut figure = had.remove(ix);
-                    if let Some(key) = figure.key.filter(|_| figure.call.view != call.view) {
-                        out.push(Effect::Say { to: key, text: call.view.to_string() });
-                    }
-                    figure.call = call;
-                    self.figures.push(figure);
-                }
-                None => {
-                    let id = self.next_figure;
-                    self.next_figure += 1;
-                    out.push(Effect::Start(Target::New("wgw".into())));
-                    self.starting.push_back(id);
-                    self.figures.push(Figure { id, call, key: None });
-                }
-            }
-        }
-        out.extend(had.into_iter().filter_map(|gone| gone.key).map(Effect::CloseSession));
-    }
-
-    /// Whether `folder` is a project's: the project's the nearest that is, once all nearer are
-    /// known not to be (or the document's folder, if none is).
-    fn looked_for_root(&mut self, folder: &str, project: bool) {
-        let Some(ix) = self.roots.iter().position(|(candidate, _)| candidate == folder) else { return };
-        self.roots[ix].1 = Some(project);
-        let found = match self.roots.iter().position(|(_, project)| *project != Some(false)) {
-            Some(ix) if self.roots[ix].1 == Some(true) => Some(self.roots[ix].0.clone()),
-            Some(_) => return,
-            None => self.roots.first().map(|(folder, _)| folder.clone()),
-        };
-        (self.root, self.roots, self.figured) = (found, vec![], None);
-    }
-
-    /// A figure's session has started: it's given the figure's file, and told how to show it.
-    fn figure_started(&mut self, key: u64, out: &mut Vec<Effect>) {
-        let Some(id) = self.starting.pop_front() else { return };
-        match self.figures.iter_mut().find(|figure| figure.id == id) {
-            Some(figure) => {
-                figure.key = Some(key);
-                out.extend([Effect::Give { to: key, path: figure.call.src.clone() }, Effect::Say { to: key, text: figure.call.view.to_string() }]);
-            }
-            None => out.push(Effect::CloseSession(key)),
         }
     }
 
@@ -1100,191 +1008,154 @@ mod tests {
     use super::*;
     use tau_protocol::{Command, Heard};
 
-    fn given(write: &mut Write, path: &str, text: &str) -> Vec<Effect> {
-        let mut out = write.handle(Event::Opened { saved: None }, 0);
-        out.extend(write.handle(Event::Given(path.into()), 0));
-        out.extend(write.handle(Event::Read { path: path.into(), text: Ok(text.into()) }, 0));
+    fn given(sezai: &mut Sezai, path: &str, text: &str) -> Vec<Effect> {
+        let mut out = sezai.handle(Event::Opened { saved: None }, 0);
+        out.extend(sezai.handle(Event::Given(path.into()), 0));
+        out.extend(sezai.handle(Event::Read { path: path.into(), text: Ok(text.into()) }, 0));
         out
     }
 
-    fn typed(write: &mut Write, from: usize, to: usize, text: &str) -> Vec<Effect> {
-        let mut out = write.handle(Event::Edited { field: TEXT.into(), from, to, text: text.into() }, 0);
+    fn typed(sezai: &mut Sezai, from: usize, to: usize, text: &str) -> Vec<Effect> {
+        let mut out = sezai.handle(Event::Edited { field: TEXT.into(), from, to, text: text.into() }, 0);
         let at = from + text.len();
-        out.extend(write.handle(Event::Selected { field: TEXT.into(), from: at, to: at }, 0));
+        out.extend(sezai.handle(Event::Selected { field: TEXT.into(), from: at, to: at }, 0));
         out
     }
 
-    fn hear(write: &mut Write, agent: tau_protocol::AgentId, heard: Heard) -> Vec<Effect> {
-        write.handle(Event::Agent(agent, heard), 0)
+    fn hear(sezai: &mut Sezai, agent: tau_protocol::AgentId, heard: Heard) -> Vec<Effect> {
+        sezai.handle(Event::Agent(agent, heard), 0)
     }
 
     fn asked(effects: &[Effect], agent: tau_protocol::AgentId) -> Option<String> {
         effects.iter().find_map(|e| if let Effect::Agent(a, Command::Run(prompt)) = e { (*a == agent).then(|| prompt.clone()) } else { None })
     }
 
-    fn shown(write: &Write) -> Vec<String> {
-        write.marked.iter().filter_map(|m| if let Look::Show { text, .. } = &m.look { Some(text.clone()) } else { None }).collect()
+    fn shown(sezai: &Sezai) -> Vec<String> {
+        sezai.marked.iter().filter_map(|m| if let Look::Show { text, .. } = &m.look { Some(text.clone()) } else { None }).collect()
     }
 
-    fn key(write: &mut Write, keystroke: &str) -> Vec<Effect> {
-        write.handle(Event::Keystroke { field: TEXT.into(), keystroke: keystroke.into() }, 0)
-    }
-
-    #[test]
-    fn a_figure_from_the_projects_root_waits_for_the_root_to_be_found() {
-        let mut write = Write::default();
-        let opened = given(&mut write, "/Users/me/blog/posts/a/main.typ", "#widget(\"/shared/x.wgw\")\n");
-        assert!(opened.contains(&Effect::List("/Users/me/blog/posts".into())));
-        assert!(!opened.iter().any(|e| matches!(e, Effect::Start(_))), "not till the root's known");
-        let none = Ok(vec!["main.typ".to_string()]);
-        write.handle(Event::Files { path: "/Users/me/blog/posts/a".into(), files: none.clone() }, 0);
-        write.handle(Event::Files { path: "/Users/me/blog/posts".into(), files: none }, 0);
-        let found = write.handle(Event::Files { path: "/Users/me/blog".into(), files: Ok(vec![".git/".into(), "site.typ".into()]) }, 0);
-        assert!(found.contains(&Effect::Start(Target::New("wgw".into()))));
-        assert!(write.handle(Event::Started(3), 0).contains(&Effect::Give { to: 3, path: "/Users/me/blog/shared/x.wgw".into() }));
-    }
-
-    #[test]
-    fn a_figure_is_shown_under_each_widget_call_in_a_session_of_its_own() {
-        let mut write = Write::default();
-        let text = "Hi\n#widget(path(\"fig/a.wgw\"), view: (10, 20))\nafter\n";
-        let opened = given(&mut write, "/d/post.typ", text);
-        assert_eq!(opened.iter().filter(|e| **e == Effect::Start(Target::New("wgw".into()))).count(), 1);
-        let started = write.handle(Event::Started(7), 0);
-        assert!(started.contains(&Effect::Give { to: 7, path: "/d/fig/a.wgw".into() }));
-        assert!(started.iter().any(|e| matches!(e, Effect::Say { to: 7, text } if text.contains("[10.0,20.0]"))));
-        let below = |write: &Write| {
-            write.marked.iter().filter(|m| matches!(&m.look, Look::Below { node, .. } if **node == Node::Session { key: 7, beside: vec![] })).count()
-        };
-        assert_eq!(below(&write), 1);
-        let at = text.find("20").unwrap();
-        let retold = typed(&mut write, at, at + 2, "45");
-        assert!(retold.iter().any(|e| matches!(e, Effect::Say { to: 7, text } if text.contains("45.0"))), "its view's told again");
-        let start = text.find("#widget").unwrap();
-        let end = write.text.find("\nafter").unwrap();
-        let gone = typed(&mut write, start, end, "");
-        assert!(gone.contains(&Effect::CloseSession(7)));
-        assert_eq!(below(&write), 0);
+    fn key(sezai: &mut Sezai, keystroke: &str) -> Vec<Effect> {
+        sezai.handle(Event::Keystroke { field: TEXT.into(), keystroke: keystroke.into() }, 0)
     }
 
     #[test]
     fn what_is_given_is_shown_styled_and_saved_as_it_is_typed() {
-        let mut write = Write::default();
-        let opened = given(&mut write, "/d/a.typ", "= Hi\n");
+        let mut sezai = Sezai::default();
+        let opened = given(&mut sezai, "/d/a.typ", "= Hi\n");
         assert!(opened.iter().filter(|e| matches!(e, Effect::Agent(_, Command::Create(_)))).count() == 4, "an agent for each kind of request");
         assert!(opened.contains(&Effect::SetField { id: TEXT.into(), text: "= Hi\n".into() }));
         assert!(opened.iter().any(|e| matches!(e, Effect::Mark { .. })));
-        let after = typed(&mut write, 5, 5, "x");
-        assert!(after.contains(&Effect::Wake { after: SAVE_AFTER, tag: format!("save:{}", write.version) }));
-        assert!(write.handle(Event::Woke("save:1".into()), 0).iter().all(|e| !matches!(e, Effect::Write { .. })), "an older change's wait");
-        let saved = write.handle(Event::Woke(format!("save:{}", write.version)), 0);
+        let after = typed(&mut sezai, 5, 5, "x");
+        assert!(after.contains(&Effect::Wake { after: SAVE_AFTER, tag: format!("save:{}", sezai.version) }));
+        assert!(sezai.handle(Event::Woke("save:1".into()), 0).iter().all(|e| !matches!(e, Effect::Write { .. })), "an older change's wait");
+        let saved = sezai.handle(Event::Woke(format!("save:{}", sezai.version)), 0);
         assert!(saved.contains(&Effect::Write { path: "/d/a.typ".into(), text: "= Hi\nx".into() }));
-        write.handle(Event::Wrote { path: "/d/a.typ".into(), done: Ok(()) }, 0);
-        assert!(!write.edited());
+        sezai.handle(Event::Wrote { path: "/d/a.typ".into(), done: Ok(()) }, 0);
+        assert!(!sezai.edited());
     }
 
     #[test]
     fn what_changes_on_disk_comes_in() {
-        let mut write = Write::default();
-        given(&mut write, "/d/a.typ", "one\ntwo\n");
-        typed(&mut write, 0, 0, "1 ");
-        let read = write.handle(Event::Read { path: "/d/a.typ".into(), text: Ok("one\ntwo\nthree\n".into()) }, 0);
+        let mut sezai = Sezai::default();
+        given(&mut sezai, "/d/a.typ", "one\ntwo\n");
+        typed(&mut sezai, 0, 0, "1 ");
+        let read = sezai.handle(Event::Read { path: "/d/a.typ".into(), text: Ok("one\ntwo\nthree\n".into()) }, 0);
         assert!(read.contains(&Effect::Edit { id: TEXT.into(), from: 10, to: 10, text: "three\n".into() }));
-        assert_eq!(write.text, "1 one\ntwo\nthree\n");
-        assert!(write.edited(), "what was typed is still to be saved");
+        assert_eq!(sezai.text, "1 one\ntwo\nthree\n");
+        assert!(sezai.edited(), "what was typed is still to be saved");
     }
 
     #[test]
     fn it_opens_what_it_had_again() {
-        let mut write = Write::default();
-        given(&mut write, "/d/a.typ", "x");
-        let saved = write.save();
-        let mut again = Write::default();
+        let mut sezai = Sezai::default();
+        given(&mut sezai, "/d/a.typ", "x");
+        let saved = sezai.save();
+        let mut again = Sezai::default();
         assert!(again.handle(Event::Opened { saved }, 0).contains(&Effect::Read("/d/a.typ".into())));
     }
 
     #[test]
     fn a_file_that_is_not_there_is_made() {
-        let mut write = Write::default();
-        write.handle(Event::Given("/d/new.typ".into()), 0);
-        let read = write.handle(Event::Read { path: "/d/new.typ".into(), text: Err("No such file or directory (os error 2)".into()) }, 0);
+        let mut sezai = Sezai::default();
+        sezai.handle(Event::Given("/d/new.typ".into()), 0);
+        let read = sezai.handle(Event::Read { path: "/d/new.typ".into(), text: Err("No such file or directory (os error 2)".into()) }, 0);
         assert!(read.contains(&Effect::Write { path: "/d/new.typ".into(), text: String::new() }));
     }
 
     #[test]
     fn a_pause_brings_a_continuation_that_tab_takes() {
-        let mut write = Write::default();
-        given(&mut write, "/d/a.typ", "");
-        typed(&mut write, 0, 0, "The cat sa");
-        typed(&mut write, 10, 10, "t");
-        let asked_for = write.handle(Event::Woke(format!("ghost:{}", write.version)), 0);
+        let mut sezai = Sezai::default();
+        given(&mut sezai, "/d/a.typ", "");
+        typed(&mut sezai, 0, 0, "The cat sa");
+        typed(&mut sezai, 10, 10, "t");
+        let asked_for = sezai.handle(Event::Woke(format!("ghost:{}", sezai.version)), 0);
         let prompt = asked(&asked_for, ai::COMPLETE).expect("asked");
         assert!(prompt.contains("The cat sat<CURSOR>") && prompt.contains("typed \"sat\""));
-        hear(&mut write, ai::COMPLETE, Heard::Text("sat on".into()));
-        assert_eq!(shown(&write), [" on"], "the half-typed word isn't written again");
-        assert!(write.takes("tab"));
-        hear(&mut write, ai::COMPLETE, Heard::Text(" the mat.".into()));
-        typed(&mut write, 11, 11, " ");
-        assert_eq!(shown(&write), ["on the mat."], "typing what it says uses it up");
-        let took = key(&mut write, "cmd-right");
+        hear(&mut sezai, ai::COMPLETE, Heard::Text("sat on".into()));
+        assert_eq!(shown(&sezai), [" on"], "the half-typed word isn't written again");
+        assert!(sezai.takes("tab"));
+        hear(&mut sezai, ai::COMPLETE, Heard::Text(" the mat.".into()));
+        typed(&mut sezai, 11, 11, " ");
+        assert_eq!(shown(&sezai), ["on the mat."], "typing what it says uses it up");
+        let took = key(&mut sezai, "cmd-right");
         assert!(took.contains(&Effect::Edit { id: TEXT.into(), from: 12, to: 12, text: "on".into() }));
-        hear(&mut write, ai::COMPLETE, Heard::Done { left: vec![] });
-        let taken = key(&mut write, "tab");
+        hear(&mut sezai, ai::COMPLETE, Heard::Done { left: vec![] });
+        let taken = key(&mut sezai, "tab");
         assert!(taken.contains(&Effect::Edit { id: TEXT.into(), from: 14, to: 14, text: " the mat.".into() }));
         assert!(taken.contains(&Effect::Select { id: TEXT.into(), from: 23, to: 23 }));
-        assert_eq!(write.text, "The cat sat on the mat.");
-        assert!(write.ghost.is_none() && !write.takes("tab"), "Tab's the editor's again");
+        assert_eq!(sezai.text, "The cat sat on the mat.");
+        assert!(sezai.ghost.is_none() && !sezai.takes("tab"), "Tab's the editor's again");
     }
 
     #[test]
     fn command_k_rewrites_the_selection_as_a_diff() {
-        let mut write = Write::default();
-        given(&mut write, "/d/a.typ", "It was very good indeed.");
-        write.handle(Event::Selected { field: TEXT.into(), from: 7, to: 16 }, 0);
-        let opened = key(&mut write, "cmd-k");
+        let mut sezai = Sezai::default();
+        given(&mut sezai, "/d/a.typ", "It was very good indeed.");
+        sezai.handle(Event::Selected { field: TEXT.into(), from: 7, to: 16 }, 0);
+        let opened = key(&mut sezai, "cmd-k");
         assert!(matches!(opened[0], Effect::Layout(Node::Over { .. })) && opened.contains(&Effect::FocusField(INSTRUCTION.into())));
-        let asked_for = write.handle(Event::Entered { field: INSTRUCTION.into(), text: "stronger".into(), when: tau_protocol::When::Next }, 0);
+        let asked_for = sezai.handle(Event::Entered { field: INSTRUCTION.into(), text: "stronger".into(), when: tau_protocol::When::Next }, 0);
         assert!(asked(&asked_for, ai::EDIT).unwrap().contains("<SELECTION>very good</SELECTION>"));
-        hear(&mut write, ai::EDIT, Heard::Text("excellent".into()));
-        hear(&mut write, ai::EDIT, Heard::Done { left: vec![] });
-        assert_eq!(shown(&write), ["excellent"]);
-        assert!(write.marked.iter().any(|m| matches!(&m.look, Look::Style(Style { strike: true, .. })) && (m.from, m.to) == (7, 16)));
-        let kept = write.handle(Event::Key { field: Some(INSTRUCTION.into()), key: Key::Tab }, 0);
+        hear(&mut sezai, ai::EDIT, Heard::Text("excellent".into()));
+        hear(&mut sezai, ai::EDIT, Heard::Done { left: vec![] });
+        assert_eq!(shown(&sezai), ["excellent"]);
+        assert!(sezai.marked.iter().any(|m| matches!(&m.look, Look::Style(Style { strike: true, .. })) && (m.from, m.to) == (7, 16)));
+        let kept = sezai.handle(Event::Key { field: Some(INSTRUCTION.into()), key: Key::Tab }, 0);
         assert!(kept.contains(&Effect::Edit { id: TEXT.into(), from: 7, to: 16, text: "excellent".into() }));
-        assert_eq!(write.text, "It was excellent indeed.");
+        assert_eq!(sezai.text, "It was excellent indeed.");
     }
 
     #[test]
     fn paragraphs_are_checked_and_suggestions_applied_or_dismissed() {
-        let mut write = Write::default();
-        given(&mut write, "/d/a.typ", "Their is a cat.\n\nIt are here.");
-        let checking = write.handle(Event::Woke(format!("suggest:{}", write.version)), 0);
+        let mut sezai = Sezai::default();
+        given(&mut sezai, "/d/a.typ", "Their is a cat.\n\nIt are here.");
+        let checking = sezai.handle(Event::Woke(format!("suggest:{}", sezai.version)), 0);
         assert!(asked(&checking, ai::SUGGEST).unwrap().contains("<paragraphs_to_check>\nTheir is a cat.\n\nIt are here."));
         let found = r#"[{"quote": "Their", "replacement": "There", "reason": "wrong word", "kind": "grammar"}, {"quote": "It are", "replacement": "It is", "reason": "agreement", "kind": "grammar"}]"#;
-        hear(&mut write, ai::SUGGEST, Heard::Text(found.into()));
-        hear(&mut write, ai::SUGGEST, Heard::Done { left: vec![] });
-        assert_eq!(write.suggestions.len(), 2);
-        write.handle(Event::Selected { field: TEXT.into(), from: 2, to: 2 }, 0);
-        assert_eq!(shown(&write), ["There"], "the change, where the cursor is");
-        let applied = key(&mut write, "tab");
+        hear(&mut sezai, ai::SUGGEST, Heard::Text(found.into()));
+        hear(&mut sezai, ai::SUGGEST, Heard::Done { left: vec![] });
+        assert_eq!(sezai.suggestions.len(), 2);
+        sezai.handle(Event::Selected { field: TEXT.into(), from: 2, to: 2 }, 0);
+        assert_eq!(shown(&sezai), ["There"], "the change, where the cursor is");
+        let applied = key(&mut sezai, "tab");
         assert!(applied.contains(&Effect::Edit { id: TEXT.into(), from: 0, to: 5, text: "There".into() }));
-        write.handle(Event::Selected { field: TEXT.into(), from: 18, to: 18 }, 0);
-        key(&mut write, "escape");
-        assert!(write.suggestions.is_empty() && write.dismissed.contains("It are"));
+        sezai.handle(Event::Selected { field: TEXT.into(), from: 18, to: 18 }, 0);
+        key(&mut sezai, "escape");
+        assert!(sezai.suggestions.is_empty() && sezai.dismissed.contains("It are"));
     }
 
     #[test]
     fn a_review_leaves_notes_on_passages() {
-        let mut write = Write::default();
-        given(&mut write, "/d/a.typ", "This essay is about many things, basically.");
-        assert!(asked(&key(&mut write, "cmd-r"), ai::REVIEW).is_some());
+        let mut sezai = Sezai::default();
+        given(&mut sezai, "/d/a.typ", "This essay is about many things, basically.");
+        assert!(asked(&key(&mut sezai, "cmd-r"), ai::REVIEW).is_some());
         let notes = r#"[{"quote": "basically", "comment": "Filler.", "suggestion": ""}, {"quote": "not there", "comment": "x"}]"#;
-        hear(&mut write, ai::REVIEW, Heard::Text(notes.into()));
-        hear(&mut write, ai::REVIEW, Heard::Done { left: vec![] });
-        assert_eq!(write.notes.len(), 1);
-        assert!(key(&mut write, "cmd-'").contains(&Effect::Select { id: TEXT.into(), from: 33, to: 33 }));
-        write.handle(Event::Selected { field: TEXT.into(), from: 33, to: 33 }, 0);
-        assert!(write.card().unwrap().0.starts_with("Filler."));
+        hear(&mut sezai, ai::REVIEW, Heard::Text(notes.into()));
+        hear(&mut sezai, ai::REVIEW, Heard::Done { left: vec![] });
+        assert_eq!(sezai.notes.len(), 1);
+        assert!(key(&mut sezai, "cmd-'").contains(&Effect::Select { id: TEXT.into(), from: 33, to: 33 }));
+        sezai.handle(Event::Selected { field: TEXT.into(), from: 33, to: 33 }, 0);
+        assert!(sezai.card().unwrap().0.starts_with("Filler."));
     }
 
     #[test]

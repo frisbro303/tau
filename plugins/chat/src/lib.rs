@@ -181,7 +181,7 @@ impl Chat {
                 match input["path"].as_str() {
                     Some(path) if path.starts_with('/') => {
                         let said = format!("{path} is open in an editor session of its own: the user goes to it with ⌥Tab.");
-                        out.extend([Effect::Hand { plugin: "write".into(), path: path.into() }, agent(Command::Return { call, result: Ok(said) })]);
+                        out.extend([Effect::Hand { plugin: "sezai".into(), path: path.into() }, agent(Command::Return { call, result: Ok(said) })]);
                     }
                     _ => out.push(agent(Command::Return { call, result: Err("`path` is to be a full path.".into()) })),
                 }
@@ -652,7 +652,7 @@ mod tests {
         let ask = |path: &str| Heard::Asks { call: "c".into(), name: OPEN_EDITOR.into(), input: json!({ "path": path }).to_string() };
         assert!(matches!(&hear(&mut chat, ask("notes.typ"), 0)[..], [Effect::Agent(MAIN, Command::Return { result: Err(_), .. }), ..]));
         let opened = hear(&mut chat, ask("/d/a.typ"), 0);
-        assert!(opened.contains(&Effect::Hand { plugin: "write".into(), path: "/d/a.typ".into() }));
+        assert!(opened.contains(&Effect::Hand { plugin: "sezai".into(), path: "/d/a.typ".into() }));
         assert!(opened.iter().any(|e| matches!(e, Effect::Agent(MAIN, Command::Return { result: Ok(_), .. }))));
     }
 

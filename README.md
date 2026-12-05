@@ -53,7 +53,7 @@ Tau tells the plugin what happens, and does what it asks, all in plain data (`cr
 it draws the plugin's layout of nodes (text, Typst, whole documents, code, diffs, rows, frames,
 buttons, columns, splits), and hosts the parts that place things: the blocks it shows (scrolled,
 typeset, selectable), the fields typed in, editors (`crates/app/src/ui/editor.rs`, their changes
-told as they happen), canvases it paints, and other surfaces. It runs the plugin's agents, and
+told as they happen), and other surfaces. It runs the plugin's agents, and
 saves what it gives. Each plugin runs on a thread of its own (`crates/app/src/running.rs`): what
 it asks for is done on the window's as it comes, so none holds up the window or another; what it
 asks of an editor is moved past what's been typed since.
@@ -63,7 +63,7 @@ which is shown, what ⌘T, ⌘W, ⌘P and ⌃Tab do, and how the window is put t
 sessions are surfaces it places, each of its own plugin. Chat (`plugins/chat`) is one: its
 conversation, the queue, the prompt and its command list, and its status bar are its layout. A
 session's plugin can ask for the finder, for another session, or to be closed; the sessions
-plugin decides. Write (`plugins/write`) is another: Sezai's editor for a Typst document. Chat's
+plugin decides. Sezai (`plugins/sezai`) is another: Sezai's editor for a Typst document. Chat's
 agent opens a file in it, a session of its own next to the chat's (its `open_editor` tool; ⌥Tab
 goes to it); it's styled as it'll
 be typeset (markup hidden but where the cursor is, in a column like the document's page), saved
@@ -71,18 +71,11 @@ as it's typed, checked by Typst, and what changes the file on disk comes into it
 Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for more), ⌘K to rewrite
 the selection as a diff, grammar and style suggestions underlined as you go, and ⌘R review notes;
 ⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
-Under each `#widget(…)` call (tdg's figure for wgw) is the figure, live: a session of the `wgw`
-plugin (`plugins/wgw`), which draws it with wgw's own renderer on the CPU, into a canvas, and
-turns it as it's dragged (roughly while it moves, sharp once it's still). A widget's sliders,
-checkboxes and buttons are under it, and a click picks what's under the pointer, as on the page;
-its animation plays while it can be seen. Its file is next to the document, or from its
-project's root (`/…`), found as Sezai finds it. The plugin carries wgw-headless's CPU GL with
-picking added (`plugins/wgw/src/soft`).
 
 The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
 looks (marks: styled, hidden, or shown as something else), how wide its page is, and what its
 keys do: each one bound to something the editor does (move, select, delete, undo), or told to
-the plugin. Write's keymap is in the plugin, so it changes with ⌘R.
+the plugin. Sezai's keymap is in the plugin, so it changes with ⌘R.
 
 A plugin can't touch files, but for what the user picks for it (a file to open, a folder, or
 where to save one): those, and what's in them, it can read and write; and what the surface it's in gives it,
