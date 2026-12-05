@@ -51,7 +51,7 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// The plugins tau ships: chat, the window (sessions), and writing.
-pub const SHIPPED: [&str; 3] = ["chat", "sessions", "write"];
+pub const SHIPPED: [&str; 4] = ["chat", "sessions", "write", "wgw"];
 
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.

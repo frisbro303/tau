@@ -1005,7 +1005,8 @@ impl Element for EditorElement {
         for line in &laid.lines {
             let mut top = origin.y + line.top + line.height();
             for (ix, height) in &line.below {
-                if let Some(mut element) = below.get_mut(*ix).and_then(Option::take) {
+                if let Some(element) = below.get_mut(*ix).and_then(Option::take) {
+                    let mut element = div().w(width).h(*height).flex().flex_col().child(element).into_any_element();
                     element.prepaint_as_root(point(origin.x, top), size(width, *height).map(gpui::AvailableSpace::Definite), window, cx);
                     placed.push(element);
                 }

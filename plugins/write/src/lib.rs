@@ -16,16 +16,17 @@
 //!   cursor in one, it's in the bar. ⌘' and ⌘⇧' go to the next and the last of all these.
 
 mod ai;
+pub mod figures;
 #[cfg(target_arch = "wasm32")]
 mod guest;
 pub mod look;
 pub mod page;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 
 use ai::{Answer, Part};
-use tau_protocol::{Act, Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Text, Tone};
+use tau_protocol::{Act, Effect, Event, Fill, Frame, Key, Look, MAIN, Mark, Node, Plugin, Problem, Round, Style, Target, Text, Tone};
 use typst_syntax::SyntaxNode;
 
 /// The editor's field, and the ⌘K prompt's.
@@ -33,6 +34,8 @@ const TEXT: &str = "text";
 const INSTRUCTION: &str = "instruction";
 /// How long after the last change it's saved, and how often the file's looked at.
 const SAVE_AFTER: u64 = 500;
+/// Between a figure and the text around it.
+const FIGURE_GAP: u16 = 16;
 const LOOK_EVERY: u64 = 1000;
 /// How long a pause is before a continuation's asked for, and before paragraphs are checked.
 const PAUSE: u64 = 650;
@@ -121,6 +124,19 @@ pub struct Write {
     reviewing: Option<Option<Range<usize>>>,
     /// What the AI's doing, or what went wrong.
     said: Option<String>,
+    /// The wgw figures under its `#widget` calls, and those whose sessions are starting.
+    figures: Vec<Figure>,
+    starting: VecDeque<u64>,
+    next_figure: u64,
+    /// The version of the text they're of.
+    figured: Option<u64>,
+}
+
+/// A figure, under a call to `#widget`, in a session of its own once that's started.
+struct Figure {
+    id: u64,
+    call: figures::Call,
+    key: Option<u64>,
 }
 
 impl Plugin for Write {
@@ -168,6 +184,7 @@ impl Plugin for Write {
                     self.answered(answer, &mut out);
                 }
             }
+            Event::Started(key) => self.figure_started(key, &mut out),
             Event::Closing => {
                 if self.edited() {
                     self.write(&mut out);
@@ -178,6 +195,7 @@ impl Plugin for Write {
             }
             _ => {}
         }
+        self.figure(&mut out);
         self.mark(&mut out);
         let layout = self.layout();
         if self.laid.as_ref() != Some(&layout) {
@@ -747,9 +765,59 @@ impl Write {
         let page = self.page.clone().unwrap_or_else(|| page::read(""));
         let mut marks = look::marks(&self.text, &tree, selected, &page, &self.problems);
         self.ai_marks(&mut marks);
+        marks.extend(self.figures.iter().filter_map(|figure| {
+            let key = figure.key?;
+            let node = Box::new(Node::Session { key, beside: vec![] });
+            Some(Mark { from: figure.call.to, to: figure.call.to, look: Look::Below { node, height: figure.call.height + FIGURE_GAP } })
+        }));
         if marks != self.marked {
             self.marked = marks.clone();
             out.push(Effect::Mark { id: TEXT.into(), marks });
+        }
+    }
+
+    /// A figure for each call to `#widget`, as the text is now: those that were kept, a session
+    /// started for each new one, and those that are gone closed.
+    fn figure(&mut self, out: &mut Vec<Effect>) {
+        if self.figured == Some(self.version) {
+            return;
+        }
+        self.figured = Some(self.version);
+        let Some(document) = self.path.clone() else { return };
+        let calls: Vec<figures::Call> =
+            figures::calls(self.tree()).into_iter().filter_map(|call| Some(figures::Call { src: figures::resolved(&call.src, &document)?, ..call })).collect();
+        let mut had = std::mem::take(&mut self.figures);
+        for call in calls {
+            match had.iter().position(|figure| figure.call.src == call.src) {
+                Some(ix) => {
+                    let mut figure = had.remove(ix);
+                    if let Some(key) = figure.key.filter(|_| figure.call.view != call.view) {
+                        out.push(Effect::Say { to: key, text: call.view.to_string() });
+                    }
+                    figure.call = call;
+                    self.figures.push(figure);
+                }
+                None => {
+                    let id = self.next_figure;
+                    self.next_figure += 1;
+                    out.push(Effect::Start(Target::New("wgw".into())));
+                    self.starting.push_back(id);
+                    self.figures.push(Figure { id, call, key: None });
+                }
+            }
+        }
+        out.extend(had.into_iter().filter_map(|gone| gone.key).map(Effect::CloseSession));
+    }
+
+    /// A figure's session has started: it's given the figure's file, and told how to show it.
+    fn figure_started(&mut self, key: u64, out: &mut Vec<Effect>) {
+        let Some(id) = self.starting.pop_front() else { return };
+        match self.figures.iter_mut().find(|figure| figure.id == id) {
+            Some(figure) => {
+                figure.key = Some(key);
+                out.extend([Effect::Give { to: key, path: figure.call.src.clone() }, Effect::Say { to: key, text: figure.call.view.to_string() }]);
+            }
+            None => out.push(Effect::CloseSession(key)),
         }
     }
 
@@ -1036,6 +1104,29 @@ mod tests {
 
     fn key(write: &mut Write, keystroke: &str) -> Vec<Effect> {
         write.handle(Event::Keystroke { field: TEXT.into(), keystroke: keystroke.into() }, 0)
+    }
+
+    #[test]
+    fn a_figure_is_shown_under_each_widget_call_in_a_session_of_its_own() {
+        let mut write = Write::default();
+        let text = "Hi\n#widget(path(\"fig/a.wgw\"), view: (10, 20))\nafter\n";
+        let opened = given(&mut write, "/d/post.typ", text);
+        assert_eq!(opened.iter().filter(|e| **e == Effect::Start(Target::New("wgw".into()))).count(), 1);
+        let started = write.handle(Event::Started(7), 0);
+        assert!(started.contains(&Effect::Give { to: 7, path: "/d/fig/a.wgw".into() }));
+        assert!(started.iter().any(|e| matches!(e, Effect::Say { to: 7, text } if text.contains("[10.0,20.0]"))));
+        let below = |write: &Write| {
+            write.marked.iter().filter(|m| matches!(&m.look, Look::Below { node, .. } if **node == Node::Session { key: 7, beside: vec![] })).count()
+        };
+        assert_eq!(below(&write), 1);
+        let at = text.find("20").unwrap();
+        let retold = typed(&mut write, at, at + 2, "45");
+        assert!(retold.iter().any(|e| matches!(e, Effect::Say { to: 7, text } if text.contains("45.0"))), "its view's told again");
+        let start = text.find("#widget").unwrap();
+        let end = write.text.find("\nafter").unwrap();
+        let gone = typed(&mut write, start, end, "");
+        assert!(gone.contains(&Effect::CloseSession(7)));
+        assert_eq!(below(&write), 0);
     }
 
     #[test]

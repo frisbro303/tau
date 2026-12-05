@@ -1,0 +1,27 @@
+# wgw: an interactive 3D figure (github.com/frisbro303/wgw), drawn by wgw's own renderer on the
+# CPU and turned with the pointer: a `.wgw` widget or mesh, or an `.obj`. It ships inside Tau.app
+# (`script/bundle`); write puts one under each `#widget(…)` in a document.
+[package]
+name = "wgw"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+tau-protocol = { path = "../../crates/protocol" }
+wgw-headless = { git = "https://github.com/frisbro303/wgw", features = ["widgets"] }
+wgw-render = { git = "https://github.com/frisbro303/wgw" }
+wgw-scene = { git = "https://github.com/frisbro303/wgw" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = 3
+strip = true
+
+[workspace]

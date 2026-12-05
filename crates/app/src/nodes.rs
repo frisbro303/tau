@@ -315,8 +315,8 @@ fn drawn_canvas<V: Host>(host: &V, id: String, height: f32, cx: &mut Context<V>)
     let told: Rc<Cell<Option<(f32, f32, f32)>>> = Rc::default();
     div()
         .w_full()
-        .h(gpui::px(height))
-        .flex_none()
+        .when(height > 0., |d| d.h(gpui::px(height)).flex_none())
+        .when(height <= 0., |d| d.flex_1().min_h_0())
         .child(
             canvas(
                 |bounds, _, _| bounds,

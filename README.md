@@ -71,6 +71,9 @@ as it's typed, checked by Typst, and what changes the file on disk comes into it
 Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for more), ⌘K to rewrite
 the selection as a diff, grammar and style suggestions underlined as you go, and ⌘R review notes;
 ⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
+Under each `#widget(…)` call (tdg's figure for wgw) is the figure, live: a session of the `wgw`
+plugin (`plugins/wgw`), which draws it with wgw's own renderer on the CPU, into a canvas, and
+turns it as it's dragged (roughly while it moves, sharp once it's still).
 
 The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
 looks (marks: styled, hidden, or shown as something else), how wide its page is, and what its

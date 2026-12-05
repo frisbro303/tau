@@ -1,0 +1,227 @@
+//! A figure on the CPU, as wgw-headless draws one, kept to draw again as it's turned: its
+//! renderer, on a GL that draws into an image, with the page's default colors.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use serde_json::Value;
+use wgw_headless::soft::SoftGl;
+use wgw_render::Renderer;
+use wgw_render::shaders::Shaders;
+use wgw_scene::array::Data;
+use wgw_scene::{mesh_file, patch};
+
+/// What a figure shows: a mesh file, or what a widget gave (its setup, and its scene).
+pub enum Source {
+    Mesh(Vec<u8>),
+    Scene { setup: Vec<u8>, patch: Vec<u8> },
+}
+
+impl Source {
+    /// A `.wgw` (a widget, or a mesh) or `.obj` file's bytes: a widget is run, as set up.
+    pub fn read(bytes: Vec<u8>) -> Result<Source, String> {
+        if bytes.starts_with(b"\0asm") {
+            let (setup, patch) = wgw_headless::widget::run(&bytes, &serde_json::json!({}))?;
+            Ok(Source::Scene { setup, patch })
+        } else {
+            Ok(Source::Mesh(bytes))
+        }
+    }
+}
+
+/// How it's seen at first: as the call to `#widget` says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    pub up: Option<String>,
+    /// Turn and tilt in degrees, then a scale.
+    pub view: Vec<f32>,
+}
+
+/// A GL to draw into, and the shaders made on it.
+struct Target {
+    gl: SoftGl,
+    shaders: Rc<Shaders>,
+    width: u32,
+    height: u32,
+    scale: f32,
+}
+
+impl Target {
+    fn new((width, height): (f32, f32), scale: f32) -> Result<Target, String> {
+        let (w, h) = ((width * scale).round().max(1.) as u32, (height * scale).round().max(1.) as u32);
+        let gl = SoftGl::new(w as usize, h as usize);
+        let shaders = Rc::new(Shaders::new(&gl)?);
+        Ok(Target { gl, shaders, width: w, height: h, scale })
+    }
+}
+
+/// A figure, drawn sharp, or rough (a quarter of the pixels) while it moves under the pointer.
+pub struct Stage {
+    renderer: Renderer,
+    sharp: Target,
+    rough: Target,
+    roughly: bool,
+}
+
+impl Stage {
+    /// `source`, seen as `view`, `width` by `height` points at `scale` pixels to a point.
+    pub fn new(source: &Source, view: &View, (width, height): (f32, f32), scale: f32) -> Result<Stage, String> {
+        let (mesh, setup, scene): (&[u8], &[u8], &[u8]) = match source {
+            Source::Mesh(bytes) => (bytes, &[], &[]),
+            Source::Scene { setup, patch } => (&[], setup, patch),
+        };
+        let setup: Value = if setup.is_empty() { Value::Null } else { serde_json::from_slice(setup).map_err(|e| format!("the widget's setup: {e}"))? };
+        let grid = match &setup["grid"] {
+            Value::Bool(b) => *b,
+            Value::Object(o) => o.get("toggle").and_then(Value::as_bool).unwrap_or(false),
+            _ => false,
+        };
+        let sharp = Target::new((width, height), scale)?;
+        let rough = Target::new((width, height), scale / 2.)?;
+        let mut r = Renderer::with_shaders(Box::new(sharp.gl.clone()), sharp.shaders.clone());
+        let colormap = [[0.847, 0.839, 0.812, 1.0], [0.722, 0.251, 0.184, 1.0]];
+        r.set_style(colormap.iter().flatten().copied().collect(), colormap[1].to_vec(), vec![0.0, 0.0, 0.0, 0.3]);
+        r.set_grid(grid);
+        let at = |i: usize, d: f32| view.view.get(i).copied().unwrap_or(d);
+        r.set_options(view.up.as_deref().unwrap_or("z"), at(0, -60.0), at(1, 20.0), at(2, 1.0), false);
+        let numbers = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect::<Vec<f32>>()).unwrap_or_default();
+        r.set_pane_widths(numbers(&setup["panes"]));
+        r.set_pane_layout(setup["layout"].as_array().map(|rects| rects.iter().flat_map(numbers).collect()).unwrap_or_default());
+        r.set_pane_links(
+            setup["links"]
+                .as_array()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .flat_map(|g| {
+                            let mut v = numbers(g);
+                            v.push(-1.0);
+                            v
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
+        if !mesh.is_empty() {
+            let format = if mesh.starts_with(b"WGW1") { "wgw" } else { "obj" };
+            r.set_mesh_file("mesh", &mesh_file::parse(mesh, format)?)?;
+        }
+        if !scene.is_empty() {
+            apply(&mut r, &patch::decode(scene)?)?;
+        }
+        let fps = setup["fps"].as_f64().unwrap_or(30.0);
+        r.play(0.0, fps, setup["loop"].as_bool().unwrap_or(false), false);
+        Ok(Stage { renderer: r, sharp, rough, roughly: false })
+    }
+
+    fn target(&self) -> &Target {
+        if self.roughly { &self.rough } else { &self.sharp }
+    }
+
+    /// Drawn rough from now on, or sharp.
+    pub fn rough(&mut self, rough: bool) {
+        if self.roughly != rough {
+            self.roughly = rough;
+            let target = self.target();
+            let (gl, shaders) = (Box::new(target.gl.clone()), target.shaders.clone());
+            self.renderer.restore(gl, shaders);
+        }
+    }
+
+    /// Drawn as it is at `now` (ms): whether it's still moving (gliding, or playing).
+    pub fn draw(&mut self, now: f64) -> Result<bool, String> {
+        let (width, height, scale) = (self.target().width, self.target().height, self.target().scale);
+        let moving = self.renderer.frame(now, width, height, scale);
+        let errors = self.renderer.take_errors();
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        if let Some(e) = self.target().gl.errors().into_iter().next() {
+            return Err(e);
+        }
+        Ok(moving)
+    }
+
+    /// What was drawn: its size in pixels, and its pixels, RGBA, top row first.
+    pub fn image(&self) -> (u32, u32, Vec<u8>) {
+        let target = self.target();
+        (target.width, target.height, target.gl.image())
+    }
+
+    pub fn renderer(&mut self) -> &mut Renderer {
+        &mut self.renderer
+    }
+}
+
+/// A widget's scene, as wgw-headless puts one in its renderer.
+fn apply(r: &mut Renderer, p: &patch::Patch) -> Result<(), String> {
+    for (name, layer) in &p.layers {
+        let Some(l) = layer else {
+            r.remove_layer(name);
+            continue;
+        };
+        r.set_layer(name, &l.kind)?;
+        r.clear_params(name);
+        for key in &l.remove {
+            r.remove_array(name, key);
+        }
+        for (key, a) in &l.arrays {
+            let shape = a.shape.iter().map(|&s| s as u32).collect();
+            match &a.data {
+                Data::F32(v) => r.set_f32(name, key, v.clone(), shape)?,
+                Data::U32(v) => r.set_u32(name, key, v.clone(), shape)?,
+            }
+        }
+        for (key, value) in &l.params {
+            match value {
+                Value::Number(x) => r.set_number(name, key, x.as_f64().unwrap_or(0.0)),
+                Value::Bool(b) => r.set_number(name, key, if *b { 1.0 } else { 0.0 }),
+                Value::String(_) | Value::Array(_) => {
+                    let list: Vec<&str> = match value {
+                        Value::String(s) => vec![s.as_str()],
+                        _ => value.as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
+                    };
+                    let colors: Vec<f32> = list.iter().filter_map(|c| color(c)).flatten().collect();
+                    if colors.len() == 4 * list.len() && !colors.is_empty() {
+                        r.set_colors(name, key, colors);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A CSS color: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(…)` or `rgba(…)`, or a few by name.
+pub fn color(text: &str) -> Option<[f32; 4]> {
+    let text = text.trim();
+    let named: HashMap<&str, &str> =
+        [("black", "#000"), ("white", "#fff"), ("red", "#f00"), ("green", "#008000"), ("blue", "#00f"), ("gray", "#808080"), ("grey", "#808080")].into();
+    let text = named.get(text.to_ascii_lowercase().as_str()).copied().unwrap_or(text);
+    if let Some(hex) = text.strip_prefix('#') {
+        let digit = |i: usize, n: usize| u8::from_str_radix(hex.get(i..i + n)?, 16).ok();
+        let (r, g, b, a) = match hex.len() {
+            3 => (digit(0, 1)? * 17, digit(1, 1)? * 17, digit(2, 1)? * 17, 255),
+            6 => (digit(0, 2)?, digit(2, 2)?, digit(4, 2)?, 255),
+            8 => (digit(0, 2)?, digit(2, 2)?, digit(4, 2)?, digit(6, 2)?),
+            _ => return None,
+        };
+        return Some([r, g, b, a].map(|v| f32::from(v) / 255.));
+    }
+    let inside = text.strip_prefix("rgba(").or_else(|| text.strip_prefix("rgb("))?.strip_suffix(')')?;
+    let parts: Vec<&str> = inside.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
+    let channel = |p: &str| match p.strip_suffix('%') {
+        Some(percent) => percent.parse::<f32>().ok().map(|v| v / 100.),
+        None => p.parse::<f32>().ok().map(|v| v / 255.),
+    };
+    let alpha = |p: &str| match p.strip_suffix('%') {
+        Some(percent) => percent.parse::<f32>().ok().map(|v| v / 100.),
+        None => p.parse::<f32>().ok(),
+    };
+    match parts.as_slice() {
+        [r, g, b] => Some([channel(r)?, channel(g)?, channel(b)?, 1.]),
+        [r, g, b, a] => Some([channel(r)?, channel(g)?, channel(b)?, alpha(a)?]),
+        _ => None,
+    }
+}

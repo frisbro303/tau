@@ -275,7 +275,8 @@ pub enum Node {
     /// (Edited), and where the selection is (Selected); `SetField` sets it all anew, `Edit`
     /// part of it, and `Mark` says how it looks.
     Editor(Editor),
-    /// Pixels its plugin paints (`Paint`), as wide as it's given and `height` tall: its size
+    /// Pixels its plugin paints (`Paint`), as wide as it's given and `height` tall (or as
+    /// tall as it's given, if 0): its size
     /// is told (`Sized`), and what the pointer does in it (`Pointer`).
     Canvas {
         id: String,

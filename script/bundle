@@ -19,7 +19,7 @@ cp agent/sidecar.mjs agent/package.json "$app/Contents/Resources/agent/"
 
 # Tau's own session plugins, each built on its own, shipped in the app.
 mkdir -p "$app/Contents/Resources/plugins"
-for plugin in chat sessions write; do
+for plugin in chat sessions write wgw; do
     (cd plugins/$plugin && cargo build --release --target wasm32-unknown-unknown)
     cp plugins/$plugin/target/wasm32-unknown-unknown/release/$plugin.wasm "$app/Contents/Resources/plugins/"
 done
