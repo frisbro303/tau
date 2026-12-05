@@ -3,6 +3,7 @@ mod guest;
 
 pub mod course;
 pub mod edit;
+pub mod exercise;
 pub mod fsrs;
 pub mod grader;
 pub mod guide;
@@ -11,9 +12,9 @@ pub mod page;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use course::{Attempt, Card, Cite, Concept, Course, Kind, Outline, Review, Source, attempts_text, card_key, day, normalized, parse_attempts, parse_reviews, reviews_text};
+use course::{Card, Cite, Concept, Course, Kind, Outline, Review, Source, card_key, day, normalized, parse_attempts, parse_reviews, reviews_text};
 use fsrs::Grade;
-use grader::{GRADER, Grader, Reply, Verdict};
+use grader::{Asker, GRADER, VARIER, Verdict};
 use tau_protocol::{Action, Effect, Event, Fill, Frame, Grant, Key, Message, Node, Peer, Pick, Plugin, Presence, Round, Shortcut, Target, Text, Tone};
 
 pub const NEW_PER_DAY: usize = 3;
@@ -30,6 +31,7 @@ enum Item {
 enum Answering {
     #[default]
     Not,
+    Varying,
     Writing,
     Checking(String),
     Checked(Verdict),
@@ -47,6 +49,7 @@ struct Study {
     answering: Answering,
     answer: String,
     checks: usize,
+    original: bool,
     back: usize,
     history: Vec<(Item, Option<Grade>)>,
     reviewed: usize,
@@ -73,7 +76,11 @@ pub struct Learn {
     answer: Option<edit::Editing>,
     answer_open: bool,
     drafts: BTreeMap<String, String>,
-    grader: Grader,
+    grader: Asker<GRADER>,
+    varier: Asker<VARIER>,
+    variants: BTreeMap<exercise::Id, exercise::Variant>,
+    varying: Option<exercise::Id>,
+    to_vary: VecDeque<exercise::Id>,
     chat: Option<u64>,
     starting_chat: bool,
     told: Option<String>,
@@ -94,9 +101,11 @@ impl Plugin for Learn {
         match event {
             Event::Opened { .. } => {
                 out.extend([Effect::Describe("Learn".into()), Effect::Save]);
-                Grader::create(&mut out);
+                Asker::<GRADER>::create(grader::GRADING, &mut out);
+                Asker::<VARIER>::create(grader::VARYING, &mut out);
             }
-            Event::Agent(GRADER, heard) => self.heard(heard, now, &mut out),
+            Event::Agent(GRADER, heard) => self.heard_grader(heard, now, &mut out),
+            Event::Agent(VARIER, heard) => self.heard_varier(heard),
             Event::Open(owned) => {
                 self.chat = owned.iter().find(|owned| owned.plugin == "chat").map(|owned| owned.key);
                 self.told = None;
@@ -321,6 +330,8 @@ impl Learn {
             "check" => self.check(out),
             "ask" => self.ask_in_chat(out),
             "revise" => self.revise(),
+            "step" => self.next_step(),
+            "original" => self.use_original(),
             "next" => self.next(now),
             "back" => self.back(),
             "present" => self.back_to_now(),
@@ -365,6 +376,7 @@ impl Learn {
             _ if back => {}
             (Some(Item::Slide(..)), _) if forward => self.advance(now),
             (Some(Item::Card(..)), Key::Char('t')) if matches!(study.answering, Answering::Checked(_) | Answering::Failed(_)) => self.revise(),
+            (Some(Item::Card(..)), Key::Char('o')) if study.answering == Answering::Varying => self.use_original(),
             (Some(Item::Card(..)), _) if forward && !revealed => self.reveal(),
             (Some(Item::Card(..)), Key::Enter | Key::Char(' ')) => {
                 let suggested = match &study.answering {
@@ -474,12 +486,12 @@ impl Learn {
             study.history.push((shown, graded));
         }
         study.current = study.queue.pop_front();
-        (study.revealed, study.quote, study.back, study.step, study.checks) = (false, false, 0, 0, 0);
+        (study.revealed, study.quote, study.back, study.step, study.checks, study.original) = (false, false, 0, 0, 0, false);
         study.answering = Answering::Not;
         study.answer.clear();
         self.answer = None;
-        if self.kind() == Some(Kind::Write) {
-            self.write(None);
+        if self.kind().is_some_and(|kind| kind != Kind::Recall) {
+            self.begin_exercise();
         }
     }
 
@@ -528,9 +540,10 @@ impl Learn {
             return said;
         };
         let Some((_, card)) = course.card(key) else { return said };
+        let card = &self.as_asked(folder, key, card);
         let kind = match card.kind {
             Kind::Recall => "a recall card",
-            Kind::Problem => "a worked problem",
+            Kind::Problem => "a problem they work out in writing (with steps they may show as hints), graded by an AI",
             Kind::Write => "an exercise they answer in writing, graded by an AI",
         };
         said.push_str(&format!("\nThe user is on {kind} (id {}) of this concept.\nQuestion: {}\n", card.id, card.q.trim()));
@@ -558,105 +571,6 @@ impl Learn {
             said.push_str("\nThe answer isn't shown to them yet: help them think it through, but don't give it away unless they ask for it.");
         }
         said
-    }
-
-    fn current_card(&self) -> Option<(&Course, &Concept, &Card, String)> {
-        let Some(Item::Card(folder, key)) = self.study.as_ref()?.current.as_ref() else { return None };
-        let course = self.course(folder)?;
-        let (concept, card) = course.card(key)?;
-        Some((course, concept, card, key.clone()))
-    }
-
-    fn kind(&self) -> Option<Kind> {
-        self.current_card().map(|(_, _, card, _)| card.kind)
-    }
-
-    fn fields_of(&mut self, field: &str) -> Option<&mut edit::Editing> {
-        match field {
-            "answer" => self.answer.as_mut(),
-            _ => self.editing.as_mut(),
-        }
-    }
-
-    fn keep_draft(&mut self) {
-        let (Some(answer), Some((_, _, _, key))) = (&self.answer, self.current_card()) else { return };
-        let text = answer.text("answer");
-        self.drafts.insert(key, text);
-    }
-
-    fn write(&mut self, text: Option<String>) {
-        let Some((_, concept, _, key)) = self.current_card() else { return };
-        let text = text.or_else(|| self.drafts.get(&key).cloned()).unwrap_or_default();
-        let editing = edit::Editing::new(String::new(), concept.id.clone(), edit::Part::Answer, vec![("answer", text)]);
-        self.answer = Some(editing);
-        self.answer_open = false;
-        if let Some(study) = &mut self.study {
-            study.answering = Answering::Writing;
-            study.revealed = false;
-        }
-    }
-
-    fn check(&mut self, out: &mut Vec<Effect>) {
-        let Some(answer) = self.answer.as_ref().map(|answer| answer.text("answer")) else { return };
-        if answer.trim().is_empty() {
-            return;
-        }
-        let Some((_, concept, card, _)) = self.current_card() else { return };
-        let checks = self.study.as_ref().map_or(0, |study| study.checks);
-        let prompt = match checks {
-            0 => grader::prompt(concept, card, card.cite.as_ref().map(|cite| cite.quote.as_str()), &answer),
-            _ => grader::revised(&answer),
-        };
-        self.keep_draft();
-        self.answer = None;
-        let Some(study) = &mut self.study else { return };
-        study.answer = answer;
-        match &self.grader.unavailable {
-            Some(why) => study.answering = Answering::Failed(format!("The grader can't be reached: {why}")),
-            None => {
-                study.answering = Answering::Checking(String::new());
-                self.grader.ask(prompt, checks == 0, out);
-            }
-        }
-    }
-
-    fn revise(&mut self) {
-        let Some(study) = &self.study else { return };
-        if matches!(study.answering, Answering::Checked(_) | Answering::Failed(_)) {
-            let text = study.answer.clone();
-            self.write(Some(text));
-        }
-    }
-
-    fn heard(&mut self, heard: tau_protocol::Heard, now: u64, out: &mut Vec<Effect>) {
-        let Some(reply) = self.grader.heard(heard, out) else { return };
-        let (at, _) = self.wall(now);
-        let key = self.current_card().map(|(_, _, _, key)| key);
-        let Some(study) = &mut self.study else { return };
-        if !matches!(study.answering, Answering::Checking(_)) {
-            return;
-        }
-        match reply {
-            Reply::Said(said) => study.answering = Answering::Checking(said),
-            Reply::Failed(why) => study.answering = Answering::Failed(why),
-            Reply::Done(said) => {
-                let verdict = grader::read(&said);
-                if verdict.verdict.is_empty() && verdict.feedback.is_empty() {
-                    study.answering = Answering::Failed("The grader said nothing.".into());
-                    return;
-                }
-                study.checks += 1;
-                study.revealed = true;
-                let attempt = Attempt { card: key.unwrap_or_default(), at, answer: study.answer.clone(), feedback: said, grade: verdict.grade.map(|grade| grade as u8) };
-                study.answering = Answering::Checked(verdict);
-                if let Some(Item::Card(folder, _)) = &study.current
-                    && let Some(course) = self.courses.iter_mut().find(|course| course.folder == *folder)
-                {
-                    course.attempts.push(attempt);
-                    out.push(Effect::Write { path: format!("{}/answers.jsonl", course.folder), text: attempts_text(&course.attempts) });
-                }
-            }
-        }
     }
 
     fn next(&mut self, now: u64) {
@@ -687,21 +601,11 @@ impl Learn {
     }
 
     fn reveal(&mut self) {
-        let kind = self.kind();
-        let steps = self.current_card().map_or(0, |(_, _, card, _)| card.steps.len());
-        if kind == Some(Kind::Write) {
-            self.keep_draft();
-            self.answer = None;
+        if self.kind().is_some_and(|kind| kind != Kind::Recall) {
+            return self.give_up();
         }
-        let Some(study) = &mut self.study else { return };
-        match kind {
-            Some(Kind::Problem) if study.step < steps => study.step += 1,
-            Some(Kind::Write) if matches!(study.answering, Answering::Checking(_)) => {}
-            Some(Kind::Write) => {
-                study.answering = Answering::Not;
-                study.revealed = true;
-            }
-            _ => study.revealed = true,
+        if let Some(study) = &mut self.study {
+            study.revealed = true;
         }
     }
 
@@ -713,6 +617,10 @@ impl Learn {
 
     fn grade(&mut self, grade: Grade, now: u64, out: &mut Vec<Effect>) {
         let (at, offset) = self.wall(now);
+        if !self.study.as_ref().is_some_and(|study| study.revealed) {
+            return;
+        }
+        self.used();
         let Some(study) = &mut self.study else { return };
         let (Some(Item::Card(folder, key)), true) = (study.current.clone(), study.revealed) else { return };
         let Some(course) = self.courses.iter_mut().find(|course| course.folder == folder) else { return };
@@ -839,6 +747,7 @@ impl Learn {
         if field == "answer" {
             match keystroke {
                 "cmd-enter" => self.check(out),
+                "cmd-." => self.next_step(),
                 "escape" => self.home(out),
                 _ => {}
             }
@@ -959,7 +868,7 @@ impl Learn {
                             Item::Card(folder, key) => match self.course(folder).and_then(|course| Some((course, course.card(key)?))) {
                                 Some((course, (concept, card))) => {
                                     let said = graded.map(|grade| format!("Looking back · you said {}", grade_name(grade))).unwrap_or_else(|| "Looking back".into());
-                                    card_node(course, concept, card, Shown::All, study.quote, Some(&said))
+                                    card_node(course, concept, &self.as_asked(folder, key, card), Shown::All, study.quote, Some(&said))
                                 }
                                 None => gone(),
                             },
@@ -998,21 +907,13 @@ impl Learn {
                         None => (gone(), "Space on", vec![button("On", "next")]),
                     },
                     (None, Some(Item::Card(folder, key))) => match self.course(folder).and_then(|course| Some((course, course.card(key)?))) {
-                        Some((course, (concept, card))) if card.kind == Kind::Write => self.written(course, concept, card, study),
+                        Some((course, (concept, card))) if card.kind != Kind::Recall => self.exercise_view(course, concept, &self.as_asked(folder, key, card), study),
                         Some((course, (concept, card))) if study.revealed => {
                             let buttons = grade_buttons(None);
                             (card_node(course, concept, card, Shown::All, study.quote, None), "1 again · 2 hard · 3 good (Space) · 4 easy · s source · ← back", buttons)
                         }
-                        Some((course, (concept, card))) if card.kind == Kind::Problem && study.step < card.steps.len() => {
-                            let keys = match study.step {
-                                0 => "Work it out, then Space for the first step · ← back · Esc home",
-                                _ => "Space the next step · ← back · Esc home",
-                            };
-                            (card_node(course, concept, card, Shown::Steps(study.step), false, None), keys, vec![button("←", "back"), button("Next step", "reveal")])
-                        }
                         Some((course, (concept, card))) => {
-                            let shown = Shown::Steps(study.step);
-                            (card_node(course, concept, card, shown, false, None), "→ or Space show · ← back · Esc home", vec![button("←", "back"), button("Show", "reveal")])
+                            (card_node(course, concept, card, Shown::Question, false, None), "→ or Space show · ← back · Esc home", vec![button("←", "back"), button("Show", "reveal")])
                         }
                         None => (gone(), "Space on", vec![button("On", "next")]),
                     },
@@ -1021,52 +922,6 @@ impl Learn {
                 (blocks, bar(vec![hint(&status), keys_hint(keys)], buttons))
             }
         }
-    }
-}
-
-impl Learn {
-    fn written(&self, course: &Course, concept: &Concept, card: &Card, study: &Study) -> (Node, &'static str, Vec<Node>) {
-        let mut children = vec![hint(&concept.title), question(card)];
-        let yours = |children: &mut Vec<Node>| {
-            children.push(hint("Your answer"));
-            children.push(Node::Frame(Frame { children: vec![Node::Typst(study.answer.clone())], pad: (16, 8), rule: Some(Tone::Border), top: 4, ..Frame::default() }));
-        };
-        let (keys, buttons) = match &study.answering {
-            Answering::Writing => {
-                let said = match &self.grader.unavailable {
-                    Some(why) => format!("The grader can't be reached ({why}): write anyway, then show the answer and grade yourself."),
-                    None => "Explain it, or make the argument, in your own words below. It's checked against what was taught.".into(),
-                };
-                children.push(text(&said, Tone::Muted, true));
-                ("⌘↵ check · Esc home", vec![button("Show the answer", "reveal"), button("Check", "check")])
-            }
-            Answering::Checking(said) => {
-                yours(&mut children);
-                children.push(feedback(&grader::read(said), true));
-                ("Checking… · Esc home", vec![button("Home", "home")])
-            }
-            Answering::Failed(why) => {
-                yours(&mut children);
-                children.push(text(why, Tone::Danger, true));
-                ("t try again · Space show the answer · Esc home", vec![button("Try again", "revise"), button("Show the answer", "reveal")])
-            }
-            Answering::Checked(verdict) => {
-                yours(&mut children);
-                children.push(feedback(verdict, false));
-                children.extend(reference_answer(course, card, study.quote));
-                let mut buttons = vec![button("Revise", "revise")];
-                buttons.extend(grade_buttons(verdict.grade));
-                ("Space take the grade suggested · 1–4 your own · t revise · s source", buttons)
-            }
-            Answering::Not => {
-                if !study.answer.is_empty() {
-                    yours(&mut children);
-                }
-                children.extend(reference_answer(course, card, study.quote));
-                ("1 again · 2 hard · 3 good (Space) · 4 easy · s source · ← back", grade_buttons(None))
-            }
-        };
-        (Node::Frame(Frame { children, pad: (24, 16), gap: 12, ..Frame::default() }), keys, buttons)
     }
 }
 
@@ -1138,7 +993,7 @@ fn grade_buttons(suggested: Option<Grade>) -> Vec<Node> {
 
 #[derive(Clone, Copy)]
 enum Shown {
-    Steps(usize),
+    Question,
     All,
 }
 
@@ -1331,7 +1186,7 @@ fn card_node(course: &Course, concept: &Concept, card: &Card, shown: Shown, quot
     });
     let mut children = vec![topic, question(card)];
     match shown {
-        Shown::Steps(at) => children.extend(steps(card, at)),
+        Shown::Question => {}
         Shown::All => {
             children.extend(steps(card, card.steps.len()));
             children.push(Node::Frame(Frame { children: vec![Node::Typst(card.a.clone())], pad: (16, 8), rule: Some(Tone::Border), top: 8, press: Some("edit:a".into()), ..Frame::default() }));
@@ -1596,23 +1451,79 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_shows_its_steps_one_at_a_time_then_its_answer() {
+    fn a_problem_is_worked_in_writing_its_steps_shown_as_hints_the_grader_told() {
         let mut learn = Learn::default();
         opened(&mut learn);
         with_exercises(&mut learn);
         learn.handle(Event::Pressed("course:0".into()), 1000);
-        let space = |learn: &mut Learn| learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        space(&mut learn);
+        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
         assert_eq!(current(&learn).as_deref(), Some("group/p"));
-        space(&mut learn);
-        space(&mut learn);
-        let study = learn.study.as_ref().unwrap();
-        assert_eq!((study.step, study.revealed), (2, false), "both steps, not yet the answer");
-        assert!(space(&mut learn).iter().all(|e| !matches!(e, Effect::Write { .. })));
-        assert!(learn.study.as_ref().unwrap().revealed);
+        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing, "the first time, it's the problem as written");
+        let step = |learn: &mut Learn| learn.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-.".into() }, 1000);
+        for _ in 0..3 {
+            step(&mut learn);
+        }
+        assert_eq!(learn.study.as_ref().unwrap().step, 2, "both steps, and no more");
+        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Six.".into() }, 1000);
+        let out = learn.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
+        let asked = out.iter().find_map(|e| match e {
+            Effect::Agent(GRADER, Command::Run(prompt)) => Some(prompt.clone()),
+            _ => None,
+        });
+        assert!(asked.expect("checked").contains("looked at 2 of the 2 reference steps"));
+        learn.handle(Event::Key { field: None, key: Key::Escape }, 1000);
+        learn.handle(Event::Pressed("course:0".into()), 1000);
+        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        learn.handle(Event::Pressed("reveal".into()), 1000);
+        assert!(learn.study.as_ref().unwrap().revealed, "or the answer, given up on");
         let out = learn.handle(Event::Key { field: None, key: Key::Char('2') }, 1000);
         assert!(out.iter().any(|e| matches!(e, Effect::Write { path, .. } if path.ends_with("reviews.jsonl"))));
-        assert_eq!(current(&learn).as_deref(), Some("group/w"));
+    }
+
+    #[test]
+    fn an_exercise_seen_before_comes_back_as_a_new_version_written_ahead() {
+        let mut learn = Learn::default();
+        opened(&mut learn);
+        with_exercises(&mut learn);
+        let day = 86_400_000;
+        let at = (20_000 * day + 11 * 3_600_000) as i64;
+        learn.courses[0].review("group/p".into(), at, Grade::Good, 60);
+        learn.courses[0].review("group/w".into(), at, Grade::Good, 60);
+        let later = 30 * day;
+        let out = learn.handle(Event::Pressed("review".into()), later);
+        let asked: Vec<String> = out
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Agent(VARIER, Command::Run(prompt)) => Some(prompt.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked.len(), 1, "one at a time: {asked:?}");
+        let first = current(&learn).unwrap();
+        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Varying);
+        let heard = |learn: &mut Learn, heard| learn.handle(Event::Agent(VARIER, heard), later);
+        heard(&mut learn, tau_protocol::Heard::Text(r#"{"q": "A new question?", "steps": ["One."], "a": "New.", "points": ["new point"]}"#.into()));
+        let out = heard(&mut learn, tau_protocol::Heard::Done { left: vec![] });
+        assert!(out.iter().any(|e| matches!(e, Effect::Agent(VARIER, Command::Run(_)))), "then the next one's, ahead of time");
+        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing);
+        assert_eq!(learn.exercise().unwrap().q, "A new question?");
+        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Mine.".into() }, later);
+        let out = learn.handle(Event::Pressed("check".into()), later);
+        assert!(out.iter().any(|e| matches!(e, Effect::Agent(GRADER, Command::Run(p)) if p.contains("A new question?") && p.contains("new point"))), "graded against the new version");
+        learn.handle(Event::Agent(GRADER, tau_protocol::Heard::Text("VERDICT: Fine.\nGRADE: 3".into())), later);
+        let out = learn.handle(Event::Agent(GRADER, tau_protocol::Heard::Done { left: vec![] }), later);
+        let kept = out.iter().find_map(|e| match e {
+            Effect::Write { path, text } if path.ends_with("answers.jsonl") => Some(text.clone()),
+            _ => None,
+        });
+        assert!(kept.unwrap().contains("A new question?"), "what was asked is kept with the answer");
+        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, later);
+        assert_ne!(current(&learn).unwrap(), first);
+        assert!(learn.variants.get(&("/c/groups".to_string(), first)).unwrap().used, "a version is used once");
+        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Varying, "the next one's still being written");
+        learn.handle(Event::Key { field: None, key: Key::Char('o') }, later);
+        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing, "o: the original, without waiting");
+        assert!(learn.study.as_ref().unwrap().original);
     }
 
     #[test]

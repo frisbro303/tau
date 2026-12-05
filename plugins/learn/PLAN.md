@@ -7,10 +7,12 @@ time, as slides with recall cards between them, reviewed with FSRS. It replaces 
 
 - A course is fixed once written: plain files, editable by hand.
 - One concept at a time: its slide, then its cards, then the next.
-- Recall cards are recall only: one ask, nothing to compute, no reference to the slide or a source.
-- Exercises are for understanding and fluency: a problem worked on paper, its steps then shown
-  one at a time; or an explanation or argument written out and checked by an AI grader. They're
-  scheduled like the other cards.
+- Practice is mostly exercises: deriving and explaining, written out and checked by an AI
+  grader. Deriving and explaining is retrieval too, the effortful kind, and it builds the
+  ability to use an idea, which recalling its words doesn't. Each review of an exercise is a new
+  version of it, so the idea is practised, not one answer memorized.
+- Recall cards are scaffolding: the definitions, notation and key equations that derivations
+  rest on, kept cheaply. One ask, nothing to compute, no reference to the slide or a source.
 - Cards are worded by SuperMemo's twenty rules of formulating knowledge: understanding first (the
   slide), minimum information, cloze, no sets or enumerations, interference avoided, wording
   optimized, planned redundancy, sources, date stamps, priorities.
@@ -36,9 +38,10 @@ Courses are kept in `~/.tau/learn`, or another folder picked (iCloud Drive, say,
   answers.jsonl   one line per answer checked: { "card", "at", "answer", "feedback", "grade" (the grader's) }
 ```
 
-A card's `kind` is `recall` (left out), `problem` (with `steps`, shown one at a time before `a`,
-the result) or `write` (graded against `a`, a model answer, and `points`, what a full answer
-makes).
+A card's `kind` is `recall` (left out), `problem` (a derivation, with `steps` that can be shown
+one at a time as hints) or `write` (an explanation). Both kinds of exercise are graded against
+`a`, a model answer, and `points`, what a full answer makes. `answers.jsonl` keeps, with each
+answer, the question as asked when it was a new version (`q`).
 
 q and a are Typst. A cite is `{ "source": "<key>", "at": "p. 42" | "§3.2" | "Thm 4.1", "quote" }`:
 where in the source, and the passage it rests on, short, so it can be checked without the source
@@ -80,13 +83,18 @@ Courses introduce; review retains. The two are kept apart.
   buttons). On a slide, Space or → goes on. A slide ends with its references; a card's shows under
   its answer, small, never in the question. `s` shows the cited passage, and opens the source at
   its place if it's kept.
-- A problem: Space shows its steps one at a time, then its answer; graded as a card is.
-- A written answer: an editor under the question, Typst as everywhere (math in `$…$`), its draft
-  kept till it's graded. ⌘↵ sends it to the grader, an agent of learn's own (Opus, no tools),
+- An exercise, a problem or an explanation: an editor under the question, Typst as everywhere
+  (math in `$…$`), its draft kept till it's graded. A problem's steps are hints, ⌘. one more;
+  the grader is told how many were seen. ⌘↵ sends it to the grader, an agent of learn's own (Opus, no tools),
   with the slide, the model answer, the points and the cited passage. Its verdict and feedback
   stream in, and it suggests a grade: Space takes it, 1–4 another, `t` revises the answer and
   checks it again (the grader remembers the first). Without models it says so, and the answer
   is shown to grade by hand.
+- New versions: the first time an exercise is met, it's as written. After that, learn's second
+  agent (Opus, no tools) writes a new version for each review, from the slide, the exercise, its
+  source and the versions asked before: another setting, the same idea and difficulty, with its
+  own model answer, steps and points. It's written ahead, for the next two exercises in the
+  queue, one at a time; one not ready yet can be done as written (`o`). A version is used once.
 - Asking: `?` (or "Ask about this in chat") opens a chat that learn owns, shown next to it, and
   tells its agent what's in front of the user (the slide, or the card, its answer, what they
   wrote and the grader's feedback; the answer not to be given away before it's shown), as it

@@ -2,7 +2,7 @@ pub const NAME: &str = "learn-courses";
 
 pub const DESCRIPTION: &str = "Write a course for Learn, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
 
-pub const GUIDE: &str = r#"Learn is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then cards on it: recall cards, and exercises), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Learn rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
+pub const GUIDE: &str = r#"Learn is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Learn rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
 
 Where: each folder in ~/.tau/learn/ with a course.json is a course (the user may keep them elsewhere: if they say so, use that).
 
@@ -26,22 +26,22 @@ Writing a new course:
 
 The slide is for understanding, before anything is memorized (rules 1 and 2): one screen, the idea stated plainly, why it matters or the intuition behind it, and a concrete example (rule 14), tied to the concepts before it (rule 13). The concept's title is shown above it, so it needn't start with it.
 
-The cards are for remembering, by SuperMemo's twenty rules of formulating knowledge. Recall only: the user reads the question, recalls the answer and grades themselves; nothing is typed, computed or derived.
-- Minimum information (rule 4): each card asks one thing, and its answer is as short as it can be: a word, a phrase, a formula, a short sentence. Split a rich fact into several cards. Usually 3 to 6 a concept.
+Practice is mostly exercises: deriving and explaining, which builds understanding and the ability to use an idea, where recall alone builds memory of words. Each concept gets 2 to 4 exercises and 1 to 3 recall cards. Exercises are cards too, scheduled with the others; recall cards come first in the list, then the exercises.
+
+Exercises. The user writes their answer (working, explanation or argument, in Typst), and an AI grader checks it against the slide, "a" (a model answer, written as a good student would) and "points" (what a full answer must make, each one checkable: the substance, not the wording; 2 to 4), and suggests a grade. From the second time an exercise comes up, a new version of it is written for each review (another setting, other numbers, the converse), so the idea is practised and not one answer memorized; write the original so its idea is clear from it.
+- A problem, "kind": "problem": a short computation or derivation, with "steps" the user may show one at a time as hints (the grader is told how many they used). {"id": "gauss-score", "kind": "problem", "q": "Compute the score of $cal(N)(mu, sigma^2 I)$.", "steps": ["Write $log p(x) = -norm(x - mu)^2 \\/ (2 sigma^2) + c$.", "Differentiate in $x$: the constant goes."], "a": "$-(x - mu) \\/ sigma^2$", "points": ["the constant drops out", "$nabla norm(x - mu)^2 = 2 (x - mu)$"], "cite": cite}. Each step one move; 2 to 5 steps.
+- An explanation, "kind": "write": why something holds, why a method is built so, how two ideas differ, a short proof. {"id": "why-no-z", "kind": "write", "q": "Explain why a score-based model needs no normalizing constant.", "a": "…", "points": ["$log Z_theta$ is a constant in $x$", "so its gradient in $x$ is zero"], "cite": cite}. "Explain why …", "Show that …", "How does … differ from …?", answerable in a few sentences.
+Each asks one question that makes sense alone, and cites its source.
+
+Recall cards are scaffolding: what the exercises rest on and you'd otherwise look up mid-derivation. Definitions, notation, the key equations. Not names of things for their own sake, attributions, or reported numbers, unless the course is about them. They're worded by SuperMemo's twenty rules of formulating knowledge; the user reads the question, recalls the answer and grades themselves:
+- Minimum information (rule 4): each card asks one thing, and its answer is as short as it can be: a word, a phrase, a formula, a short sentence.
 - Cloze (rule 5): a sentence with its key part left out as "…" is often best: "A group's operation must be …, have an identity, and have inverses." answered "associative".
 - No sets, and avoid enumerations (rules 9 and 10): never ask to list several things; ask for each on its own, or use overlapping clozes for an ordered list.
 - Combat interference (rule 11): when two cards could be confused, word each so it can only mean one thing, with a context cue (rule 16) or a distinguishing example.
 - Optimize wording (rule 12): as few words as are clear; no "What is the definition of".
-- Planned redundancy (rule 17): an important fact may be asked from both sides, in separate cards.
-- Mnemonics (rule 7): when a fact is arbitrary, a short one may follow the answer.
 - Date stamping (rule 19): what may change says as of when, in the answer.
 - A question makes sense alone: never refer to the slide, the course or a source. The concept's title is shown above each card.
 - Each card cites the passage its answer rests on; the slide cites what it rests on.
-
-Exercises are cards too, scheduled like the others, listed after a concept's recall cards; one or two a concept, where there's something to work out or understand, not for every concept. They're for understanding and fluency, where recall cards are for memory:
-- A worked problem, "kind": "problem": a short computation or derivation the user does on paper, then sees "steps" one at a time, then "a", the result, and grades themselves. {"id": "gauss-score", "kind": "problem", "q": "Compute the score of $cal(N)(mu, sigma^2 I)$.", "steps": ["Write $log p(x) = -norm(x - mu)^2 \\/ (2 sigma^2) + c$.", "Differentiate in $x$: the constant goes."], "a": "$-(x - mu) \\/ sigma^2$", "cite": cite}. Each step one move, small enough to check against; 2 to 5 steps.
-- A written answer, "kind": "write": the user writes an explanation or an argument, and an AI grader checks it against the slide, "a" (a model answer, written as a good student would) and "points" (what a full answer must make, each one checkable), and suggests a grade. {"id": "why-no-z", "kind": "write", "q": "Explain why a score-based model needs no normalizing constant.", "a": "…", "points": ["$log Z_theta$ is a constant in $x$", "so its gradient in $x$ is zero"], "cite": cite}. Ask what can be explained in a few sentences: why something holds, why a method is built so, how two ideas differ, a short proof. "Explain why …", "Show that …", "How does … differ from …?" The points are what's graded, so make them the substance, not the wording; 2 to 4 of them.
-The rules for recall cards (minimum information, one thing per card) don't apply to exercises, but each still asks one question that makes sense alone, and cites its source.
 
 Quotes: copied exactly from the saved text (a sentence or two, math as it is there), so they can be found in it; check each with grep -F on the source file before you're done. Learn checks them too.
 

@@ -115,7 +115,7 @@ pub fn editor(id: &str) -> tau_protocol::Editor {
 
 pub fn answer_editor(id: &str) -> tau_protocol::Editor {
     let mut keys: Vec<(String, Act)> = keys().into_iter().filter(|(key, _)| key != "tab" && key != "shift-tab" && key != "cmd-s").collect();
-    keys.extend([("tab".to_string(), Act::Indent), ("cmd-enter".to_string(), Act::Tell)]);
+    keys.extend([("tab".to_string(), Act::Indent), ("cmd-enter".to_string(), Act::Tell), ("cmd-.".to_string(), Act::Tell)]);
     styled(id, keys)
 }
 
