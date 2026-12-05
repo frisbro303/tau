@@ -112,6 +112,7 @@ static WAKE: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
 
 thread_local! {
     static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAILED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn ready() -> UnboundedReceiver<()> {
@@ -119,6 +120,11 @@ pub fn ready() -> UnboundedReceiver<()> {
     *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
     DIRTY.store(false, Ordering::Relaxed);
     receive
+}
+
+/// What of the replies typeset since this was last asked didn't, and why.
+pub fn take_failed() -> Vec<(String, String)> {
+    FAILED.take()
 }
 
 pub fn take_pending() -> bool {
@@ -172,7 +178,11 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
         // The block being written: what's open in it, closed for now.
         let writing = streaming && i + 1 == count;
         let typst = if writing { repair(text) } else { text.to_string() };
-        shown.push(piece(&mut state, format!("{slot}-{i}"), typst, text, writing, &look));
+        let piece = piece(&mut state, format!("{slot}-{i}"), typst, text, writing, &look);
+        if let Shown::Failed(text, why) = &piece {
+            FAILED.with_borrow_mut(|failed| failed.push((text.clone(), why.clone())));
+        }
+        shown.push(piece);
     }
     shown
 }

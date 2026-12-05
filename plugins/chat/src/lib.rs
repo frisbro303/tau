@@ -112,9 +112,23 @@ pub struct Chat {
     dismissed: bool,
     /// The layout as it was last given.
     layout: Option<Node>,
-    /// The editors it owns, and their files; and the files of those being started.
+    /// The editors it owns, and their files; and what it's starting, in order.
     editors: Vec<(u64, String)>,
-    opening: VecDeque<String>,
+    starting: VecDeque<Starting>,
+    /// The `mistakes` it owns: told what of its replies didn't typeset, it says what to learn.
+    mistakes: Option<u64>,
+    lessons: Option<String>,
+    /// What's to go to the model with what's sent next: what didn't typeset, and the lessons
+    /// if they've changed since they were told.
+    untypeset: Vec<(String, String)>,
+    lessons_told: bool,
+}
+
+/// An instance being started.
+#[derive(Clone, PartialEq)]
+enum Starting {
+    Editor(String),
+    Mistakes,
 }
 
 impl Plugin for Chat {
@@ -139,6 +153,8 @@ impl Plugin for Chat {
         match event {
             Event::Opened { saved } => {
                 out.push(agent(Command::Create(setup())));
+                self.starting.push_back(Starting::Mistakes);
+                out.push(Effect::Start(Target::New("mistakes".into())));
                 if let Some(saved) = saved {
                     self.load(&saved, &mut out);
                 }
@@ -151,13 +167,26 @@ impl Plugin for Chat {
             Event::Pressed(what) => self.pressed(&what, &mut out),
             Event::Plugins(report) => self.say(report, &mut out),
             Event::Message { from: Peer::Owner, body } => self.say(body, &mut out),
+            Event::Message { from: Peer::Child(key), body } if self.mistakes == Some(key) => {
+                let told: Value = serde_json::from_str(&body).unwrap_or_default();
+                if let Some(lessons) = told["lessons"].as_str().filter(|lessons| self.lessons.as_deref() != Some(lessons)) {
+                    (self.lessons, self.lessons_told) = (Some(lessons.into()), false);
+                }
+            }
             Event::Message { from: Peer::Child(key), body } => {
                 if Request::from_body(&body) == Some(Request::Close) {
                     out.push(Effect::CloseSession(key));
                 }
             }
-            Event::Started(key) => {
-                if let Some(path) = self.opening.pop_front() {
+            Event::Untypeset { block, text, why } if matches!(self.items.get(block as usize), Some(Item::Reply(_))) => {
+                if let Some(mistakes) = self.mistakes {
+                    out.push(Effect::Send { to: Peer::Child(mistakes), body: json!({ "failed": { "text": text, "why": why } }).to_string() });
+                }
+                self.untypeset.push((text, why));
+            }
+            Event::Started(key) => match self.starting.pop_front() {
+                Some(Starting::Mistakes) => self.mistakes = Some(key),
+                Some(Starting::Editor(path)) => {
                     out.extend([
                         Effect::Grant { to: key, grant: Grant::Files(path.clone()) },
                         Effect::Grant { to: key, grant: Grant::Models },
@@ -167,7 +196,8 @@ impl Plugin for Chat {
                     self.editors.push((key, path));
                     out.push(Effect::Save);
                 }
-            }
+                None => {}
+            },
             Event::Ended(key) => self.editors.retain(|(editor, _)| *editor != key),
             Event::Failed(why) => self.push(Item::Error(why), &mut out),
             Event::Closing => {
@@ -207,13 +237,13 @@ impl Chat {
                 let input: Value = serde_json::from_str(&input).unwrap_or_default();
                 match input["path"].as_str() {
                     Some(path) if path.starts_with('/') => {
-                        let already = self.editors.iter().any(|(_, open)| open == path) || self.opening.iter().any(|open| open == path);
+                        let already = self.editors.iter().any(|(_, open)| open == path) || self.starting.contains(&Starting::Editor(path.into()));
                         let said = match already {
                             true => format!("{path} was open already, in an editor session of its own: the user goes to it with ⌥Tab."),
                             false => format!("{path} is open in an editor session of its own: the user goes to it with ⌥Tab."),
                         };
                         if !already {
-                            self.opening.push_back(path.into());
+                            self.starting.push_back(Starting::Editor(path.into()));
                             out.push(Effect::Start(Target::New("sezai".into())));
                         }
                         out.push(agent(Command::Return { call, result: Ok(said) }));
@@ -539,7 +569,26 @@ impl Chat {
             self.user(prompt.clone(), out);
             out.push(Effect::Scroll(Scroll::End));
         }
-        out.push(agent(Command::Run(prompt)));
+        let told = self.told_with(prompt);
+        out.push(agent(Command::Run(told)));
+    }
+
+    /// `prompt`, and what the model's to know with it: what of its last replies didn't
+    /// typeset, and the lessons from all that didn't, if they're new to it.
+    fn told_with(&mut self, prompt: String) -> String {
+        let mut told = prompt;
+        if !self.untypeset.is_empty() {
+            told.push_str("\n\n<typst-failed>\nThese parts of your replies didn't typeset; the user saw their source instead:");
+            for (text, why) in self.untypeset.drain(..) {
+                told.push_str(&format!("\n- {why}: {}", text.trim()));
+            }
+            told.push_str("\n</typst-failed>");
+        }
+        if let Some(lessons) = self.lessons.as_ref().filter(|_| !self.lessons_told) {
+            told.push_str(&format!("\n\n<typst-lessons>\n{lessons}\n</typst-lessons>"));
+            self.lessons_told = true;
+        }
+        told
     }
 
     fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Effect>) {
@@ -679,6 +728,28 @@ mod tests {
         assert_eq!(effects.iter().filter(|e| matches!(e, Effect::Show { .. })).count(), 5);
         assert_eq!(serde_json::from_str::<Value>(&chat.save().unwrap()).unwrap(), saved);
         assert_eq!(Chat::default().save(), None, "nothing said: nothing to save");
+    }
+
+    #[test]
+    fn what_didnt_typeset_is_learned_from_and_told_the_model_with_what_is_sent_next() {
+        let mut chat = Chat::default();
+        let opened = chat.handle(Event::Opened { saved: None }, 0);
+        assert!(opened.contains(&Effect::Start(Target::New("mistakes".into()))));
+        chat.handle(Event::Started(1), 0);
+        send(&mut chat, "price?", When::Next);
+        hear(&mut chat, Heard::Text("It costs $5.".into()), 0);
+        done(&mut chat, &[]);
+        let reply = chat.items.iter().position(|item| matches!(item, Item::Reply(_))).unwrap() as u64;
+        let failed = chat.handle(Event::Untypeset { block: reply, text: "It costs $5.".into(), why: "unclosed delimiter".into() }, 0);
+        assert!(failed.iter().any(|e| matches!(e, Effect::Send { to: Peer::Child(1), body } if body.contains("unclosed delimiter"))));
+        chat.handle(Event::Message { from: Peer::Child(1), body: json!({ "lessons": "escape $" }).to_string() }, 0);
+        let next = send(&mut chat, "and in euros?", When::Next);
+        let told = started(&next).unwrap();
+        assert!(told.starts_with("and in euros?") && told.contains("unclosed delimiter: It costs $5.") && told.contains("escape $"), "{told}");
+        assert!(shown(&next).contains("and in euros?") && !shown(&next).contains("typst-failed"), "the user sees what they sent");
+        done(&mut chat, &[]);
+        let after = started(&send(&mut chat, "thanks", When::Next)).unwrap().to_string();
+        assert_eq!(after, "thanks", "told once");
     }
 
     #[test]

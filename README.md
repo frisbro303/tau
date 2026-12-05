@@ -81,6 +81,12 @@ Sezai's, inline (Tab means yes, Esc no): continuations as you pause (⌘↵ for 
 the selection as a diff, grammar and style suggestions underlined as you go, and ⌘R review notes;
 ⌘' goes to the next of them. Haiku writes continuations; Sonnet the rest.
 
+Chat owns a `mistakes` too (`plugins/mistakes`): when part of a reply doesn't typeset, tau tells
+chat (`Untypeset`), which tells the model with what's sent next and passes it on. Mistakes keeps
+them by kind in its plugin's memory (`Remember`, in `~/.tau/memory/`, shared by all its
+instances), and answers with lessons, the most common first, each with an example and how to
+avoid it: chat gives the model those once when they change.
+
 The editor (`crates/app/src/ui/editor.rs`) knows nothing of Typst: its plugin says how the text
 looks (marks: styled, hidden, or shown as something else), how wide its page is, and what its
 keys do: each one bound to something the editor does (move, select, delete, undo), or told to
@@ -90,7 +96,7 @@ What the user picks for an instance (a file to open, a folder, or where to save 
 use too, given by the user. What it's been granted is kept with the session.
 
 Plugins are WebAssembly (`wit/session.wit`), with nothing linked into them, each built on its own;
-`script/bundle` ships chat and sezai in `Tau.app`.
+`script/bundle` ships chat, sezai and mistakes in `Tau.app`.
 
 ## Plugins
 
@@ -98,7 +104,7 @@ The `.wasm` files in `~/.tau/plugins/` are plugins, of two kinds. A tool plugin
 (`wit/plugin.wit`) gives the model tools, whichever provider runs. A session plugin
 (`wit/session.wit`) runs sessions, as chat does: ⌘P offers a new session of each. The first time
 one is opened, tau asks whether it may run (nothing of it runs till then), and asks again if its
-file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat and sezai)
+file changes; what's allowed is kept in `~/.tau/allowed.json`. Tau's own (chat, sezai and mistakes)
 are allowed from the start.
 
 They're loaded in the background as tau starts (`crates/agent/src/plugins.rs`). Each is compiled

@@ -508,6 +508,15 @@ pub enum Event {
     /// Its owner gave it more it may do, or took it back.
     Granted(Grant),
     Revoked(Grant),
+    /// What its plugin last remembered (`Remember`), told after `Opened`: its plugin's, all of
+    /// whose instances share it.
+    Recalled(Option<String>),
+    /// Part of a block it shows (`text`, of a `Node::Typst`) didn't typeset, and why: told once.
+    Untypeset {
+        block: BlockId,
+        text: String,
+        why: String,
+    },
     Woke(String),
     Checked {
         tag: u64,
@@ -596,6 +605,9 @@ pub enum Effect {
         after: u64,
         tag: String,
     },
+    /// What its plugin's to remember, for all its instances, now and later: told as `Recalled`
+    /// when one's opened.
+    Remember(String),
     /// What Typst makes of `source`, told as `Checked`.
     Check {
         tag: u64,

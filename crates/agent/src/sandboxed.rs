@@ -50,10 +50,10 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// The plugins tau ships: chat, and writing.
-pub const SHIPPED: [&str; 2] = ["chat", "sezai"];
-/// Tau's own that show a file they're given (by chat's agent, say): not started on their own.
-pub const GIVEN: [&str; 1] = ["sezai"];
+/// The plugins tau ships: chat, writing, and what chat learns from its replies that didn't typeset.
+pub const SHIPPED: [&str; 3] = ["chat", "sezai", "mistakes"];
+/// Tau's own that other instances start (chat does), not the user.
+pub const GIVEN: [&str; 2] = ["sezai", "mistakes"];
 
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.

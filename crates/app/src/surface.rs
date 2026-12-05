@@ -167,6 +167,8 @@ pub struct Surface {
     transcript: crate::transcript::Layout,
     /// Kept at the end, as what was opened is typeset.
     pinned: bool,
+    /// What of its blocks didn't typeset, and its plugin's been told so.
+    untypeset: std::collections::HashSet<(u64, String, String)>,
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
     fields: BTreeMap<String, Field>,
@@ -253,6 +255,7 @@ impl Surface {
             scroll: ScrollHandle::new(),
             transcript: Default::default(),
             pinned: false,
+            untypeset: Default::default(),
             ending: false,
             fields: BTreeMap::new(),
             grants,
@@ -336,6 +339,9 @@ impl Surface {
     /// Its plugin's opened with what it saved, and told what it may do.
     fn opened(&mut self, saved: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.tell(Event::Opened { saved }, window, cx);
+        if let Some(memory) = self.memory() {
+            self.tell(Event::Recalled(std::fs::read_to_string(memory).ok()), window, cx);
+        }
         for grant in self.grants.clone() {
             self.tell(Event::Granted(grant), window, cx);
         }
@@ -539,6 +545,13 @@ impl Surface {
                 }
                 None
             }
+            Effect::Remember(text) => {
+                let memory = self.memory().ok_or_else(|| "there's nowhere to keep it".to_string());
+                let kept = memory.and_then(|file| {
+                    std::fs::create_dir_all(file.parent().unwrap_or(Path::new("/"))).and_then(|_| write(&file, &text)).map_err(|e| e.to_string())
+                });
+                kept.err().map(|why| Event::Failed(format!("Couldn't remember that: {why}")))
+            }
             Effect::Describe(description) => {
                 self.description = Some(description);
                 None
@@ -660,6 +673,12 @@ impl Surface {
             self.grants.push(Grant::Files(path.clone()));
         }
         self.tell(Event::Picked(picked), window, cx);
+    }
+
+    /// Where what its plugin remembers is kept: `~/.tau/memory/<plugin>`.
+    fn memory(&self) -> Option<PathBuf> {
+        let name = &self.from.as_ref()?.name;
+        Some(std::env::home_dir()?.join(".tau/memory").join(name))
     }
 
     fn has(&self, grant: &Grant) -> bool {
@@ -1481,6 +1500,7 @@ impl Surface {
         }
         let (from, view) = (-self.scroll.offset().y, self.scroll.bounds().size.height);
         let mut pending = false;
+        let mut untypeset = vec![];
         let width = f32::from(window.viewport_size().width) * share - 2. * 16. * crate::zoom::get();
         let items = (0..self.blocks.len())
             .map(|ix| {
@@ -1490,9 +1510,16 @@ impl Surface {
                     Some(height) => (div().h(height).into_any_element(), true),
                     None => {
                         crate::typeset::take_pending();
+                        crate::typeset::take_failed();
                         let block = &self.blocks[ix];
                         let content = draw(self, &block.node, &mut Place::new(block.slot, busy), width, &theme, window, cx);
                         let waiting = crate::typeset::take_pending();
+                        let id = self.blocks[ix].id;
+                        for (text, why) in crate::typeset::take_failed() {
+                            if self.untypeset.insert((id, text.clone(), why.clone())) {
+                                untypeset.push(Event::Untypeset { block: id, text, why });
+                            }
+                        }
                         pending |= waiting;
                         (content, !waiting && !busy)
                     }
@@ -1500,6 +1527,9 @@ impl Surface {
                 crate::transcript::Item { content, skipped: skipped.is_some(), settled, growing: busy }
             })
             .collect();
+        if !untypeset.is_empty() {
+            cx.defer_in(window, move |this, window, cx| untypeset.into_iter().for_each(|event| this.tell(event, window, cx)));
+        }
         let ending = std::mem::take(&mut self.ending);
         self.transcript.hold((!self.pinned && !ending).then_some(from));
         if self.pinned {
