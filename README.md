@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-a798d7?labelColor=21252c" alt="GPL-3.0"></a>
   <img src="https://img.shields.io/badge/Rust-2024-a798d7?logo=rust&logoColor=white&labelColor=21252c" alt="Rust 2024">
   <img src="https://img.shields.io/badge/platform-macOS-a798d7?logo=apple&logoColor=white&labelColor=21252c" alt="macOS">
   <img src="https://img.shields.io/badge/UI-gpui-a798d7?labelColor=21252c" alt="gpui">
@@ -88,3 +89,7 @@ Sessions pick up a rebuilt plugin once they're idle, and keep their state. You c
 cargo test --workspace
 cargo test -p tau-agent -- --ignored   # live, uses your Claude login
 ```
+
+## License
+
+[GPL-3.0-or-later](LICENSE)

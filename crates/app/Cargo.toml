@@ -4,6 +4,7 @@ description = "Tau: a small coding agent, in a window."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 tau-agent.workspace = true

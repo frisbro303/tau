@@ -4,6 +4,7 @@ description = "The model's API, the agent loop, and its tools: no UI."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 base64.workspace = true
