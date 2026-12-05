@@ -69,8 +69,12 @@ impl Surface {
     }
 
     /// Its plugin, and those of the surfaces in it, reloaded if their files have changed
-    /// since, and they're idle.
+    /// since, and they're idle: not once tau itself has been rebuilt, as they may be of the
+    /// new tau, to be relaunched into.
     pub(super) fn check_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if rebuilt() {
+            return;
+        }
         if let Some(from) = &self.from
             && !self.working(cx)
             && changed(from) != self.loaded
@@ -153,6 +157,9 @@ impl Surface {
     /// The window's: every instance takes up its plugin's newest build once it's idle; what
     /// will, said.
     pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) -> Event {
+        if rebuilt() {
+            return Event::Plugins("Tau itself has been rebuilt since it started: relaunch it to take up its plugins with it.".into());
+        }
         let mut newer = vec![];
         self.newer_plugins(&mut newer, cx);
         newer.sort();
@@ -176,6 +183,14 @@ impl Surface {
             child.update(cx, |child, cx| child.newer_plugins(newer, cx));
         }
     }
+}
+
+/// Whether tau's own program has changed since it started.
+fn rebuilt() -> bool {
+    static STARTED: std::sync::OnceLock<Option<SystemTime>> = std::sync::OnceLock::new();
+    let made = || std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified()).ok();
+    let started = *STARTED.get_or_init(made);
+    started.is_some() && made() != started
 }
 
 /// Tau, opened again once this one's quit: its app, or as it was run.

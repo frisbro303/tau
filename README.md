@@ -167,4 +167,7 @@ take up what's been built:
   newer build takes it up once it's idle, keeping what it saved. So
   `(cd plugins/chat && cargo build --release --target wasm32-unknown-unknown)`, then this.
 
+Once tau itself has been rebuilt, it takes up no plugin till it's relaunched: they may be the new
+tau's.
+
 Tests: `cargo test --workspace`; live, under your login: `cargo test -p tau-agent -- --ignored`.
