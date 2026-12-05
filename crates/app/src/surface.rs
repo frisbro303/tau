@@ -195,6 +195,9 @@ pub struct Surface {
     root: bool,
     /// The one that owns it.
     owner: WeakEntity<Surface>,
+    /// The window's, since another session was shown: a scroll's momentum from before isn't
+    /// the new one's, so the scrolling's dropped till a new scroll starts, or it stops.
+    settling: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
     slot: u64,
     drawn_blocks: RefCell<Option<AnyElement>>,
 }
@@ -273,6 +276,7 @@ impl Surface {
             told: vec![],
             root: false,
             owner: WeakEntity::new_invalid(),
+            settling: Default::default(),
             slot: crate::nodes::next_slot(),
             drawn_blocks: RefCell::default(),
         };
@@ -1192,6 +1196,9 @@ impl Surface {
         if !self.children.contains_key(&key) {
             return;
         }
+        if self.focused != Some(key) {
+            self.settling.set(Some(std::time::Instant::now()));
+        }
         for (&other, child) in &self.children {
             if other != key {
                 child.view.update(cx, |surface, _| surface.hide());
@@ -1650,8 +1657,32 @@ impl Render for Surface {
                 }
             })
             .children(drawn)
+            .when(root, |d| d.child(settled(self.settling.clone())))
             .into_any_element()
     }
+}
+
+/// What drops the scrolling a session was shown in the middle of: till a new scroll starts,
+/// or there's a pause.
+fn settled(settling: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let settling = settling.clone();
+            window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, _, cx| {
+                let Some(since) = settling.get().filter(|_| phase == gpui::DispatchPhase::Capture) else { return };
+                let now = std::time::Instant::now();
+                if matches!(event.touch_phase, gpui::TouchPhase::Started) || now.duration_since(since) > Duration::from_millis(150) {
+                    settling.set(None);
+                } else {
+                    settling.set(Some(now));
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 #[cfg(test)]

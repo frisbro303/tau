@@ -129,7 +129,15 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             place.in_row = true;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, beside, theme, window, cx)).collect();
             place.in_row = in_row;
-            div().when(in_row, |d| d.flex_1().min_w_0()).flex().gap(px(f32::from(*gap))).when(*center, |d| d.items_center()).children(drawn).into_any_element()
+            let grows = children.iter().any(grows);
+            div()
+                .when(in_row && grows, |d| d.flex_1().min_w_0())
+                .when(in_row && !grows, |d| d.flex_none())
+                .flex()
+                .gap(px(f32::from(*gap)))
+                .when(*center, |d| d.items_center())
+                .children(drawn)
+                .into_any_element()
         }
         Node::Frame(frame) => {
             let inner = width - 2. * f32::from(frame.pad.0) * zoom;
@@ -213,6 +221,18 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 )
                 .into_any_element()
         }
+    }
+}
+
+/// Whether `node` takes what room a row has: a row in a row is only as wide as what's in it,
+/// unless something in it takes the room.
+fn grows(node: &Node) -> bool {
+    match node {
+        Node::Text(text) => text.grow,
+        Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().any(grows),
+        Node::Frame(frame) => frame.children.iter().any(grows),
+        Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Session { .. } | Node::Document(_) | Node::Typst(_) => true,
+        _ => false,
     }
 }
 
