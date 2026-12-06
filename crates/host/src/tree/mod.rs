@@ -22,7 +22,6 @@ use serde_json::Value;
 use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Grant, Heard, Msg, Node, Open, Plugin, Presence, Target};
 
 use crate::agents::{Agents, Incoming};
-use crate::jobs;
 use crate::sandboxed::Available;
 use crate::session::Store;
 pub use running::{Answer, Input};
@@ -46,7 +45,6 @@ pub type Id = u64;
 pub enum Event {
     Answer(Id, Answer),
     Agent(Id, Incoming),
-    Job(jobs::Job),
     /// Its `Wake`.
     Woke(Id, String),
 }
@@ -250,16 +248,18 @@ impl Tree {
         }
     }
 
-    /// Tau's: the manager at the root, the sessions open when tau relaunched reopened, and the
-    /// jobs' ends told to whoever started them.
+    /// Tau's: the manager at the root, the sessions open when tau relaunched reopened.
     pub fn window(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let mut tree = Self::new(Store::new(), true, wake);
-        let inbox = tree.inbox.clone();
-        jobs::on_finished(move |job| {
-            inbox.send(Event::Job(job.clone()));
-        });
         tree.open_manager();
         tree
+    }
+
+    /// Every turn stopped, and every background job killed: tau quits.
+    pub fn stop(&mut self) {
+        for instance in self.instances.values_mut() {
+            instance.agents.stop();
+        }
     }
 
     /// The manager at the root, the sessions open when tau relaunched reopened.
@@ -351,12 +351,6 @@ impl Tree {
                 }
             }
             Event::Woke(at, tag) => self.queue.push_back((at, Msg::Woke(tag))),
-            Event::Job(job) => {
-                let Some((&at, instance)) = self.instances.iter_mut().find(|(_, instance)| instance.agents.owns(&job)) else { return };
-                for (id, heard) in instance.agents.job_finished(job) {
-                    self.queue.push_back((at, Msg::Agent(id, heard)));
-                }
-            }
         }
     }
 

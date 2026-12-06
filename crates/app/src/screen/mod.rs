@@ -157,6 +157,12 @@ impl Tau {
         let (wake, woken) = futures::channel::mpsc::unbounded::<()>();
         let tree = Tree::window(move || drop(wake.unbounded_send(())));
         let mut this = Self::with(tree, woken, window, cx);
+        cx.on_app_quit(|this, _| {
+            this.tree.stop();
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, _| this.tree.stop()).detach();
         // Plugins' files are looked at now and then: what's been rebuilt is taken up once it's idle.
         cx.spawn_in(window, async move |this, cx| {
             loop {

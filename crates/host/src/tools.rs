@@ -115,15 +115,15 @@ fn builtin() -> Value {
 }
 
 /// Run tool `name` in `cwd`. `Err` is shown to the model as an error result.
-pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result<String, String> {
+pub fn run(name: &str, input: &Value, cwd: &Path, jobs: &crate::jobs::Jobs, cancel: &AtomicBool) -> Result<String, String> {
     let path = || input["path"].as_str().map(|p| resolve(cwd, p)).ok_or("missing `path`".to_string());
     match name {
         "read" => read(&path()?, input["offset"].as_u64(), input["limit"].as_u64()),
         "write" => write(&path()?, input["content"].as_str().ok_or("missing `content`")?),
         "edit" => edit(&path()?, input["edits"].as_array().ok_or("missing `edits`")?),
-        "bash" if input["background"] == true => crate::jobs::start(input["command"].as_str().ok_or("missing `command`")?, cwd),
+        "bash" if input["background"] == true => jobs.start(input["command"].as_str().ok_or("missing `command`")?, cwd),
         "bash" => bash(input["command"].as_str().ok_or("missing `command`")?, cwd, input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT), cancel),
-        "jobs" => crate::jobs::act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
+        "jobs" => jobs.act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
         SKILL => {
             let name = input["name"].as_str().ok_or("missing `name`")?;
             crate::plugins::skill(name).ok_or_else(|| format!("there's no skill `{name}`"))
@@ -422,8 +422,8 @@ pub(crate) mod tests {
         let file = dir.join("a.txt");
         std::fs::write(&file, "one two three two").unwrap();
         let no = AtomicBool::new(false);
-        assert!(run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "two", "newText": "2"}]}), &dir, &no).is_err());
-        run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "1"}, {"oldText": "three", "newText": "3"}]}), &dir, &no).unwrap();
+        assert!(run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "two", "newText": "2"}]}), &dir, &Default::default(), &no).is_err());
+        run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "1"}, {"oldText": "three", "newText": "3"}]}), &dir, &Default::default(), &no).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1 two 3 two");
     }
 
@@ -431,9 +431,9 @@ pub(crate) mod tests {
     fn bash_gives_output_and_exit_codes() {
         let dir = scratch("bash");
         let no = AtomicBool::new(false);
-        assert_eq!(run("bash", &json!({"command": "echo hi; echo err >&2"}), &dir, &no).unwrap(), "hi\nerr");
-        assert!(run("bash", &json!({"command": "exit 3"}), &dir, &no).unwrap_err().contains("exit code 3"));
-        assert!(run("bash", &json!({"command": "sleep 5", "timeout": 1}), &dir, &no).unwrap_err().contains("timed out"));
+        assert_eq!(run("bash", &json!({"command": "echo hi; echo err >&2"}), &dir, &Default::default(), &no).unwrap(), "hi\nerr");
+        assert!(run("bash", &json!({"command": "exit 3"}), &dir, &Default::default(), &no).unwrap_err().contains("exit code 3"));
+        assert!(run("bash", &json!({"command": "sleep 5", "timeout": 1}), &dir, &Default::default(), &no).unwrap_err().contains("timed out"));
     }
 
     #[test]
@@ -481,7 +481,7 @@ pub(crate) mod tests {
         let dir = scratch("read");
         std::fs::write(dir.join("f"), "a\nb\nc\n").unwrap();
         let no = AtomicBool::new(false);
-        let out = run("read", &json!({"path": "f", "offset": 2, "limit": 1}), &dir, &no).unwrap();
+        let out = run("read", &json!({"path": "f", "offset": 2, "limit": 1}), &dir, &Default::default(), &no).unwrap();
         assert!(out.starts_with("b\n") && out.contains("offset=3"));
     }
 }

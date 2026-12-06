@@ -136,7 +136,7 @@ impl Tau {
                 let relaunched = this.tree.keep_for_relaunch(&open).and_then(|()| tau_host::tree::relaunch().map_err(|e| e.to_string()));
                 match relaunched {
                     Ok(()) => {
-                        tau_host::jobs::kill_all();
+                        this.tree.stop();
                         cx.quit();
                     }
                     Err(why) => {

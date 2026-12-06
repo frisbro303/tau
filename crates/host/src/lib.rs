@@ -62,6 +62,7 @@ pub struct Agent {
     models: Vec<Model>,
     /// What's written to it while it works, and its jobs' ends.
     inbox: inbox::Inbox,
+    jobs: jobs::Jobs,
     setup: Setup,
     told: Option<String>,
     pub cwd: PathBuf,
@@ -96,13 +97,15 @@ impl Agent {
             Some("claude") | None => first.to_string(),
             Some(_) => String::new(),
         };
+        let inbox = inbox::Inbox::default();
         Self {
             providers,
             current: (0, current),
             last: None,
             transcript: Transcript::default(),
             models: vec![],
-            inbox: Default::default(),
+            jobs: jobs::Jobs::new(inbox.clone(), |_| {}),
+            inbox,
             setup: Setup::default(),
             told: None,
             cwd,
@@ -116,6 +119,16 @@ impl Agent {
     /// This conversation's inbox: written to while a turn runs, without waiting for it.
     pub fn inbox(&self) -> inbox::Inbox {
         self.inbox.clone()
+    }
+
+    /// This conversation's background jobs.
+    pub fn jobs(&self) -> jobs::Jobs {
+        self.jobs.clone()
+    }
+
+    /// Who's told when one of its jobs ends.
+    pub fn on_job_finished(&mut self, finished: impl Fn(&jobs::Job) + Send + Sync + 'static) {
+        self.jobs.on_finished(finished);
     }
 
     /// The model turns run on: `provider/id`.
@@ -245,7 +258,6 @@ impl Agent {
 
     pub fn run_gated(&mut self, prompt: &str, cancel: &AtomicBool, gate: &Gate, emit: &mut dyn FnMut(Event)) {
         // The tools it runs hand over from this conversation's inbox.
-        let _entered = self.inbox.enter();
         // What came in since the last turn goes with this one.
         let waiting = self.inbox.take();
         let users: Vec<String> = waiting.iter().filter_map(|w| if let inbox::Waiting::User(t) = w { Some(t.clone()) } else { None }).collect();
@@ -288,7 +300,14 @@ impl Agent {
             emit(event);
         };
         let instructions = format!("{}{}", self.setup.instructions, plugins::skills_listed(self.setup.tools.as_deref()));
-        let turn = Turn { system: system(&instructions, &self.cwd), cwd: self.cwd.clone(), setup: self.setup.clone(), gate };
+        let turn = Turn {
+            system: system(&instructions, &self.cwd),
+            cwd: self.cwd.clone(),
+            setup: self.setup.clone(),
+            gate,
+            inbox: self.inbox.clone(),
+            jobs: self.jobs.clone(),
+        };
         provider.run(&self.current.1, sent, &turn, cancel, &mut hear);
         // The provider's own record is gone: tell it what was said, and ask again.
         if lost.take() {
@@ -416,25 +435,21 @@ mod tests {
 
     #[test]
     fn a_background_job_runs_on_and_its_end_is_told() {
-        let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         let (mine, other) = (inbox::Inbox::default(), inbox::Inbox::default());
-        let _entered = mine.enter();
-        let no = AtomicBool::new(false);
-        let started = tools::run("bash", &json!({"command": "echo one; sleep 0.3; echo two", "background": true}), &std::env::temp_dir(), &no).unwrap();
+        let (jobs, theirs) = (jobs::Jobs::new(mine.clone(), |_| {}), jobs::Jobs::new(other.clone(), |_| {}));
+        let (no, dir) = (AtomicBool::new(false), std::env::temp_dir());
+        let started = tools::run("bash", &json!({"command": "echo one; sleep 0.3; echo two", "background": true}), &dir, &jobs, &no).unwrap();
         let id: u64 = started.split_whitespace().nth(3).unwrap().trim_end_matches('.').parse().unwrap();
-        assert!(tools::run("jobs", &json!({"action": "list"}), &std::env::temp_dir(), &no).unwrap().contains("running"));
+        assert!(tools::run("jobs", &json!({"action": "list"}), &dir, &jobs, &no).unwrap().contains("running"));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while jobs::all().iter().any(|j| j.id == id && j.ended.is_none()) && std::time::Instant::now() < until {
+        while jobs.all().iter().any(|j| j.id == id && j.ended.is_none()) && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let out = tools::run("jobs", &json!({"action": "output", "id": id}), &std::env::temp_dir(), &no).unwrap();
+        let out = tools::run("jobs", &json!({"action": "output", "id": id}), &dir, &jobs, &no).unwrap();
         assert!(out.contains("exit code 0") && out.contains("one\ntwo"), "{out}");
         assert!(other.take().is_empty(), "another conversation isn't told");
-        {
-            let _other = other.enter();
-            assert_eq!(tools::run("jobs", &json!({"action": "list"}), &std::env::temp_dir(), &no).unwrap(), "No background jobs.");
-            assert!(tools::run("jobs", &json!({"action": "output", "id": id}), &std::env::temp_dir(), &no).is_err());
-        }
+        assert_eq!(tools::run("jobs", &json!({"action": "list"}), &dir, &theirs, &no).unwrap(), "No background jobs.");
+        assert!(tools::run("jobs", &json!({"action": "output", "id": id}), &dir, &theirs, &no).is_err());
         let told = inbox::render(&mine.take());
         assert!(told.contains(&format!("Background job {id}")) && told.contains("exit code 0"), "{told}");
     }

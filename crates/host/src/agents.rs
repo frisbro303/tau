@@ -12,7 +12,8 @@ use serde_json::Value;
 use tau_protocol::{AgentId, Command, Heard, MAIN, Setup};
 
 use crate::inbox::Inbox;
-use crate::{Agent, Event, Verdict, jobs};
+use crate::jobs::{Job, Jobs};
+use crate::{Agent, Event, Verdict};
 
 pub struct Incoming(AgentId, From);
 
@@ -20,12 +21,14 @@ enum From {
     Said(Event),
     Asks { call: String, name: String, input: String, answer: mpsc::Sender<Verdict> },
     Models { models: Vec<crate::Model>, current: String, wanted: Option<Result<String, String>> },
+    Finished(Job),
 }
 
 struct Hosted {
     agent: Arc<Mutex<Agent>>,
     model: String,
     inbox: Inbox,
+    jobs_of: Jobs,
     cancel: Option<Arc<AtomicBool>>,
     asking: HashMap<String, mpsc::Sender<Verdict>>,
     jobs: usize,
@@ -59,11 +62,7 @@ impl Agents {
     }
 
     pub fn jobs(&self) -> usize {
-        self.agents.values().map(|hosted| jobs::running(&hosted.inbox)).sum()
-    }
-
-    pub fn owns(&self, job: &jobs::Job) -> bool {
-        self.agents.values().any(|hosted| job.owner == hosted.inbox)
+        self.agents.values().map(|hosted| hosted.jobs_of.running()).sum()
     }
 
     /// The main agent's conversation, to save: as it was saved, till it's taken up.
@@ -101,10 +100,10 @@ impl Agents {
             Command::SetModel(_) => return Some(Heard::ModelSet(Err("it's working".into()))),
             Command::Clear if idle => lock(&hosted.agent).clear(),
             Command::Clear => return Some(busy()),
-            Command::Jobs => return Some(Heard::Jobs(jobs::list(&hosted.inbox))),
+            Command::Jobs => return Some(Heard::Jobs(hosted.jobs_of.list())),
             Command::KillJobs => {
-                jobs::kill_of(&hosted.inbox);
-                hosted.jobs = jobs::running(&hosted.inbox);
+                hosted.jobs_of.kill();
+                hosted.jobs = hosted.jobs_of.running();
                 return Some(Heard::Running(hosted.jobs));
             }
             Command::Allow { call } => drop(hosted.asking.remove(&call).map(|answer| answer.send(Verdict::Run))),
@@ -116,7 +115,7 @@ impl Agents {
     /// Every turn stopped, and every background job of theirs: it's closing.
     pub fn stop(&mut self) {
         for hosted in self.agents.values_mut() {
-            jobs::kill_of(&hosted.inbox);
+            hosted.jobs_of.kill();
             if let Some(cancel) = &hosted.cancel {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -147,9 +146,11 @@ impl Agents {
             agent.start_on(&last);
         }
         let model = wanted.clone().unwrap_or_else(|| agent.model());
-        let inbox = agent.inbox();
+        let send = self.send.clone();
+        agent.on_job_finished(move |job| send(Incoming(id, From::Finished(job.clone()))));
+        let (inbox, jobs_of) = (agent.inbox(), agent.jobs());
         let agent = Arc::new(Mutex::new(agent));
-        self.agents.insert(id, Hosted { agent: agent.clone(), model: model.clone(), inbox, cancel: None, asking: HashMap::new(), jobs: 0 });
+        self.agents.insert(id, Hosted { agent: agent.clone(), model: model.clone(), inbox, jobs_of, cancel: None, asking: HashMap::new(), jobs: 0 });
         self.list_models(id, agent, wanted);
         Heard::Created { model }
     }
@@ -212,6 +213,7 @@ impl Agents {
                 let models = models.into_iter().map(|m| tau_protocol::Model { provider: m.provider, id: m.id, name: m.name, about: m.about }).collect();
                 heard.push(Heard::Models { models, current });
             }
+            From::Finished(job) => heard.push(Heard::JobFinished { id: job.id, ended: job.ended.unwrap_or_default(), command: job.command }),
             From::Said(event) => {
                 if matches!(event, Event::Done { .. }) {
                     hosted.cancel = None;
@@ -226,19 +228,11 @@ impl Agents {
 
     fn count_jobs(&mut self, id: AgentId) -> Option<Heard> {
         let hosted = self.agents.get_mut(&id)?;
-        let running = jobs::running(&hosted.inbox);
+        let running = hosted.jobs_of.running();
         (running != hosted.jobs).then(|| {
             hosted.jobs = running;
             Heard::Running(running)
         })
-    }
-
-    pub fn job_finished(&mut self, job: jobs::Job) -> Vec<(AgentId, Heard)> {
-        let Some(&id) = self.agents.iter().find(|(_, hosted)| job.owner == hosted.inbox).map(|(id, _)| id) else { return vec![] };
-        let ended = job.ended.map(|ended| ended.to_string()).unwrap_or_default();
-        let mut heard: Vec<_> = self.count_jobs(id).into_iter().collect();
-        heard.push(Heard::JobFinished { id: job.id, ended, command: job.command });
-        heard.into_iter().map(|heard| (id, heard)).collect()
     }
 }
 

@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
-use crate::{Event, Setup, inbox, tools};
+use crate::inbox::Inbox;
+use crate::jobs::Jobs;
+use crate::{Event, Setup, tools};
 
 /// A model a provider has: its id there, the model it stands for (an alias's), and what
 /// it's called and for.
@@ -47,11 +49,16 @@ pub struct Turn<'a> {
     pub cwd: PathBuf,
     pub setup: Setup,
     pub gate: &'a Gate<'a>,
+    /// The conversation's: what its tools hand over, and its background jobs.
+    pub inbox: Inbox,
+    pub jobs: Jobs,
 }
 
 impl<'a> Turn<'a> {
     pub fn new(system: &str, cwd: &Path) -> Self {
-        Self { system: system.into(), cwd: cwd.into(), setup: Setup::default(), gate: &|_, _, _| Verdict::Run }
+        let inbox = Inbox::default();
+        let jobs = Jobs::new(inbox.clone(), |_| {});
+        Self { system: system.into(), cwd: cwd.into(), setup: Setup::default(), gate: &|_, _, _| Verdict::Run, inbox, jobs }
     }
 
     pub fn tools(&self) -> Value {
@@ -105,7 +112,7 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
             }
             None => ("missing `description`".to_string(), true),
         };
-        return (hand_over(output, cancel, emit), None, error);
+        return (hand_over(&turn.inbox, output, cancel, emit), None, error);
     }
     emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, input) });
     let mut picture = None;
@@ -135,7 +142,7 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
                 }
                 said
             }
-            None => tools::run(name, input, cwd, cancel),
+            None => tools::run(name, input, cwd, &turn.jobs, cancel),
         };
         match said {
             Ok(out) => (out, false),
@@ -149,13 +156,13 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
         emit(Event::Diff { id: id.into(), diff });
     }
     emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
-    (hand_over(output, cancel, emit), picture, error)
+    (hand_over(&turn.inbox, output, cancel, emit), picture, error)
 }
 
 /// A tool's `output`, with what's waiting to be handed to the model.
-fn hand_over(output: String, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> String {
+fn hand_over(inbox: &Inbox, output: String, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> String {
     // A turn that's being stopped is handed nothing: what's waiting starts the next one.
-    let (output, steered) = if cancel.load(Ordering::SeqCst) { (output, vec![]) } else { inbox::with_result(&output) };
+    let (output, steered) = if cancel.load(Ordering::SeqCst) { (output, vec![]) } else { inbox.with_result(&output) };
     if !steered.is_empty() {
         emit(Event::Steered(steered));
     }

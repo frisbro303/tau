@@ -49,7 +49,6 @@ fn main() {
         keymap(cx, &[]);
         screen::intercept(cx);
         cx.on_action(|_: &Quit, cx| {
-            tau_host::jobs::kill_all();
             cx.quit();
         });
         cx.set_menus(vec![
@@ -74,8 +73,7 @@ fn main() {
         ]);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
-                tau_host::jobs::kill_all();
-                cx.quit();
+                    cx.quit();
             }
         })
         .detach();
