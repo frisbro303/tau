@@ -274,8 +274,9 @@ impl Tutor {
             return format!("Tab: {} {}", choice.glyph, choice.name);
         }
         match (self.kind(), self.grading()) {
-            (Some(Kind::Recall), true) => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
+            (Some(Kind::Recall), true) if !self.able => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
             (_, true) => "1–4 grades it · ⌘↵ takes the grade suggested · write on and ⌘↵ hands it in again".into(),
+            (Some(Kind::Recall), _) if self.able => "Write the answer from memory: ⌘↵ hands it in to be marked".into(),
             (Some(Kind::Recall), _) => "Write it down, or only think it: ⌘↵ turns the card".into(),
             _ if self.able => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in to be marked".into(),
             _ => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
@@ -344,7 +345,7 @@ impl Tutor {
             return bar.into();
         }
         match self.kind() {
-            Some(Kind::Recall) => bar.child(button("Turn over", "⌘↵", "turn", true)).into(),
+            Some(Kind::Recall) if !self.able => bar.child(button("Turn over", "⌘↵", "turn", true)).into(),
             _ => {
                 let steps = self.card().map_or(0, |(.., card)| card.steps.len());
                 if sheet.peeked < steps {

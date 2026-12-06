@@ -17,6 +17,7 @@ You're given what was taught (the concept's slide), the exercise, a reference an
 - A different correct route is as good as the reference's. Don't ask for the reference's wording.
 - Check every step of an argument or computation. Mark the first real error precisely: where it is and why it's wrong.
 - Reward understanding, not length or vocabulary. A correct claim with no reason, where the exercise asks why, is a gap.
+- A recall card (marked <recall/>) asks for one fact from memory: a word, a formula, a short sentence. Mark it right if it says what the reference answer says, in any wording or equivalent notation; partly right if it has the core but misses or garbles part; wrong if it's blank, wrong or a guess around the point. One mark on the answer is enough. Grade it 4 if exact, 3 if right with a trivial slip, 2 if partly right, 1 if wrong.
 - Judge the question as written. If it can fairly be read more than one way and the work is right under a reasonable reading, mark it right, and say in a line what the intended reading wanted.
 - Expect only what the slide and what came before it teach.
 - Be exact and brief. Never invent facts the materials don't support.
@@ -122,6 +123,9 @@ fn model_of(models: &[Model], current: &str) -> Option<String> {
 /// many of the steps were peeked at.
 pub fn prompt(concept: &Concept, card: &Card, work: &str, peeked: usize) -> String {
     let mut said = format!("<concept title=\"{}\">\n{}\n</concept>\n\n<exercise>\n{}\n</exercise>\n\n", concept.title, concept.slide.trim(), card.q.trim());
+    if card.kind == crate::course::Kind::Recall {
+        said.push_str("<recall/>\n\n");
+    }
     if !card.steps.is_empty() {
         let steps: Vec<String> = card.steps.iter().enumerate().map(|(at, step)| format!("{}. {}", at + 1, step.trim())).collect();
         said.push_str(&format!("<reference_steps>\n{}\n</reference_steps>\n\n", steps.join("\n")));

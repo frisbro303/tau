@@ -135,8 +135,7 @@ fn an_exercise_is_worked_on_the_sheet_handed_in_and_marked_in_red_pen() {
     let mut tutor = opened(vec![Grant::Models]);
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
     tutor.update(Msg::Pressed("on".into()), 0);
-    shortcut(&mut tutor, "cmd-enter");
-    shortcut(&mut tutor, "3");
+    recalled(&mut tutor);
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/unique".into())));
     shortcut(&mut tutor, "cmd-.");
     assert_eq!(tutor.sheet.as_ref().unwrap().peeked, 1, "a step peeked at");
@@ -318,4 +317,27 @@ fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
     let back = tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
     assert_eq!((book(&tutor), current(&tutor)), (None, Some(Item::Card(FOLDER.into(), "ring/two".into()))));
     assert!(back.contains(&Cmd::SetField { id: SHEET.into(), text: "two".into() }), "the sheet as it was left");
+}
+
+fn recalled(tutor: &mut Tutor) {
+    write(tutor, "associative");
+    let handed = shortcut(tutor, "cmd-enter");
+    let asked = handed.iter().find_map(|cmd| if let Cmd::Agent(GRADER, Command::Run(prompt)) = cmd { Some(prompt.clone()) } else { None });
+    assert!(asked.is_some_and(|asked| asked.contains("<recall/>") && asked.contains("<learner_work>\nassociative")), "a recall card's answer goes to the grader");
+    assert!(!tutor.sheet.as_ref().unwrap().turned, "not turned before it's marked");
+    tutor.update(Msg::Agent(GRADER, Heard::Text(r#"{"marks": [{"quote": "associative", "ok": true, "note": "yes"}], "verdict": "Right.", "grade": 3}"#.into())), 0);
+    tutor.update(Msg::Agent(GRADER, Heard::Done { left: vec![] }), 0);
+    assert_eq!(tutor.suggested(), Grade::Good);
+    let graded = shortcut(tutor, "cmd-enter");
+    assert_eq!(appended(&graded, "reviews.jsonl").unwrap()["grade"].as_u64(), Some(3));
+}
+
+#[test]
+fn with_a_model_a_recall_card_needs_an_answer_written() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    let empty = shortcut(&mut tutor, "cmd-enter");
+    assert!(!empty.iter().any(|cmd| matches!(cmd, Cmd::Agent(GRADER, Command::Run(_)))) && tutor.failed.is_some(), "nothing written, nothing handed in");
+    assert!(!tutor.sheet.as_ref().unwrap().turned);
 }

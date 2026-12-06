@@ -280,9 +280,9 @@ impl Tutor {
                 out.push(Cmd::Save);
                 self.step(out);
             }
-            (Some(Item::Card(..)), Some(Kind::Recall)) if !sheet.turned => self.turn(),
+            (Some(Item::Card(..)), Some(Kind::Recall)) if !self.able && !sheet.turned => self.turn(),
             (Some(Item::Card(..)), Some(_)) if matches!(sheet.marking, Marking::Marking) => {}
-            (Some(Item::Card(..)), Some(Kind::Problem | Kind::Write)) if !self.grading() || changed => self.hand_in(out),
+            (Some(Item::Card(..)), Some(_)) if !self.grading() || changed => self.hand_in(out),
             (Some(Item::Card(..)), _) => self.grade(self.suggested(), out),
             (None, _) => self.desk(out),
         }
@@ -302,10 +302,11 @@ impl Tutor {
         }
     }
 
-    /// What's written, to the grader; without one, the solution's shown, to grade by hand.
+    /// What's written, to the grader, a recall card's answer as an exercise's; without one, the
+    /// solution's shown, to grade by hand.
     pub(crate) fn hand_in(&mut self, out: &mut Vec<Cmd>) {
         let Some((_, concept, card)) = self.card() else { return };
-        if card.kind == Kind::Recall {
+        if card.kind == Kind::Recall && !self.able {
             return self.turn();
         }
         if self.text.trim().is_empty() {

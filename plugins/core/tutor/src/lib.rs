@@ -5,8 +5,8 @@
 //! Studying is a sheet of paper (`sheet`): the question at the top, typeset, and under it room
 //! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`). Beside it
 //! is the other side, the answer key, blank till it's turned:
-//! - A recall card: write the answer, or only think it; ⌘↵ turns the card over. Then 1–4 grade
-//!   it (again, hard, good, easy), ⌘↵ good.
+//! - A recall card: write the answer; ⌘↵ hands it in to the grader, as an exercise. With no
+//!   model, only think it if you like: ⌘↵ turns it over, 1–4 grade it, ⌘↵ good.
 //! - An exercise: work it out on the sheet. ⌘. peeks at the solution's next step. ⌘↵ hands it in:
 //!   the grader (`grader`) marks it in red pen, ticks and crosses on what's written, each with a
 //!   note in the margin, and suggests a grade, ⌘↵ taking it. Write on and ⌘↵ hands it in again.
