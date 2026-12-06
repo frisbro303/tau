@@ -1,6 +1,7 @@
 #[cfg(target_arch = "wasm32")]
 mod guest;
 
+pub mod complete;
 pub mod course;
 pub mod edit;
 pub mod exercise;
@@ -18,13 +19,19 @@ use grader::{Asker, GRADER, VARIER, Verdict};
 use tau_protocol::{Action, Effect, Event, Fill, Frame, Grant, Key, Message, Node, Peer, Pick, Plugin, Presence, Round, Shortcut, Target, Text, Tone};
 
 pub const NEW_PER_DAY: usize = 3;
-pub const HOME: &str = "~/.tau/learn";
+pub const HOME: &str = "~/.tau/tutor";
 pub const SHORTCUT: &str = "cmd-l";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Slide(String, String),
     Card(String, String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Removing {
+    Concept(String, String),
+    Course(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,7 +64,7 @@ struct Study {
 }
 
 #[derive(Default)]
-pub struct Learn {
+pub struct Tutor {
     root: Option<String>,
     clock: Option<(i64, u64, i32)>,
     courses: Vec<Course>,
@@ -85,11 +92,12 @@ pub struct Learn {
     starting_chat: bool,
     told: Option<String>,
     later: Vec<Effect>,
+    removing: Option<Removing>,
 }
 
-impl Plugin for Learn {
+impl Plugin for Tutor {
     fn name(&self) -> &str {
-        "learn"
+        "tutor"
     }
 
     fn save(&self) -> Option<String> {
@@ -100,7 +108,7 @@ impl Plugin for Learn {
         let mut out = vec![];
         match event {
             Event::Opened { .. } => {
-                out.extend([Effect::Describe("Learn".into()), Effect::Save]);
+                out.extend([Effect::Describe("Tutor".into()), Effect::Save]);
                 Asker::<GRADER>::create(grader::GRADING, &mut out);
                 Asker::<VARIER>::create(grader::VARYING, &mut out);
             }
@@ -116,6 +124,7 @@ impl Plugin for Learn {
                 self.told = None;
                 let grants = [Grant::Models, Grant::Tools, Grant::Files("/".into()), Grant::Pick, Grant::Clipboard, Grant::Window];
                 out.extend(grants.into_iter().map(|grant| Effect::Grant { to: key, grant }));
+                out.push(Effect::Send { to: Peer::Child(key), body: Message::Do(format!("title {}", self.chat_title())) });
                 out.extend([Effect::Present(key), Effect::Send { to: Peer::Owner, body: Message::Go(Target::Open(key)) }]);
             }
             Event::Ended(key) if self.chat == Some(key) => self.chat = None,
@@ -150,7 +159,7 @@ impl Plugin for Learn {
                 }
             }
             Event::Keystroke { field, keystroke } => self.keystroke(&field, &keystroke, &mut out),
-            Event::Wrote { done: Err(why), .. } => self.failed = Some(format!("Couldn't save a review: {why}")),
+            Event::Wrote { path, done: Err(why) } => self.failed = Some(format!("Couldn't save {path}: {why}")),
             Event::Pressed(what) => self.pressed(&what, now, &mut out),
             Event::Message { from: Peer::Owner, body: Message::Do(what) } => self.pressed(&what, now, &mut out),
             Event::Key { field: None, key } => self.key(key, now, &mut out),
@@ -167,7 +176,7 @@ impl Plugin for Learn {
     }
 }
 
-impl Learn {
+impl Tutor {
     fn wall(&self, now: u64) -> (i64, i32) {
         match self.clock {
             Some((utc, at, offset)) => (utc + now.saturating_sub(at) as i64, offset),
@@ -267,6 +276,7 @@ impl Learn {
             let mut course = Course { folder: folder.clone(), ..Course::default() };
             let mut problems = vec![];
             match text("course.json").map(|t| serde_json::from_str::<Outline>(&t)) {
+                Some(Ok(outline)) if outline.removed => continue,
                 Some(Ok(outline)) => course.outline = outline,
                 Some(Err(why)) => problems.push(format!("course.json: {why}")),
                 None => continue,
@@ -337,6 +347,9 @@ impl Learn {
             "present" => self.back_to_now(),
             "quote" => self.toggle_quote(),
             "more" => self.more(now),
+            "remove" => self.ask_remove(),
+            "remove:yes" => self.remove(now, out),
+            "remove:no" => self.removing = None,
             _ => {
                 if let Some(at) = what.strip_prefix("course:").and_then(|at| at.parse().ok()) {
                     self.start(at, now, out);
@@ -350,6 +363,16 @@ impl Learn {
     fn key(&mut self, key: Key, now: u64, out: &mut Vec<Effect>) {
         if key == Key::Char('?') {
             return self.ask_in_chat(out);
+        }
+        if self.removing.is_some() {
+            match key {
+                Key::Char('x') | Key::Enter => self.remove(now, out),
+                _ => self.removing = None,
+            }
+            return;
+        }
+        if key == Key::Char('x') {
+            return self.ask_remove();
         }
         let Some(study) = &self.study else {
             match key {
@@ -396,28 +419,124 @@ impl Learn {
         }
     }
 
+    fn shown_concept(&self) -> Option<(String, String)> {
+        match self.shown_item()?.0 {
+            Item::Slide(folder, id) => Some((folder, id)),
+            Item::Card(folder, key) => Some((folder, key.split('/').next()?.to_string())),
+        }
+    }
+
+    fn ask_remove(&mut self) {
+        self.removing = match &self.study {
+            Some(_) => self.shown_concept().map(|(folder, id)| Removing::Concept(folder, id)),
+            None => self.picked.checked_sub(1).and_then(|at| self.courses.get(at)).map(|course| Removing::Course(course.folder.clone())),
+        };
+    }
+
+    /// A concept taken out of its course's list, or a course marked removed: hidden, its files and
+    /// reviews kept.
+    fn remove(&mut self, now: u64, out: &mut Vec<Effect>) {
+        let Some(removing) = self.removing.take() else { return };
+        let folder = match &removing {
+            Removing::Concept(folder, _) | Removing::Course(folder) => folder.clone(),
+        };
+        let path = format!("{folder}/course.json");
+        let read = self.files.get(&path).and_then(|read| read.as_ref().ok()).and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let known = || self.course(&folder).and_then(|course| serde_json::to_value(&course.outline).ok());
+        let Some(mut outline) = read.or_else(known) else {
+            self.failed = Some(format!("Couldn't read {path} to remove it."));
+            return;
+        };
+        match &removing {
+            Removing::Concept(_, id) => {
+                if let Some(list) = outline.get_mut("concepts").and_then(serde_json::Value::as_array_mut) {
+                    list.retain(|concept| concept.as_str() != Some(id.as_str()));
+                }
+            }
+            Removing::Course(_) => outline["removed"] = serde_json::Value::Bool(true),
+        }
+        let text = serde_json::to_string_pretty(&outline).unwrap_or_default() + "\n";
+        self.files.insert(path.clone(), Ok(text.clone()));
+        out.push(Effect::Write { path, text });
+        match removing {
+            Removing::Concept(folder, id) => {
+                if let Some(course) = self.courses.iter_mut().find(|course| course.folder == folder) {
+                    course.outline.concepts.retain(|concept| *concept != id);
+                    course.concepts.retain(|concept| concept.id != id);
+                }
+                let of = |item: &Item| match item {
+                    Item::Slide(f, c) => *f == folder && *c == id,
+                    Item::Card(f, key) => *f == folder && key.split('/').next() == Some(id.as_str()),
+                };
+                let Some(study) = &mut self.study else { return };
+                study.queue.retain(|item| !of(item));
+                study.history.retain(|(item, _)| !of(item));
+                study.back = 0;
+                if study.current.as_ref().is_some_and(of) {
+                    study.current = None;
+                    self.grader.stop(out);
+                    self.advance(now);
+                }
+            }
+            Removing::Course(folder) => {
+                self.courses.retain(|course| course.folder != folder);
+                self.picked = self.picked.min(self.courses.len());
+            }
+        }
+    }
+
+    fn removing_view(&self, removing: &Removing) -> Node {
+        let (asked, said) = match removing {
+            Removing::Concept(folder, id) => {
+                let course = self.course(folder);
+                let title = course.and_then(|course| course.concept(id)).map(|(_, concept)| concept.title.clone()).unwrap_or_else(|| id.clone());
+                let of = course.map(|course| course.outline.title.clone()).unwrap_or_default();
+                (
+                    format!("Remove “{title}” from {of}?"),
+                    format!("It won't be taught or reviewed any more. Its slide, cards and your reviews stay in the folder: to bring it back, ask in chat, or put \"{id}\" back in course.json's concepts."),
+                )
+            }
+            Removing::Course(folder) => {
+                let title = self.course(folder).map(|course| course.outline.title.clone()).unwrap_or_default();
+                (
+                    format!("Remove the course “{title}”?"),
+                    format!("It leaves the list and review. Its folder, with your reviews, stays in {folder}: to bring it back, ask in chat, or take \"removed\": true out of its course.json."),
+                )
+            }
+        };
+        framed(vec![bold(&asked), plain(&said)])
+    }
+
     fn home(&mut self, out: &mut Vec<Effect>) {
         self.keep_draft();
         self.grader.stop(out);
         self.answer = None;
         self.study = None;
-        out.push(Effect::Describe("Learn".into()));
+        out.push(Effect::Describe("Tutor".into()));
         self.reload(out);
     }
 
     fn start(&mut self, at: usize, now: u64, out: &mut Vec<Effect>) {
         let Some(course) = self.courses.get(at) else { return };
         self.picked = at + 1;
-        out.push(Effect::Describe(format!("Learn: {}", course.outline.title)));
+        out.push(Effect::Describe(format!("Tutor: {}", course.outline.title)));
         self.study = Some(Study { course: Some(course.folder.clone()), ..Study::default() });
         self.advance(now);
     }
 
     fn review(&mut self, now: u64, out: &mut Vec<Effect>) {
         self.picked = 0;
-        out.push(Effect::Describe("Learn: review".into()));
+        out.push(Effect::Describe("Tutor: review".into()));
         self.study = Some(Study::default());
         self.advance(now);
+    }
+
+    fn chat_title(&self) -> String {
+        match self.study.as_ref().map(|study| study.course.as_deref().and_then(|folder| self.course(folder))) {
+            Some(Some(course)) => format!("Tutor: questions on {}", course.outline.title),
+            Some(None) => "Tutor: questions in review".into(),
+            None => "Tutor: questions".into(),
+        }
     }
 
     fn course(&self, folder: &str) -> Option<&Course> {
@@ -517,7 +636,7 @@ impl Learn {
     fn context(&self) -> String {
         let Some((item, revealed)) = self.shown_item() else {
             let titles: Vec<String> = self.courses.iter().map(|course| format!("- {} ({})", course.outline.title, course.folder)).collect();
-            return format!("The user is on Learn's home page. Their courses:\n{}", titles.join("\n"));
+            return format!("The user is on Tutor's home page. Their courses:\n{}", titles.join("\n"));
         };
         let (folder, concept_id) = match &item {
             Item::Slide(folder, id) => (folder, id.clone()),
@@ -526,7 +645,7 @@ impl Learn {
         let Some(course) = self.course(folder) else { return String::new() };
         let Some((at, concept)) = course.concept(&concept_id) else { return String::new() };
         let mut said = format!(
-            "Course: {} (its files are in {folder}: a slide is <concept>.typ, its cards <concept>.json; if the user asks to change the slide or a card, do it there, by the learn-courses skill).\nConcept {} of {}: {} ({}.typ, {}.json).\n\nThe concept's slide (Typst):\n{}\n",
+            "Course: {} (its files are in {folder}: a slide is <concept>.typ, its cards <concept>.json; if the user asks to change the slide or a card, do it there, by the tutor-courses skill).\nConcept {} of {}: {} ({}.typ, {}.json).\n\nThe concept's slide (Typst):\n{}\n",
             course.outline.title,
             at + 1,
             course.concepts.len(),
@@ -645,6 +764,11 @@ impl Learn {
             (None, None) => {}
         }
         all.push(action("ask", "Ask about this in chat", "?"));
+        match &self.study {
+            Some(_) if self.shown_concept().is_some() => all.push(action("remove", "Remove this concept from its course", "x")),
+            None if self.picked > 0 && self.picked <= self.courses.len() => all.push(action("remove", "Remove this course", "x")),
+            _ => {}
+        }
         if self.study.is_some() {
             all.push(action("home", "Back to the courses", "Esc"));
         }
@@ -658,7 +782,7 @@ impl Learn {
             all.push(action("review", "Review", "r"));
         }
         for (at, course) in self.courses.iter().enumerate() {
-            all.push(action(&format!("course:{at}"), &format!("Learn {}", course.outline.title), ""));
+            all.push(action(&format!("course:{at}"), &format!("Study {}", course.outline.title), ""));
         }
         all.push(action("reload", "Reread the courses", ""));
         all.push(action("pick", "Keep the courses in another folder", self.root.as_deref().unwrap_or("")));
@@ -745,7 +869,16 @@ impl Learn {
 
     fn keystroke(&mut self, field: &str, keystroke: &str, out: &mut Vec<Effect>) {
         if field == "answer" {
+            let Some(answer) = &mut self.answer else { return };
             match keystroke {
+                "tab" => {
+                    if !answer.accept(field, out) {
+                        answer.insert(field, "  ", out);
+                    }
+                }
+                "ctrl-n" => _ = answer.cycle(field, 1, out),
+                "ctrl-p" => _ = answer.cycle(field, -1, out),
+                "escape" if answer.dismiss(field, out) => {}
                 "cmd-enter" => self.check(out),
                 "cmd-." => self.next_step(),
                 "escape" => self.home(out),
@@ -753,8 +886,12 @@ impl Learn {
             }
             return;
         }
-        let Some(editing) = &self.editing else { return };
+        let Some(editing) = &mut self.editing else { return };
         match keystroke {
+            "tab" if editing.accept(field, out) => {}
+            "ctrl-n" => _ = editing.cycle(field, 1, out),
+            "ctrl-p" => _ = editing.cycle(field, -1, out),
+            "escape" if editing.dismiss(field, out) => {}
             "escape" => self.finish_edit(out),
             "cmd-s" => self.save_edit(out),
             "tab" | "shift-tab" => {
@@ -769,7 +906,7 @@ impl Learn {
     }
 
     fn render(&mut self, now: u64, out: &mut Vec<Effect>) {
-        let mut presence = Presence { actions: self.actions(), shortcut: Some(Shortcut { keys: SHORTCUT.into(), name: "Learn".into() }), ..Presence::default() };
+        let mut presence = Presence { actions: self.actions(), shortcut: Some(Shortcut { keys: SHORTCUT.into(), name: "Tutor".into() }), ..Presence::default() };
         if self.clock.is_some() && (!self.loading || !self.courses.is_empty()) {
             let due = self.review_due(self.today(now));
             let said = if due > 0 { format!("{due} due for review") } else { "nothing due".into() };
@@ -780,8 +917,8 @@ impl Learn {
         if let Some(chat) = self.chat {
             let context = self.context();
             if self.told.as_ref() != Some(&context) {
-                let about = "What the user has in front of them in Learn, their spaced-repetition session: what they ask is likely about it.".to_string();
-                out.push(Effect::Send { to: Peer::Child(chat), body: Message::Context { tag: "learn".into(), about, text: context.clone(), alone: true } });
+                let about = "What the user has in front of them in Tutor, their spaced-repetition session: what they ask is likely about it.".to_string();
+                out.push(Effect::Send { to: Peer::Child(chat), body: Message::Context { tag: "tutor".into(), about, text: context.clone(), alone: true } });
                 self.told = Some(context);
             }
         }
@@ -789,7 +926,7 @@ impl Learn {
         let writing = self.editing.is_none() && self.answer.is_some() && self.study.as_ref().is_some_and(|study| study.back == 0 && study.answering == Answering::Writing);
         let laid = match &self.editing {
             Some(editing) => edit_layout(editing),
-            None if writing => writing_layout(bar),
+            None if writing => writing_layout(bar, self.answer.as_ref().and_then(|answer| answer.completion("answer"))),
             None => layout(bar),
         };
         if self.bar.as_ref() != Some(&laid) {
@@ -827,6 +964,10 @@ impl Learn {
             blocks.push(text("Reading courses…", Tone::Dim, true));
             return (blocks, bar(vec![], vec![]));
         };
+        if let Some(removing) = &self.removing {
+            blocks.push(self.removing_view(removing));
+            return (blocks, bar(vec![keys_hint("x remove · Esc keep")], vec![button("Remove", "remove:yes"), button("Keep", "remove:no")]));
+        }
         match &self.study {
             None => {
                 let today = self.today(now);
@@ -846,7 +987,7 @@ impl Learn {
                 for (at, course) in self.courses.iter().enumerate() {
                     blocks.push(course_row(course, at, at + 1 == self.picked, today));
                 }
-                let keys = vec![keys_hint(&format!("↑↓ choose · Space open · r review · ? ask in chat · {}", new_today(self.new_today(today))))];
+                let keys = vec![keys_hint(&format!("↑↓ choose · Space open · r review · x remove · ? ask in chat · {}", new_today(self.new_today(today))))];
                 (blocks, bar(keys, vec![button("Review", "review")]))
             }
             Some(study) => {
@@ -901,7 +1042,7 @@ impl Learn {
                     },
                     (None, Some(Item::Slide(folder, id))) => match self.course(folder).and_then(|course| Some((course, course.concept(id)?))) {
                         Some((course, (at, concept))) => {
-                            let keys = if study.history.is_empty() { "→ or Space on · Esc home" } else { "← back · → or Space on · Esc home" };
+                            let keys = if study.history.is_empty() { "→ or Space on · x remove · Esc home" } else { "← back · → or Space on · x remove · Esc home" };
                             (slide(course, concept, &place(course, at)), keys, vec![button("←", "back"), button("On →", "next")])
                         }
                         None => (gone(), "Space on", vec![button("On", "next")]),
@@ -910,7 +1051,7 @@ impl Learn {
                         Some((course, (concept, card))) if card.kind != Kind::Recall => self.exercise_view(course, concept, &self.as_asked(folder, key, card), study),
                         Some((course, (concept, card))) if study.revealed => {
                             let buttons = grade_buttons(None);
-                            (card_node(course, concept, card, Shown::All, study.quote, None), "1 again · 2 hard · 3 good (Space) · 4 easy · s source · ← back", buttons)
+                            (card_node(course, concept, card, Shown::All, study.quote, None), "Space good · s source · ← back", buttons)
                         }
                         Some((course, (concept, card))) => {
                             (card_node(course, concept, card, Shown::Question, false, None), "→ or Space show · ← back · Esc home", vec![button("←", "back"), button("Show", "reveal")])
@@ -919,7 +1060,7 @@ impl Learn {
                     },
                 };
                 blocks.push(node);
-                (blocks, bar(vec![hint(&status), keys_hint(keys)], buttons))
+                (blocks, study_bar(&status, keys, buttons))
             }
         }
     }
@@ -1025,6 +1166,9 @@ fn edit_layout(editing: &edit::Editing) -> Node {
     }
     let saved = if editing.saved == editing.version { "Saved" } else { "Saving…" };
     let mut left = vec![hint(saved)];
+    if let Some(completion) = editing.fields.iter().find_map(|field| field.completion.as_ref()) {
+        left.push(hint(&completing(completion)));
+    }
     let errors = editing.errors();
     if errors > 0 {
         left.push(text(&format!("{errors} {}", if errors == 1 { "error" } else { "errors" }), Tone::Danger, true));
@@ -1042,9 +1186,19 @@ fn layout(bar: Node) -> Node {
     Node::Column(vec![Node::Blocks { empty: None }, bar])
 }
 
-fn writing_layout(bar: Node) -> Node {
+fn completing(completion: &complete::Completion) -> String {
+    let choice = completion.choice();
+    let others: Vec<String> = completion.choices.iter().enumerate().filter(|(at, _)| *at != completion.chosen).map(|(_, other)| format!("{} {}", other.glyph, other.name)).collect();
+    match others.is_empty() {
+        true => format!("Tab {} {}", choice.glyph, choice.name),
+        false => format!("Tab {} {} · ⌃N ⌃P {}", choice.glyph, choice.name, others.join(" · ")),
+    }
+}
+
+fn writing_layout(bar: Node, completion: Option<&complete::Completion>) -> Node {
+    let said = completion.map_or_else(|| "Your answer, in Typst: math as $x^2$, names completed with Tab · ⌘↵ check it".to_string(), completing);
     let label = Node::Frame(Frame {
-        children: vec![text("Your answer, in Typst: math as $x^2$ · ⌘↵ check it", Tone::Muted, true)],
+        children: vec![text(&said, Tone::Muted, true)],
         pad: (16, 6),
         rule: Some(Tone::Border),
         ..Frame::default()
@@ -1070,6 +1224,13 @@ fn bar(left: Vec<Node>, buttons: Vec<Node>) -> Node {
     }
     children.extend(buttons);
     Node::Frame(Frame { children: vec![Node::Row { children, gap: 12, center: true }], fill: Some(Fill::Surface), pad: (16, 6), ..Frame::default() })
+}
+
+fn study_bar(status: &str, keys: &str, buttons: Vec<Node>) -> Node {
+    let mut row = vec![hint(status), Node::Space];
+    row.extend(buttons);
+    let children = vec![Node::Row { children: row, gap: 12, center: true }, hint(keys)];
+    Node::Frame(Frame { children, fill: Some(Fill::Surface), pad: (16, 6), gap: 2, ..Frame::default() })
 }
 
 fn text(said: &str, tone: Tone, small: bool) -> Node {
@@ -1207,78 +1368,114 @@ mod tests {
 
     const DAY_MS: u64 = 86_400_000;
 
-    fn opened(learn: &mut Learn) {
-        let out = learn.handle(Event::Opened { saved: None }, 0);
+    fn opened(tutor: &mut Tutor) {
+        let out = tutor.handle(Event::Opened { saved: None }, 0);
         let presence = out.iter().find_map(|e| match e {
             Effect::Send { to: Peer::Owner, body: Message::Presence(presence) } => Some(presence.clone()),
             _ => None,
         });
         assert_eq!(presence.and_then(|presence| presence.shortcut).map(|shortcut| shortcut.keys), Some("cmd-l".into()));
-        learn.handle(Event::Clock { utc: 20_000 * DAY_MS + 12 * 3_600_000, offset: 60 }, 0);
+        tutor.handle(Event::Clock { utc: 20_000 * DAY_MS + 12 * 3_600_000, offset: 60 }, 0);
     }
 
-    fn with_course(learn: &mut Learn) -> Vec<Effect> {
-        learn.handle(Event::Recalled(Some("/c".into())), 0);
-        let mut out = learn.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into(), "notes.txt".into()]) }, 0);
+    fn with_course(tutor: &mut Tutor) -> Vec<Effect> {
+        tutor.handle(Event::Recalled(Some("/c".into())), 0);
+        let mut out = tutor.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into(), "notes.txt".into()]) }, 0);
         let read = |path: &str, text: &str| Event::Read { path: path.into(), text: Ok(text.into()) };
         let missing = |path: &str| Event::Read { path: path.into(), text: Err("no such file".into()) };
-        out.extend(learn.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group","order"]}"#), 0));
-        out.extend(learn.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","authors":["Dummit","Foote"],"year":2004}}"#), 0));
-        out.extend(learn.handle(missing("/c/groups/reviews.jsonl"), 0));
-        out.extend(learn.handle(missing("/c/groups/answers.jsonl"), 0));
+        out.extend(tutor.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group","order"]}"#), 0));
+        out.extend(tutor.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","authors":["Dummit","Foote"],"year":2004}}"#), 0));
+        out.extend(tutor.handle(missing("/c/groups/reviews.jsonl"), 0));
+        out.extend(tutor.handle(missing("/c/groups/answers.jsonl"), 0));
         let cite = r#"{"source":"df","at":"p. 16","quote":"A group is an ordered pair"}"#;
-        out.extend(learn.handle(read("/c/groups/group.json", &format!(r#"{{"title":"Group","cites":[{cite}],"cards":[{{"id":"def","q":"What is a group?","a":"A set with an associative operation, identity and inverses.","cite":{cite}}}]}}"#)), 0));
-        out.extend(learn.handle(read("/c/groups/group.typ", "A *group* is a set with an operation."), 0));
-        out.extend(learn.handle(read("/c/groups/order.json", r#"{"title":"Order","cites":[],"cards":[{"id":"o","q":"Order?","a":"Its size.","cite":null}]}"#), 0));
-        out.extend(learn.handle(read("/c/groups/order.typ", "The *order* of a group."), 0));
+        out.extend(tutor.handle(read("/c/groups/group.json", &format!(r#"{{"title":"Group","cites":[{cite}],"cards":[{{"id":"def","q":"What is a group?","a":"A set with an associative operation, identity and inverses.","cite":{cite}}}]}}"#)), 0));
+        out.extend(tutor.handle(read("/c/groups/group.typ", "A *group* is a set with an operation."), 0));
+        out.extend(tutor.handle(read("/c/groups/order.json", r#"{"title":"Order","cites":[],"cards":[{"id":"o","q":"Order?","a":"Its size.","cite":null}]}"#), 0));
+        out.extend(tutor.handle(read("/c/groups/order.typ", "The *order* of a group."), 0));
         out
     }
 
     #[test]
     fn courses_are_read_from_the_folder_remembered() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        let out = learn.handle(Event::Recalled(Some("/c".into())), 0);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        let out = tutor.handle(Event::Recalled(Some("/c".into())), 0);
         assert!(out.contains(&Effect::List("/c".into())) && out.contains(&Effect::Watch("/c".into())));
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        let out = with_course(&mut learn);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        let out = with_course(&mut tutor);
         assert!(out.contains(&Effect::Read("/c/groups/group.typ".into())));
         assert!(!out.iter().any(|e| matches!(e, Effect::Read(p) if p.contains("notes"))));
-        assert_eq!(learn.courses.len(), 1);
-        let course = &learn.courses[0];
+        assert_eq!(tutor.courses.len(), 1);
+        let course = &tutor.courses[0];
         assert_eq!(course.concepts.len(), 2);
         assert!(course.problems.contains(&"order's slide cites nothing".to_string()), "{:?}", course.problems);
         assert_eq!(reference(course, &course.concepts[0].cites[0]), "Dummit, Foote, Abstract Algebra (2004), p. 16");
     }
 
     #[test]
+    fn a_concept_or_a_course_is_removed_once_confirmed_and_its_files_are_kept() {
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        let key = |tutor: &mut Tutor, key| tutor.handle(Event::Key { field: None, key }, 1000);
+        key(&mut tutor, Key::Down);
+        key(&mut tutor, Key::Char(' '));
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "group".into())));
+        assert!(key(&mut tutor, Key::Char('x')).iter().all(|e| !matches!(e, Effect::Write { .. })), "not before it's confirmed");
+        assert!(key(&mut tutor, Key::Escape).iter().all(|e| !matches!(e, Effect::Write { .. })));
+        assert!(tutor.removing.is_none() && tutor.study.is_some(), "Esc keeps it, and stays");
+        key(&mut tutor, Key::Char('x'));
+        let out = key(&mut tutor, Key::Char('x'));
+        let written = out.iter().find_map(|e| match e {
+            Effect::Write { path, text } => Some((path.clone(), text.clone())),
+            _ => None,
+        });
+        let (path, text) = written.expect("course.json is written");
+        assert_eq!(path, "/c/groups/course.json");
+        let outline: Outline = serde_json::from_str(&text).unwrap();
+        assert_eq!((outline.title.as_str(), outline.concepts.clone()), ("Groups", vec!["order".to_string()]));
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "order".into())), "on to what's left");
+        key(&mut tutor, Key::Escape);
+        tutor.picked = 1;
+        key(&mut tutor, Key::Char('x'));
+        let out = key(&mut tutor, Key::Enter);
+        let text = out.iter().find_map(|e| match e {
+            Effect::Write { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        let outline: Outline = serde_json::from_str(&text.expect("course.json is written")).unwrap();
+        assert!(outline.removed && outline.concepts == ["order"]);
+        assert!(tutor.courses.is_empty());
+    }
+
+    #[test]
     fn courses_are_kept_with_tau_till_another_folder_is_picked() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        assert!(learn.handle(Event::Recalled(None), 0).contains(&Effect::List("~/.tau/learn".into())));
-        learn.handle(Event::Files { path: "~/.tau/learn".into(), files: Err("No such file or directory".into()) }, 0);
-        assert!(learn.failed.is_none() && learn.courses.is_empty() && !learn.loading);
-        assert_eq!(learn.handle(Event::Pressed("pick".into()), 0)[0], Effect::Pick(Pick::Folder));
-        assert_eq!(learn.handle(Event::Message { from: Peer::Owner, body: Message::Do("pick".into()) }, 0)[0], Effect::Pick(Pick::Folder));
-        let out = learn.handle(Event::Picked(Some("/c".into())), 0);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        assert!(tutor.handle(Event::Recalled(None), 0).contains(&Effect::List("~/.tau/tutor".into())));
+        tutor.handle(Event::Files { path: "~/.tau/tutor".into(), files: Err("No such file or directory".into()) }, 0);
+        assert!(tutor.failed.is_none() && tutor.courses.is_empty() && !tutor.loading);
+        assert_eq!(tutor.handle(Event::Pressed("pick".into()), 0)[0], Effect::Pick(Pick::Folder));
+        assert_eq!(tutor.handle(Event::Message { from: Peer::Owner, body: Message::Do("pick".into()) }, 0)[0], Effect::Pick(Pick::Folder));
+        let out = tutor.handle(Event::Picked(Some("/c".into())), 0);
         assert!(out.contains(&Effect::Remember("/c".into())) && out.contains(&Effect::List("/c".into())));
     }
 
     #[test]
     fn a_new_concept_is_its_slide_then_its_cards_and_reviews_are_written() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_course(&mut learn);
-        let key = |learn: &mut Learn, key| learn.handle(Event::Key { field: None, key }, 1000);
-        learn.handle(Event::Key { field: None, key: Key::Down }, 1000);
-        key(&mut learn, Key::Char(' '));
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "group".into())));
-        key(&mut learn, Key::Char(' '));
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Card("/c/groups".into(), "group/def".into())));
-        assert!(key(&mut learn, Key::Char('3')).iter().all(|e| !matches!(e, Effect::Write { .. })), "not before it's shown");
-        key(&mut learn, Key::Char(' '));
-        let out = key(&mut learn, Key::Char('1'));
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        let key = |tutor: &mut Tutor, key| tutor.handle(Event::Key { field: None, key }, 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Down }, 1000);
+        key(&mut tutor, Key::Char(' '));
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "group".into())));
+        key(&mut tutor, Key::Char(' '));
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Card("/c/groups".into(), "group/def".into())));
+        assert!(key(&mut tutor, Key::Char('3')).iter().all(|e| !matches!(e, Effect::Write { .. })), "not before it's shown");
+        key(&mut tutor, Key::Char(' '));
+        let out = key(&mut tutor, Key::Char('1'));
         let written = out.iter().find_map(|e| match e {
             Effect::Write { path, text } => Some((path.clone(), text.clone())),
             _ => None,
@@ -1286,102 +1483,102 @@ mod tests {
         let (path, text) = written.expect("the review is written");
         assert_eq!(path, "/c/groups/reviews.jsonl");
         assert!(text.contains(r#""card":"group/def""#) && text.contains(r#""grade":1"#));
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Card("/c/groups".into(), "group/def".into())), "failed, it comes back");
-        key(&mut learn, Key::Char(' '));
-        key(&mut learn, Key::Char(' '));
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "order".into())), "then the next concept");
-        let study = |learn: &Learn| (learn.study.as_ref().unwrap().back, learn.study.as_ref().unwrap().history.len());
-        assert_eq!(study(&learn), (0, 3), "the slide, the card failed, and good");
-        assert!(key(&mut learn, Key::Down).contains(&Effect::Scroll(tau_protocol::Scroll::Down)), "↓ scrolls");
-        key(&mut learn, Key::Left);
-        key(&mut learn, Key::Left);
-        assert_eq!(study(&learn).0, 2);
-        assert!(key(&mut learn, Key::Char('1')).iter().all(|e| !matches!(e, Effect::Write { .. })), "looking back, nothing's graded");
-        key(&mut learn, Key::Right);
-        assert_eq!(study(&learn).0, 1);
-        key(&mut learn, Key::Escape);
-        assert_eq!(study(&learn).0, 0, "Esc comes back to now");
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "order".into())));
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Card("/c/groups".into(), "group/def".into())), "failed, it comes back");
+        key(&mut tutor, Key::Char(' '));
+        key(&mut tutor, Key::Char(' '));
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "order".into())), "then the next concept");
+        let study = |tutor: &Tutor| (tutor.study.as_ref().unwrap().back, tutor.study.as_ref().unwrap().history.len());
+        assert_eq!(study(&tutor), (0, 3), "the slide, the card failed, and good");
+        assert!(key(&mut tutor, Key::Down).contains(&Effect::Scroll(tau_protocol::Scroll::Down)), "↓ scrolls");
+        key(&mut tutor, Key::Left);
+        key(&mut tutor, Key::Left);
+        assert_eq!(study(&tutor).0, 2);
+        assert!(key(&mut tutor, Key::Char('1')).iter().all(|e| !matches!(e, Effect::Write { .. })), "looking back, nothing's graded");
+        key(&mut tutor, Key::Right);
+        assert_eq!(study(&tutor).0, 1);
+        key(&mut tutor, Key::Escape);
+        assert_eq!(study(&tutor).0, 0, "Esc comes back to now");
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "order".into())));
         for _ in 0..9 {
-            key(&mut learn, Key::Left);
+            key(&mut tutor, Key::Left);
         }
-        assert_eq!(study(&learn).0, 3, "as far back as the session goes");
-        key(&mut learn, Key::Escape);
-        key(&mut learn, Key::Right);
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Card("/c/groups".into(), "order/o".into())));
-        key(&mut learn, Key::Escape);
-        assert!(learn.study.is_none());
+        assert_eq!(study(&tutor).0, 3, "as far back as the session goes");
+        key(&mut tutor, Key::Escape);
+        key(&mut tutor, Key::Right);
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Card("/c/groups".into(), "order/o".into())));
+        key(&mut tutor, Key::Escape);
+        assert!(tutor.study.is_none());
     }
 
     #[test]
     fn after_the_new_concepts_of_the_day_it_is_done_till_asked_for_more() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_course(&mut learn);
-        let course = &mut learn.courses[0];
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        let course = &mut tutor.courses[0];
         let at = 20_000 * 86_400_000 + 11 * 3_600_000;
         for (n, concept) in ["a", "b", "c"].iter().enumerate() {
             course.concepts.push(Concept { id: concept.to_string(), title: concept.to_string(), cards: vec![Card { id: "x".into(), ..Card::default() }], ..Concept::default() });
             course.review(format!("{concept}/x"), at + n as i64, Grade::Good, 60);
         }
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        assert_eq!(learn.study.as_ref().unwrap().current, None);
-        learn.handle(Event::Key { field: None, key: Key::Char('n') }, 1000);
-        assert_eq!(learn.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "group".into())));
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        assert_eq!(tutor.study.as_ref().unwrap().current, None);
+        tutor.handle(Event::Key { field: None, key: Key::Char('n') }, 1000);
+        assert_eq!(tutor.study.as_ref().unwrap().current, Some(Item::Slide("/c/groups".into(), "group".into())));
     }
 
     #[test]
     fn review_is_of_every_course_from_the_day_after_a_card_is_learned() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_course(&mut learn);
-        let mut other = learn.courses[0].clone();
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        let mut other = tutor.courses[0].clone();
         other.folder = "/c/other".into();
-        learn.courses.push(other);
+        tutor.courses.push(other);
         let day = 86_400_000;
-        for course in &mut learn.courses {
+        for course in &mut tutor.courses {
             course.review("group/def".into(), (20_000 * day + 11 * 3_600_000) as i64, Grade::Good, 60);
         }
-        learn.handle(Event::Pressed("review".into()), 1000);
-        assert_eq!(learn.study.as_ref().unwrap().current, None, "learned today: nothing to review");
-        learn.handle(Event::Key { field: None, key: Key::Escape }, 1000);
+        tutor.handle(Event::Pressed("review".into()), 1000);
+        assert_eq!(tutor.study.as_ref().unwrap().current, None, "learned today: nothing to review");
+        tutor.handle(Event::Key { field: None, key: Key::Escape }, 1000);
         let later = 5 * day;
-        let out = learn.handle(Event::Key { field: None, key: Key::Char('r') }, later);
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char('r') }, later);
         let notice = out.iter().find_map(|e| match e {
             Effect::Send { to: Peer::Owner, body: Message::Presence(presence) } => presence.notice.clone(),
             _ => None,
         });
         assert_eq!(notice.as_deref(), Some("2 cards due"), "tau's told, to show it from anywhere");
-        let study = learn.study.as_ref().unwrap();
+        let study = tutor.study.as_ref().unwrap();
         let mut shown: Vec<Item> = study.current.iter().cloned().chain(study.queue.iter().cloned()).collect();
         shown.sort_by_key(|item| format!("{item:?}"));
         assert_eq!(shown, [Item::Card("/c/groups".into(), "group/def".into()), Item::Card("/c/other".into(), "group/def".into())]);
-        learn.handle(Event::Key { field: None, key: Key::Escape }, later);
-        learn.handle(Event::Pressed("course:0".into()), later);
-        assert!(matches!(&learn.study.as_ref().unwrap().current, Some(Item::Slide(_, id)) if id == "order"), "a course only brings what's new");
+        tutor.handle(Event::Key { field: None, key: Key::Escape }, later);
+        tutor.handle(Event::Pressed("course:0".into()), later);
+        assert!(matches!(&tutor.study.as_ref().unwrap().current, Some(Item::Slide(_, id)) if id == "order"), "a course only brings what's new");
     }
 
     #[test]
     fn a_card_is_edited_in_place_and_saved_as_it_is_typed() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_course(&mut learn);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        learn.handle(Event::Pressed("reveal".into()), 1000);
-        let out = learn.handle(Event::Pressed("edit:a".into()), 1000);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        tutor.handle(Event::Pressed("reveal".into()), 1000);
+        let out = tutor.handle(Event::Pressed("edit:a".into()), 1000);
         assert!(out.contains(&Effect::FocusField("a".into())), "the cursor is where it was clicked");
-        learn.handle(Event::Keystroke { field: "a".into(), keystroke: "escape".into() }, 1000);
-        let out = learn.handle(Event::Pressed("edit:q".into()), 1000);
+        tutor.handle(Event::Keystroke { field: "a".into(), keystroke: "escape".into() }, 1000);
+        let out = tutor.handle(Event::Pressed("edit:q".into()), 1000);
         let at = |e: &Effect| out.iter().position(|o| o == e);
         let laid = out.iter().position(|e| matches!(e, Effect::Layout(Node::Column(c)) if c.iter().any(|n| matches!(n, Node::Editor(_)))));
         let set = at(&Effect::SetField { id: "q".into(), text: "What is a group?".into() });
         assert!(laid.is_some() && set.is_some() && laid < set, "the editors are there before they're filled: {out:?}");
         assert!(out.contains(&Effect::FocusField("q".into())));
-        let out = learn.handle(Event::Edited { field: "q".into(), from: 15, to: 15, text: ", in short".into() }, 1100);
+        let out = tutor.handle(Event::Edited { field: "q".into(), from: 15, to: 15, text: ", in short".into() }, 1100);
         assert!(out.iter().any(|e| matches!(e, Effect::Check { .. })), "{out:?}");
         assert!(!out.iter().any(|e| matches!(e, Effect::Write { .. })), "not at once");
-        let out = learn.handle(Event::Woke("save:1".into()), 1600);
+        let out = tutor.handle(Event::Woke("save:1".into()), 1600);
         let written = out.iter().find_map(|e| match e {
             Effect::Write { path, text } => Some((path.clone(), text.clone())),
             _ => None,
@@ -1389,62 +1586,62 @@ mod tests {
         let (path, text) = written.expect("saved once typing pauses");
         assert_eq!(path, "/c/groups/group.json");
         assert!(text.contains("What is a group, in short?") && text.contains(r#""id": "def""#), "{text}");
-        learn.handle(Event::Keystroke { field: "q".into(), keystroke: "escape".into() }, 1700);
-        assert!(learn.editing.is_none());
-        assert_eq!(learn.courses[0].card("group/def").unwrap().1.q, "What is a group, in short?");
+        tutor.handle(Event::Keystroke { field: "q".into(), keystroke: "escape".into() }, 1700);
+        assert!(tutor.editing.is_none());
+        assert_eq!(tutor.courses[0].card("group/def").unwrap().1.q, "What is a group, in short?");
     }
 
     #[test]
     fn courses_changed_in_chat_are_reread_and_reviews_made_meanwhile_kept() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_course(&mut learn);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
         for key in [' ', ' ', '3'] {
-            learn.handle(Event::Key { field: None, key: Key::Char(key) }, 1000);
+            tutor.handle(Event::Key { field: None, key: Key::Char(key) }, 1000);
         }
-        assert_eq!(learn.courses[0].reviews.len(), 1);
-        let out = learn.handle(Event::Changed("/c".into()), 4000);
+        assert_eq!(tutor.courses[0].reviews.len(), 1);
+        let out = tutor.handle(Event::Changed("/c".into()), 4000);
         assert!(out.contains(&Effect::List("/c".into())), "reread as soon as it changes");
-        assert!(!learn.handle(Event::Changed("/c".into()), 4000).contains(&Effect::List("/c".into())), "but not again while it's being read");
-        learn.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into()]) }, 4000);
+        assert!(!tutor.handle(Event::Changed("/c".into()), 4000).contains(&Effect::List("/c".into())), "but not again while it's being read");
+        tutor.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into()]) }, 4000);
         let read = |path: &str, text: &str| Event::Read { path: path.into(), text: Ok(text.into()) };
-        learn.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group"]}"#), 4000);
-        let out = learn.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","file":"sources/df.txt"}}"#), 4000);
+        tutor.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group"]}"#), 4000);
+        let out = tutor.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","file":"sources/df.txt"}}"#), 4000);
         assert!(out.contains(&Effect::Read("/c/groups/sources/df.txt".into())));
-        learn.handle(Event::Read { path: "/c/groups/reviews.jsonl".into(), text: Err("not yet written".into()) }, 4000);
-        learn.handle(Event::Read { path: "/c/groups/answers.jsonl".into(), text: Err("not yet written".into()) }, 4000);
+        tutor.handle(Event::Read { path: "/c/groups/reviews.jsonl".into(), text: Err("not yet written".into()) }, 4000);
+        tutor.handle(Event::Read { path: "/c/groups/answers.jsonl".into(), text: Err("not yet written".into()) }, 4000);
         let cite = r#"{"source":"df","at":"p. 16","quote":"A group is an ordered pair"}"#;
-        learn.handle(read("/c/groups/group.json", &format!(r#"{{"title":"Group","cites":[{cite}],"cards":[{{"id":"def","q":"What is a group, really?","a":"A set with an operation.","cite":{cite}}}]}}"#)), 4000);
-        learn.handle(read("/c/groups/group.typ", "A *group*."), 4000);
-        learn.handle(read("/c/groups/sources/df.txt", "A group is an ORDERED  pair (G, ⋆)."), 4000);
-        let course = &learn.courses[0];
+        tutor.handle(read("/c/groups/group.json", &format!(r#"{{"title":"Group","cites":[{cite}],"cards":[{{"id":"def","q":"What is a group, really?","a":"A set with an operation.","cite":{cite}}}]}}"#)), 4000);
+        tutor.handle(read("/c/groups/group.typ", "A *group*."), 4000);
+        tutor.handle(read("/c/groups/sources/df.txt", "A group is an ORDERED  pair (G, ⋆)."), 4000);
+        let course = &tutor.courses[0];
         assert_eq!(course.concepts.len(), 1);
         assert_eq!(course.card("group/def").unwrap().1.q, "What is a group, really?");
         assert_eq!(course.reviews.len(), 1, "a review not yet on disk isn't lost");
         assert!(course.problems.is_empty(), "{:?}", course.problems);
-        learn.handle(Event::Changed("/c".into()), 8000);
-        learn.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into()]) }, 8000);
-        learn.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group"]}"#), 8000);
-        let out = learn.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","file":"sources/df.txt"}}"#), 8000);
+        tutor.handle(Event::Changed("/c".into()), 8000);
+        tutor.handle(Event::Files { path: "/c".into(), files: Ok(vec!["groups/".into()]) }, 8000);
+        tutor.handle(read("/c/groups/course.json", r#"{"title":"Groups","concepts":["group"]}"#), 8000);
+        let out = tutor.handle(read("/c/groups/sources.json", r#"{"df":{"title":"Abstract Algebra","file":"sources/df.txt"}}"#), 8000);
         assert!(!out.contains(&Effect::Read("/c/groups/sources/df.txt".into())), "sources are read once");
-        learn.handle(read("/c/groups/reviews.jsonl", ""), 8000);
-        learn.handle(read("/c/groups/answers.jsonl", ""), 8000);
+        tutor.handle(read("/c/groups/reviews.jsonl", ""), 8000);
+        tutor.handle(read("/c/groups/answers.jsonl", ""), 8000);
         let unquoted = r#"{"source":"df","at":"p. 16","quote":"A ring is"}"#;
-        learn.handle(read("/c/groups/group.json", &format!(r#"{{"title":"Group","cites":[{cite}],"cards":[{{"id":"def","q":"Q","a":"A","cite":{unquoted}}}]}}"#)), 8000);
-        learn.handle(read("/c/groups/group.typ", "A *group*."), 8000);
-        assert_eq!(learn.courses[0].problems, ["card group/def quotes what isn't in df"]);
+        tutor.handle(read("/c/groups/group.json", &format!(r#"{{"title":"Group","cites":[{cite}],"cards":[{{"id":"def","q":"Q","a":"A","cite":{unquoted}}}]}}"#)), 8000);
+        tutor.handle(read("/c/groups/group.typ", "A *group*."), 8000);
+        assert_eq!(tutor.courses[0].problems, ["card group/def quotes what isn't in df"]);
     }
 
-    fn with_exercises(learn: &mut Learn) {
-        with_course(learn);
+    fn with_exercises(tutor: &mut Tutor) {
+        with_course(tutor);
         let problem = Card { id: "p".into(), kind: Kind::Problem, q: "Order of $ZZ_6$?".into(), steps: vec!["List it.".into(), "Count.".into()], a: "$6$".into(), ..Card::default() };
         let write = Card { id: "w".into(), kind: Kind::Write, q: "Why is the identity unique?".into(), a: "$e = e e' = e'$".into(), points: vec!["uses both identities".into()], ..Card::default() };
-        learn.courses[0].concepts[0].cards = vec![problem, write];
+        tutor.courses[0].concepts[0].cards = vec![problem, write];
     }
 
-    fn current(learn: &Learn) -> Option<String> {
-        match &learn.study.as_ref()?.current {
+    fn current(tutor: &Tutor) -> Option<String> {
+        match &tutor.study.as_ref()?.current {
             Some(Item::Card(_, key)) => Some(key.clone()),
             _ => None,
         }
@@ -1452,97 +1649,68 @@ mod tests {
 
     #[test]
     fn a_problem_is_worked_in_writing_its_steps_shown_as_hints_the_grader_told() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_exercises(&mut learn);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        assert_eq!(current(&learn).as_deref(), Some("group/p"));
-        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing, "the first time, it's the problem as written");
-        let step = |learn: &mut Learn| learn.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-.".into() }, 1000);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_exercises(&mut tutor);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        assert_eq!(current(&tutor).as_deref(), Some("group/p"));
+        assert_eq!(tutor.study.as_ref().unwrap().answering, Answering::Writing, "the first time, it's the problem as written");
+        let step = |tutor: &mut Tutor| tutor.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-.".into() }, 1000);
         for _ in 0..3 {
-            step(&mut learn);
+            step(&mut tutor);
         }
-        assert_eq!(learn.study.as_ref().unwrap().step, 2, "both steps, and no more");
-        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Six.".into() }, 1000);
-        let out = learn.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
+        assert_eq!(tutor.study.as_ref().unwrap().step, 2, "both steps, and no more");
+        tutor.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Six.".into() }, 1000);
+        let out = tutor.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
         let asked = out.iter().find_map(|e| match e {
             Effect::Agent(GRADER, Command::Run(prompt)) => Some(prompt.clone()),
             _ => None,
         });
         assert!(asked.expect("checked").contains("looked at 2 of the 2 reference steps"));
-        learn.handle(Event::Key { field: None, key: Key::Escape }, 1000);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        learn.handle(Event::Pressed("reveal".into()), 1000);
-        assert!(learn.study.as_ref().unwrap().revealed, "or the answer, given up on");
-        let out = learn.handle(Event::Key { field: None, key: Key::Char('2') }, 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Escape }, 1000);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        tutor.handle(Event::Pressed("reveal".into()), 1000);
+        assert!(tutor.study.as_ref().unwrap().revealed, "or the answer, given up on");
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char('2') }, 1000);
         assert!(out.iter().any(|e| matches!(e, Effect::Write { path, .. } if path.ends_with("reviews.jsonl"))));
     }
 
     #[test]
-    fn an_exercise_seen_before_comes_back_as_a_new_version_written_ahead() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_exercises(&mut learn);
+    fn an_exercise_seen_before_comes_back_as_written() {
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_exercises(&mut tutor);
         let day = 86_400_000;
         let at = (20_000 * day + 11 * 3_600_000) as i64;
-        learn.courses[0].review("group/p".into(), at, Grade::Good, 60);
-        learn.courses[0].review("group/w".into(), at, Grade::Good, 60);
+        tutor.courses[0].review("group/p".into(), at, Grade::Good, 60);
+        tutor.courses[0].review("group/w".into(), at, Grade::Good, 60);
         let later = 30 * day;
-        let out = learn.handle(Event::Pressed("review".into()), later);
-        let asked: Vec<String> = out
-            .iter()
-            .filter_map(|e| match e {
-                Effect::Agent(VARIER, Command::Run(prompt)) => Some(prompt.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(asked.len(), 1, "one at a time: {asked:?}");
-        let first = current(&learn).unwrap();
-        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Varying);
-        let heard = |learn: &mut Learn, heard| learn.handle(Event::Agent(VARIER, heard), later);
-        heard(&mut learn, tau_protocol::Heard::Text(r#"{"q": "A new question?", "steps": ["One."], "a": "New.", "points": ["new point"]}"#.into()));
-        let out = heard(&mut learn, tau_protocol::Heard::Done { left: vec![] });
-        assert!(out.iter().any(|e| matches!(e, Effect::Agent(VARIER, Command::Run(_)))), "then the next one's, ahead of time");
-        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing);
-        assert_eq!(learn.exercise().unwrap().q, "A new question?");
-        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Mine.".into() }, later);
-        let out = learn.handle(Event::Pressed("check".into()), later);
-        assert!(out.iter().any(|e| matches!(e, Effect::Agent(GRADER, Command::Run(p)) if p.contains("A new question?") && p.contains("new point"))), "graded against the new version");
-        learn.handle(Event::Agent(GRADER, tau_protocol::Heard::Text("VERDICT: Fine.\nGRADE: 3".into())), later);
-        let out = learn.handle(Event::Agent(GRADER, tau_protocol::Heard::Done { left: vec![] }), later);
-        let kept = out.iter().find_map(|e| match e {
-            Effect::Write { path, text } if path.ends_with("answers.jsonl") => Some(text.clone()),
-            _ => None,
-        });
-        assert!(kept.unwrap().contains("A new question?"), "what was asked is kept with the answer");
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, later);
-        assert_ne!(current(&learn).unwrap(), first);
-        assert!(learn.variants.get(&("/c/groups".to_string(), first)).unwrap().used, "a version is used once");
-        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Varying, "the next one's still being written");
-        learn.handle(Event::Key { field: None, key: Key::Char('o') }, later);
-        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing, "o: the original, without waiting");
-        assert!(learn.study.as_ref().unwrap().original);
+        let out = tutor.handle(Event::Pressed("review".into()), later);
+        assert!(!out.iter().any(|e| matches!(e, Effect::Agent(VARIER, _))), "nothing's rewritten");
+        assert_eq!(tutor.study.as_ref().unwrap().answering, Answering::Writing);
+        let (_, _, card, _) = tutor.current_card().unwrap();
+        assert_eq!(tutor.exercise().unwrap().q, card.q);
     }
 
     #[test]
     fn a_written_answer_is_checked_by_the_grader_which_suggests_a_grade() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_exercises(&mut learn);
-        learn.courses[0].concepts[0].cards.remove(0);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        let out = learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        assert_eq!(current(&learn).as_deref(), Some("group/w"));
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_exercises(&mut tutor);
+        tutor.courses[0].concepts[0].cards.remove(0);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        assert_eq!(current(&tutor).as_deref(), Some("group/w"));
         let laid = out.iter().position(|e| matches!(e, Effect::Layout(Node::Column(c)) if c.iter().any(|n| matches!(n, Node::Editor(e) if e.id == "answer"))));
         let focused = out.iter().position(|e| *e == Effect::FocusField("answer".into()));
         assert!(laid.is_some() && focused.is_some() && laid < focused, "an editor to write in, typing in it: {out:?}");
-        let out = learn.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
+        let out = tutor.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
         assert!(!out.iter().any(|e| matches!(e, Effect::Agent(GRADER, Command::Run(_)))), "nothing written, nothing checked");
-        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Two identities are equal.".into() }, 1000);
-        assert_eq!(learn.drafts.get("group/w").map(String::as_str), Some("Two identities are equal."), "a draft is kept");
-        let out = learn.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
+        tutor.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Two identities are equal.".into() }, 1000);
+        assert_eq!(tutor.drafts.get("group/w").map(String::as_str), Some("Two identities are equal."), "a draft is kept");
+        let out = tutor.handle(Event::Keystroke { field: "answer".into(), keystroke: "cmd-enter".into() }, 1000);
         let asked = out.iter().find_map(|e| match e {
             Effect::Agent(GRADER, Command::Run(prompt)) => Some(prompt.clone()),
             _ => None,
@@ -1551,101 +1719,102 @@ mod tests {
         assert!(asked.contains("A *group* is a set") && asked.contains("uses both identities") && asked.contains("Two identities are equal."), "{asked}");
         assert!(out.contains(&Effect::Agent(GRADER, Command::Clear)), "each exercise checked afresh");
         assert!(out.iter().any(|e| matches!(e, Effect::Layout(Node::Column(c)) if !c.iter().any(|n| matches!(n, Node::Editor(_))))), "the editor's gone while it's checked");
-        assert!(learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000).iter().all(|e| !matches!(e, Effect::Write { .. })), "no grading while checking");
-        let heard = |learn: &mut Learn, heard| learn.handle(Event::Agent(GRADER, heard), 2000);
-        heard(&mut learn, tau_protocol::Heard::Text("VERDICT: Half right.\nYou don't say *why*.\n".into()));
-        assert!(matches!(&learn.study.as_ref().unwrap().answering, Answering::Checking(said) if said.contains("Half right")));
-        heard(&mut learn, tau_protocol::Heard::Text("GRADE: 2".into()));
-        let out = heard(&mut learn, tau_protocol::Heard::Done { left: vec![] });
+        assert!(tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000).iter().all(|e| !matches!(e, Effect::Write { .. })), "no grading while checking");
+        let heard = |tutor: &mut Tutor, heard| tutor.handle(Event::Agent(GRADER, heard), 2000);
+        heard(&mut tutor, tau_protocol::Heard::Text("VERDICT: Half right.\nYou don't say *why*.\n".into()));
+        assert!(matches!(&tutor.study.as_ref().unwrap().answering, Answering::Checking(said) if said.contains("Half right")));
+        heard(&mut tutor, tau_protocol::Heard::Text("GRADE: 2".into()));
+        let out = heard(&mut tutor, tau_protocol::Heard::Done { left: vec![] });
         let attempts = out.iter().find_map(|e| match e {
             Effect::Write { path, text } if path.ends_with("answers.jsonl") => Some(text.clone()),
             _ => None,
         });
         assert!(attempts.expect("what was written is kept").contains("Two identities are equal."));
-        let study = learn.study.as_ref().unwrap();
+        let study = tutor.study.as_ref().unwrap();
         assert!(matches!(&study.answering, Answering::Checked(v) if v.grade == Some(Grade::Hard)) && study.revealed);
-        learn.handle(Event::Key { field: None, key: Key::Char('t') }, 3000);
-        assert_eq!(learn.study.as_ref().unwrap().answering, Answering::Writing, "t revises");
-        assert_eq!(learn.answer.as_ref().unwrap().text("answer"), "Two identities are equal.");
-        learn.handle(Event::Edited { field: "answer".into(), from: 25, to: 25, text: " Since e = ee' = e'.".into() }, 3000);
-        let out = learn.handle(Event::Pressed("check".into()), 3000);
+        tutor.handle(Event::Key { field: None, key: Key::Char('t') }, 3000);
+        assert_eq!(tutor.study.as_ref().unwrap().answering, Answering::Writing, "t revises");
+        assert_eq!(tutor.answer.as_ref().unwrap().text("answer"), "Two identities are equal.");
+        tutor.handle(Event::Edited { field: "answer".into(), from: 25, to: 25, text: " Since e = ee' = e'.".into() }, 3000);
+        let out = tutor.handle(Event::Pressed("check".into()), 3000);
         assert!(!out.contains(&Effect::Agent(GRADER, Command::Clear)), "a revision goes on the conversation");
         assert!(out.iter().any(|e| matches!(e, Effect::Agent(GRADER, Command::Run(p)) if p.contains("revised"))));
-        heard(&mut learn, tau_protocol::Heard::Text("VERDICT: Now complete.\nGRADE: 4".into()));
-        heard(&mut learn, tau_protocol::Heard::Done { left: vec![] });
-        let out = learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 4000);
+        heard(&mut tutor, tau_protocol::Heard::Text("VERDICT: Now complete.\nGRADE: 4".into()));
+        heard(&mut tutor, tau_protocol::Heard::Done { left: vec![] });
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 4000);
         let reviews = out.iter().find_map(|e| match e {
             Effect::Write { path, text } if path.ends_with("reviews.jsonl") => Some(text.clone()),
             _ => None,
         });
         assert!(reviews.expect("Space takes the grade suggested").contains(r#""grade":4"#));
-        assert!(learn.drafts.is_empty());
+        assert!(tutor.drafts.is_empty());
     }
 
     #[test]
     fn leaving_while_it_is_checked_stops_the_grader_and_keeps_the_draft() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_exercises(&mut learn);
-        learn.courses[0].concepts[0].cards.remove(0);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Because.".into() }, 1000);
-        learn.handle(Event::Pressed("check".into()), 1000);
-        let out = learn.handle(Event::Key { field: None, key: Key::Escape }, 1000);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_exercises(&mut tutor);
+        tutor.courses[0].concepts[0].cards.remove(0);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        tutor.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Because.".into() }, 1000);
+        tutor.handle(Event::Pressed("check".into()), 1000);
+        let out = tutor.handle(Event::Key { field: None, key: Key::Escape }, 1000);
         assert!(out.contains(&Effect::Agent(GRADER, Command::Cancel)));
-        assert_eq!(learn.drafts.get("group/w").map(String::as_str), Some("Because."));
-        learn.handle(Event::Agent(GRADER, tau_protocol::Heard::Done { left: vec![] }), 1000);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        assert_eq!(learn.answer.as_ref().unwrap().text("answer"), "Because.", "the draft comes back");
+        assert_eq!(tutor.drafts.get("group/w").map(String::as_str), Some("Because."));
+        tutor.handle(Event::Agent(GRADER, tau_protocol::Heard::Done { left: vec![] }), 1000);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        assert_eq!(tutor.answer.as_ref().unwrap().text("answer"), "Because.", "the draft comes back");
     }
 
     #[test]
     fn without_a_grader_an_answer_is_still_written_and_graded_by_hand() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        learn.handle(Event::Agent(GRADER, tau_protocol::Heard::Error("It hasn't been given your models.".into())), 0);
-        with_exercises(&mut learn);
-        learn.courses[0].concepts[0].cards.remove(0);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        learn.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Because.".into() }, 1000);
-        let out = learn.handle(Event::Pressed("check".into()), 1000);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        tutor.handle(Event::Agent(GRADER, tau_protocol::Heard::Error("It hasn't been given your models.".into())), 0);
+        with_exercises(&mut tutor);
+        tutor.courses[0].concepts[0].cards.remove(0);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        tutor.handle(Event::Edited { field: "answer".into(), from: 0, to: 0, text: "Because.".into() }, 1000);
+        let out = tutor.handle(Event::Pressed("check".into()), 1000);
         assert!(!out.iter().any(|e| matches!(e, Effect::Agent(_, Command::Run(_)))));
-        assert!(matches!(learn.study.as_ref().unwrap().answering, Answering::Failed(_)));
-        learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
-        assert!(learn.study.as_ref().unwrap().revealed, "Space shows the answer");
-        let out = learn.handle(Event::Key { field: None, key: Key::Char('3') }, 1000);
+        assert!(matches!(tutor.study.as_ref().unwrap().answering, Answering::Failed(_)));
+        tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000);
+        assert!(tutor.study.as_ref().unwrap().revealed, "Space shows the answer");
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char('3') }, 1000);
         assert!(out.iter().any(|e| matches!(e, Effect::Write { path, .. } if path.ends_with("reviews.jsonl"))));
     }
 
     #[test]
     fn questions_are_asked_in_a_chat_of_its_own_told_what_is_studied() {
-        let mut learn = Learn::default();
-        opened(&mut learn);
-        with_course(&mut learn);
-        learn.handle(Event::Pressed("course:0".into()), 1000);
-        let out = learn.handle(Event::Key { field: None, key: Key::Char('?') }, 1000);
+        let mut tutor = Tutor::default();
+        opened(&mut tutor);
+        with_course(&mut tutor);
+        tutor.handle(Event::Pressed("course:0".into()), 1000);
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char('?') }, 1000);
         assert!(out.contains(&Effect::Start(Target::New("chat".into()))));
-        assert!(!learn.handle(Event::Key { field: None, key: Key::Char('?') }, 1000).iter().any(|e| matches!(e, Effect::Start(_))), "one at a time");
-        let out = learn.handle(Event::Started(9), 1000);
+        assert!(!tutor.handle(Event::Key { field: None, key: Key::Char('?') }, 1000).iter().any(|e| matches!(e, Effect::Start(_))), "one at a time");
+        let out = tutor.handle(Event::Started(9), 1000);
         assert!(out.contains(&Effect::Grant { to: 9, grant: Grant::Models }) && out.contains(&Effect::Present(9)));
         assert!(out.contains(&Effect::Send { to: Peer::Owner, body: Message::Go(Target::Open(9)) }), "shown");
+        assert!(out.contains(&Effect::Send { to: Peer::Child(9), body: Message::Do("title Tutor: questions on Groups".into()) }), "named for what's studied");
         let told = |out: &[Effect]| {
             out.iter().find_map(|e| match e {
-                Effect::Send { to: Peer::Child(9), body: Message::Context { tag, text, alone: true, .. } } if tag == "learn" => Some(text.clone()),
+                Effect::Send { to: Peer::Child(9), body: Message::Context { tag, text, alone: true, .. } } if tag == "tutor" => Some(text.clone()),
                 _ => None,
             })
         };
         let said = told(&out).expect("its agent is told what's studied");
         assert!(said.contains("A *group* is a set") && said.contains("/c/groups") && said.contains("reading this slide"), "{said}");
-        assert!(told(&learn.handle(Event::Key { field: None, key: Key::Down }, 1000)).is_none(), "told again only when it changes");
-        let said = told(&learn.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000)).expect("the card, once it's on it");
+        assert!(told(&tutor.handle(Event::Key { field: None, key: Key::Down }, 1000)).is_none(), "told again only when it changes");
+        let said = told(&tutor.handle(Event::Key { field: None, key: Key::Char(' ') }, 1000)).expect("the card, once it's on it");
         assert!(said.contains("What is a group?") && said.contains("don't give it away"), "{said}");
-        let out = learn.handle(Event::Key { field: None, key: Key::Char('?') }, 1000);
+        let out = tutor.handle(Event::Key { field: None, key: Key::Char('?') }, 1000);
         assert!(out.contains(&Effect::Send { to: Peer::Owner, body: Message::Go(Target::Open(9)) }) && !out.iter().any(|e| matches!(e, Effect::Start(_))));
-        learn.handle(Event::Ended(9), 1000);
-        assert!(learn.handle(Event::Pressed("ask".into()), 1000).contains(&Effect::Start(Target::New("chat".into()))), "closed, it's started anew");
+        tutor.handle(Event::Ended(9), 1000);
+        assert!(tutor.handle(Event::Pressed("ask".into()), 1000).contains(&Effect::Start(Target::New("chat".into()))), "closed, it's started anew");
     }
 }

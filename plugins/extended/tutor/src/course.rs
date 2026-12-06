@@ -13,6 +13,8 @@ pub struct Outline {
     #[serde(default)]
     pub about: String,
     pub concepts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

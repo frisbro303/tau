@@ -2,7 +2,7 @@ use tau_protocol::{Effect, Frame, Heard, Node, Tone};
 
 use crate::course::{Attempt, Card, Concept, Course, Kind, attempts_text};
 use crate::grader::{self, Reply};
-use crate::{Answering, Item, Learn, Study, button, edit, feedback, grade_buttons, hint, question, reference_answer, steps, text};
+use crate::{Answering, Item, Tutor, Study, button, edit, feedback, grade_buttons, hint, question, reference_answer, steps, text};
 
 pub type Id = (String, String);
 
@@ -12,9 +12,7 @@ pub struct Variant {
     pub used: bool,
 }
 
-const AHEAD: usize = 2;
-
-impl Learn {
+impl Tutor {
     pub(crate) fn current_card(&self) -> Option<(&Course, &Concept, &Card, String)> {
         let Some(Item::Card(folder, key)) = self.study.as_ref()?.current.as_ref() else { return None };
         let course = self.course(folder)?;
@@ -60,53 +58,8 @@ impl Learn {
         self.drafts.insert(key, text);
     }
 
-    fn needs_variant(&self, id: &Id) -> bool {
-        let seen = self.course(&id.0).is_some_and(|course| course.states.contains_key(&id.1));
-        seen && self.varier.unavailable.is_none() && !self.variants.get(id).is_some_and(|variant| !variant.used)
-    }
-
     pub(crate) fn begin_exercise(&mut self) {
-        let Some(id) = self.current_id() else { return };
-        if self.needs_variant(&id) {
-            if let Some(study) = &mut self.study {
-                study.answering = Answering::Varying;
-            }
-            self.want_variant(id, true);
-        } else {
-            self.write(None);
-        }
-        self.look_ahead();
-    }
-
-    fn look_ahead(&mut self) {
-        let Some(study) = &self.study else { return };
-        let ahead: Vec<Id> = study
-            .queue
-            .iter()
-            .filter_map(|item| match item {
-                Item::Card(folder, key) => Some((folder.clone(), key.clone())),
-                Item::Slide(..) => None,
-            })
-            .filter(|(folder, key)| self.course(folder).and_then(|course| course.card(key)).is_some_and(|(_, card)| card.kind != Kind::Recall))
-            .take(AHEAD)
-            .collect();
-        for id in ahead {
-            if self.needs_variant(&id) {
-                self.want_variant(id, false);
-            }
-        }
-    }
-
-    fn want_variant(&mut self, id: Id, now: bool) {
-        if self.varying.as_ref() == Some(&id) {
-            return;
-        }
-        self.to_vary.retain(|wanted| *wanted != id);
-        match now {
-            true => self.to_vary.push_front(id),
-            false => self.to_vary.push_back(id),
-        }
-        self.vary_next();
+        self.write(None);
     }
 
     fn vary_next(&mut self) {
@@ -328,14 +281,14 @@ impl Learn {
                 children.extend(reference_answer(course, card, study.quote));
                 let mut buttons = vec![button("Revise", "revise")];
                 buttons.extend(grade_buttons(verdict.grade));
-                ("Space take the grade suggested · 1–4 your own · t revise · s source", buttons)
+                ("Space ✓ · t revise · s source", buttons)
             }
             Answering::Not => {
                 if !study.answer.is_empty() {
                     yours(&mut children);
                 }
                 children.extend(reference_answer(course, card, study.quote));
-                ("1 again · 2 hard · 3 good (Space) · 4 easy · s source · ← back", grade_buttons(None))
+                ("Space good · s source · ← back", grade_buttons(None))
             }
         };
         (Node::Frame(Frame { children, pad: (24, 16), gap: 12, ..Frame::default() }), keys, buttons)

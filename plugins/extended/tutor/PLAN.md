@@ -1,4 +1,4 @@
-# learn
+# tutor
 
 A session plugin (`wit/session.wit`), opened from ⌘P: courses that introduce one concept at a
 time, as slides with recall cards between them, reviewed with FSRS. It replaces Sheaf, simpler.
@@ -25,7 +25,7 @@ time, as slides with recall cards between them, reviewed with FSRS. It replaces 
 
 ## Format
 
-Courses are kept in `~/.tau/learn`, or another folder picked (iCloud Drive, say, for the iPad later), remembered.
+Courses are kept in `~/.tau/tutor`, or another folder picked (iCloud Drive, say, for the iPad later), remembered.
 
 ```
 <folder>/<course>/
@@ -71,10 +71,10 @@ Courses introduce; review retains. The two are kept apart.
 
 ## Surfaces
 
-- From anywhere in tau: ⌘L shows learn (a key it asks the manager for), and tau's status bar says
+- From anywhere in tau: ⌘L shows tutor (a key it asks the manager for), and tau's status bar says
   how many cards are due while another session is shown.
 - Home: Review first, with what's due across every course; then the courses, each with concepts
-  seen / total. `r` reviews; Space opens the one picked. Tau watches the course folder and learn
+  seen / total. `r` reviews; Space opens the one picked. Tau watches the course folder and tutor
   rereads it when it changes, so what chat writes shows up, and what's wrong with a course is shown on its row (a quote not
   found in its source's saved text, say).
 - Study: one thing at a time, a slide or a card. ← goes back through what's been seen this session
@@ -85,20 +85,20 @@ Courses introduce; review retains. The two are kept apart.
   its place if it's kept.
 - An exercise, a problem or an explanation: an editor under the question, Typst as everywhere
   (math in `$…$`), its draft kept till it's graded. A problem's steps are hints, ⌘. one more;
-  the grader is told how many were seen. ⌘↵ sends it to the grader, an agent of learn's own (Opus, no tools),
+  the grader is told how many were seen. ⌘↵ sends it to the grader, an agent of tutor's own (Opus, no tools),
   with the slide, the model answer, the points and the cited passage. Its verdict and feedback
   stream in, and it suggests a grade: Space takes it, 1–4 another, `t` revises the answer and
   checks it again (the grader remembers the first). Without models it says so, and the answer
   is shown to grade by hand.
-- New versions: the first time an exercise is met, it's as written. After that, learn's second
+- New versions: the first time an exercise is met, it's as written. After that, tutor's second
   agent (Opus, no tools) writes a new version for each review, from the slide, the exercise, its
   source and the versions asked before: another setting, the same idea and difficulty, with its
   own model answer, steps and points. It's written ahead, for the next two exercises in the
   queue, one at a time; one not ready yet can be done as written (`o`). A version is used once.
-- Asking: `?` (or "Ask about this in chat") opens a chat that learn owns, shown next to it, and
+- Asking: `?` (or "Ask about this in chat") opens a chat that tutor owns, shown next to it, and
   tells its agent what's in front of the user (the slide, or the card, its answer, what they
   wrote and the grader's feedback; the answer not to be given away before it's shown), as it
-  changes. Asked to fix a slide or a card, the agent changes the course's files, which learn
+  changes. Asked to fix a slide or a card, the agent changes the course's files, which tutor
   rereads.
 - Sources: a course's references, each with what cites it.
 - Editing: clicking a slide, a question or an answer opens it in place, the cursor there, in
@@ -108,8 +108,8 @@ Courses introduce; review retains. The two are kept apart.
 
 ## Writing a course
 
-Learn has no writer of its own: courses are written and changed in chat ("a course on …", "add a
-card on …", "this card is confusing"). Learn registers a skill, `learn-courses` (`src/guide.rs`),
+Tutor has no writer of its own: courses are written and changed in chat ("a course on …", "add a
+card on …", "this card is confusing"). Tutor registers a skill, `tutor-courses` (`src/guide.rs`),
 which every agent's system prompt lists; the model reads it when asked for a course. It says:
 
 1. The files, and that a card keeps its id (and so its history) when it's only reworded.
@@ -125,7 +125,7 @@ which every agent's system prompt lists; the model reads it when asked for a cou
 1. Done: the format, sources and cites included, and reading a course written by hand.
 2. Done: FSRS-6 and replaying the log.
 3. Done: the study loop and home.
-4. Done: writing and changing courses in chat, through learn's skill; learn rereads the files.
+4. Done: writing and changing courses in chat, through tutor's skill; tutor rereads the files.
 5. Done: editing in place, as sezai does.
 6. Done: exercises (worked problems; written answers checked by an AI grader) and asking in chat.
 7. Later: weights fitted to the log; sync and the iPad app on the same files.

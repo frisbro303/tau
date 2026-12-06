@@ -1,4 +1,6 @@
-use tau_protocol::{Act, Effect, Mark, Problem};
+use tau_protocol::{Act, Effect, Look, Mark, Problem, Style, Tone};
+
+use crate::complete::{self, Completion};
 
 use crate::look;
 use crate::page;
@@ -20,6 +22,7 @@ pub struct Field {
     pub problems: Vec<Problem>,
     pub marked: Vec<Mark>,
     pub edits: u64,
+    pub completion: Option<Completion>,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,10 @@ impl Editing {
         let cursor = from + text.len();
         field.selected = (cursor, cursor);
         field.edits += 1;
+        field.completion = match text.is_empty() {
+            true => None,
+            false => complete::complete(&field.text, &typst_syntax::parse(&field.text), cursor),
+        };
         self.version += 1;
         out.push(Effect::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
         self.check(at, out);
@@ -78,8 +85,63 @@ impl Editing {
 
     pub fn selected(&mut self, id: &str, from: usize, to: usize, out: &mut Vec<Effect>) {
         let Some(at) = self.fields.iter().position(|field| field.id == id) else { return };
-        self.fields[at].selected = (from, to);
+        let field = &mut self.fields[at];
+        if field.selected != (from, to) {
+            field.completion = None;
+        }
+        field.selected = (from, to);
         self.mark(at, out);
+    }
+
+    pub fn completion(&self, id: &str) -> Option<&Completion> {
+        self.fields.iter().find(|field| field.id == id)?.completion.as_ref()
+    }
+
+    /// The completion offered in `id`, put in: whether there was one.
+    pub fn accept(&mut self, id: &str, out: &mut Vec<Effect>) -> bool {
+        let Some(completion) = self.field(id).and_then(|field| field.completion.take()) else { return false };
+        let choice = completion.choice().clone();
+        out.push(Effect::Edit { id: id.into(), from: completion.from, to: completion.to, text: choice.insert.clone() });
+        self.edited(id, completion.from, completion.to, &choice.insert, out);
+        let cursor = completion.from + choice.insert.len() - choice.back;
+        out.push(Effect::Select { id: id.into(), from: cursor, to: cursor });
+        if let Some(at) = self.fields.iter().position(|field| field.id == id) {
+            let field = &mut self.fields[at];
+            (field.selected, field.completion) = ((cursor, cursor), None);
+            self.mark(at, out);
+        }
+        true
+    }
+
+    /// `text` typed at the cursor in `id`, as if by the user.
+    pub fn insert(&mut self, id: &str, text: &str, out: &mut Vec<Effect>) {
+        let Some((from, to)) = self.field(id).map(|field| (field.selected.0.min(field.selected.1), field.selected.0.max(field.selected.1))) else { return };
+        out.push(Effect::Edit { id: id.into(), from, to, text: text.into() });
+        self.edited(id, from, to, text, out);
+        if let Some(field) = self.field(id) {
+            field.completion = None;
+        }
+        let cursor = from + text.len();
+        out.push(Effect::Select { id: id.into(), from: cursor, to: cursor });
+    }
+
+    /// Another of the completions offered in `id`, `by` on: whether there were any.
+    pub fn cycle(&mut self, id: &str, by: isize, out: &mut Vec<Effect>) -> bool {
+        let Some(at) = self.fields.iter().position(|field| field.id == id) else { return false };
+        let Some(completion) = &mut self.fields[at].completion else { return false };
+        let count = completion.choices.len() as isize;
+        completion.chosen = (completion.chosen as isize + by).rem_euclid(count) as usize;
+        self.mark(at, out);
+        true
+    }
+
+    pub fn dismiss(&mut self, id: &str, out: &mut Vec<Effect>) -> bool {
+        let Some(at) = self.fields.iter().position(|field| field.id == id) else { return false };
+        if self.fields[at].completion.take().is_none() {
+            return false;
+        }
+        self.mark(at, out);
+        true
     }
 
     pub fn checked(&mut self, id: &str, tag: u64, problems: Vec<Problem>, out: &mut Vec<Effect>) {
@@ -101,7 +163,11 @@ impl Editing {
         let field = &mut self.fields[at];
         let (from, to) = field.selected;
         let page = page::read("");
-        let marks = look::marks(&field.text, &typst_syntax::parse(&field.text), from.min(to)..to.max(from), &page, &field.problems);
+        let mut marks = look::marks(&field.text, &typst_syntax::parse(&field.text), from.min(to)..to.max(from), &page, &field.problems);
+        if let Some(completion) = &field.completion {
+            let ghost = Style { tone: Some(Tone::Dim), mono: true, ..Style::default() };
+            marks.push(Mark { from: completion.to, to: completion.to, look: Look::Show { text: completion.rest().to_string(), style: ghost } });
+        }
         if marks != field.marked {
             field.marked = marks.clone();
             out.push(Effect::Mark { id: field.id.clone(), marks });
@@ -114,8 +180,8 @@ pub fn editor(id: &str) -> tau_protocol::Editor {
 }
 
 pub fn answer_editor(id: &str) -> tau_protocol::Editor {
-    let mut keys: Vec<(String, Act)> = keys().into_iter().filter(|(key, _)| key != "tab" && key != "shift-tab" && key != "cmd-s").collect();
-    keys.extend([("tab".to_string(), Act::Indent), ("cmd-enter".to_string(), Act::Tell), ("cmd-.".to_string(), Act::Tell)]);
+    let mut keys: Vec<(String, Act)> = keys().into_iter().filter(|(key, _)| key != "shift-tab" && key != "cmd-s").collect();
+    keys.extend([("cmd-enter".to_string(), Act::Tell), ("cmd-.".to_string(), Act::Tell)]);
     styled(id, keys)
 }
 
@@ -139,6 +205,8 @@ fn keys() -> Vec<(String, Act)> {
         ("cmd-s", Act::Tell),
         ("tab", Act::Tell),
         ("shift-tab", Act::Tell),
+        ("ctrl-n", Act::Tell),
+        ("ctrl-p", Act::Tell),
         ("backspace", Act::Backspace),
         ("delete", Act::Delete),
         ("alt-backspace", Act::DeleteWord),

@@ -1,12 +1,12 @@
-pub const NAME: &str = "learn-courses";
+pub const NAME: &str = "tutor-courses";
 
-pub const DESCRIPTION: &str = "Write a course for Learn, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
+pub const DESCRIPTION: &str = "Write a course for Tutor, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
 
-pub const GUIDE: &str = r#"Learn is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Learn rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
+pub const GUIDE: &str = r#"Tutor is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Tutor rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
 
-Where: each folder in ~/.tau/learn/ with a course.json is a course (the user may keep them elsewhere: if they say so, use that).
+Where: each folder in ~/.tau/tutor/ with a course.json is a course (the user may keep them elsewhere: if they say so, use that).
 
-The files of a course folder, say ~/.tau/learn/groups/:
+The files of a course folder, say ~/.tau/tutor/groups/:
 - course.json: {"title": "Groups", "about": "A line: what it covers, for whom.", "concepts": ["group", "uniqueness", "subgroup"]}. The concepts' ids in the order they're taught; ids are lowercase-with-dashes.
 - sources.json: {"wikipedia": {"title": "Group (mathematics)", "authors": ["Wikipedia contributors"], "year": 2026, "kind": "encyclopedia", "url": "https://en.wikipedia.org/w/index.php?title=…&oldid=…", "file": "sources/wikipedia.txt"}}. Keys are short and lowercase; file is the source's saved text, from the course folder.
 - sources/<key>.txt: each source's text, as plain text.
@@ -16,7 +16,7 @@ The files of a course folder, say ~/.tau/learn/groups/:
 
 Changing a course:
 - A card's history is kept by its id (concept id/card id): fixing a card's wording keeps its id; a card that asks something else gets a new id. Don't rename concepts or cards that have been studied (they're in reviews.jsonl) unless asked.
-- New concepts go into course.json's list where they belong; the user meets them in that order. Removing one from the list hides it, its reviews kept.
+- New concepts go into course.json's list where they belong; the user meets them in that order. Removing one from the list hides it, its reviews kept. The user can remove a concept in Tutor (x), which does the same, and a whole course, which sets \"removed\": true in its course.json and hides it; to bring either back, put the id back in the list or take \"removed\" out.
 - Write JSON whole and valid (check it with python3 -m json.tool).
 
 Writing a new course:
@@ -28,10 +28,10 @@ The slide is for understanding, before anything is memorized (rules 1 and 2): on
 
 Practice is mostly exercises: deriving and explaining, which builds understanding and the ability to use an idea, where recall alone builds memory of words. Each concept gets 2 to 4 exercises and 1 to 3 recall cards. Exercises are cards too, scheduled with the others; recall cards come first in the list, then the exercises.
 
-Exercises. The user writes their answer (working, explanation or argument, in Typst), and an AI grader checks it against the slide, "a" (a model answer, written as a good student would) and "points" (what a full answer must make, each one checkable: the substance, not the wording; 2 to 4), and suggests a grade. From the second time an exercise comes up, a new version of it is written for each review (another setting, other numbers, the converse), so the idea is practised and not one answer memorized; write the original so its idea is clear from it.
+Exercises. The user writes their answer (working, explanation or argument, in Typst), and an AI grader checks it against the slide, "a" (a model answer, written as a good student would) and "points" (what a full answer must make, each one checkable: the substance, not the wording; 2 to 4), and suggests a grade. An exercise is always asked as written: it isn't rewritten for later reviews.
 - A problem, "kind": "problem": a short computation or derivation, with "steps" the user may show one at a time as hints (the grader is told how many they used). {"id": "gauss-score", "kind": "problem", "q": "Compute the score of $cal(N)(mu, sigma^2 I)$.", "steps": ["Write $log p(x) = -norm(x - mu)^2 \\/ (2 sigma^2) + c$.", "Differentiate in $x$: the constant goes."], "a": "$-(x - mu) \\/ sigma^2$", "points": ["the constant drops out", "$nabla norm(x - mu)^2 = 2 (x - mu)$"], "cite": cite}. Each step one move; 2 to 5 steps.
 - An explanation, "kind": "write": why something holds, why a method is built so, how two ideas differ, a short proof. {"id": "why-no-z", "kind": "write", "q": "Explain why a score-based model needs no normalizing constant.", "a": "…", "points": ["$log Z_theta$ is a constant in $x$", "so its gradient in $x$ is zero"], "cite": cite}. "Explain why …", "Show that …", "How does … differ from …?", answerable in a few sentences.
-Each asks one question that makes sense alone, and cites its source.
+Each asks one question that makes sense alone, and cites its source. Each is answerable from what its slide and the ones before teach: whatever it asks the learner to name, apply or tell apart, a slide has taught, with what each thing is and how to recognize it, not only its name. Word it so it can be read only one way: where the slide sets up two ways of sorting or naming, say which is wanted.
 
 Recall cards are scaffolding: what the exercises rest on and you'd otherwise look up mid-derivation. Definitions, notation, the key equations. Not names of things for their own sake, attributions, or reported numbers, unless the course is about them. They're worded by SuperMemo's twenty rules of formulating knowledge; the user reads the question, recalls the answer and grades themselves:
 - Minimum information (rule 4): each card asks one thing, and its answer is as short as it can be: a word, a phrase, a formula, a short sentence.
@@ -43,6 +43,6 @@ Recall cards are scaffolding: what the exercises rest on and you'd otherwise loo
 - A question makes sense alone: never refer to the slide, the course or a source. The concept's title is shown above each card.
 - Each card cites the passage its answer rests on; the slide cites what it rests on.
 
-Quotes: copied exactly from the saved text (a sentence or two, math as it is there), so they can be found in it; check each with grep -F on the source file before you're done. Learn checks them too.
+Quotes: copied exactly from the saved text (a sentence or two, math as it is there), so they can be found in it; check each with grep -F on the source file before you're done. Tutor checks them too.
 
 Typst, not LaTeX or Markdown: *bold*, _italic_, - bullets, + numbered. Math is $x^2$, $a dot b$, $a^(-1)$, $ZZ$, $sum_(i=1)^n$, frac(a, b); letters side by side are one name, so write $a b$ for a product. Escape a literal $, #, @, * or _ with a backslash. In JSON, a backslash is written \\."#;

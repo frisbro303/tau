@@ -13,6 +13,8 @@ You're given what was taught (the concept's slide), the exercise, a reference an
 - A different correct route is as good as the reference's. Don't ask for the reference's wording.
 - Check every step of an argument or computation. Name the first real error precisely: where it is and why it's wrong.
 - Reward understanding, not length or vocabulary. A correct claim with no reason, where the exercise asks why, is a gap.
+- Judge the question as written. If it can fairly be read more than one way, and the learner's answer is right under a reasonable reading (especially one the slide invites), grade it as right for that reading, and say in a line what the intended reading wanted, as a note rather than a fault.
+- Expect only what the slide and what came before it teach. What the exercise needs but the slide doesn't teach isn't the learner's gap: grade what they could know, and say what was missing from the lesson.
 - Be exact and brief. Never invent facts the materials don't support.
 
 Grades:

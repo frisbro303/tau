@@ -21,6 +21,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "codex"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0732ab1a27b4ea05e6f9f60a5122c9924dd5123defde0d8e907f58cf643d40e6"
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -110,17 +116,6 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
-
-[[package]]
-name = "learn"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tau-protocol",
- "typst-syntax",
- "wit-bindgen",
-]
 
 [[package]]
 name = "leb128fmt"
@@ -410,6 +405,18 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "tutor"
+version = "0.1.0"
+dependencies = [
+ "codex",
+ "serde",
+ "serde_json",
+ "tau-protocol",
+ "typst-syntax",
+ "wit-bindgen",
+]
 
 [[package]]
 name = "typst-syntax"
