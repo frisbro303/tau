@@ -65,7 +65,7 @@ impl App for Toy {
             ui: Some(ui),
             blocks,
             agents: vec![Agent { id: 0, setup: Setup::default() }],
-            children: model.helper.then(|| Child { id: "helper".into(), plugin: "chat".into(), place: Place::Inline, grants: vec![Grant::Clipboard] }).into_iter().collect(),
+            children: model.helper.then(|| Child::new("helper", "chat").place(Place::Inline).grants(vec![Grant::Clipboard])).into_iter().collect(),
             ..View::default()
         }
     }
@@ -171,4 +171,80 @@ fn it_goes_on_from_what_was_saved_and_takes_up_what_was_saved_before() {
 
     let (old, _) = opened(Some(r#"{"said": ["from before"]}"#));
     assert_eq!(old.model().unwrap().said, ["from before"], "migrated");
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Helped {
+    items: Vec<String>,
+}
+
+struct Helpers;
+
+impl App for Helpers {
+    type Model = Helped;
+    const NAME: &'static str = "helpers";
+
+    fn init(_: Flags, saved: Option<Helped>) -> (Helped, Vec<Cmd>) {
+        (saved.unwrap_or_default(), vec![Cmd::Send { to: To::Child("agent".into()), body: Message::Text("first".into()) }])
+    }
+
+    fn update(mut model: Helped, msg: Msg, _: u64) -> (Helped, Vec<Cmd>) {
+        if let Msg::Event(Event::Entered { text, .. }) = msg {
+            model.items.push(text);
+        }
+        (model, vec![Cmd::Send { to: To::Child("mistakes".into()), body: Message::Text("told".into()) }])
+    }
+
+    fn view(model: &Helped) -> View {
+        let reply = |text: &str| Node::Frame(tau_protocol::Frame { children: vec![Node::Typst(text.into())], pad: (4, 0), ..tau_protocol::Frame::default() });
+        View {
+            blocks: model.items.iter().enumerate().map(|(at, text)| Block { id: at as u64, node: reply(text), growing: true }).collect(),
+            children: vec![Child::new("agent", "agent").grants(vec![Grant::Models]), Child::new("mistakes", "mistakes").optional()],
+            ..View::default()
+        }
+    }
+
+    fn keep(model: &Helped) -> bool {
+        !model.items.is_empty()
+    }
+}
+
+fn open(key: u64, plugin: &str) -> tau_protocol::Open {
+    tau_protocol::Open { key, plugin: plugin.into(), ..tau_protocol::Open::default() }
+}
+
+#[test]
+fn children_saved_before_are_taken_up_by_their_plugin_and_an_optional_one_may_never_come() {
+    let mut runtime = Runtime::<Helpers>::default();
+    runtime.handle(Event::Open(vec![open(4, "agent")]), 0);
+    let out = runtime.handle(Event::Opened { saved: Some(r#"{"items": []}"#.into()) }, 0);
+    assert!(!out.contains(&Effect::Start(Target::New("agent".into()))), "the agent it had is its agent: {out:?}");
+    assert!(out.contains(&Effect::Send { to: Peer::Child(4), body: Message::Text("first".into()) }));
+    assert!(out.contains(&Effect::Grant { to: 4, grant: Grant::Models }));
+    assert!(out.contains(&Effect::StartIfThere("mistakes".into())));
+    assert!(!out.contains(&Effect::Save), "nothing to keep");
+
+    let out = runtime.handle(entered("a"), 1);
+    assert!(!out.iter().any(|effect| matches!(effect, Effect::Send { to: Peer::Child(_), .. })), "what's for one that isn't there is dropped");
+    assert!(out.contains(&Effect::Save));
+    let saved: Value = serde_json::from_str(&runtime.save().unwrap()).unwrap();
+    assert_eq!(saved["items"], json!(["a"]), "the model's own, as it saves it");
+    assert_eq!(saved[CHILDREN], json!({ "agent": 4 }));
+
+    runtime.handle(Event::Open(vec![open(4, "agent"), open(9, "mistakes")]), 2);
+    runtime.handle(Event::Started(9), 2);
+    let out = runtime.handle(entered("b"), 3);
+    assert!(out.contains(&Effect::Send { to: Peer::Child(9), body: Message::Text("told".into()) }), "there after all");
+}
+
+#[test]
+fn text_growing_inside_a_frame_is_appended() {
+    let mut runtime = Runtime::<Helpers>::default();
+    runtime.handle(Event::Opened { saved: Some(r#"{"items": ["Hel"]}"#.into()) }, 0);
+    let more = runtime.handle(Event::Opened { saved: Some(r#"{"items": ["Hel"]}"#.into()) }, 0);
+    assert!(!more.iter().any(|effect| matches!(effect, Effect::Show { .. })));
+    runtime.model = Some(Helped { items: vec!["Hello".into()] });
+    let mut out = vec![];
+    runtime.reconcile(&mut out);
+    assert!(out.contains(&Effect::Append { block: 0, text: "lo".into() }), "{out:?}");
 }

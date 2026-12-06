@@ -3,11 +3,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tau_protocol::{AgentId, BlockId, Effect, Event, Grant, Message, Node, Peer, Plugin, Presence, Setup, Target};
+use tau_protocol::{AgentId, BlockId, Effect, Event, Grant, Message, Node, Open, Peer, Plugin, Presence, Setup, Target};
 
 pub use tau_protocol as protocol;
 
 const TAG: &str = "tau-sdk:";
+const MARK: &str = "tau-sdk";
+const CHILDREN: &str = "tau-sdk-children";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -27,6 +29,10 @@ pub trait App {
 
     fn migrate(_old: Value) -> Option<Self::Model> {
         None
+    }
+
+    fn keep(_model: &Self::Model) -> bool {
+        true
     }
 }
 
@@ -50,6 +56,7 @@ pub enum Cmd {
     Effect(Effect),
     Send { to: To, body: Message },
     Go(String),
+    Close(String),
 }
 
 impl From<Effect> for Cmd {
@@ -88,6 +95,28 @@ pub struct Child {
     pub plugin: String,
     pub place: Place,
     pub grants: Vec<Grant>,
+    pub optional: bool,
+}
+
+impl Child {
+    pub fn new(id: impl Into<String>, plugin: impl Into<String>) -> Self {
+        Child { id: id.into(), plugin: plugin.into(), place: Place::None, grants: Vec::new(), optional: false }
+    }
+
+    pub fn place(mut self, place: Place) -> Self {
+        self.place = place;
+        self
+    }
+
+    pub fn grants(mut self, grants: Vec<Grant>) -> Self {
+        self.grants = grants;
+        self
+    }
+
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,6 +132,27 @@ pub enum Sub {
     Timer { tag: String, at: u64 },
     Watch(String),
     Clock { every: u64 },
+}
+
+fn grown(was: &Node, now: &Node) -> Option<String> {
+    match (was, now) {
+        (Node::Typst(was), Node::Typst(now)) if now.len() > was.len() && now.starts_with(was.as_str()) => Some(now[was.len()..].to_string()),
+        (Node::Frame(was), Node::Frame(now)) if was.children.len() == now.children.len() => {
+            let mut grew = None;
+            for (a, b) in was.children.iter().zip(&now.children) {
+                if a == b {
+                    continue;
+                }
+                if grew.is_some() {
+                    return None;
+                }
+                grew = Some(grown(a, b)?);
+            }
+            let same = tau_protocol::Frame { children: vec![], ..was.clone() } == tau_protocol::Frame { children: vec![], ..now.clone() };
+            if same { grew } else { None }
+        }
+        _ => None,
+    }
 }
 
 pub fn child(id: &str) -> Node {
@@ -130,7 +180,10 @@ pub struct Runtime<A: App> {
     children: BTreeMap<String, u64>,
     granted: BTreeMap<String, Vec<Grant>>,
     presented: BTreeSet<String>,
-    starting: VecDeque<Option<String>>,
+    starting: VecDeque<(Option<String>, String)>,
+    optional: BTreeSet<String>,
+    owned: Vec<Open>,
+    adopting: bool,
     waiting: BTreeMap<String, Vec<Message>>,
     going: BTreeSet<String>,
     timers: BTreeMap<String, u64>,
@@ -154,6 +207,9 @@ impl<A: App> Default for Runtime<A> {
             granted: BTreeMap::new(),
             presented: BTreeSet::new(),
             starting: VecDeque::new(),
+            optional: BTreeSet::new(),
+            owned: Vec::new(),
+            adopting: false,
             waiting: BTreeMap::new(),
             going: BTreeSet::new(),
             timers: BTreeMap::new(),
@@ -173,18 +229,25 @@ impl<A: App> Runtime<A> {
         self.children.iter().find(|(_, had)| **had == key).map(|(id, _)| id.clone())
     }
 
+    fn key_of(&self, id: &str) -> Option<u64> {
+        self.children.get(id).copied().or_else(|| id.strip_prefix('#')?.parse().ok())
+    }
+
+    fn named(&self, key: u64) -> String {
+        self.id_of(key).unwrap_or_else(|| format!("#{key}"))
+    }
+
     fn opened(&mut self, saved: Option<String>) -> Vec<Cmd> {
         let saved: Option<Value> = saved.and_then(|saved| serde_json::from_str(&saved).ok());
-        let model = match saved {
-            Some(mut saved) if saved.get("tau-sdk").is_some() => {
-                if let Ok(children) = serde_json::from_value::<BTreeMap<String, u64>>(saved["children"].take()) {
-                    self.children = children;
-                }
-                serde_json::from_value(saved["model"].take()).ok().or_else(|| A::migrate(saved["model"].take()))
+        let model = saved.and_then(|mut saved| {
+            if let Some(fields) = saved.as_object_mut()
+                && fields.remove(MARK).is_some()
+            {
+                let children = fields.remove(CHILDREN).unwrap_or_default();
+                self.children = serde_json::from_value(children).unwrap_or_default();
             }
-            Some(saved) => A::migrate(saved),
-            None => None,
-        };
+            serde_json::from_value(saved.clone()).ok().or_else(|| A::migrate(saved))
+        });
         let (model, cmds) = A::init(Flags::default(), model);
         self.model = Some(model);
         cmds
@@ -192,7 +255,11 @@ impl<A: App> Runtime<A> {
 
     fn translate(&mut self, event: Event, out: &mut Vec<Effect>) -> Option<Msg> {
         Some(match event {
-            Event::Started(key) => match self.starting.pop_front().flatten() {
+            Event::Open(owned) => {
+                self.owned = owned.clone();
+                Msg::Event(Event::Open(owned))
+            }
+            Event::Started(key) => match self.started(key) {
                 Some(id) => {
                     self.children.insert(id.clone(), key);
                     for body in self.waiting.remove(&id).unwrap_or_default() {
@@ -205,19 +272,15 @@ impl<A: App> Runtime<A> {
                 }
                 None => Msg::Event(Event::Started(key)),
             },
-            Event::Ended(key) => match self.id_of(key) {
-                Some(id) => {
-                    self.children.remove(&id);
-                    self.granted.remove(&id);
-                    self.presented.remove(&id);
-                    Msg::Ended(id)
-                }
-                None => Msg::Event(Event::Ended(key)),
-            },
-            Event::Message { from: Peer::Child(key), body } => match self.id_of(key) {
-                Some(id) => Msg::Child { id, body },
-                None => Msg::Event(Event::Message { from: Peer::Child(key), body }),
-            },
+            Event::Ended(key) => {
+                let id = self.named(key);
+                self.owned.retain(|owned| owned.key != key);
+                self.children.remove(&id);
+                self.granted.remove(&id);
+                self.presented.remove(&id);
+                Msg::Ended(id)
+            }
+            Event::Message { from: Peer::Child(key), body } => Msg::Child { id: self.named(key), body },
             Event::Woke(tag) if tag.starts_with(TAG) => return self.woke(&tag[TAG.len()..], out),
             event => Msg::Event(event),
         })
@@ -243,6 +306,28 @@ impl<A: App> Runtime<A> {
         None
     }
 
+    fn started(&mut self, key: u64) -> Option<String> {
+        let plugin = self.owned.iter().find(|owned| owned.key == key).map(|owned| owned.plugin.clone());
+        let at = match &plugin {
+            Some(plugin) => self.starting.iter().position(|(_, wanted)| wanted == plugin),
+            None => self.starting.iter().position(|(_, wanted)| !self.optional.contains(wanted)),
+        }?;
+        self.starting.remove(at)?.0
+    }
+
+    fn snapshot(&self) -> Option<String> {
+        let model = self.model.as_ref().filter(|model| A::keep(model))?;
+        let mut saved = serde_json::to_value(model).ok()?;
+        match saved.as_object_mut() {
+            Some(fields) => {
+                fields.insert(MARK.into(), json!(1));
+                fields.insert(CHILDREN.into(), json!(self.children));
+            }
+            None => saved = json!({ MARK: 1, CHILDREN: self.children, "model": saved }),
+        }
+        Some(saved.to_string())
+    }
+
     fn go(&mut self, id: &str, out: &mut Vec<Effect>) {
         match self.children.get(id) {
             Some(&key) => {
@@ -258,15 +343,35 @@ impl<A: App> Runtime<A> {
     fn apply(&mut self, cmds: Vec<Cmd>, out: &mut Vec<Effect>) {
         for cmd in cmds {
             match cmd {
+                Cmd::Effect(Effect::Save) => {
+                    self.saved = self.snapshot();
+                    if self.saved.is_some() {
+                        out.push(Effect::Save);
+                    }
+                }
                 Cmd::Effect(effect) => {
-                    if matches!(effect, Effect::Start(_)) {
-                        self.starting.push_back(None);
+                    match &effect {
+                        Effect::Start(Target::New(plugin)) => self.starting.push_back((None, plugin.clone())),
+                        Effect::StartIfThere(plugin) => {
+                            self.optional.insert(plugin.clone());
+                            self.starting.push_back((None, plugin.clone()));
+                        }
+                        _ => {}
                     }
                     out.push(effect);
                 }
                 Cmd::Send { to: To::Owner, body } => out.push(Effect::Send { to: Peer::Owner, body }),
-                Cmd::Send { to: To::Child(id), body } => match self.children.get(&id) {
-                    Some(&key) => out.push(Effect::Send { to: Peer::Child(key), body }),
+                Cmd::Close(id) => {
+                    if let Some(key) = self.key_of(&id) {
+                        out.push(Effect::CloseSession(key));
+                        self.children.remove(&id);
+                        self.granted.remove(&id);
+                        self.presented.remove(&id);
+                    }
+                }
+                Cmd::Send { to: To::Child(id), body } => match self.key_of(&id) {
+                    Some(key) => out.push(Effect::Send { to: Peer::Child(key), body }),
+                    None if self.optional.contains(&id) => {}
                     None => self.waiting.entry(id).or_default().push(body),
                 },
                 Cmd::Go(id) => self.go(&id, out),
@@ -339,12 +444,12 @@ impl<A: App> Runtime<A> {
         self.children(view.children, out);
         self.subs(subs, out);
 
-        if let Some(model) = &self.model {
-            let saved = json!({ "tau-sdk": 1, "model": model, "children": self.children }).to_string();
-            if self.saved.as_ref() != Some(&saved) {
-                self.saved = Some(saved);
+        let saved = self.snapshot();
+        if saved != self.saved {
+            if saved.is_some() {
                 out.push(Effect::Save);
             }
+            self.saved = saved;
         }
     }
 
@@ -357,10 +462,8 @@ impl<A: App> Runtime<A> {
         for block in &blocks {
             match self.blocks.iter().find(|old| old.id == block.id) {
                 Some(old) if old == block => {}
-                Some(Block { node: Node::Typst(was), growing, .. }) if *growing == block.growing && matches!(&block.node, Node::Typst(now) if now.len() > was.len() && now.starts_with(was.as_str())) => {
-                    if let Node::Typst(now) = &block.node {
-                        out.push(Effect::Append { block: block.id, text: now[was.len()..].to_string() });
-                    }
+                Some(old) if old.growing == block.growing && let Some(more) = grown(&old.node, &block.node) => {
+                    out.push(Effect::Append { block: block.id, text: more });
                 }
                 _ => out.push(Effect::Show { block: block.id, node: block.node.clone(), growing: block.growing }),
             }
@@ -378,10 +481,26 @@ impl<A: App> Runtime<A> {
             self.presented.remove(&id);
         }
         for child in children {
+            if self.adopting
+                && !self.children.contains_key(&child.id)
+                && !self.starting.iter().any(|(starting, _)| starting.as_deref() == Some(child.id.as_str()))
+                && let Some(adopted) = self.owned.iter().find(|owned| owned.plugin == child.plugin && !self.children.values().any(|key| *key == owned.key)).map(|owned| owned.key)
+            {
+                self.children.insert(child.id.clone(), adopted);
+                for body in self.waiting.remove(&child.id).unwrap_or_default() {
+                    out.push(Effect::Send { to: Peer::Child(adopted), body });
+                }
+            }
             let Some(&key) = self.children.get(&child.id) else {
-                if !self.starting.iter().any(|starting| starting.as_deref() == Some(child.id.as_str())) {
-                    out.push(Effect::Start(Target::New(child.plugin.clone())));
-                    self.starting.push_back(Some(child.id.clone()));
+                if !self.starting.iter().any(|(starting, _)| starting.as_deref() == Some(child.id.as_str())) {
+                    if child.optional {
+                        self.optional.insert(child.id.clone());
+                        self.optional.insert(child.plugin.clone());
+                        out.push(Effect::StartIfThere(child.plugin.clone()));
+                    } else {
+                        out.push(Effect::Start(Target::New(child.plugin.clone())));
+                    }
+                    self.starting.push_back((Some(child.id.clone()), child.plugin.clone()));
                 }
                 continue;
             };
@@ -449,13 +568,21 @@ impl<A: App> Plugin for Runtime<A> {
         self.now = now;
         let mut out = vec![];
         let cmds = match event {
-            Event::Opened { saved } => self.opened(saved),
+            Event::Opened { saved } => {
+                self.adopting = true;
+                self.opened(saved)
+            }
+            Event::Open(owned) if self.model.is_none() => {
+                self.owned = owned;
+                return out;
+            }
+            _ if self.model.is_none() => return out,
             event => {
                 let Some(msg) = self.translate(event, &mut out) else {
                     self.reconcile(&mut out);
                     return out;
                 };
-                let model = self.model.take().unwrap_or_default();
+                let Some(model) = self.model.take() else { return out };
                 let (model, cmds) = A::update(model, msg, now);
                 self.model = Some(model);
                 cmds
@@ -463,6 +590,7 @@ impl<A: App> Plugin for Runtime<A> {
         };
         self.apply(cmds, &mut out);
         self.reconcile(&mut out);
+        self.adopting = false;
         out
     }
 

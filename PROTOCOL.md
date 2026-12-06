@@ -314,10 +314,15 @@ trait App {
   appended), `presence`, `agents` and `children`. A child is named by the plugin, and placed
   inline with `tau_sdk::child(name)` in its `ui`.
 - `Sub` is `Timer { tag, at }`, `Watch(path)` and `Clock { every }`.
-- The model is saved whenever it changes, with the children's keys; something saved before
-  the plugin used the SDK is given to `migrate`.
+- A child may be `optional` (started only if its plugin is there). Children a session had
+  before it used the SDK are taken up, when it's opened, by the declared child of the same
+  plugin; any it doesn't declare are named `#<key>`, so they can still be told (`Send`) and
+  closed (`Cmd::Close`).
+- The model is saved whenever it changes, as its own fields with the children's keys beside
+  them (`tau-sdk-children`), so what it saved reads as it did before; `keep` says whether
+  there's anything to save yet. What was saved some other way is given to `migrate`.
 
-`plugins/extended/ask` is written this way.
+`plugins/core/chat` and `plugins/extended/ask` are written this way.
 
 ## Getting there
 

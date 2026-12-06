@@ -113,3 +113,13 @@ fn first_line(text: &str) -> String {
     let first = lines.next().unwrap_or_default();
     if lines.next().is_some() { format!("{first} …") } else { first.to_string() }
 }
+
+pub fn save_all<S: serde::Serializer>(items: &[Item], serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    items.iter().map(Item::save).collect::<Vec<Value>>().serialize(serializer)
+}
+
+pub fn load_all<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Item>, D::Error> {
+    use serde::Deserialize;
+    Ok(Vec::<Value>::deserialize(deserializer)?.iter().filter_map(Item::load).collect())
+}

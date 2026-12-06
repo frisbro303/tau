@@ -2,12 +2,14 @@ use std::cell::RefCell;
 
 use tau_protocol::Plugin as _;
 
+use tau_sdk::Runtime;
+
 use crate::Chat;
 
 wit_bindgen::generate!({ path: "../../../wit", world: "commanding-session" });
 
 thread_local! {
-    static CHAT: RefCell<Chat> = RefCell::default();
+    static CHAT: RefCell<Runtime<Chat>> = RefCell::default();
 }
 
 struct Exported;
