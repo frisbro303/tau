@@ -150,7 +150,8 @@ till it's gone to, and closing it only hides it again), `tools` and `skills`.
 - **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool.
 
 Any instance may ask for a session of a plugin with `Cmd::Start { plugin, props }`: the manager
-opens it beside the one shown.
+opens it beside the one shown. Of a plugin with one session, while it has it, that one is given
+the props instead (told as `Props`), where it is: a tool hands its session what was asked so.
 
 ## The manager
 

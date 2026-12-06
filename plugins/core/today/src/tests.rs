@@ -78,3 +78,25 @@ fn whats_next_is_in_the_status_and_about_to_start_is_a_notice() {
     read(&mut today, Ok(plan));
     assert_eq!(today.presence().notice.as_deref(), Some("Call Mum in 5 min"));
 }
+
+#[test]
+fn a_chat_adds_to_the_plan_of_today_or_another_day() {
+    let called = Today::default().update(Msg::Call { tool: "add".into(), input: json!({ "title": "Dentist", "start": "15:00", "end": "15:30" }) }, 7);
+    let Cmd::Start { plugin, props } = &called[0] else { panic!("{called:?}") };
+    assert!(plugin == "today" && matches!(&called[1], Cmd::Answer(Ok(said)) if said.contains("the event \"Dentist\" in the plan today")));
+    assert!(matches!(&Today::default().update(Msg::Call { tool: "add".into(), input: json!({ "title": "x", "start": "3pm" }) }, 0)[0], Cmd::Answer(Err(_))));
+    let mut today = started(true);
+    today.update(Msg::Props(props.clone()), 0);
+    today.update(at(22), 0);
+    let written = read(&mut today, Ok(r#"{"date": "2026-12-07", "checked": 1}"#));
+    assert!(written.iter().any(|cmd| matches!(cmd, Cmd::Write { text, .. } if text.contains("Dentist"))), "once today's plan is read");
+    assert!(today.plan.as_ref().unwrap().fixed[0].mine);
+    let later = today.update(Msg::Props(json!({ "add": { "title": "Pay rent", "date": "2026-12-09" } })), 0);
+    assert!(later.contains(&Cmd::Read("~/.tau/today/2026-12-09.json".into())));
+    let wrote = today.update(Msg::Read { path: "~/.tau/today/2026-12-09.json".into(), text: Err("No such file".into()) }, 0);
+    assert!(wrote.iter().any(|cmd| matches!(cmd, Cmd::Write { path, text } if path.ends_with("2026-12-09.json") && text.contains("Pay rent") && text.contains("\"mine\": true"))));
+    let answer = plan::Answer { fixed: vec![plan::Fixed { title: "Standup".into(), start: Some("09:00".into()), ..plan::Fixed::default() }], ..plan::Answer::default() };
+    today.plan.as_mut().unwrap().merge(answer, 2);
+    let titles: Vec<&str> = today.plan.as_ref().unwrap().fixed.iter().map(|event| event.title.as_str()).collect();
+    assert_eq!(titles, ["Standup", "Dentist"], "the user's own stays when the planner plans again");
+}

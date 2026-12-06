@@ -36,6 +36,9 @@ pub struct Fixed {
     pub place: String,
     #[serde(default)]
     pub from: String,
+    /// The user's own, not the planner's.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 /// To be done some time: a reply, a call to make, a form.
@@ -99,7 +102,10 @@ impl Plan {
         let mut fixed = answer.fixed;
         for event in &mut fixed {
             event.id = named(&event.id, &event.title);
+            event.mine = self.fixed.iter().any(|had| had.id == event.id && had.mine);
         }
+        let mine: Vec<Fixed> = self.fixed.iter().filter(|had| had.mine && !fixed.iter().any(|event| event.id == had.id)).cloned().collect();
+        fixed.extend(mine);
         fixed.sort_by(|a, b| a.start.cmp(&b.start));
         let mut todos: Vec<Todo> = vec![];
         for mut todo in answer.todos {
@@ -124,6 +130,28 @@ impl Plan {
             id.push('-');
         }
         self.todos.push(Todo { id, title: title.trim().to_string(), mine: true, ..Todo::default() });
+    }
+
+    /// What the user asked for from a chat (`add`'s input): a to-do, or a fixed event if it
+    /// has an end or says so.
+    pub fn take(&mut self, asked: &serde_json::Value) {
+        let field = |name: &str| asked[name].as_str().map(str::trim).filter(|said| !said.is_empty()).map(str::to_string);
+        let Some(title) = field("title") else { return };
+        let fixed = asked["kind"] == "fixed" || field("end").is_some();
+        if fixed {
+            let mut id = format!("mine-{}", named("", &title));
+            while self.fixed.iter().any(|event| event.id == id) {
+                id.push('-');
+            }
+            let place = field("where").unwrap_or_default();
+            self.fixed.push(Fixed { id, start: field("start").or(field("at")), end: field("end"), title, place, from: "You".into(), mine: true });
+            self.fixed.sort_by(|a, b| a.start.cmp(&b.start));
+            return;
+        }
+        self.add(&title);
+        if let Some(todo) = self.todos.last_mut() {
+            (todo.why, todo.at, todo.minutes) = (field("why").unwrap_or_default(), field("at").or(field("start")), asked["minutes"].as_u64().map(|minutes| minutes as u32));
+        }
     }
 
     pub fn toggle(&mut self, id: &str) {

@@ -98,6 +98,13 @@ fn names(tree: &Tree, at: Id) -> Vec<String> {
     tree.get(at).unwrap().children.keys().cloned().collect()
 }
 
+/// The sessions in sight: not those of the plugins installed that work in the background.
+fn sessions(tree: &Tree, root: Id) -> Vec<String> {
+    let background: Vec<String> = crate::sandboxed::commands().into_iter().filter(|offered| offered.background).map(|offered| offered.plugin).collect();
+    let instance = |name: &String| tree.child(root, name).and_then(|id| tree.get(id));
+    names(tree, root).into_iter().filter(|name| instance(name).is_none_or(|instance| !background.iter().any(|plugin| plugin == instance.plugin()))).collect()
+}
+
 #[test]
 fn what_a_plugin_shows_is_kept_and_what_the_screen_does_handed_out() {
     let script = Script::default();
@@ -223,9 +230,9 @@ fn the_window_is_the_managers() {
     assert!(tree.take_out().contains(&Out::Shown(s1)));
     assert!(tree.has(s1, &Grant::Tools), "the manager's have all");
     key(&mut tree, "cmd-w");
-    assert_eq!(names(&tree, root), ["s2"], "the last closed, a new one's started");
-    assert!(tree.get(s1).is_none());
-    assert_eq!(tree.shown(), tree.child(root, "s2"));
+    let new = sessions(&tree, root);
+    assert!(tree.get(s1).is_none() && new.len() == 1 && new[0] != "s1", "the last closed, a new one's started");
+    assert_eq!(tree.shown(), tree.child(root, &new[0]));
 }
 
 #[test]
@@ -234,13 +241,14 @@ fn a_new_session_is_not_opened_over_a_blank_one() {
     chat(&mut tree);
     let root = tree.open_manager();
     key(&mut tree, "cmd-t");
-    assert_eq!(names(&tree, root), ["s1"], "not over a blank one");
+    assert_eq!(sessions(&tree, root), ["s1"], "not over a blank one");
     let s1 = tree.child(root, "s1").unwrap();
     tree.tell(s1, Msg::Typed { field: "prompt".into(), text: "hi".into() });
     key(&mut tree, "cmd-t");
-    let s2 = tree.child(root, "s2").expect("a new one");
-    assert_eq!(tree.shown(), Some(s2));
-    assert!(tree.get(s2).unwrap().ui().is_some());
+    let new = sessions(&tree, root).into_iter().find(|name| name != "s1").expect("a new one");
+    let new = tree.child(root, &new).unwrap();
+    assert_eq!(tree.shown(), Some(new));
+    assert!(tree.get(new).unwrap().ui().is_some());
 }
 
 #[test]

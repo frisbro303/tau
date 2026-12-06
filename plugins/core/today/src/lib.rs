@@ -3,14 +3,16 @@
 //! mail and calendar (`guide`), as a file a day (`plan`). Tau runs it from the start, out of
 //! sight: once the user's had it plan a day, it plans each morning from six by itself, and looks
 //! again every two hours through the day, on Sonnet. What the user checks off or adds stays
-//! theirs.
+//! theirs: here, or from any chat, with its tool (`today_add`), which the session's told
+//! where it is (`Props`).
 
 pub mod guide;
 pub mod plan;
 
 use plan::{Plan, minutes};
 use serde_json::json;
-use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Manifest, Message, Msg, Node, Presence, Setup, View, When, div, text};
+use serde_json::Value;
+use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, When, div, text};
 use tau_sdk::{App, block};
 
 const PLANNER: u32 = 1;
@@ -52,6 +54,9 @@ pub struct Today {
     doing: Option<String>,
     failed: Option<String>,
     now: u64,
+    /// What's been asked for from a chat, not yet in its day's plan; and of other days, being read.
+    asked: Vec<Value>,
+    elsewhere: Vec<(String, Vec<Value>)>,
 }
 
 impl App for Today {
@@ -64,13 +69,33 @@ impl App for Today {
             background: true,
             ..Entry::default()
         };
-        Manifest { commands: vec![today], ..tau_sdk::manifest("today") }
+        let add = Tool {
+            name: "add".into(),
+            description: "Put something in the user's day plan, in tau's Today session: a to-do (a reply to write, a call to make), or,                           with `kind: fixed` or an `end`, something at a set time (a meeting, an appointment). For when the user asks to                           add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/today/<YYYY-MM-DD>.json, to                           read when they ask what's on it."
+                .into(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short, as they'd write it: \"Reply to Anna about Friday\"" },
+                    "kind": { "type": "string", "enum": ["todo", "fixed"], "description": "A to-do (the default), or at a set time" },
+                    "date": { "type": "string", "description": "YYYY-MM-DD; today if not given" },
+                    "start": { "type": "string", "description": "HH:MM, local: when it starts, or when to do a to-do" },
+                    "end": { "type": "string", "description": "HH:MM, local" },
+                    "where": { "type": "string" },
+                    "why": { "type": "string", "description": "A few words, for a to-do" },
+                    "minutes": { "type": "integer", "description": "How long a to-do takes" }
+                },
+                "required": ["title"]
+            }),
+        };
+        Manifest { commands: vec![today], tools: vec![add], ..tau_sdk::manifest("today") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let saved: serde_json::Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let able = flags.grants.contains(&Grant::Models) && flags.grants.contains(&Grant::Tools) && flags.grants.contains(&Grant::Files);
-        let today = Today { set_up: saved["set_up"].as_bool().unwrap_or(false), able, ..Today::default() };
+        let asked = flags.props.get("add").cloned().into_iter().collect();
+        let today = Today { set_up: saved["set_up"].as_bool().unwrap_or(false), able, asked, ..Today::default() };
         (today, vec![Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }])
     }
 
@@ -78,6 +103,17 @@ impl App for Today {
         self.now = now;
         let mut out = vec![];
         match msg {
+            Msg::Call { tool, input } if tool == "add" => return called(input, now),
+            Msg::Props(props) => self.asked.extend(props.get("add").cloned()),
+            Msg::Read { path, text } if self.elsewhere.iter().any(|(date, _)| path == dated(date)) => {
+                let Some(at) = self.elsewhere.iter().position(|(date, _)| path == dated(date)) else { return out };
+                let (date, asked) = self.elsewhere.remove(at);
+                let mut plan: Plan = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date: date.clone(), ..Plan::default() });
+                for asked in &asked {
+                    plan.take(asked);
+                }
+                out.push(Cmd::Write { path, text: serde_json::to_string_pretty(&plan).unwrap_or_default() });
+            }
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc, now, offset));
                 self.turn_day(&mut out);
@@ -111,6 +147,7 @@ impl App for Today {
             }
             _ => {}
         }
+        self.settle(&mut out);
         self.consider(&mut out);
         out
     }
@@ -131,7 +168,32 @@ impl App for Today {
 
 /// Where day `day`'s plan is kept.
 fn file(day: i64) -> String {
-    format!("{FOLDER}/{}.json", iso(day))
+    dated(&iso(day))
+}
+
+fn dated(date: &str) -> String {
+    format!("{FOLDER}/{date}.json")
+}
+
+/// A model asked for something in the plan: it's given to the session, where it is.
+fn called(input: Value, now: u64) -> Vec<Cmd> {
+    let title = input["title"].as_str().map(str::trim).unwrap_or_default().to_string();
+    if title.is_empty() {
+        return vec![Cmd::Answer(Err("give it a `title`".into()))];
+    }
+    let time = |name: &str| input[name].as_str().is_none_or(|at| minutes(at).is_some_and(|at| (0..24 * 60).contains(&at)));
+    if !time("start") || !time("end") {
+        return vec![Cmd::Answer(Err("times are HH:MM".into()))];
+    }
+    if let Some(date) = input["date"].as_str()
+        && !(date.len() == 10 && date.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() }))
+    {
+        return vec![Cmd::Answer(Err("the date is YYYY-MM-DD".into()))];
+    }
+    let fixed = input["kind"] == "fixed" || input["end"].is_string();
+    let when = input["date"].as_str().map_or("today".to_string(), |date| format!("on {date}"));
+    let said = format!("Put {} \"{title}\" in the plan {when}.", if fixed { "the event" } else { "the to-do" });
+    vec![Cmd::Start { plugin: "today".into(), props: json!({ "add": input, "asked": now }) }, Cmd::Answer(Ok(said))]
 }
 
 impl Today {
@@ -152,6 +214,37 @@ impl Today {
         if self.day != Some(day) {
             (self.day, self.plan) = (Some(day), None);
             out.push(Cmd::Read(file(day)));
+        }
+    }
+
+    /// What's been asked for from a chat, put in its day's plan: today's once it's read, another
+    /// day's read for it.
+    fn settle(&mut self, out: &mut Vec<Cmd>) {
+        let Some(day) = self.day else { return };
+        let today = iso(day);
+        let mut wrote = false;
+        for asked in std::mem::take(&mut self.asked) {
+            let date = asked["date"].as_str().unwrap_or(&today).to_string();
+            if date != today {
+                match self.elsewhere.iter_mut().find(|(had, _)| *had == date) {
+                    Some((_, waiting)) => waiting.push(asked),
+                    None => {
+                        out.push(Cmd::Read(dated(&date)));
+                        self.elsewhere.push((date, vec![asked]));
+                    }
+                }
+                continue;
+            }
+            match &mut self.plan {
+                Some(plan) => {
+                    plan.take(&asked);
+                    wrote = true;
+                }
+                None => self.asked.push(asked),
+            }
+        }
+        if wrote {
+            self.write(out);
         }
     }
 

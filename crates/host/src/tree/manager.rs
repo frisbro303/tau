@@ -12,6 +12,9 @@
 //!   is now, the sessions open reopened, once nothing's working (asked again, at once); and have
 //!   every instance take up its plugin's newest build.
 //!
+//! A session asked for of a plugin with one session, while it has it, is that one, given the
+//! props asked with (told as `Props`), where it is.
+//!
 //! A plugin that works in the background has its one session from the start, unseen (not in
 //! the order) till it's gone to; closed, it's only put out of sight again.
 //!
@@ -210,6 +213,12 @@ impl Manager {
                 self.start_background();
             }
             Msg::Start { plugin, props } => {
+                let one = self.offered.iter().any(|offered| offered.one && offered.plugin == plugin);
+                let had = self.sessions.iter_mut().find(|session| session.plugin == plugin || self.open.iter().any(|o| o.id == session.id && o.plugin == plugin));
+                if let Some(session) = had.filter(|_| one) {
+                    session.props = props;
+                    return;
+                }
                 self.made += 1;
                 let id = format!("s{}", self.made);
                 self.sessions.push(Session { id: id.clone(), plugin, session: None, props });
@@ -892,6 +901,16 @@ mod tests {
         assert_eq!(shown(&m), Some(hidden.clone()), "gone to, not started again");
         m.update(Msg::Child { id: hidden.clone(), body: Message::Close }, 0);
         assert_eq!((m.order.clone(), m.sessions.len()), (vec!["s1".to_string()], 2), "closed, it's only hidden");
+    }
+
+    #[test]
+    fn a_session_asked_for_of_a_plugin_with_one_is_given_the_props_where_it_is() {
+        let mut m = with(&["a"]);
+        m.update(Msg::Commands(vec![Offered { one: true, background: true, ..offered("today", "today", "Today", None) }]), 0);
+        let props = json!({ "add": { "title": "Buy milk" } });
+        m.update(Msg::Start { plugin: "today".into(), props: props.clone() }, 0);
+        let today = m.view().children.into_iter().find(|child| child.plugin == "today").unwrap();
+        assert_eq!((today.props, m.order.clone(), m.sessions.len()), (props, vec!["s1".to_string()], 2), "not another, and not shown");
     }
 
     #[test]
