@@ -353,7 +353,6 @@ impl Today {
         }
         match what {
             "plan" => self.ask(Why::Asked, out),
-            "stop" if self.running.is_some() => out.push(Cmd::Agent(PLANNER, Command::Cancel)),
             "clear-done" => {
                 if let Some(plan) = &mut self.plan {
                     plan.todos.retain(|todo| !todo.done);
@@ -386,7 +385,7 @@ impl Today {
         match (&self.running, plan) {
             (Some(_), _) => {
                 let doing = self.doing.as_deref().map_or("Planning…".to_string(), |doing| format!("Planning… {doing}"));
-                head = head.child(div().row().gap(12).center().child(text(doing).color(Color::Accent).grow()).child(button("Stop", "stop")));
+                head = head.child(text(doing).color(Color::Accent));
             }
             (None, Some(plan)) if !plan.summary.is_empty() => head = head.child(text(plan.summary.clone()).color(Color::Muted)),
             _ => {}
@@ -494,10 +493,6 @@ impl Today {
         };
         Presence { actions, status: Some(text(status).color(color).into()), notice }
     }
-}
-
-fn button(label: &str, press: &str) -> Node {
-    div().pad(10, 3).round(4).border(Color::Border).hover(Color::Surface).press(press).child(text(label)).into()
 }
 
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
