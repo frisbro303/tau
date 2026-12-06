@@ -50,7 +50,7 @@ pub(crate) enum Own {
     Later,
 }
 
-pub(crate) const KEYS: [(&str, Own); 8] = [
+const KEYS: [(&str, Own); 8] = [
     ("cmd-t", Own::New),
     ("cmd-w", Own::Close),
     ("cmd-p", Own::Find),
@@ -60,6 +60,11 @@ pub(crate) const KEYS: [(&str, Own); 8] = [
     ("ctrl-shift-tab", Own::Later),
     ("alt-shift-tab", Own::Later),
 ];
+
+/// The window's keys that are the manager's own.
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    KEYS.iter().map(|(keys, _)| *keys)
+}
 
 fn own_key(keys: &str) -> Option<Own> {
     KEYS.iter().find(|(had, _)| *had == keys).map(|(_, own)| *own)

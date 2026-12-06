@@ -1,0 +1,541 @@
+//! The window: the tree of instances ([`Tree`]), drawn. The tree has what each plugin says it
+//! is, and makes the world match it; this is what's on screen of each: what its `ui` lays out,
+//! the blocks it shows (scrolled, typeset, selectable), the fields it's typed in, and the
+//! instances it places, drawn within it. What happens on screen, the tree's told; what the
+//! tree hands out for the screen (its [`Out`]s), done here.
+//!
+//! One entity, [`Tau`], draws them all: what's on screen of each instance is its [`Screen`],
+//! kept by its id. The root's is the window's: the manager's, with the window's keys (⌘T, ⌘W,
+//! ⌘P, ⌃Tab).
+//!
+//! Files dropped on an instance go into its first field, as paths. Shift held, what's selected
+//! goes there too.
+//!
+//! Its parts: what the tree hands out, done (`outs`), the fields (`fields`), and the blocks
+//! (`blocks`).
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use gpui::{
+    AnyElement, App, Context, FocusHandle, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Window, actions, div, prelude::*,
+};
+use tau_host::sandboxed::Available;
+use tau_host::tree::{Id, Out, Tree};
+use tau_protocol::{BlockId, Fill, Frame, Key, Msg, Node, Round, Text, Tone};
+
+mod blocks;
+mod fields;
+mod outs;
+#[cfg(test)]
+mod tests;
+
+use fields::*;
+use outs::*;
+
+use crate::nodes::{Host, Place, draw};
+use crate::theme::{Theme, theme};
+use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, Up};
+use crate::zoom::px;
+
+actions!(surface, [Stop, CopySelected]);
+
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = surface, no_json)]
+pub struct Shortcut {
+    pub keys: String,
+}
+
+static TAKEN: std::sync::Mutex<Vec<(String, gpui::Keystroke)>> = std::sync::Mutex::new(vec![]);
+
+pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
+    let ctx = Some("Surface");
+    cx.bind_keys([KeyBinding::new("escape", Stop, ctx), KeyBinding::new("cmd-c", CopySelected, ctx)]);
+    let own = tau_host::tree::manager::keys().map(str::to_string);
+    let mut all: Vec<String> = own.chain(shortcuts.iter().cloned()).collect();
+    all.sort();
+    all.dedup();
+    let taken: Vec<(String, gpui::Keystroke)> = all.iter().filter_map(|keys| Some((keys.clone(), gpui::Keystroke::parse(keys).ok()?))).collect();
+    cx.bind_keys(taken.iter().map(|(keys, _)| KeyBinding::new(keys, Shortcut { keys: keys.clone() }, None)));
+    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = taken;
+}
+
+pub fn taken(pressed: &gpui::Keystroke) -> Option<String> {
+    let taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    taken.iter().find(|(_, key)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key)).map(|(keys, _)| keys.clone())
+}
+
+pub fn intercept(cx: &mut App) {
+    cx.intercept_keystrokes(|event, window, cx| {
+        let Some(keys) = taken(&event.keystroke) else { return };
+        let Some(Some(root)) = window.root::<Tau>() else { return };
+        root.update(cx, |root, cx| root.shortcut(keys, window, cx));
+        cx.stop_propagation();
+    })
+    .detach();
+    cx.on_action(|shortcut: &Shortcut, cx| {
+        let keys = shortcut.keys.clone();
+        cx.defer(move |cx| {
+            let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+            handle
+                .update(cx, |_, window, cx| {
+                    if let Some(Some(root)) = window.root::<Tau>() {
+                        root.update(cx, |root, cx| root.shortcut(keys, window, cx));
+                    }
+                })
+                .ok();
+        });
+    });
+}
+
+/// What's on screen of an instance.
+pub(crate) struct Screen {
+    /// What what's typeset and selected in it is known by.
+    slot: u64,
+    /// Its blocks', by block.
+    slots: HashMap<BlockId, u64>,
+    /// It has the keys when none of its fields does.
+    keys: FocusHandle,
+    fields: BTreeMap<String, Field>,
+    /// Its fields in the order they were focused: the last takes what's typed.
+    focus_order: Vec<String>,
+    /// Its `ui`, as its fields were made for it.
+    laid: Option<Node>,
+    /// Changes typed in its fields that its plugin hasn't answered yet: what it asks for in
+    /// them is moved past these. What told it, the field, and what changed in an editor (a
+    /// line's changes are told whole).
+    unanswered: Vec<(u64, String, Option<Changed>)>,
+    scroll: ScrollHandle,
+    transcript: crate::transcript::Layout,
+    /// Kept at the end, as what was opened is typeset.
+    pinned: bool,
+    /// What of its blocks didn't typeset, and its plugin's been told so.
+    untypeset: HashSet<(u64, String, String)>,
+    /// Going to the end this frame: where the view was isn't held.
+    ending: bool,
+    /// What the one it's in puts where it has [`Node::Beside`].
+    beside: Vec<Node>,
+    drawn_blocks: RefCell<Option<AnyElement>>,
+}
+
+impl Screen {
+    fn new(keys: FocusHandle, pinned: bool) -> Self {
+        Self {
+            slot: crate::nodes::next_slot(),
+            slots: HashMap::new(),
+            keys,
+            fields: BTreeMap::new(),
+            focus_order: vec![],
+            laid: None,
+            unanswered: vec![],
+            scroll: ScrollHandle::new(),
+            transcript: Default::default(),
+            pinned,
+            untypeset: HashSet::new(),
+            ending: false,
+            beside: vec![],
+            drawn_blocks: RefCell::default(),
+        }
+    }
+
+    fn scroll_by(&mut self, by: gpui::Pixels) {
+        self.pinned = false;
+        let mut offset = self.scroll.offset();
+        offset.y = (offset.y + by).max(-self.scroll.max_offset().height).min(px(0.));
+        self.scroll.set_offset(offset);
+    }
+}
+
+pub struct Tau {
+    tree: Tree,
+    screens: HashMap<Id, Screen>,
+    /// Since another session was shown: a scroll's momentum from before isn't the new one's, so
+    /// the scrolling's dropped till a new scroll starts, or it stops.
+    settling: Rc<Cell<Option<Instant>>>,
+}
+
+impl Tau {
+    /// Tau's window: the manager at the root.
+    pub fn window(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (wake, woken) = futures::channel::mpsc::unbounded::<()>();
+        let tree = Tree::window(move || drop(wake.unbounded_send(())));
+        let mut this = Self::with(tree, woken, window, cx);
+        // Plugins' files are looked at now and then: what's been rebuilt is taken up once it's idle.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let checked = this.update_in(cx, |this: &mut Self, window, cx| {
+                    this.tree.check_plugins();
+                    this.flush(window, cx);
+                });
+                if checked.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // The clocks (a turn's, and a running tool's) go on while a turn runs.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let ticked = this.update(cx, |this: &mut Self, cx| {
+                    if this.tree.working() {
+                        cx.notify();
+                    }
+                });
+                if ticked.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        this.flush(window, cx);
+        this
+    }
+
+    /// `tree` drawn: what comes to its inbox is pumped when `woken`.
+    pub fn with(tree: Tree, mut woken: futures::channel::mpsc::UnboundedReceiver<()>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.spawn_in(window, async move |this, cx| {
+            while woken.next().await.is_some() {
+                while woken.try_recv().is_ok() {}
+                let pumped = this.update_in(cx, |this: &mut Self, window, cx| {
+                    this.tree.pump();
+                    this.flush(window, cx);
+                });
+                if pumped.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self { tree, screens: HashMap::new(), settling: Default::default() }
+    }
+
+    /// What's on screen of it: made, if it's not yet.
+    fn screen(&mut self, at: Id, cx: &mut Context<Self>) -> &mut Screen {
+        let pinned = self.tree.get(at).is_some_and(|instance| instance.resumed());
+        self.screens.entry(at).or_insert_with(|| Screen::new(cx.focus_handle(), pinned))
+    }
+
+    /// It's told what happened on screen, and what comes of it is done.
+    pub(crate) fn tell(&mut self, at: Id, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(at, msg, cx);
+        self.flush(window, cx);
+    }
+
+    /// It's told: what's typed is kept till it's answered.
+    fn send(&mut self, at: Id, msg: Msg, cx: &mut Context<Self>) {
+        let edited = match &msg {
+            Msg::Edited { field, from, to, text } => Some((field.clone(), Some(Changed { from: *from, to: *to, len: text.len() }))),
+            Msg::Typed { field, .. } => Some((field.clone(), None)),
+            _ => None,
+        };
+        let sent = self.tree.tell(at, msg);
+        if let Some((field, changed)) = edited {
+            self.screen(at, cx).unanswered.push((sent, field, changed));
+        }
+    }
+
+    fn key(&mut self, at: Id, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(at, Msg::Key { field: None, key }, window, cx);
+    }
+
+    /// The one shown: its focused field takes what's typed, and its first line what's selected
+    /// with shift held.
+    fn show(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
+        // A selection is this one's blocks, no one else's.
+        crate::pick::forget();
+        match self.focused_field(at) {
+            Some(field) => field.view.focus(window, cx),
+            None => self.take_keys(at, window),
+        }
+        if let Some(field) = self.first_field(at).cloned() {
+            let tau = cx.entity().downgrade();
+            crate::pick::on_into_prompt(move |text, window, cx| {
+                field.update(cx, |field, cx| field.insert(&text, cx));
+                field.read(cx).focus(window);
+                tau.update(cx, |_, cx| cx.notify()).ok();
+            });
+        }
+        cx.notify();
+    }
+
+    /// Its keys, its own: the root's are the window's.
+    fn take_keys(&self, at: Id, window: &mut Window) {
+        if let Some(screen) = self.screens.get(&at).filter(|_| at != self.tree.root()) {
+            window.focus(&screen.keys);
+        }
+    }
+
+    /// Files, put in its first field where the cursor is, as [`mention`] has them.
+    fn attach(&mut self, at: Id, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.first_field(at).cloned() else { return };
+        let home = std::env::home_dir().unwrap_or_else(|| "/".into());
+        let text = paths.iter().map(|p| mention(p, &home)).collect::<Vec<_>>().join(" ");
+        let before = field.read(cx).text().to_string();
+        let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+        field.update(cx, |field, cx| field.insert(&format!("{gap}{text} "), cx));
+        field.read(cx).focus(window);
+        cx.notify();
+    }
+
+    fn overlaid(&self, at: Id) -> bool {
+        fn over(node: &Node) -> bool {
+            match node {
+                Node::Over { .. } => true,
+                Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().any(over),
+                Node::Frame(frame) => frame.children.iter().any(over),
+                _ => false,
+            }
+        }
+        self.tree.get(at).and_then(|instance| instance.ui()).is_some_and(over)
+    }
+
+    fn key_down(&mut self, at: Id, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.screens.get(&at).is_some_and(|screen| screen.keys.is_focused(window)) {
+            return;
+        }
+        let stroke = &event.keystroke;
+        let held = stroke.modifiers;
+        if held.platform || held.control || held.function {
+            return;
+        }
+        let key = match (stroke.key.as_str(), held.alt) {
+            ("enter", false) => Key::Enter,
+            ("escape", false) => Key::Escape,
+            ("tab", false) if held.shift => Key::BackTab,
+            ("tab", false) => Key::Tab,
+            ("up", false) => Key::Up,
+            ("down", false) => Key::Down,
+            ("left", false) => Key::Left,
+            ("right", false) => Key::Right,
+            _ => match stroke.key_char.as_deref().map(|typed| {
+                let mut chars = typed.chars();
+                (chars.next(), chars.next())
+            }) {
+                Some((Some(typed), None)) if !typed.is_control() => Key::Char(typed),
+                _ => return,
+            },
+        };
+        cx.stop_propagation();
+        self.key(at, key, window, cx);
+    }
+
+    /// A key the manager declared; with nothing held to let go of (from the menu, say, or not
+    /// ⌃Tab), let go of at once.
+    pub(crate) fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.tree.root();
+        self.key(root, Key::Shortcut(keys), window, cx);
+        let held = window.modifiers();
+        if !held.control && !held.alt {
+            self.key(root, Key::LetGo, window, cx);
+        }
+    }
+
+    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.tree.root();
+        if self.overlaid(root) && !event.modifiers.control && !event.modifiers.alt {
+            self.key(root, Key::LetGo, window, cx);
+        }
+    }
+
+    /// Before it's drawn: a screen for each instance on it, what goes beside each, and their
+    /// blocks drawn (as they scroll, they're its to keep).
+    fn prepare(&mut self, at: Id, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen(at, cx);
+        let Some(instance) = self.tree.get(at).filter(|instance| instance.asking().is_none()) else { return };
+        let Some(ui) = instance.ui().cloned() else { return };
+        let (mut placed, mut blocks) = (vec![], None);
+        blocks::placed(&ui, 1., &mut placed, &mut blocks);
+        for (name, beside) in placed {
+            if let Some(child) = self.tree.child(at, &name) {
+                self.screen(child, cx).beside = beside;
+                self.prepare(child, width, window, cx);
+            }
+        }
+        if let Some((empty, share)) = blocks {
+            crate::pick::frame();
+            let drawn = self.draw_blocks(at, empty.cloned().as_ref(), width * share, window, cx);
+            *self.screen(at, cx).drawn_blocks.borrow_mut() = Some(drawn);
+        }
+    }
+
+    /// An instance, drawn: what its plugin lays out, or till it's allowed to run, tau's
+    /// question.
+    fn instance(&self, at: Id, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let base = div().size_full().flex().flex_col().text_color(theme.foreground).font_family(theme.ui_font.clone()).text_size(px(14.));
+        let Some(screen) = self.screens.get(&at) else { return base };
+        let Some(instance) = self.tree.get(at) else { return base };
+        let base = base
+            .key_context("Surface")
+            .track_focus(&screen.keys)
+            .on_key_down(cx.listener(move |this, event, window, cx| this.key_down(at, event, window, cx)))
+            .on_action(cx.listener(move |this, _: &Stop, window, cx| this.key(at, Key::Escape, window, cx)))
+            .on_drop(cx.listener(move |this, dropped: &gpui::ExternalPaths, window, cx| this.attach(at, dropped.paths(), window, cx)));
+        if let Some(plugin) = instance.asking() {
+            let card = draw(self, &consent(plugin), &mut Place::new(at, screen.slot, false), 520., theme, window, cx);
+            return base.items_center().justify_center().bg(theme.surface).child(div().w(px(520.)).max_w_full().child(card));
+        }
+        let width = f32::from(window.viewport_size().width);
+        let drawn = instance.ui().map(|ui| draw(self, ui, &mut Place::new(at, screen.slot, false), width, theme, window, cx));
+        base.bg(theme.background).children(drawn)
+    }
+}
+
+impl Host for Tau {
+    fn press(&mut self, at: Id, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if outer {
+            self.tree.press(at, what, true);
+            return self.flush(window, cx);
+        }
+        if self.tree.get(at).is_some_and(|instance| instance.asking().is_some()) {
+            match what.as_str() {
+                "always" | "allow" => self.tree.allow(at, what == "always"),
+                _ => self.tree.refuse(at),
+            }
+            self.flush(window, cx);
+            if self.tree.is_shown(at) {
+                self.show(at, window, cx);
+            }
+            return;
+        }
+        // A drag across its text selects it: that's not a click.
+        if crate::pick::selected().is_some() {
+            return;
+        }
+        if let Some(screen) = self.screens.get(&at) {
+            screen.transcript.release();
+        }
+        self.tell(at, Msg::Pressed(what), window, cx);
+    }
+
+    fn child(&self, at: Id, id: &str, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.tree.child(at, id) {
+            Some(child) => div().flex_1().min_h_0().flex().flex_col().child(self.instance(child, theme, window, cx)).into_any_element(),
+            None => div().flex_1().into_any_element(),
+        }
+    }
+
+    fn field(&self, at: Id, id: &str) -> AnyElement {
+        match self.screens.get(&at).and_then(|screen| screen.fields.get(id)) {
+            Some(field) => field.view.element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn beside(&self, at: Id) -> &[Node] {
+        self.screens.get(&at).map(|screen| screen.beside.as_slice()).unwrap_or_default()
+    }
+
+    fn blocks(&self, at: Id) -> AnyElement {
+        let drawn = self.screens.get(&at).and_then(|screen| screen.drawn_blocks.borrow_mut().take());
+        drawn.unwrap_or_else(|| div().flex_1().into_any_element())
+    }
+}
+
+impl Render for Tau {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx).clone();
+        crate::zoom::apply(window);
+        let root = self.tree.root();
+        let width = f32::from(window.viewport_size().width);
+        self.prepare(root, width, window, cx);
+        let overlaid = self.overlaid(root);
+        let capture = move |key: Key| {
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if overlaid {
+                    this.key(root, key.clone(), window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        };
+        let (up, down, fast_up, fast_down, enter, escape) =
+            (capture(Key::Up), capture(Key::Down), capture(Key::FastUp), capture(Key::FastDown), capture(Key::Enter), capture(Key::Escape));
+        self.instance(root, &theme, window, cx)
+            .on_action(|_: &CopySelected, _, cx| {
+                crate::pick::copy(cx);
+            })
+            .on_action(cx.listener(|this, shortcut: &Shortcut, window, cx| this.shortcut(shortcut.keys.clone(), window, cx)))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .capture_action(cx.listener(move |this, _: &Up, window, cx| up(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Down, window, cx| down(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &FastUp, window, cx| fast_up(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &FastDown, window, cx| fast_down(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Submit, window, cx| enter(this, window, cx)))
+            .capture_action(cx.listener(move |this, _: &Cancel, window, cx| escape(this, window, cx)))
+            // A click anywhere drops what's selected (a click on a reply then selects anew).
+            .capture_any_mouse_down(|_, window, _| {
+                if crate::pick::clear() {
+                    window.refresh();
+                }
+            })
+            .child(settled(self.settling.clone()))
+    }
+}
+
+/// What drops the scrolling a session was shown in the middle of: till a new scroll starts,
+/// or there's a pause.
+fn settled(settling: Rc<Cell<Option<Instant>>>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let settling = settling.clone();
+            window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, _, cx| {
+                let Some(since) = settling.get().filter(|_| phase == gpui::DispatchPhase::Capture) else { return };
+                let now = Instant::now();
+                if matches!(event.touch_phase, gpui::TouchPhase::Started) || now.duration_since(since) > Duration::from_millis(150) {
+                    settling.set(None);
+                } else {
+                    settling.set(Some(now));
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// A file, as a field mentions it: from home if it's in it, quoted if it has spaces.
+fn mention(path: &std::path::Path, home: &std::path::Path) -> String {
+    let shown = path.strip_prefix(home).ok().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path).to_string_lossy().to_string();
+    let shown = if path.is_dir() && !shown.ends_with('/') { format!("{shown}/") } else { shown };
+    if shown.contains(char::is_whitespace) || shown.contains('\'') { format!("\"{}\"", shown.replace('"', "\\\"")) } else { shown }
+}
+
+/// Tau's own question, before a plugin it hasn't been allowed to runs: the plugin has no part in it.
+fn consent(plugin: &Available) -> Node {
+    let text = |text: String, tone: Option<Tone>, bold: bool, small: bool| Node::Text(Text { text, tone, bold, small, ..Text::default() });
+    let can = [
+        "show what it likes, and read what you type in it",
+        "read and change any of your files",
+        "run agents on your models, with tau's tools: they can read and change any of your files and run any command",
+        "see every session, what each has been given, and what they say to each other",
+        "start other plugins, and give them any of this",
+        "save its sessions",
+    ];
+    let button = |label: &str, press: &str| Node::Button { label: label.into(), press: press.into() };
+    let mut children = vec![
+        text(format!("Run the plugin “{}”?", plugin.name), None, true, false),
+        text(format!("From {}. Tau hasn't run it before. Allowed, it can:", plugin.file.display()), Some(Tone::Muted), false, true),
+    ];
+    children.extend(can.map(|can| text(format!("• {can}"), None, false, true)));
+    children.push(text(
+        "Allowed this version, you're asked again if the file changes. Always allowed, its rebuilds run without asking: for plugins you're making.".into(),
+        Some(Tone::Dim),
+        false,
+        true,
+    ));
+    let buttons = vec![
+        Node::Space,
+        button("Close", "refuse"),
+        button("Always allow this file", "always"),
+        button("Allow this version", "allow"),
+    ];
+    children.push(Node::Row { children: buttons, gap: 8, center: true });
+    Node::Frame(Frame { children, fill: Some(Fill::Background), pad: (20, 20), gap: 12, round: Round::Medium, ..Frame::default() })
+}

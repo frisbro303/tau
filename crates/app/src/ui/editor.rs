@@ -222,7 +222,7 @@ impl Editor {
                     return;
                 }
                 let pressed = &event.keystroke;
-                if crate::surface::taken(pressed).is_some() {
+                if crate::screen::taken(pressed).is_some() {
                     return;
                 }
                 let taken = editor.keys.iter().find(|(_, key, _)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key));

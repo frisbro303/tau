@@ -1,7 +1,6 @@
 //! Drawing what plugins describe ([`Node`]s): their layouts, and the blocks in them.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 use gpui::{AnyElement, Context, FontWeight, Hsla, Window, div, img, prelude::*};
 use tau_protocol::{Fill, Node, Round, Text, Tone, elapsed};
@@ -9,18 +8,20 @@ use tau_protocol::{Fill, Node, Round, Text, Tone, elapsed};
 use crate::theme::Theme;
 use crate::zoom::px;
 
-/// What draws [`Node`]s: what's pressed in them goes to it, and it has what they place.
+/// What draws [`Node`]s, of each instance (`at`) in the tree: what's pressed in them goes to it,
+/// and it has what they place.
 pub trait Host: Sized + 'static {
-    fn press(&mut self, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>);
+    fn press(&mut self, at: u64, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>);
 
-    fn child(&self, id: &str) -> AnyElement;
+    /// The child it calls `id`, drawn.
+    fn child(&self, at: u64, id: &str, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement;
 
-    fn field(&self, id: &str) -> AnyElement;
+    fn field(&self, at: u64, id: &str) -> AnyElement;
 
-    /// What the host it's in puts where it has [`Node::Beside`].
-    fn beside(&self) -> &[Node];
+    /// What the one it's in puts where it has [`Node::Beside`].
+    fn beside(&self, at: u64) -> &[Node];
 
-    fn blocks(&self) -> AnyElement;
+    fn blocks(&self, at: u64) -> AnyElement;
 }
 
 /// Slots given out so far. What's typeset and selected is known by slot, so no two
@@ -33,12 +34,11 @@ pub fn next_slot() -> u64 {
 
 pub const FIGURE: f32 = 7.23;
 
-pub fn now() -> u64 {
-    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
+pub use tau_host::now;
 
 pub struct Place {
+    /// The instance drawn.
+    pub at: u64,
     slot: u64,
     typeset: u64,
     pressed: u64,
@@ -49,8 +49,8 @@ pub struct Place {
 }
 
 impl Place {
-    pub fn new(slot: u64, growing: bool) -> Self {
-        Self { slot, typeset: 0, pressed: 0, growing, in_row: false, outer: false }
+    pub fn new(at: u64, slot: u64, growing: bool) -> Self {
+        Self { at, slot, typeset: 0, pressed: 0, growing, in_row: false, outer: false }
     }
 
     fn typeset(&mut self) -> (String, u64) {
@@ -119,7 +119,7 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             div().child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
         }
         Node::Button { label, press } => {
-            let (press, outer) = (press.clone(), place.outer);
+            let (press, outer, at) = (press.clone(), place.outer, place.at);
             div()
                 .id(("button", place.pressed()))
                 .px_2()
@@ -129,7 +129,7 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.user_message))
                 .child(label.clone())
-                .on_click(cx.listener(move |this, _, window, cx| this.press(press.clone(), outer, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), outer, window, cx)))
                 .into_any_element()
         }
         Node::Row { children, gap, center } => {
@@ -163,19 +163,19 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 .children(drawn);
             match &frame.press {
                 Some(press) => {
-                    let (press, outer) = (press.clone(), place.outer);
+                    let (press, outer, at) = (press.clone(), place.outer, place.at);
                     framed
                         .id(("press", place.pressed()))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| this.press(press.clone(), outer, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), outer, window, cx)))
                         .into_any_element()
                 }
                 None => framed.into_any_element(),
             }
         }
-        Node::Child { id, .. } => host.child(id),
-        Node::Field { id, .. } | Node::Editor(tau_protocol::Editor { id, .. }) => host.field(id),
-        Node::Blocks { .. } => host.blocks(),
+        Node::Child { id, .. } => host.child(place.at, id, theme, window, cx),
+        Node::Field { id, .. } | Node::Editor(tau_protocol::Editor { id, .. }) => host.field(place.at, id),
+        Node::Blocks { .. } => host.blocks(place.at),
         Node::Column(children) => {
             place.in_row = false;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, width, theme, window, cx)).collect();
@@ -195,7 +195,7 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
         }
         Node::Beside => {
             let outer = std::mem::replace(&mut place.outer, true);
-            let drawn: Vec<AnyElement> = host.beside().iter().map(|node| draw(host, node, place, width, theme, window, cx)).collect();
+            let drawn: Vec<AnyElement> = host.beside(place.at).iter().map(|node| draw(host, node, place, width, theme, window, cx)).collect();
             place.outer = outer;
             div().flex().gap_3().items_center().children(drawn).into_any_element()
         }

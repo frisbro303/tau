@@ -45,18 +45,21 @@ You can add other OpenAI-compatible servers under `"providers"` in `~/.tau/setti
 
 ## Architecture
 
+![One instance, across the crates](docs/architecture.png)
+
 ```
-crates/host     providers (Claude SDK, Anthropic, OpenAI-compatible), tools, jobs, the plugin runtime
+crates/host     the tree of plugin instances and the manager at its root, the plugin runtime,
+                providers (Claude SDK, Anthropic, OpenAI-compatible), tools, jobs, saved sessions
 crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md)
 crates/sdk       writing a session plugin the Elm way: an App, and app! to build it
-crates/app       the gpui app: window, surfaces, editor, Typst rendering
+crates/app       the gpui app: the tree drawn in one window, fields, editor, Typst rendering
 plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown)
 plugins/extended optional plugins, built and installed yourself
 wit/             plugin interfaces: plugin.wit (tools), app.wit (sessions)
 agent/           Node sidecar for the Claude Agent SDK
 ```
 
-A session plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns, what it's subscribed to. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. An instance can message only its owner and its children, and can do only what it's been granted (files, models, tools, clipboard and so on). The root is the built-in manager, written the same way, which owns the window.
+A session plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns, what it's subscribed to. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, sets up their agents, keeps their watches and clocks, saves them, and hands what's for the screen (fields, scrolling, picking, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can do only what it's been granted (files, models, tools, clipboard and so on). The root is the built-in manager, written the same way, which owns the window.
 
 | Core | |
 | --- | --- |

@@ -1,77 +1,85 @@
-//! The fields its plugin lays out: lines to type in, and editors.
+//! The fields an instance's plugin lays out: lines to type in, and editors.
+
+use gpui::{Entity, Subscription};
+use tau_protocol::When;
 
 use super::*;
+use crate::ui::editor::{Editor, EditorEvent};
+use crate::ui::text_field::{TextField, TextFieldEvent};
 
-impl Surface {
+impl Tau {
     /// Its plugin's layout: the fields it has are made. What's typed goes to the one last asked
     /// for, or else that came last; one gone, to the one that had it before (`focus_order`).
-    pub(super) fn lay_out(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn lay_out(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.tree.get(at).and_then(|instance| instance.ui()).cloned() else { return };
         let mut wanted = vec![];
         fields_in(&node, &mut wanted);
-        let had: Vec<(String, Wanted)> = self
-            .layout
-            .as_ref()
-            .map(|layout| {
-                let mut had = vec![];
-                fields_in(layout, &mut had);
-                had
-            })
-            .unwrap_or_default();
-        self.layout = Some(node);
+        let mut had = vec![];
+        if let Some(laid) = &self.screen(at, cx).laid {
+            fields_in(laid, &mut had);
+        }
+        self.screen(at, cx).laid = Some(node);
         for (id, want) in &wanted {
-            let fits =
-                matches!((self.fields.get(id).map(|field| &field.view), want), (Some(View::Line(_)), Wanted::Line(_)) | (Some(View::Text(_)), Wanted::Text(_)));
+            let fits = matches!(
+                (self.screen(at, cx).fields.get(id).map(|field| &field.view), want),
+                (Some(View::Line(_)), Wanted::Line(_)) | (Some(View::Text(_)), Wanted::Text(_))
+            );
             if !fits {
-                let field = self.field(id.clone(), want, window, cx);
-                self.fields.insert(id.clone(), field);
+                let field = self.field(at, id.clone(), want, window, cx);
+                self.screen(at, cx).fields.insert(id.clone(), field);
             }
-            match (&self.fields[id].view, want) {
-                (View::Line(line), Wanted::Line(placeholder)) => line.update(cx, |line, cx| line.set_placeholder(placeholder.clone(), cx)),
-                (View::Text(editor), Wanted::Text(look)) => editor.update(cx, |editor, cx| editor.set_look(look.clone(), cx)),
+            match (&self.screen(at, cx).fields[id].view, want) {
+                (View::Line(line), Wanted::Line(placeholder)) => line.clone().update(cx, |line, cx| line.set_placeholder(placeholder.clone(), cx)),
+                (View::Text(editor), Wanted::Text(look)) => editor.clone().update(cx, |editor, cx| editor.set_look(look.clone(), cx)),
                 _ => {}
             }
         }
-        let before = self.focus_order.last().cloned();
-        self.focus_order.retain(|id| wanted.iter().any(|(want, _)| want == id));
+        let screen = self.screen(at, cx);
+        let before = screen.focus_order.last().cloned();
+        screen.focus_order.retain(|id| wanted.iter().any(|(want, _)| want == id));
         let new: Vec<&String> = wanted.iter().map(|(id, _)| id).filter(|id| !had.iter().any(|(was, _)| was == *id)).collect();
         for id in new.iter().rev() {
-            self.focus_order.retain(|had| had != *id);
-            self.focus_order.push(id.to_string());
+            screen.focus_order.retain(|had| had != *id);
+            screen.focus_order.push(id.to_string());
         }
-        let now = self.focus_order.last().cloned();
-        if !self.shown || now == before {
+        let now = screen.focus_order.last().cloned();
+        if !self.tree.is_shown(at) || now == before {
             return;
         }
+        let root = at == self.tree.root();
         match now {
             Some(id) => {
-                if self.root && new.contains(&&id) {
-                    self.fields[&id].view.set_text(String::new(), cx);
+                let view = &self.screens[&at].fields[&id].view;
+                if root && new.contains(&&id) {
+                    view.set_text(String::new(), cx);
                 }
-                self.fields[&id].view.focus(window, cx);
+                view.focus(window, cx);
             }
             None => {
-                if self.root
-                    && let Some(id) = self.focused.clone()
-                {
-                    self.focus(&id, window, cx);
+                if root && let Some(shown) = self.tree.shown() {
+                    self.show(shown, window, cx);
                 }
-                self.take_keys(window);
+                self.take_keys(at, window);
             }
         }
     }
 
     /// The field that takes what's typed: moved to the end of the order, and focused if it's shown.
-    pub(super) fn focus_field(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = self.fields.get(id) else { return };
-        self.focus_order.retain(|had| had != id);
-        self.focus_order.push(id.to_string());
-        if self.shown {
-            field.view.focus(window, cx);
+    pub(super) fn focus_field(&mut self, at: Id, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.tree.is_shown(at);
+        let screen = self.screen(at, cx);
+        if !screen.fields.contains_key(id) {
+            return;
+        }
+        screen.focus_order.retain(|had| had != id);
+        screen.focus_order.push(id.to_string());
+        if shown {
+            screen.fields[id].view.focus(window, cx);
         }
     }
 
     /// A field, `id`: what's typed in it, and its keys, told.
-    pub(super) fn field(&mut self, id: String, want: &Wanted, window: &mut Window, cx: &mut Context<Self>) -> Field {
+    fn field(&mut self, at: Id, id: String, want: &Wanted, window: &mut Window, cx: &mut Context<Self>) -> Field {
         if let Wanted::Text(look) = want {
             let view = cx.new(|cx| Editor::new(look.clone(), cx));
             let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
@@ -81,7 +89,7 @@ impl Surface {
                     EditorEvent::Selected(range) => Msg::Selected { field, from: range.start, to: range.end },
                     EditorEvent::Keystroke(keystroke) => Msg::Keystroke { field, keystroke },
                 };
-                this.tell(event, window, cx);
+                this.tell(at, event, window, cx);
             });
             return Field { view: View::Text(view), _subscription: subscription };
         }
@@ -103,24 +111,26 @@ impl Surface {
                 TextFieldEvent::Complete => key(Key::Tab),
                 TextFieldEvent::CompleteBack => key(Key::BackTab),
             };
-            this.tell(event, window, cx);
+            this.tell(at, event, window, cx);
         });
         Field { view: View::Line(view), _subscription: subscription }
     }
 
     /// The first field it lays out: where what's dropped on it goes.
-    pub(super) fn first_field(&self) -> Option<&Entity<TextField>> {
+    pub(super) fn first_field(&self, at: Id) -> Option<&Entity<TextField>> {
+        let screen = self.screens.get(&at)?;
         let mut all = vec![];
-        fields_in(self.layout.as_ref()?, &mut all);
-        all.iter().find_map(|(id, _)| match self.fields.get(id).map(|field| &field.view) {
+        fields_in(screen.laid.as_ref()?, &mut all);
+        all.iter().find_map(|(id, _)| match screen.fields.get(id).map(|field| &field.view) {
             Some(View::Line(line)) => Some(line),
             _ => None,
         })
     }
 
     /// The field that takes what's typed.
-    pub(super) fn focused_field(&self) -> Option<&Field> {
-        self.focus_order.last().and_then(|id| self.fields.get(id))
+    pub(super) fn focused_field(&self, at: Id) -> Option<&Field> {
+        let screen = self.screens.get(&at)?;
+        screen.focus_order.last().and_then(|id| screen.fields.get(id))
     }
 }
 
@@ -143,6 +153,7 @@ pub(super) enum Wanted {
 }
 
 impl View {
+    #[cfg(test)]
     pub(super) fn text<'a>(&self, cx: &'a App) -> &'a str {
         match self {
             View::Line(line) => line.read(cx).text(),

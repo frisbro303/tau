@@ -1,77 +1,40 @@
-//! What its plugin may do beyond itself ([`Grant`]), and the files it may use.
+//! What an instance's plugin may do beyond itself ([`Grant`]), and the files it may use.
+
+use std::path::{Path, PathBuf};
 
 use super::*;
 
-impl Surface {
-    /// The user's asked to pick something for its plugin: what they pick, it's told, and may use.
-    pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        let options = |files, directories| gpui::PathPromptOptions { files, directories, multiple: false, prompt: None };
-        let home = std::env::home_dir().unwrap_or_default();
-        let picked = match pick {
-            Pick::File => cx.prompt_for_paths(options(true, false)),
-            Pick::Folder => cx.prompt_for_paths(options(false, true)),
-            Pick::New(name) => {
-                let new = cx.prompt_for_new_path(&home, Some(&name));
-                cx.spawn_in(window, async move |this, cx| {
-                    let picked = new.await.ok().and_then(Result::ok).flatten();
-                    this.update_in(cx, |this, window, cx| this.picked(picked, window, cx)).ok();
-                })
-                .detach();
-                return;
-            }
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
-            this.update_in(cx, |this, window, cx| this.picked(picked, window, cx)).ok();
-        })
-        .detach();
-    }
-
-    /// What the user picked: the user's to give, so its plugin may use it.
-    pub(super) fn picked(&mut self, picked: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+impl Tree {
+    /// What the user picked for it: the user's to give, so its plugin may use it.
+    pub fn picked(&mut self, at: Id, picked: Option<PathBuf>) {
         let picked = picked.and_then(|path| resolved(&path).ok()).map(|path| path.display().to_string());
         if let Some(path) = &picked
-            && !self.has(&Grant::Files(path.clone()))
+            && !self.has(at, &Grant::Files(path.clone()))
+            && let Some(instance) = self.instances.get_mut(&at)
         {
-            self.picked.push(Grant::Files(path.clone()));
+            instance.picked.push(Grant::Files(path.clone()));
         }
-        self.tell(Msg::Picked(picked), window, cx);
+        self.tell(at, Msg::Picked(picked));
     }
 
     /// Where what its plugin remembers is kept: `~/.tau/memory/<plugin>`.
-    pub(super) fn memory(&self) -> Option<PathBuf> {
-        let name = &self.from.as_ref()?.name;
+    pub(super) fn memory(&self, at: Id) -> Option<PathBuf> {
+        let name = &self.instances.get(&at)?.from.as_ref()?.name;
         Some(std::env::home_dir()?.join(".tau/memory").join(name))
     }
 
     /// What it may do beyond itself: what it's given, and what the user picked for it.
-    pub(super) fn grants(&self) -> Vec<Grant> {
-        self.given.iter().chain(&self.picked).cloned().collect()
+    pub fn grants(&self, at: Id) -> Vec<Grant> {
+        self.instances.get(&at).map(|instance| instance.given.iter().chain(&instance.picked).cloned().collect()).unwrap_or_default()
     }
 
-    pub(super) fn has(&self, grant: &Grant) -> bool {
-        self.given.iter().chain(&self.picked).any(|mine| mine.covers(grant))
+    pub(super) fn has(&self, at: Id, grant: &Grant) -> bool {
+        self.instances.get(&at).is_some_and(|instance| instance.has(grant))
     }
 
     /// `path`, as it really is, if its plugin may read and write it.
-    pub(super) fn may_use(&self, path: &str) -> Result<PathBuf, String> {
-        usable(&self.grants(), path)
-    }
-
-    pub(super) fn refused(&self, what: &str) -> Msg {
-        Msg::Failed(format!("It may not {what}: it hasn't been given that."))
-    }
-
-    /// What its owner gives it now: its plugin's told, and what it gives those it owns is
-    /// only what it still has.
-    pub(super) fn give(&mut self, grants: Vec<Grant>, window: &mut Window, cx: &mut Context<Self>) {
-        self.given = grants;
-        self.tell(Msg::Grants(self.grants()), window, cx);
-        let declared = self.declared.clone();
-        let msgs = self.own(declared, window, cx);
-        for msg in msgs {
-            self.tell(msg, window, cx);
-        }
+    pub(super) fn may_use(&self, at: Id, path: &str) -> Result<PathBuf, String> {
+        usable(&self.grants(at), path)
     }
 }
 
@@ -84,7 +47,7 @@ pub(super) fn real(grant: Grant) -> Result<Grant, String> {
 }
 
 /// `path`, as it really is, if `grants` have it.
-pub(super) fn usable(grants: &[Grant], path: &str) -> Result<PathBuf, String> {
+pub fn usable(grants: &[Grant], path: &str) -> Result<PathBuf, String> {
     let real = resolved(&from_home(path))?;
     match grants.iter().any(|grant| grant.covers(&Grant::Files(real.display().to_string()))) {
         true => Ok(real),
@@ -92,7 +55,7 @@ pub(super) fn usable(grants: &[Grant], path: &str) -> Result<PathBuf, String> {
     }
 }
 
-pub(super) fn from_home(path: &str) -> PathBuf {
+pub fn from_home(path: &str) -> PathBuf {
     match (path.strip_prefix('~'), std::env::home_dir()) {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => PathBuf::from(path),
@@ -101,7 +64,7 @@ pub(super) fn from_home(path: &str) -> PathBuf {
 
 /// `path` with its links and `..` resolved, if it's there, or if a folder it'd be in is: what's
 /// not there yet is taken as named, so long as none of it is `..`.
-pub(super) fn resolved(path: &Path) -> Result<PathBuf, String> {
+pub fn resolved(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("{} isn't a full path", path.display()));
     }
@@ -139,7 +102,7 @@ pub(super) fn write(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&new, file)
 }
 
-pub(super) fn files(folder: &Path) -> std::io::Result<Vec<String>> {
+pub fn files(folder: &Path) -> std::io::Result<Vec<String>> {
     let mut all: Vec<String> = std::fs::read_dir(folder)?
         .flatten()
         .map(|entry| {

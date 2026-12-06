@@ -9,6 +9,7 @@
 //! - [`plugins`]: WebAssembly plugins, with tools of their own
 //! - [`jobs`]: background jobs
 //! - [`session`]: saved conversations
+//! - [`tree`]: the tree of plugin instances, kept as their plugins say they are
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //!
 //! It blocks: run it on a thread of its own, and hear what happens through [`Event`]s.
@@ -25,6 +26,7 @@ pub mod sandboxed;
 pub mod sdk;
 pub mod session;
 pub mod tools;
+pub mod tree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -34,6 +36,12 @@ use serde_json::{Value, json};
 use provider::Transcript;
 pub use provider::{Gate, Model, Provider, Turn, Verdict};
 pub use tau_protocol::{Heard as Event, Setup, Tool};
+
+/// Milliseconds since tau started: the time plugins are told, and what they show times against.
+pub fn now() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
 
 /// The model turns run on to begin with: Claude's, under the login.
 pub const DEFAULT_MODEL: &str = "claude/claude-opus-5-5";

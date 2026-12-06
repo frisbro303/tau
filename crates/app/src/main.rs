@@ -1,7 +1,8 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
-//! - [`surface`]: a plugin on screen: what it lays out, its blocks, fields and agents,
-//!   and the surfaces in it. The window is one, of the `sessions` plugin.
+//! - `tau_host::tree`: the tree of plugin instances, the manager at the root: what each says
+//!   it is, made so (its children, agents, watches), and what it asks for done
+//! - [`screen`]: the window, the tree drawn: what each instance lays out, its blocks and fields
 //! - `tau_host::sandboxed`: session plugins, in WebAssembly, chat (`plugins/core/chat`) among them
 //! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
 //! - [`pick`]: selecting text in them, and following their links
@@ -9,11 +10,9 @@
 //! - [`theme`]: colors and fonts
 //! - [`zoom`]: everything bigger or smaller
 
-mod manager;
 mod nodes;
 mod pick;
-mod running;
-mod surface;
+mod screen;
 mod theme;
 mod transcript;
 mod typeset;
@@ -28,7 +27,7 @@ pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
     cx.clear_key_bindings();
     ui::text_field::bind_keys(cx);
     zoom::bind_keys(cx);
-    surface::bind_keys(cx, shortcuts);
+    screen::bind_keys(cx, shortcuts);
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
 }
 
@@ -48,7 +47,7 @@ fn main() {
         cx.text_system().add_fonts(typst_assets::fonts().map(std::borrow::Cow::Borrowed).collect()).ok();
         zoom::load();
         keymap(cx, &[]);
-        surface::intercept(cx);
+        screen::intercept(cx);
         cx.on_action(|_: &Quit, cx| {
             tau_host::jobs::kill_all();
             cx.quit();
@@ -58,10 +57,10 @@ fn main() {
             Menu {
                 name: "Session".into(),
                 items: vec![
-                    MenuItem::action("New Session", surface::Shortcut { keys: "cmd-t".into() }),
-                    MenuItem::action("Open Session…", surface::Shortcut { keys: "cmd-p".into() }),
-                    MenuItem::action("Commands…", surface::Shortcut { keys: "cmd-shift-p".into() }),
-                    MenuItem::action("Close Session", surface::Shortcut { keys: "cmd-w".into() }),
+                    MenuItem::action("New Session", screen::Shortcut { keys: "cmd-t".into() }),
+                    MenuItem::action("Open Session…", screen::Shortcut { keys: "cmd-p".into() }),
+                    MenuItem::action("Commands…", screen::Shortcut { keys: "cmd-shift-p".into() }),
+                    MenuItem::action("Close Session", screen::Shortcut { keys: "cmd-w".into() }),
                 ],
             },
             Menu {
@@ -89,7 +88,7 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             theme::observe(window);
-            cx.new(|cx| surface::Surface::window(window, cx))
+            cx.new(|cx| screen::Tau::window(window, cx))
         })
         .expect("the window opens");
         // Replies are typeset in the background: when one is ready, the windows redraw to show it.

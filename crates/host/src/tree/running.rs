@@ -1,4 +1,4 @@
-//! A surface's plugin, running on a thread of its own: what happens is sent to it, and what it
+//! An instance's plugin, running on a thread of its own: what happens is sent to it, and what it
 //! answers ([`Answer`]: what it asks for, and how it is) comes back to be done on the window's
 //! thread, so no plugin holds up the window or another plugin. What it saves comes with its
 //! answer, when it asks to be saved. Reloaded, it's swapped on its thread too, after what it was
@@ -123,7 +123,7 @@ fn run(plugin: &Shared, receive: &Receiver<Order>, answered: &impl Fn(Answer) ->
 /// What `plugin` answers, told `inputs`, each with its number.
 pub fn answer(plugin: &mut (dyn Plugin + Send), inputs: Vec<(u64, Input)>, swaps: u64) -> Answer {
     let told = inputs.last().map_or(0, |(n, _)| *n);
-    let now = crate::nodes::now();
+    let now = crate::now();
     let steps: Vec<(u64, Step)> = inputs
         .into_iter()
         .map(|(n, input)| {

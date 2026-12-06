@@ -5,6 +5,12 @@ keeps a model, updates it with what happens, and says how it is, whole, as a `Vi
 the world match the view, and does the one-off `Cmd`s it asks for. A plugin is refused only when
 its major version differs from tau's.
 
+![One instance, across the crates](docs/architecture.png)
+
+In tau, every instance is in the tree (`crates/host/src/tree`), which makes the world match its
+view and does what it asks for; what's for the screen, the tree hands to the app, which draws
+them all in one window (`crates/app/src/screen`).
+
 ## The world
 
 ```wit
@@ -110,7 +116,7 @@ input its props) and `skills`.
 
 ## The manager
 
-The window is tau's manager, an `App` like any other (`crates/app/src/manager.rs`). Its children
+The window is tau's manager, an `App` like any other (`crates/host/src/tree/manager.rs`), at the root of the tree. Its children
 are the sessions, its `ui` shows the one in front, and it's told of every session in the window
 (`Msg::Open`: its own, and those another presents). Anyone may ask it (`Cmd::Ask`) to `Find`,
 `Go`, `Relaunch` or `ReloadPlugins`, told as `Msg::Asked`. What only it may ask, tau does:
