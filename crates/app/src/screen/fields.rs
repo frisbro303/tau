@@ -1,10 +1,9 @@
-//! The fields an instance's plugin lays out: lines to type in, and editors.
+//! The fields an instance's plugin lays out: lines to type in.
 
 use gpui::{Entity, Subscription};
 use tau_protocol::When;
 
 use super::*;
-use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 
 impl Tau {
@@ -19,20 +18,13 @@ impl Tau {
             fields_in(laid, &mut had);
         }
         self.screen(at, cx).laid = Some(node);
-        for (id, want) in &wanted {
-            let fits = matches!(
-                (self.screen(at, cx).fields.get(id).map(|field| &field.view), want),
-                (Some(View::Line(_)), Wanted::Line(_)) | (Some(View::Text(_)), Wanted::Text(_))
-            );
-            if !fits {
-                let field = self.field(at, id.clone(), want, window, cx);
+        for (id, placeholder) in &wanted {
+            if !self.screen(at, cx).fields.contains_key(id) {
+                let field = self.field(at, id.clone(), window, cx);
                 self.screen(at, cx).fields.insert(id.clone(), field);
             }
-            match (&self.screen(at, cx).fields[id].view, want) {
-                (View::Line(line), Wanted::Line(placeholder)) => line.clone().update(cx, |line, cx| line.set_placeholder(placeholder.clone(), cx)),
-                (View::Text(editor), Wanted::Text(look)) => editor.clone().update(cx, |editor, cx| editor.set_look(look.clone(), cx)),
-                _ => {}
-            }
+            let line = self.screen(at, cx).fields[id].line.clone();
+            line.update(cx, |line, cx| line.set_placeholder(placeholder.clone(), cx));
         }
         let screen = self.screen(at, cx);
         let before = screen.focus_order.last().cloned();
@@ -49,11 +41,11 @@ impl Tau {
         let root = at == self.tree.root();
         match now {
             Some(id) => {
-                let view = &self.screens[&at].fields[&id].view;
+                let line = self.screens[&at].fields[&id].line.clone();
                 if root && new.contains(&&id) {
-                    view.set_text(String::new(), cx);
+                    line.update(cx, |line, cx| line.set_text(String::new(), cx));
                 }
-                view.focus(window, cx);
+                line.read(cx).focus(window);
             }
             None => {
                 if root && let Some(shown) = self.tree.shown() {
@@ -74,25 +66,12 @@ impl Tau {
         screen.focus_order.retain(|had| had != id);
         screen.focus_order.push(id.to_string());
         if shown {
-            screen.fields[id].view.focus(window, cx);
+            screen.fields[id].line.read(cx).focus(window);
         }
     }
 
     /// A field, `id`: what's typed in it, and its keys, told.
-    fn field(&mut self, at: Id, id: String, want: &Wanted, window: &mut Window, cx: &mut Context<Self>) -> Field {
-        if let Wanted::Text(look) = want {
-            let view = cx.new(|cx| Editor::new(look.clone(), cx));
-            let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
-                let field = id.clone();
-                let event = match event.clone() {
-                    EditorEvent::Edited { from, to, text } => Msg::Edited { field, from, to, text },
-                    EditorEvent::Selected(range) => Msg::Selected { field, from: range.start, to: range.end },
-                    EditorEvent::Keystroke(keystroke) => Msg::Keystroke { field, keystroke },
-                };
-                this.tell(at, event, window, cx);
-            });
-            return Field { view: View::Text(view), _subscription: subscription };
-        }
+    fn field(&mut self, at: Id, id: String, window: &mut Window, cx: &mut Context<Self>) -> Field {
         let view = cx.new(|cx| TextField::new("", "", cx));
         let subscription = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
             let field = id.clone();
@@ -113,7 +92,7 @@ impl Tau {
             };
             this.tell(at, event, window, cx);
         });
-        Field { view: View::Line(view), _subscription: subscription }
+        Field { line: view, _subscription: subscription }
     }
 
     /// The first field it lays out: where what's dropped on it goes.
@@ -121,10 +100,7 @@ impl Tau {
         let screen = self.screens.get(&at)?;
         let mut all = vec![];
         fields_in(screen.laid.as_ref()?, &mut all);
-        all.iter().find_map(|(id, _)| match screen.fields.get(id).map(|field| &field.view) {
-            Some(View::Line(line)) => Some(line),
-            _ => None,
-        })
+        all.iter().find_map(|(id, _)| screen.fields.get(id).map(|field| &field.line))
     }
 
     /// The field that takes what's typed.
@@ -135,60 +111,15 @@ impl Tau {
 }
 
 pub(super) struct Field {
-    pub(super) view: View,
+    pub(super) line: Entity<TextField>,
     pub(super) _subscription: Subscription,
 }
 
-/// A line to type in, or an editor.
-pub(super) enum View {
-    Line(Entity<TextField>),
-    Text(Entity<Editor>),
-}
-
-/// What a layout wants of a field: a line, with its placeholder, or an editor, looking as it says.
-#[derive(Clone, PartialEq)]
-pub(super) enum Wanted {
-    Line(String),
-    Text(tau_protocol::Editor),
-}
-
-impl View {
-    #[cfg(test)]
-    pub(super) fn text<'a>(&self, cx: &'a App) -> &'a str {
-        match self {
-            View::Line(line) => line.read(cx).text(),
-            View::Text(editor) => editor.read(cx).text(),
-        }
-    }
-
-    pub(super) fn set_text(&self, text: String, cx: &mut App) {
-        match self {
-            View::Line(line) => line.update(cx, |line, cx| line.set_text(text, cx)),
-            View::Text(editor) => editor.update(cx, |editor, cx| editor.set_text(text, cx)),
-        }
-    }
-
-    pub(super) fn focus(&self, window: &mut Window, cx: &App) {
-        match self {
-            View::Line(line) => line.read(cx).focus(window),
-            View::Text(editor) => editor.read(cx).focus(window),
-        }
-    }
-
-    pub(super) fn element(&self) -> AnyElement {
-        match self {
-            View::Line(line) => div().w_full().child(line.clone()).into_any_element(),
-            View::Text(editor) => div().flex_1().min_h_0().w_full().child(editor.clone()).into_any_element(),
-        }
-    }
-}
-
-/// The fields in `node`, in order: their ids and what they're to be.
-pub(super) fn fields_in(node: &Node, out: &mut Vec<(String, Wanted)>) {
+/// The fields in `node`, in order: their ids and placeholders.
+pub(super) fn fields_in(node: &Node, out: &mut Vec<(String, String)>) {
     match node {
-        Node::Field { id, placeholder } => out.push((id.clone(), Wanted::Line(placeholder.clone()))),
-        Node::Editor(look) => out.push((look.id.clone(), Wanted::Text(look.clone()))),
-        Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().for_each(|child| fields_in(child, out)),
+        Node::Field { id, placeholder } => out.push((id.clone(), placeholder.clone())),
+        Node::Row { children, .. } | Node::Column(children) => children.iter().for_each(|child| fields_in(child, out)),
         Node::Frame(frame) => frame.children.iter().for_each(|child| fields_in(child, out)),
         Node::Over { under, over } => {
             fields_in(under, out);

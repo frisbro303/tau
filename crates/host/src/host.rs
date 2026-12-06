@@ -109,7 +109,6 @@ impl Host {
             }
             Command::Allow { call } => drop(hosted.asking.remove(&call).map(|answer| answer.send(Verdict::Run))),
             Command::Refuse { call, why } => drop(hosted.asking.remove(&call).map(|answer| answer.send(Verdict::Refuse(why)))),
-            Command::Return { call, result } => drop(hosted.asking.remove(&call).map(|answer| answer.send(Verdict::Answer(result)))),
         }
         None
     }

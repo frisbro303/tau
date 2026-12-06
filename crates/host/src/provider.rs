@@ -38,7 +38,6 @@ impl Model {
 pub enum Verdict {
     Run,
     Refuse(String),
-    Answer(Result<String, String>),
 }
 
 pub type Gate<'a> = dyn Fn(&str, &str, &Value) -> Verdict + 'a;
@@ -59,23 +58,12 @@ impl<'a> Turn<'a> {
         let mut all = tools::schema();
         if let Some(all) = all.as_array_mut() {
             all.retain(|tool| tool["name"].as_str().is_some_and(|name| self.has(name)));
-            all.extend(
-                self.setup
-                    .offered
-                    .iter()
-                    .filter(|tool| !tools::builtin_names().contains(&tool.name.as_str()))
-                    .map(|tool| serde_json::json!({ "name": tool.name, "description": tool.description, "input_schema": serde_json::from_str::<Value>(&tool.schema).unwrap_or_default() })),
-            );
         }
         all
     }
 
     fn has(&self, name: &str) -> bool {
         self.setup.tools.as_ref().is_none_or(|tools| tools.iter().any(|tool| tool == name))
-    }
-
-    fn offers(&self, name: &str) -> bool {
-        !tools::builtin_names().contains(&name) && self.setup.offered.iter().any(|tool| tool.name == name)
     }
 }
 
@@ -106,8 +94,7 @@ pub trait Provider: Send {
 /// one, and whether it failed.
 pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<tools::Picture>, bool) {
     let cwd = &turn.cwd;
-    let offered = turn.offers(name);
-    let had = offered || turn.has(name);
+    let had = turn.has(name);
     // Not shown as a call: what it changes is what's seen.
     if name == tools::DESCRIBE && had {
         let description = input["description"].as_str().and_then(|d| d.trim().lines().next());
@@ -125,22 +112,13 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
     let verdict = match () {
         _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
         _ if !had => Verdict::Refuse(format!("there's no tool `{name}` here")),
-        _ if offered || turn.setup.approve => (turn.gate)(id, name, input),
+        _ if turn.setup.approve => (turn.gate)(id, name, input),
         _ => Verdict::Run,
-    };
-    let verdict = match verdict {
-        Verdict::Run if offered => Verdict::Refuse(format!("`{name}` was given no answer")),
-        other => other,
     };
     let run = matches!(verdict, Verdict::Run);
     let before = run.then(|| tools::changes(name, input, cwd)).flatten();
     let (output, error) = if let Verdict::Refuse(why) = verdict {
         (why, true)
-    } else if let Verdict::Answer(answer) = verdict {
-        match answer {
-            Ok(out) => (tools::head(&out), false),
-            Err(out) => (tools::head(&out), true),
-        }
     } else if let Some(looked) = tools::look(name, input, cwd) {
         match looked {
             Ok((said, image)) => {

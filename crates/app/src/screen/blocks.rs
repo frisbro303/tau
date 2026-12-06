@@ -21,7 +21,6 @@ impl Tau {
         let (from, view) = (-scroll.offset().y, scroll.bounds().size.height);
         let width = width - 2. * 16. * crate::zoom::get();
         let mut pending = false;
-        let mut untypeset = vec![];
         let this = &*self;
         let screen = &this.screens[&at];
         let blocks = this.tree.get(at).map(|instance| instance.blocks()).unwrap_or_default();
@@ -35,14 +34,8 @@ impl Tau {
                     Some(height) => (div().h(height).into_any_element(), true),
                     None => {
                         crate::typeset::take_pending();
-                        crate::typeset::take_failed();
                         let content = draw(this, &block.node, &mut Place::new(at, screen.slots[&block.id], busy), width, &theme, window, cx);
                         let waiting = crate::typeset::take_pending();
-                        for (text, why) in crate::typeset::take_failed() {
-                            if !screen.untypeset.contains(&(block.id, text.clone(), why.clone())) {
-                                untypeset.push((block.id, text, why));
-                            }
-                        }
                         pending |= waiting;
                         (content, !waiting && !busy)
                     }
@@ -55,19 +48,6 @@ impl Tau {
             div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(empty)
         });
         let screen = self.screen(at, cx);
-        let told: Vec<Msg> = untypeset
-            .into_iter()
-            .filter(|failed| screen.untypeset.insert(failed.clone()))
-            .map(|(block, text, why)| Msg::Untypeset { block, text, why })
-            .collect();
-        if !told.is_empty() {
-            cx.defer_in(window, move |this, window, cx| {
-                for msg in told {
-                    this.send(at, msg, cx);
-                }
-                this.flush(window, cx);
-            });
-        }
         let ending = std::mem::take(&mut screen.ending);
         screen.transcript.hold((!screen.pinned && !ending).then_some(from));
         if screen.pinned {
@@ -113,18 +93,16 @@ impl Tau {
     }
 }
 
-/// Each instance `node` places, with what goes beside it; and where its blocks are, what's
-/// shown while there are none, and how much of the width they have.
-pub(super) fn placed<'a>(node: &'a Node, share: f32, children: &mut Vec<(String, Vec<Node>)>, blocks: &mut Option<(Option<&'a Node>, f32)>) {
+/// The instances `node` places; and where its blocks are, what's shown while there are none.
+pub(super) fn placed<'a>(node: &'a Node, children: &mut Vec<String>, blocks: &mut Option<Option<&'a Node>>) {
     match node {
-        Node::Child { id, beside } => children.push((id.clone(), beside.clone())),
-        Node::Blocks { empty } => *blocks = Some((empty.as_deref(), share)),
-        Node::Row { children: all, .. } | Node::Column(all) => all.iter().for_each(|child| placed(child, share, children, blocks)),
-        Node::Split(all) => all.iter().for_each(|child| placed(child, share / all.len() as f32, children, blocks)),
-        Node::Frame(frame) => frame.children.iter().for_each(|child| placed(child, share, children, blocks)),
+        Node::Child { id } => children.push(id.clone()),
+        Node::Blocks { empty } => *blocks = Some(empty.as_deref()),
+        Node::Row { children: all, .. } | Node::Column(all) => all.iter().for_each(|child| placed(child, children, blocks)),
+        Node::Frame(frame) => frame.children.iter().for_each(|child| placed(child, children, blocks)),
         Node::Over { under, over } => {
-            placed(under, share, children, blocks);
-            placed(over, share, children, blocks);
+            placed(under, children, blocks);
+            placed(over, children, blocks);
         }
         _ => {}
     }

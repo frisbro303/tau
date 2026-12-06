@@ -1,17 +1,15 @@
 //! The manager: tau's own, the root of the tree of instances. The sessions in the window are
-//! those it declares, and those their owners present; it keeps them in the order they were
-//! last used (the first shown), and has what the keys do:
+//! those it declares; it keeps them in the order they were last used (the first shown), and has
+//! what the keys do:
 //!
 //! - ⌘T: a new chat session; ⌘W: close the one shown (busy, it asks for ⌘W again).
 //! - ⌃Tab or ⌥Tab: the open sessions, the one before first, while the key's held; let go to
 //!   take the one picked.
-//! - ⌘P, or a session asking: find one, open or saved, by its description.
+//! - ⌘P: find one, open or saved, by its description.
 //! - ⌘⇧P: the shown session's actions, then the plugins' commands (each on its keys, if its
 //!   plugin gives it some), then tau's own.
-//! - One presented by its owner (an editor chat's agent opened): next to the one shown, not
-//!   shown itself, so ⌥Tab once goes to it.
 //!
-//! - Tau's own commands, in the finder and ⌘⇧P, or asked for by a session: relaunch tau from
+//! - Tau's own commands, in the finder and ⌘⇧P: relaunch tau from
 //!   its app as it is now, the sessions open reopened, once nothing's working (asked again, at
 //!   once); and have every instance take up its plugin's newest build.
 //!
@@ -20,7 +18,7 @@
 
 use serde_json::{Value, json};
 use tau_protocol::{
-    Child, Cmd, Fill, Flags, Frame, Grant, Key, Listed, Manifest, Message, Msg, Node, Offered, Open, Place, Presence, Request, Round, Target, Text, To, Tone,
+    Child, Cmd, Fill, Flags, Frame, Grant, Key, Listed, Manifest, Message, Msg, Node, Offered, Open, Presence, Request, Round, Target, Text, To, Tone,
     View,
 };
 use tau_sdk::App;
@@ -131,7 +129,7 @@ pub struct Manager {
     sessions: Vec<Session>,
     /// How many it's declared, for their names.
     made: u64,
-    /// The sessions in the window, as tau tells them: its own, and those presented.
+    /// The sessions in the window, as tau tells them.
     open: Vec<Open>,
     /// The last used first.
     order: Vec<String>,
@@ -174,7 +172,6 @@ impl App for Manager {
             session: session.session,
             props: session.props.clone(),
             grants: Grant::all(),
-            place: Place::Inline,
             optional: false,
         };
         View { title: "Tau".into(), ui: Some(self.layout()), children: self.sessions.iter().map(child).collect(), ..View::default() }
@@ -198,13 +195,7 @@ impl Manager {
         match msg {
             Msg::Open(open) => {
                 let ours = |id: &String| self.sessions.iter().any(|session| session.id == *id);
-                self.order.retain(|id| ours(id) || open.iter().any(|o| o.id == *id));
-                for o in &open {
-                    // Presented by its owner: next to the one shown.
-                    if !self.order.contains(&o.id) {
-                        self.order.insert(1.min(self.order.len()), o.id.clone());
-                    }
-                }
+                self.order.retain(ours);
                 self.open = open;
                 if self.relaunching && !self.open.iter().any(|o| o.busy) {
                     self.relaunch(out);
@@ -232,14 +223,7 @@ impl Manager {
                     self.take(ix, out);
                 }
             }
-            Msg::Child { id, body: Message::Close } => self.close(&id, out),
-            Msg::Asked { request, .. } => match request {
-                Request::Find => self.find(out),
-                Request::Go(target) => self.go(target),
-                Request::Relaunch => self.relaunch(out),
-                Request::ReloadPlugins => reload_plugins(out),
-                _ => {}
-            },
+            Msg::Child { id, body: Message::Close } => self.close(&id),
             Msg::Failed(said) | Msg::Plugins(said) => self.say(said, out),
             _ => {}
         }
@@ -281,7 +265,7 @@ impl Manager {
     fn run(&mut self, offered: Offered) {
         self.list = None;
         if offered.one {
-            let open = self.order.iter().find(|id| self.get(id).is_some_and(|o| o.plugin == offered.plugin && !o.presented)).cloned();
+            let open = self.order.iter().find(|id| self.get(id).is_some_and(|o| o.plugin == offered.plugin)).cloned();
             if let Some(id) = open {
                 return self.show(&id);
             }
@@ -313,7 +297,7 @@ impl Manager {
                     let said = format!("Still working: {} again to stop it and close.", keys_of(Own::Close));
                     out.push(Cmd::Send { to: To::Child(current.id), body: Message::Text(said) });
                 } else {
-                    self.close(&current.id, out);
+                    self.close(&current.id);
                 }
             }
             Own::Find if self.list.as_ref().is_some_and(|list| list.finding) => self.list = None,
@@ -489,7 +473,7 @@ impl Manager {
 
     /// The one shown, if it's blank, and its own: given way.
     fn replace_blank(&mut self) {
-        if let Some(blank) = self.current().filter(|current| current.blank && !current.presented).map(|current| current.id.clone()) {
+        if let Some(blank) = self.current().filter(|current| current.blank).map(|current| current.id.clone()) {
             self.sessions.retain(|session| session.id != blank);
             self.order.retain(|id| *id != blank);
         }
@@ -501,12 +485,8 @@ impl Manager {
         (self.list, self.confirming) = (None, false);
     }
 
-    /// One of its own, let go; one presented, closed by its owner.
-    fn close(&mut self, id: &str, out: &mut Vec<Cmd>) {
+    fn close(&mut self, id: &str) {
         (self.list, self.confirming) = (None, false);
-        if !self.sessions.iter().any(|session| session.id == id) {
-            out.push(Cmd::Send { to: To::Child(id.into()), body: Message::Close });
-        }
         self.forget(id);
     }
 
@@ -705,28 +685,11 @@ mod tests {
     }
 
     #[test]
-    fn one_presented_by_its_owner_is_put_next_to_the_one_shown() {
-        let mut m = with(&["a", "b"]);
-        m.show("s1");
-        m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b"), Open { presented: true, ..open("p1", "a.typ") }]), 0);
-        assert_eq!(shown(&m).as_deref(), Some("s1"), "not shown");
-        assert_eq!(m.order, ["s1", "p1", "s2"], "⌥Tab once goes to it");
-        let cmds = m.update(Msg::Key { field: None, key: Key::Shortcut("cmd-w".into()) }, 0);
-        assert!(cmds.is_empty());
-        m.show("p1");
-        let cmds = key(&mut m, "cmd-w");
-        assert_eq!(cmds, [Cmd::Send { to: To::Child("p1".into()), body: Message::Close }], "its owner's to close");
-        assert_eq!(declared(&m), ["s2"]);
-    }
-
-    #[test]
-    fn a_session_asks_by_message() {
+    fn a_session_closes_by_message() {
         let mut m = with(&["a", "b"]);
         m.update(Msg::Child { id: "s2".into(), body: Message::Close }, 0);
         assert_eq!(declared(&m), ["s1"]);
         assert_eq!(shown(&m).as_deref(), Some("s1"));
-        let cmds = m.update(Msg::Asked { from: "s1".into(), request: Request::Find }, 0);
-        assert_eq!(cmds, [Cmd::Ask(Request::Sessions)]);
         m.update(Msg::Child { id: "s1".into(), body: Message::Close }, 0);
         assert_eq!(m.view().children.len(), 1, "the last closed, a new chat");
         assert_eq!(m.view().children[0].plugin, "chat");
@@ -830,7 +793,7 @@ mod tests {
         assert_eq!(children.len(), 1, "the blank one gave way");
         assert_eq!((children[0].session, shown(&m)), (Some(7), Some(children[0].id.clone())));
         m.update(Msg::Open(vec![Open { session: Some(7), ..open(&children[0].id, "Fix the build") }]), 0);
-        m.update(Msg::Asked { from: "s1".into(), request: Request::Go(Target::Saved(7)) }, 0);
+        m.go(Target::Saved(7));
         assert_eq!(m.view().children.len(), 1, "open already: gone to");
     }
 
@@ -838,16 +801,20 @@ mod tests {
     fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
         let mut m = with(&["a", "b"]);
         m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
-        let relaunch = Msg::Asked { from: "s2".into(), request: Request::Relaunch };
+        let relaunch = |m: &mut Manager| {
+            let mut out = vec![];
+            m.relaunch(&mut out);
+            out
+        };
         let relaunched = |cmds: &[Cmd]| cmds.iter().find_map(|cmd| if let Cmd::Ask(Request::Restart(open)) = cmd { Some(open.clone()) } else { None });
-        let cmds = m.update(relaunch.clone(), 0);
+        let cmds = relaunch(&mut m);
         assert_eq!(relaunched(&cmds), None);
         assert!(matches!(&cmds[0], Cmd::Send { to: To::Child(to), body: Message::Text(said) } if to == "s2" && said.contains("(b)")));
         let cmds = m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b")]), 0);
         assert_eq!(relaunched(&cmds), Some(vec!["s2".into(), "s1".into()]), "the one shown first");
         m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
-        m.update(relaunch.clone(), 0);
-        assert!(relaunched(&m.update(relaunch, 0)).is_some(), "asked again: now");
+        relaunch(&mut m);
+        assert!(relaunched(&relaunch(&mut m)).is_some(), "asked again: now");
     }
 
     fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {

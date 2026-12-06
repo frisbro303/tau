@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 use provider::Transcript;
 pub use provider::{Gate, Model, Provider, Turn, Verdict};
-pub use tau_protocol::{Heard as Event, Setup, Tool};
+pub use tau_protocol::{Heard as Event, Setup};
 
 /// Milliseconds since tau started: the time plugins are told, and what they show times against.
 pub fn now() -> u64 {
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_only_those_given_and_may_be_refused_or_answered() {
+    fn tools_are_only_those_given_and_may_be_refused() {
         let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         let no = AtomicBool::new(false);
         let call = |turn: &Turn, name: &str| provider::call_tool("1", name, &json!({"command": "echo hi"}), turn, &no, &mut |_| {});
@@ -506,10 +506,7 @@ mod tests {
         turn.gate = &|_, _, _| Verdict::Refuse("not now".into());
         assert_eq!((call(&turn, "bash").0.as_str(), call(&turn, "bash").2), ("not now", true));
 
-        turn.setup =
-            Setup { offered: vec![Tool { name: "ask".into(), description: String::new(), schema: r#"{"type": "object"}"#.into() }], ..Setup::default() };
-        turn.gate = &|_, _, _| Verdict::Answer(Ok("42".into()));
-        assert_eq!(call(&turn, "ask").0, "42");
+        turn.setup = Setup::default();
         assert_eq!(call(&turn, "bash").0, "hi");
     }
 

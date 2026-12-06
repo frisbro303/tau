@@ -59,13 +59,13 @@ wit/             plugin interfaces: plugin.wit (tools), app.wit (sessions)
 agent/           Node sidecar for the Claude Agent SDK
 ```
 
-A session plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns, what it's subscribed to. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, sets up their agents, keeps their watches and clocks, saves them, and hands what's for the screen (fields, scrolling, picking, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can do only what it's been granted (files, models, tools, clipboard and so on). The root is the built-in manager, written the same way, which owns the window.
+A session plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, sets up their agents, saves them, and hands what's for the screen (fields, scrolling, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can do only what it's been granted (models, tools, the clipboard). The root is the built-in manager, written the same way, which owns the window.
 
 | Core | |
 | --- | --- |
-| `chat` | The conversation and its agent, with tau's tools and those other plugins offer. Owns `mistakes` if installed, and the sessions its agent opens |
+| `chat` | The conversation and its agent, with tau's tools |
 
-The extended plugins are still written for the interface before this one, so tau refuses them until they're ported:
+The extended plugins are still written for the interface before this one, so tau refuses them as sessions until they're ported; the protocol gets back what they need as they are:
 
 | Extended | |
 | --- | --- |
@@ -84,7 +84,7 @@ rustup target add wasm32-unknown-unknown
 script/plugin chat            # build plugins/core/chat into ~/.tau/plugins/, in place of the shipped one
 ```
 
-Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. Plugins can also register *skills*, task instructions that the model reads on demand, and *openers*, tools that open a session of the plugin beside the chat (as `open_sezai` does).
+Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**.
 
 ## Tests
 

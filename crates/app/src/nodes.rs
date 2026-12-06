@@ -11,15 +11,12 @@ use crate::zoom::px;
 /// What draws [`Node`]s, of each instance (`at`) in the tree: what's pressed in them goes to it,
 /// and it has what they place.
 pub trait Host: Sized + 'static {
-    fn press(&mut self, at: u64, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>);
+    fn press(&mut self, at: u64, what: String, window: &mut Window, cx: &mut Context<Self>);
 
     /// The child it calls `id`, drawn.
     fn child(&self, at: u64, id: &str, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement;
 
     fn field(&self, at: u64, id: &str) -> AnyElement;
-
-    /// What the one it's in puts where it has [`Node::Beside`].
-    fn beside(&self, at: u64) -> &[Node];
 
     fn blocks(&self, at: u64) -> AnyElement;
 }
@@ -44,13 +41,11 @@ pub struct Place {
     pressed: u64,
     growing: bool,
     in_row: bool,
-    /// Its presses aren't its host's own: they're passed on.
-    pub outer: bool,
 }
 
 impl Place {
     pub fn new(at: u64, slot: u64, growing: bool) -> Self {
-        Self { at, slot, typeset: 0, pressed: 0, growing, in_row: false, outer: false }
+        Self { at, slot, typeset: 0, pressed: 0, growing, in_row: false }
     }
 
     fn typeset(&mut self) -> (String, u64) {
@@ -102,11 +97,6 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let pieces = blocks.into_iter().enumerate().map(|(i, shown)| render_shown(id + i as u64, shown, theme.foreground, theme));
             div().flex().flex_col().gap(px(5.)).children(pieces).into_any_element()
         }
-        Node::Document(source) => {
-            let (name, id) = place.typeset();
-            let shown = crate::typeset::document(&name, source, width, window, theme);
-            div().child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
-        }
         Node::Code { text, lang, tone } => {
             let (name, id) = place.typeset();
             let color = color(*tone, theme);
@@ -119,7 +109,7 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             div().child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
         }
         Node::Button { label, press } => {
-            let (press, outer, at) = (press.clone(), place.outer, place.at);
+            let (press, at) = (press.clone(), place.at);
             div()
                 .id(("button", place.pressed()))
                 .px_2()
@@ -129,7 +119,7 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.user_message))
                 .child(label.clone())
-                .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), outer, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), window, cx)))
                 .into_any_element()
         }
         Node::Row { children, gap, center } => {
@@ -163,41 +153,24 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 .children(drawn);
             match &frame.press {
                 Some(press) => {
-                    let (press, outer, at) = (press.clone(), place.outer, place.at);
+                    let (press, at) = (press.clone(), place.at);
                     framed
                         .id(("press", place.pressed()))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), outer, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), window, cx)))
                         .into_any_element()
                 }
                 None => framed.into_any_element(),
             }
         }
         Node::Child { id, .. } => host.child(place.at, id, theme, window, cx),
-        Node::Field { id, .. } | Node::Editor(tau_protocol::Editor { id, .. }) => host.field(place.at, id),
+        Node::Field { id, .. } => host.field(place.at, id),
         Node::Blocks { .. } => host.blocks(place.at),
         Node::Column(children) => {
             place.in_row = false;
             let drawn: Vec<AnyElement> = children.iter().map(|child| draw(host, child, place, width, theme, window, cx)).collect();
             place.in_row = in_row;
             div().flex_1().min_h_0().w_full().flex().flex_col().children(drawn).into_any_element()
-        }
-        Node::Split(children) => {
-            let share = width / children.len().max(1) as f32;
-            place.in_row = false;
-            let drawn = children.iter().enumerate().map(|(ix, child)| {
-                let child = draw(host, child, place, share, theme, window, cx);
-                div().flex_1().min_w_0().h_full().flex().flex_col().when(ix > 0, |d| d.border_l_1().border_color(theme.border)).child(child)
-            });
-            let drawn: Vec<gpui::Div> = drawn.collect();
-            place.in_row = in_row;
-            div().flex_1().min_h_0().w_full().flex().children(drawn).into_any_element()
-        }
-        Node::Beside => {
-            let outer = std::mem::replace(&mut place.outer, true);
-            let drawn: Vec<AnyElement> = host.beside(place.at).iter().map(|node| draw(host, node, place, width, theme, window, cx)).collect();
-            place.outer = outer;
-            div().flex().gap_3().items_center().children(drawn).into_any_element()
         }
         Node::Space => div().into_any_element(),
         Node::Over { under, over } => {

@@ -7,7 +7,7 @@ use super::*;
 
 impl Tree {
     /// It's saved as its plugin last gave it, with what's tau's of it: what it's called, its
-    /// agents, what the user picked for it, and the sessions of those it owns. Saved for the
+    /// agents, and the sessions of those it owns. Saved for the
     /// first time, its owner's saved with it in.
     pub(super) fn save_session(&mut self, at: Id) -> Result<(), String> {
         let Some(instance) = self.instances.get(&at) else { return Ok(()) };
@@ -16,14 +16,12 @@ impl Tree {
         let children: Vec<Value> = instance
             .children
             .iter()
-            .filter(|(_, child)| child.presented.is_none())
-            .filter_map(|(name, child)| Some(serde_json::json!({ "id": name, "session": self.instances.get(&child.id)?.session?, "present": child.present() })))
+            .filter_map(|(name, child)| Some(serde_json::json!({ "id": name, "session": self.instances.get(&child.id)?.session? })))
             .collect();
         let mut session = serde_json::json!({
             "plugin": instance.plugin(),
             "description": instance.description(),
             "agent": instance.agents.save(),
-            "picked": instance.picked,
             "model": model,
             "children": children,
         });
@@ -150,7 +148,6 @@ impl Tree {
         let sessions: Vec<u64> = open
             .iter()
             .filter_map(|name| root.children.get(name))
-            .filter(|child| child.presented.is_none())
             .filter_map(|child| self.instances.get(&child.id)?.session)
             .collect();
         let file = reopen_file().ok_or("there's no home")?;

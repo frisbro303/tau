@@ -1,22 +1,16 @@
-//! The instances an instance owns, as its plugin declares them, and in the window those
-//! presented; closing them, and being closed.
+//! The instances an instance owns, as its plugin declares them; closing them, and being closed.
 
-use tau_protocol::{Listed, Offered, Place};
+use tau_protocol::{Listed, Offered};
 
 use super::*;
 
 impl Tree {
     /// Those it owns, as its plugin declares them: started, given what's said (what it has of
-    /// it), placed; those it no longer declares, closed. What can't be started, it's told is gone.
+    /// it); those it no longer declares, closed. What can't be started, it's told is gone.
     pub(super) fn own(&mut self, at: Id, declared: Vec<Declared>) {
         let Some(instance) = self.instances.get_mut(&at) else { return };
         instance.gone.retain(|name| declared.iter().any(|wanted| wanted.id == *name));
-        let dropped: Vec<String> = instance
-            .children
-            .iter()
-            .filter(|(name, child)| child.presented.is_none() && !declared.iter().any(|wanted| wanted.id == **name))
-            .map(|(name, _)| name.clone())
-            .collect();
+        let dropped: Vec<String> = instance.children.keys().filter(|name| !declared.iter().any(|wanted| wanted.id == **name)).cloned().collect();
         for name in dropped {
             self.close_child(at, &name);
         }
@@ -24,11 +18,11 @@ impl Tree {
             if self.instances.get(&at).is_none_or(|instance| instance.gone.contains(&wanted.id)) {
                 continue;
             }
-            let wanted = Declared { grants: self.giveable(at, &wanted.grants), ..wanted.clone() };
+            let wanted = Declared { grants: wanted.grants.iter().filter(|grant| self.has(at, grant)).cloned().collect(), ..wanted.clone() };
             let Some(instance) = self.instances.get_mut(&at) else { return };
             match instance.children.get_mut(&wanted.id) {
-                Some(child) if child.presented.is_none() => {
-                    let had = child.declared.replace(wanted.clone()).unwrap_or_default();
+                Some(child) => {
+                    let had = std::mem::replace(&mut child.declared, wanted.clone());
                     let id = child.id;
                     if had.props != wanted.props {
                         if let Some(child) = self.instances.get_mut(&id) {
@@ -39,11 +33,7 @@ impl Tree {
                     if had.grants != wanted.grants {
                         self.give(id, wanted.grants.clone());
                     }
-                    if had.place != wanted.place {
-                        self.placed(at, id, &wanted, had.place == Place::Window);
-                    }
                 }
-                Some(_) => {}
                 None => {
                     if let Err(why) = self.create(at, &wanted) {
                         if let Some(instance) = self.instances.get_mut(&at) {
@@ -62,60 +52,14 @@ impl Tree {
         }
     }
 
-    /// What of `grants` it has, to give.
-    fn giveable(&self, at: Id, grants: &[Grant]) -> Vec<Grant> {
-        grants.iter().cloned().filter_map(|grant| powers::real(grant).ok()).filter(|grant| self.has(at, grant)).collect()
-    }
-
     /// What its owner gives it now: its plugin's told, and what it gives those it owns is only
     /// what it still has.
-    pub(super) fn give(&mut self, at: Id, grants: Vec<Grant>) {
+    fn give(&mut self, at: Id, grants: Vec<Grant>) {
         let Some(instance) = self.instances.get_mut(&at) else { return };
-        instance.given = grants;
+        instance.given = grants.clone();
         let declared = instance.declared.clone();
-        self.queue.push_back((at, Msg::Grants(self.grants(at))));
+        self.queue.push_back((at, Msg::Grants(grants)));
         self.own(at, declared);
-    }
-
-    /// One it owns, put in the window, or taken out of it: so long as it, and those it's under,
-    /// may.
-    fn placed(&mut self, at: Id, child: Id, wanted: &Declared, was_there: bool) {
-        if at == self.root {
-            return;
-        }
-        match wanted.place {
-            Place::Window if self.may_present(at) => self.present(child, at, wanted.id.clone()),
-            _ if was_there => self.withdraw(child),
-            _ => {}
-        }
-    }
-
-    fn may_present(&self, mut at: Id) -> bool {
-        while at != self.root {
-            let Some(instance) = self.instances.get(&at).filter(|instance| instance.has(&Grant::Window)) else { return false };
-            let Some((owner, _)) = &instance.owner else { return false };
-            at = *owner;
-        }
-        true
-    }
-
-    /// The root's: one another owns, shown in the window as a session of its own.
-    fn present(&mut self, child: Id, owner: Id, name: String) {
-        let Some(root) = self.instances.get_mut(&self.root) else { return };
-        if root.children.values().any(|had| had.id == child) {
-            return;
-        }
-        self.presented += 1;
-        root.children.insert(format!("p{}", self.presented), Child { id: child, declared: None, presented: Some((owner, name)) });
-    }
-
-    fn withdraw(&mut self, child: Id) {
-        if let Some(root) = self.instances.get_mut(&self.root) {
-            root.children.retain(|_, shown| shown.presented.is_none() || shown.id != child);
-        }
-        if self.shown == Some(child) {
-            self.shown = None;
-        }
     }
 
     /// One it declares, started: what it's saved as, if it's saved; its plugin's, if not.
@@ -157,37 +101,25 @@ impl Tree {
         Ok(())
     }
 
-    /// `id` as `wanted`, its: placed as it says.
     fn adopt(&mut self, at: Id, id: Id, wanted: &Declared) {
         if let Some(instance) = self.instances.get_mut(&at) {
-            instance.children.insert(wanted.id.clone(), Child { id, declared: Some(wanted.clone()), presented: None });
+            instance.children.insert(wanted.id.clone(), Child { id, declared: wanted.clone() });
         }
-        self.placed(at, id, wanted, false);
     }
 
-    /// One it has, closed; one presented, closed by its owner.
-    pub(super) fn close_child(&mut self, at: Id, name: &str) {
+    fn close_child(&mut self, at: Id, name: &str) {
         let Some(child) = self.instances.get_mut(&at).and_then(|instance| instance.children.remove(name)) else { return };
-        match child.presented {
-            Some((owner, there)) => self.end_child(owner, &there),
-            None => self.close(child.id),
-        }
-    }
-
-    /// One it owns, closed though it declares it (from the window, say): it's told, to let it go.
-    pub(super) fn end_child(&mut self, at: Id, name: &str) {
-        let Some(instance) = self.instances.get_mut(&at).filter(|instance| instance.children.contains_key(name)) else { return };
-        instance.gone.push(name.to_string());
-        self.close_child(at, name);
-        self.queue.push_back((at, Msg::Ended(name.to_string())));
+        self.close(child.id);
     }
 
     /// It's closed, and all it owns: its agents stop, and it's let go of once it's done.
     fn close(&mut self, at: Id) {
-        self.withdraw(at);
+        if self.shown == Some(at) {
+            self.shown = None;
+        }
         let Some(instance) = self.instances.get_mut(&at) else { return };
         (instance.owner, instance.closing) = (None, true);
-        let owned: Vec<String> = instance.children.iter().filter(|(_, child)| child.presented.is_none()).map(|(name, _)| name.clone()).collect();
+        let owned: Vec<String> = instance.children.keys().cloned().collect();
         for name in owned {
             self.close_child(at, &name);
         }
@@ -220,7 +152,6 @@ impl Tree {
                 waiting: instance.unseen && !self.working_in(child.id),
                 busy: self.busy(child.id),
                 blank: self.blank(child.id),
-                presented: child.presented.is_some(),
                 presence: instance.presence.clone(),
                 session: instance.session,
             })

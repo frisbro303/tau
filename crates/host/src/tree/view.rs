@@ -1,27 +1,18 @@
-//! Making the world match how its plugin says it is: its title, what it shows, what it offers,
-//! the instances it owns, its agents, and what it's subscribed to.
+//! Making the world match how its plugin says it is: its title, what it shows, the instances it
+//! owns, and its agents.
 
-use std::sync::atomic::Ordering;
-
-use tau_protocol::{Command, Shown, Sub};
+use tau_protocol::{Command, Shown};
 
 use super::*;
 
 impl Tree {
     pub(super) fn apply(&mut self, at: Id, view: tau_protocol::View) {
-        let tau_protocol::View { title, listed, ui, blocks, presence, offers, children, agents, subs } = view;
+        let tau_protocol::View { title, listed, ui, blocks, presence, children, agents } = view;
         let Some(instance) = self.instances.get_mut(&at) else { return };
         (instance.title, instance.listed, instance.presence) = (title, listed, presence);
-        if instance.offers != offers {
-            instance.offers = offers.clone();
-            if let Some((owner, name)) = instance.owner.clone() {
-                self.queue.push_back((owner, Msg::Offered { child: name, tools: offers }));
-            }
-        }
         self.show_blocks(at, blocks);
         self.own(at, children);
         self.set_up(at, agents);
-        self.subscribe(at, subs);
         let ui = ui.unwrap_or(Node::Column(vec![]));
         let Some(instance) = self.instances.get_mut(&at) else { return };
         if instance.ui.as_ref() != Some(&ui) {
@@ -80,44 +71,13 @@ impl Tree {
         }
         instance.set_up = agents;
     }
-
-    /// What it's subscribed to: the paths it watches, and how often it's told the time.
-    fn subscribe(&mut self, at: Id, subs: Vec<Sub>) {
-        let watched: Vec<String> = subs.iter().filter_map(|sub| if let Sub::Watch(path) = sub { Some(path.clone()) } else { None }).collect();
-        let Some(instance) = self.instances.get_mut(&at) else { return };
-        instance.watches.retain(|watch| watched.contains(&watch.path));
-        let new: Vec<String> = watched.into_iter().filter(|path| !instance.watches.iter().any(|watch| watch.path == *path)).collect();
-        for path in new {
-            if let Some(failed) = self.watch(at, path) {
-                self.queue.push_back((at, failed));
-            }
-        }
-        let every = subs.iter().find_map(|sub| if let Sub::Clock { every } = sub { Some((*every).max(100)) } else { None });
-        let Some(instance) = self.instances.get_mut(&at) else { return };
-        if every == instance.clock {
-            return;
-        }
-        instance.clock = every;
-        let run = instance.clock_run.fetch_add(1, Ordering::Relaxed) + 1;
-        let Some(every) = every else { return };
-        self.queue.push_back((at, clock()));
-        let (inbox, going) = (self.inbox.clone(), instance.clock_run.clone());
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(every));
-                if going.load(Ordering::Relaxed) != run || !inbox.send(Event::Tick(at, run)) {
-                    break;
-                }
-            }
-        });
-    }
 }
 
 /// The child a layout shows: in the window's, the session shown.
 pub fn shown_child(node: &Node) -> Option<String> {
     match node {
         Node::Child { id, .. } => Some(id.clone()),
-        Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().find_map(shown_child),
+        Node::Row { children, .. } | Node::Column(children) => children.iter().find_map(shown_child),
         Node::Frame(frame) => frame.children.iter().find_map(shown_child),
         Node::Over { under, .. } => shown_child(under),
         _ => None,

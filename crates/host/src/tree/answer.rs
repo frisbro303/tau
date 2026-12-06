@@ -1,14 +1,14 @@
 //! What a plugin answered: the world made to match how it is, what it asked for done, and what
 //! comes of it told. What's the screen's is handed out.
 
-use tau_protocol::{Message, To};
+use tau_protocol::{Request, To};
 
 use super::*;
 
 impl Tree {
     pub(super) fn answered(&mut self, at: Id, answer: Answer) {
         for skipped in &answer.skipped {
-            self.note(at, skipped);
+            eprintln!("tau: {} asked for what tau couldn't read: {skipped}", self.instances.get(&at).map_or("?", |instance| instance.plugin()));
         }
         let Some(instance) = self.instances.get_mut(&at) else { return };
         if !instance.runner.current(&answer) {
@@ -58,82 +58,36 @@ impl Tree {
                 }
                 screen(self, cmd)
             }
-            Cmd::Edit { .. } | Cmd::Select { .. } | Cmd::Mark { .. } | Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Check { .. } => screen(self, cmd),
-            Cmd::Pick(_) if !self.has(at, &Grant::Pick) => Some(refused("ask you to pick a file")),
+            Cmd::FocusField(_) | Cmd::Scroll(_) => screen(self, cmd),
             Cmd::Copy(_) if !self.has(at, &Grant::Clipboard) => Some(refused("use the clipboard")),
-            Cmd::Pick(_) | Cmd::Copy(_) => screen(self, cmd),
+            Cmd::Copy(_) => screen(self, cmd),
             Cmd::Agent(id, command) => {
                 let heard = self.instances.get_mut(&at)?.agents.command(id, command);
                 heard.map(|heard| Msg::Agent(id, heard))
             }
             Cmd::Send { to: To::Owner, body } => {
                 let (owner, name) = self.instances.get(&at)?.owner.clone()?;
-                self.said(at, owner, &body);
                 self.queue.push_back((owner, Msg::Child { id: name, body }));
                 None
             }
             Cmd::Send { to: To::Child(name), body } => {
-                let child = self.instances.get(&at)?.children.get(&name)?;
-                match child.presented.clone() {
-                    // The manager's, to one another presents: closed, its owner's told.
-                    Some((owner, there)) if body == Message::Close => self.end_child(owner, &there),
-                    _ => {
-                        let id = child.id;
-                        self.said(at, id, &body);
-                        self.queue.push_back((id, Msg::Owner(body)));
-                    }
-                }
+                let child = self.instances.get(&at)?.children.get(&name)?.id;
+                self.queue.push_back((child, Msg::Owner(body)));
                 None
             }
-            Cmd::Go(name) => {
-                let child = self.instances.get(&at)?.children.get(&name).filter(|child| child.present())?.id;
-                self.go(at, child);
-                None
-            }
-            Cmd::Ask(request) if at != self.root => {
-                self.asked(at, request);
-                None
-            }
-            Cmd::Ask(request) => self.ask(request),
-            Cmd::Read(path) => {
-                let text = self.may_use(at, &path).and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()));
-                Some(Msg::Read { path, text })
-            }
-            Cmd::Write { path, text } => {
-                let done = self.may_use(at, &path).and_then(|file| powers::write(&file, &text).map_err(|e| e.to_string()));
-                Some(Msg::Wrote { path, done })
-            }
-            Cmd::List(path) => {
-                let files = self.may_use(at, &path).and_then(|folder| files(&folder).map_err(|e| e.to_string()));
-                Some(Msg::Files { path, files })
-            }
-            Cmd::Remember(text) => {
-                let memory = self.memory(at).ok_or_else(|| "there's nowhere to keep it".to_string());
-                let kept = memory.and_then(|file| powers::remember(&file, &text).map_err(|e| e.to_string()));
-                kept.err().map(|why| Msg::Failed(format!("Couldn't remember that: {why}")))
-            }
+            Cmd::Ask(request) if at == self.root => self.ask(request),
+            Cmd::Ask(_) => Some(refused("ask what's the manager's")),
             Cmd::ListPlugins => Some(Msg::Plugins(match crate::plugins::ready() {
                 Some(loaded) => crate::plugins::report(&loaded),
                 None => "The plugins are still loading.".into(),
             })),
-            Cmd::Inspect if !self.has(at, &Grant::Inspect) => Some(refused("see the tree")),
-            Cmd::Inspect => Some(self.inspected()),
             Cmd::Save => self.save_session(at).err().map(|why| Msg::Failed(format!("Couldn't save the conversation: {why}"))),
-            Cmd::Wake { after, tag } => {
-                let inbox = self.inbox.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(after));
-                    inbox.send(Event::Woke(at, tag));
-                });
-                None
-            }
         }
     }
 
-    /// What the manager asks that only it may: done here.
+    /// What the manager asks of tau.
     fn ask(&mut self, request: Request) -> Option<Msg> {
         match request {
-            Request::Find | Request::Go(_) | Request::Relaunch => None,
             Request::ReloadPlugins => Some(self.reload_plugins()),
             Request::Sessions => Some(Msg::Sessions(self.listed())),
             Request::Commands => {

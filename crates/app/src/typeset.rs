@@ -16,7 +16,7 @@
 //! and its links clicked ([`crate::pick`]).
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -86,8 +86,6 @@ struct Look {
     colors: Vec<String>,
     /// Code alone (a tool's command or output): no box around it, no margin.
     bare: bool,
-    /// Math in an editor: its text size, in hundredths of a point, on a page as small as it is.
-    math: u32,
 }
 
 struct Job {
@@ -114,7 +112,6 @@ static WAKE: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
 
 thread_local! {
     static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FAILED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn ready() -> UnboundedReceiver<()> {
@@ -122,11 +119,6 @@ pub fn ready() -> UnboundedReceiver<()> {
     *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
     DIRTY.store(false, Ordering::Relaxed);
     receive
-}
-
-/// What of the replies typeset since this was last asked didn't, and why.
-pub fn take_failed() -> Vec<(String, String)> {
-    FAILED.take()
 }
 
 pub fn take_pending() -> bool {
@@ -157,7 +149,6 @@ fn look(width: f32, scale: f32, zoom: f32, t: &Theme) -> Look {
         scale_x100: (scale * 100.).round() as u32,
         colors,
         bare: false,
-        math: 0,
     }
 }
 
@@ -181,19 +172,9 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
         // The block being written: what's open in it, closed for now.
         let writing = streaming && i + 1 == count;
         let typst = if writing { repair(text) } else { text.to_string() };
-        let piece = piece(&mut state, format!("{slot}-{i}"), typst, text, writing, &look);
-        if let Shown::Failed(text, why) = &piece {
-            FAILED.with_borrow_mut(|failed| failed.push((text.clone(), why.clone())));
-        }
-        shown.push(piece);
+        shown.push(piece(&mut state, format!("{slot}-{i}"), typst, text, writing, &look));
     }
     shown
-}
-
-/// A whole document, typeset as one: until it compiles again, as it last did.
-pub fn document(slot: &str, source: &str, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
-    let look = look(width, window.scale_factor(), crate::zoom::get(), t);
-    piece(&mut state(), slot.to_string(), source.to_string(), source, true, &look)
 }
 
 /// `text` as code, whole (a tool's command, or what it said): in `lang`'s colors, or
@@ -207,31 +188,6 @@ pub fn code(slot: &str, text: &str, lang: Option<&str>, color: Hsla, width: f32,
 pub fn diff(slot: &str, diff: &str, lang: Option<&str>, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
     let look = Look { bare: true, ..look(width, window.scale_factor(), crate::zoom::get(), t) };
     piece(&mut state(), slot.to_string(), diff_source(diff, lang, t), diff, false, &look)
-}
-
-/// `source` (`$x^2$`, say) as it'll look in an editor: `size` pixels in `color`, at `scale`
-/// pixels to a pixel; none till it's typeset, or if it can't be.
-pub fn math(source: &str, size: f32, color: Hsla, scale: f32, t: &Theme) -> Option<Page> {
-    let mut look = look(100., scale, 1., t);
-    look.colors[0] = hex(color);
-    look.math = (size * 100.).round() as u32;
-    let mut state = state();
-    let key = {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (source, &look).hash(&mut h);
-        h.finish()
-    };
-    match state.done.get(&key) {
-        Some(Ok(page)) => Some(page.clone()),
-        Some(Err(_)) => None,
-        None => {
-            if state.asked.insert(key, ()).is_none() {
-                let job = Job { key, slot: format!("math-{key}"), source: source.to_string(), look };
-                state.send.get_or_insert_with(start).send(job).ok();
-            }
-            None
-        }
-    }
 }
 
 fn diff_source(diff: &str, lang: Option<&str>, t: &Theme) -> String {
@@ -510,37 +466,6 @@ fn next(receive: &Receiver<Job>) -> Option<Vec<Job>> {
     Some(newest)
 }
 
-/// What Typst finds wrong in `source`, in the background: told to `done`, unless a newer one of
-/// the same `key` (whose it is, and which of theirs) is asked before it's begun.
-pub fn check(key: (u64, String), source: String, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
-    type Asked = ((u64, String), String, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
-    static CHECKER: OnceLock<Mutex<Sender<Asked>>> = OnceLock::new();
-    let checker = CHECKER.get_or_init(|| {
-        let (send, receive) = channel::<Asked>();
-        std::thread::spawn(move || {
-            let mut world = world::Doc::new();
-            let mut waiting: VecDeque<Asked> = VecDeque::new();
-            loop {
-                if waiting.is_empty() {
-                    let Ok(asked) = receive.recv() else { return };
-                    waiting.push_back(asked);
-                }
-                while let Ok(newer) = receive.try_recv() {
-                    match waiting.iter_mut().find(|asked| asked.0 == newer.0) {
-                        Some(older) => *older = newer,
-                        None => waiting.push_back(newer),
-                    }
-                }
-                if let Some((_, source, done)) = waiting.pop_front() {
-                    done(world.check(&source));
-                }
-            }
-        });
-        Mutex::new(send)
-    });
-    checker.lock().unwrap_or_else(|e| e.into_inner()).send((key, source, Box::new(done))).ok();
-}
-
 /// Below a page's last baseline, in points: room for descenders, which Typst's height
 /// leaves out (it ends at the baseline). Enough for a first-level heading's.
 const BELOW: f32 = 7.;
@@ -568,12 +493,7 @@ fn preamble(look: &Look) -> String {
          #set enum(numbering: n => text(fill: {accent})[#n.])\n",
         width = look.width,
         accent = c(7),
-        code_block = if look.math > 0 {
-            format!(
-                "#set page(width: auto, height: auto, margin: (x: 1pt, y: 2pt), fill: none)\n#set text(size: {}pt, top-edge: \"ascender\", bottom-edge: \"descender\")",
-                look.math as f32 / 100.
-            )
-        } else if look.bare {
+        code_block = if look.bare {
             format!("#set page(margin: (x: 0pt, top: 0pt, bottom: {BELOW}pt))")
         } else {
             format!("#show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)")
@@ -647,19 +567,6 @@ mod world {
             }
         }
 
-        /// What Typst finds wrong in `source`, compiled as it is.
-        pub fn check(&mut self, source: &str) -> Vec<tau_protocol::Problem> {
-            self.main = Source::new(id("/main.typ"), source.to_string());
-            let compiled = typst::compile::<PagedDocument>(&*self);
-            let errors = compiled.output.err().unwrap_or_default();
-            let all = errors.iter().map(|e| (e, true)).chain(compiled.warnings.iter().map(|w| (w, false)));
-            all.filter_map(|(found, error)| {
-                let range = typst::WorldExt::range(&*self, found.span)?;
-                Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
-            })
-            .collect()
-        }
-
         /// `source`, typeset as `look` says, or why not.
         pub fn typeset(&mut self, source: &str, look: &Look) -> Result<Page, String> {
             let document = self.laid_out(source, look)?;
@@ -706,10 +613,7 @@ mod world {
                 return Ok(document);
             }
             let (top, under) = (if look.bare { 0. } else { 2. }, BELOW as f64);
-            let roomier = match look.math > 0 {
-                true => format!("#set page(margin: (x: 1pt, top: {}pt, bottom: {}pt))\n", 2. + above + 0.5, 2. + below + 0.5),
-                false => format!("#set page(margin: (x: 0pt, top: {}pt, bottom: {}pt))\n", top + above + 0.5, under + below + 0.5),
-            };
+            let roomier = format!("#set page(margin: (x: 0pt, top: {}pt, bottom: {}pt))\n", top + above + 0.5, under + below + 0.5);
             self.compile(&format!("{}{roomier}{source}\n", preamble(look)))
         }
 

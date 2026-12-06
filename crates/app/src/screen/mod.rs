@@ -15,7 +15,7 @@
 //! (`blocks`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -35,7 +35,6 @@ mod outs;
 mod tests;
 
 use fields::*;
-use outs::*;
 
 use crate::nodes::{Host, Place, draw};
 use crate::theme::{Theme, theme};
@@ -105,20 +104,15 @@ pub(crate) struct Screen {
     focus_order: Vec<String>,
     /// Its `ui`, as its fields were made for it.
     laid: Option<Node>,
-    /// Changes typed in its fields that its plugin hasn't answered yet: what it asks for in
-    /// them is moved past these. What told it, the field, and what changed in an editor (a
-    /// line's changes are told whole).
-    unanswered: Vec<(u64, String, Option<Changed>)>,
+    /// What's been typed in its fields that its plugin hasn't answered yet: what told it, and
+    /// the field.
+    unanswered: Vec<(u64, String)>,
     scroll: ScrollHandle,
     transcript: crate::transcript::Layout,
     /// Kept at the end, as what was opened is typeset.
     pinned: bool,
-    /// What of its blocks didn't typeset, and its plugin's been told so.
-    untypeset: HashSet<(u64, String, String)>,
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
-    /// What the one it's in puts where it has [`Node::Beside`].
-    beside: Vec<Node>,
     drawn_blocks: RefCell<Option<AnyElement>>,
 }
 
@@ -135,9 +129,7 @@ impl Screen {
             scroll: ScrollHandle::new(),
             transcript: Default::default(),
             pinned,
-            untypeset: HashSet::new(),
             ending: false,
-            beside: vec![],
             drawn_blocks: RefCell::default(),
         }
     }
@@ -229,14 +221,13 @@ impl Tau {
 
     /// It's told: what's typed is kept till it's answered.
     fn send(&mut self, at: Id, msg: Msg, cx: &mut Context<Self>) {
-        let edited = match &msg {
-            Msg::Edited { field, from, to, text } => Some((field.clone(), Some(Changed { from: *from, to: *to, len: text.len() }))),
-            Msg::Typed { field, .. } => Some((field.clone(), None)),
+        let typed = match &msg {
+            Msg::Typed { field, .. } => Some(field.clone()),
             _ => None,
         };
         let sent = self.tree.tell(at, msg);
-        if let Some((field, changed)) = edited {
-            self.screen(at, cx).unanswered.push((sent, field, changed));
+        if let Some(field) = typed {
+            self.screen(at, cx).unanswered.push((sent, field));
         }
     }
 
@@ -250,7 +241,7 @@ impl Tau {
         // A selection is this one's blocks, no one else's.
         crate::pick::forget();
         match self.focused_field(at) {
-            Some(field) => field.view.focus(window, cx),
+            Some(field) => field.line.read(cx).focus(window),
             None => self.take_keys(at, window),
         }
         if let Some(field) = self.first_field(at).cloned() {
@@ -287,7 +278,7 @@ impl Tau {
         fn over(node: &Node) -> bool {
             match node {
                 Node::Over { .. } => true,
-                Node::Row { children, .. } | Node::Column(children) | Node::Split(children) => children.iter().any(over),
+                Node::Row { children, .. } | Node::Column(children) => children.iter().any(over),
                 Node::Frame(frame) => frame.children.iter().any(over),
                 _ => false,
             }
@@ -343,23 +334,21 @@ impl Tau {
         }
     }
 
-    /// Before it's drawn: a screen for each instance on it, what goes beside each, and their
-    /// blocks drawn (as they scroll, they're its to keep).
+    /// Before it's drawn: a screen for each instance on it, and their blocks drawn (as they scroll, they're its to keep).
     fn prepare(&mut self, at: Id, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.screen(at, cx);
         let Some(instance) = self.tree.get(at).filter(|instance| instance.asking().is_none()) else { return };
         let Some(ui) = instance.ui().cloned() else { return };
         let (mut placed, mut blocks) = (vec![], None);
-        blocks::placed(&ui, 1., &mut placed, &mut blocks);
-        for (name, beside) in placed {
+        blocks::placed(&ui, &mut placed, &mut blocks);
+        for name in placed {
             if let Some(child) = self.tree.child(at, &name) {
-                self.screen(child, cx).beside = beside;
                 self.prepare(child, width, window, cx);
             }
         }
-        if let Some((empty, share)) = blocks {
+        if let Some(empty) = blocks {
             crate::pick::frame();
-            let drawn = self.draw_blocks(at, empty.cloned().as_ref(), width * share, window, cx);
+            let drawn = self.draw_blocks(at, empty.cloned().as_ref(), width, window, cx);
             *self.screen(at, cx).drawn_blocks.borrow_mut() = Some(drawn);
         }
     }
@@ -387,11 +376,7 @@ impl Tau {
 }
 
 impl Host for Tau {
-    fn press(&mut self, at: Id, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if outer {
-            self.tree.press(at, what, true);
-            return self.flush(window, cx);
-        }
+    fn press(&mut self, at: Id, what: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.tree.get(at).is_some_and(|instance| instance.asking().is_some()) {
             match what.as_str() {
                 "always" | "allow" => self.tree.allow(at, what == "always"),
@@ -422,13 +407,9 @@ impl Host for Tau {
 
     fn field(&self, at: Id, id: &str) -> AnyElement {
         match self.screens.get(&at).and_then(|screen| screen.fields.get(id)) {
-            Some(field) => field.view.element(),
+            Some(field) => div().w_full().child(field.line.clone()).into_any_element(),
             None => div().into_any_element(),
         }
-    }
-
-    fn beside(&self, at: Id) -> &[Node] {
-        self.screens.get(&at).map(|screen| screen.beside.as_slice()).unwrap_or_default()
     }
 
     fn blocks(&self, at: Id) -> AnyElement {

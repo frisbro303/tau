@@ -381,8 +381,6 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
             match session_plugin(&file) {
                 Ok(Some(fingerprint)) if valid(&name) => {
-                    let skills = manifest(&file).map(|manifest| manifest.skills).unwrap_or_default();
-                    add_skills(&mut loaded, &file, skills.into_iter().map(|s| Skill { name: s.name, description: s.description, text: s.text }).collect());
                     loaded.sessions.push(Available { name, file, fingerprint });
                     continue;
                 }

@@ -1,9 +1,7 @@
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tau_protocol::{Flags, Key, Message, Shown, Step, Text, To, View as Shape};
 
-use super::powers::{real, write};
 use super::*;
 
 /// A plugin for the tests: it keeps what it's told and started with, is as `shape` says, and
@@ -85,7 +83,7 @@ fn go(tree: &mut Tree, at: Id, script: &Script, cmds: Vec<Cmd>, shape: Option<Sh
     if let Some(shape) = shape {
         *script.shape.lock().unwrap() = shape;
     }
-    tree.press(at, "go".into(), false);
+    tree.tell(at, Msg::Pressed("go".into()));
 }
 
 fn owning(children: Vec<Declared>) -> Shape {
@@ -146,45 +144,15 @@ fn a_plugin_not_yet_allowed_is_told_nothing() {
     let root = tree.open_root(Opening { from, ..Opening::of(script.plugin()) });
     assert!(tree.get(root).unwrap().asking().is_some());
     tree.say("hello".into());
-    tree.press(root, "open".into(), false);
+    tree.tell(root, Msg::Pressed("open".into()));
     assert!(tree.blank(root) && tree.get(root).unwrap().blocks().is_empty());
     assert!(script.told().is_empty() && script.flags.lock().unwrap().is_none());
 }
 
 #[test]
-fn only_files_given_can_be_used() {
-    let dir = std::env::temp_dir().join(format!("tau-granted-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("in/deeper")).unwrap();
-    std::fs::write(dir.join("in/a.typ"), "a").unwrap();
-    std::fs::write(dir.join("out.typ"), "b").unwrap();
-    let picked = [real(Grant::Files(dir.join("in").display().to_string())).unwrap(), Grant::Models];
-    let path = |rest: &str| dir.join(rest).display().to_string();
-    assert!(usable(&picked, &path("in/a.typ")).is_ok());
-    assert!(usable(&picked, &path("in/new.typ")).is_ok(), "a new file in a given folder");
-    assert!(usable(&picked, &path("in/deeper/../a.typ")).is_ok());
-    assert!(usable(&picked, &path("out.typ")).is_err());
-    assert!(usable(&picked, &path("in/../out.typ")).is_err(), "out by going up");
-    assert!(usable(&picked, &path("in/..")).is_err());
-    assert!(usable(&picked, &path("in/new/newer/b.json")).is_ok(), "in folders not made yet");
-    assert!(usable(&picked, &path("in/new/../../out.typ")).is_err(), "nor up out of those");
-    assert!(usable(&picked, "in/a.typ").is_err(), "not a full path");
-    let home = std::env::home_dir().unwrap();
-    assert_eq!(from_home("~/.tau/tutor"), home.join(".tau/tutor"));
-    assert_eq!(from_home("~"), home);
-    assert_eq!(from_home("~other/x"), PathBuf::from("~other/x"));
-    assert!(usable(&Grant::all(), &path("out.typ")).is_ok(), "the manager's has all");
-    write(&dir.join("in/a.typ"), "new").unwrap();
-    assert_eq!(std::fs::read_to_string(dir.join("in/a.typ")).unwrap(), "new");
-    write(&usable(&picked, &path("in/new/newer/b.json")).unwrap(), "{}").unwrap();
-    assert_eq!(std::fs::read_to_string(dir.join("in/new/newer/b.json")).unwrap(), "{}");
-    assert_eq!(files(&dir.join("in")).unwrap(), ["a.typ", "deeper/", "new/"]);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn those_declared_are_owned_and_messages_and_grants_go_only_along_the_tree() {
     let (owner, kid, grandkid) = (Script::default(), Script::default(), Script::default());
-    let (mut tree, root) = rooted(&owner, vec![Grant::Models, Grant::Files("/tmp".into())]);
+    let (mut tree, root) = rooted(&owner, vec![Grant::Models]);
     kid.as_plugin(&mut tree, "kid");
     grandkid.as_plugin(&mut tree, "grandkid");
     *kid.shape.lock().unwrap() = owning(vec![declared("g", "grandkid", vec![Grant::Models])]);
@@ -276,27 +244,6 @@ fn a_new_session_is_not_opened_over_a_blank_one() {
 }
 
 #[test]
-fn one_put_in_the_window_is_shown_there_and_closed_by_its_owner() {
-    let mut tree = tree();
-    let (chat, editor) = (chat(&mut tree), Script::default());
-    editor.as_plugin(&mut tree, "editor");
-    let placed = Declared { place: tau_protocol::Place::Window, ..declared("ed", "editor", vec![]) };
-    *chat.shape.lock().unwrap() = owning(vec![placed]);
-    let root = tree.open_manager();
-    let presented = tree.get(root).unwrap().children.iter().find(|(_, child)| child.presented.is_some()).map(|(id, _)| id.clone());
-    let presented = presented.expect("in the window");
-    assert!(tree.told.iter().any(|o| o.id == presented && o.presented), "the manager's told: {:?}", tree.told);
-    let msg = tree.perform(root, 0, Cmd::Send { to: To::Child(presented.clone()), body: Message::Close });
-    assert!(msg.is_none());
-    tree.settle();
-    assert!(editor.was_told(&Msg::Closing), "closed by its owner");
-    assert!(chat.was_told(&Msg::Ended("ed".into())));
-    assert!(!names(&tree, root).contains(&presented));
-    let s1 = tree.child(root, "s1").unwrap();
-    assert!(names(&tree, s1).is_empty(), "not started again while it's declared");
-}
-
-#[test]
 fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     let (owner, kid) = (Script::default(), Script::default());
     *owner.saves.lock().unwrap() = Some(r#"{"mine":1}"#.into());
@@ -311,7 +258,7 @@ fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     let saved = store().load(id).unwrap();
     let kid_session = tree.get(child).unwrap().session().unwrap();
     assert_eq!(saved["model"], serde_json::json!({ "mine": 1 }));
-    assert_eq!(saved["children"], serde_json::json!([{ "id": "k", "session": kid_session, "present": false }]));
+    assert_eq!(saved["children"], serde_json::json!([{ "id": "k", "session": kid_session }]));
     assert_eq!(store().load(kid_session).unwrap()["model"], "kid's own");
 
     let (again, again_kid) = (Script::default(), Script::default());
@@ -321,25 +268,6 @@ fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     tree.open_root(Opening { saved: Some((id, saved)), ..Opening::of(again.plugin()) });
     assert_eq!(again.flags.lock().unwrap().as_ref().unwrap().saved.as_deref(), Some(r#"{"mine":1}"#));
     assert_eq!(again_kid.flags.lock().unwrap().as_ref().unwrap().saved.as_deref(), Some("kid's own"), "what it owned, resumed");
-}
-
-#[test]
-fn the_tree_and_what_is_said_in_it_are_seen_only_if_given() {
-    let (owner, kid) = (Script::default(), Script::default());
-    let (mut tree, root) = rooted(&owner, vec![Grant::Models]);
-    kid.as_plugin(&mut tree, "kid");
-    go(&mut tree, root, &owner, vec![], Some(owning(vec![declared("k", "kid", vec![Grant::Inspect])])));
-    let child = tree.child(root, "k").unwrap();
-    go(&mut tree, child, &kid, vec![Cmd::Send { to: To::Owner, body: Message::Text("seen".into()) }], None);
-    go(&mut tree, child, &kid, vec![Cmd::Inspect], None);
-    assert!(kid.told().iter().any(|msg| matches!(msg, Msg::Failed(why) if why.contains("see the tree"))), "not the owner's to give");
-    tree.instances.get_mut(&child).unwrap().given.push(Grant::Inspect);
-    go(&mut tree, child, &kid, vec![Cmd::Inspect], None);
-    let inspected = kid.told().into_iter().rev().find(|msg| matches!(msg, Msg::Inspected { .. }));
-    let Some(Msg::Inspected { tree: listed, said }) = inspected else { panic!("{inspected:?}") };
-    let seen: Vec<(u64, u8)> = listed.iter().map(|instance| (instance.id, instance.depth)).collect();
-    assert_eq!(seen, [(root, 0), (child, 1)], "from the root, itself in it");
-    assert!(said.iter().any(|said| (said.from, said.to) == (child, root) && said.what.contains("seen")));
 }
 
 #[test]

@@ -107,23 +107,6 @@ fn fits(file: &PathBuf) -> bool {
     fits
 }
 
-/// The tools that open an instance of a plugin, of all the plugins allowed.
-pub fn openers() -> Vec<tau_protocol::Opener> {
-    let mut all = vec![];
-    for plugin in available() {
-        let openers = plugin.manifest().map(|manifest| manifest.openers).unwrap_or_default();
-        all.extend(openers.into_iter().filter(|opener| serde_json::from_str::<Value>(&opener.schema).is_ok_and(|schema| schema["type"] == "object")).map(|opener| {
-            tau_protocol::Opener {
-                plugin: plugin.name.clone(),
-                tool: tau_protocol::Tool { name: opener.name, description: opener.description, schema: opener.schema },
-                file: opener.file,
-                models: opener.models,
-            }
-        }));
-    }
-    all
-}
-
 /// The plugins' commands; one not run before, to start, so it's asked about.
 pub fn commands() -> Vec<tau_protocol::Offered> {
     let mut all = vec![];
@@ -309,7 +292,6 @@ mod tests {
         let manifest = crate::plugins::manifest(&chat_file()).unwrap();
         assert_eq!((manifest.name.as_str(), manifest.protocol.as_str()), ("chat", tau_protocol::PROTOCOL));
         assert_eq!(manifest.commands.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["New chat"]);
-        assert!(manifest.openers.is_empty(), "chat has none");
     }
 
     fn chat_file() -> PathBuf {

@@ -28,9 +28,9 @@ pub fn block(id: BlockId, node: Node, growing: bool) -> Shown {
     Shown { id, growing, node: Some(node) }
 }
 
-/// Where the child `id`, placed inline, is drawn.
+/// Where the child `id` is drawn.
 pub fn child(id: &str) -> Node {
-    Node::Child { id: id.into(), beside: vec![] }
+    Node::Child { id: id.into() }
 }
 
 /// An `App`, run as a plugin: what it shows is told whole but for blocks as they were last told.

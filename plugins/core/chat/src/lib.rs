@@ -13,16 +13,8 @@
 //! A background job finishing is told to the model as a steer is; if it's idle, that
 //! starts a turn.
 //!
-//! Its agent is its own: a model, set up as tau, with tau's tools and those offered it. It's set
-//! up once the chat may use the models and tau's tools, and anew between turns when more are
-//! offered. What it's told it's to know (`Context`) goes with what's sent next.
-//!
-//! It's a session: what it shows is its own, and the rest is done by those it owns, each with
-//! only what it's given: what it learns from replies that didn't typeset (`mistakes`, if it's
-//! installed: tau doesn't ship it), and the sessions its agent opens with the plugins' openers
-//! (a sezai, say), shown beside it. It's the way between them and its agent: tools they offer
-//! go to it, and its calls to them back; what they say the model's to know goes with what's
-//! sent next; what didn't typeset goes to all of them.
+//! Its agent is its own: a model, set up as tau, with tau's tools, once the chat may use the
+//! models and tau's tools.
 
 mod commands;
 mod items;
@@ -32,14 +24,12 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tau_protocol::{
-    Agent, Child, Cmd, Command, Entry, Fill, Flags, Frame, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Opener, Place, Presence, Scroll, Setup,
-    Shown, Text, Tone, To, View, When,
+    Agent, Cmd, Command, Entry, Fill, Flags, Frame, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown, Text, Tone,
+    View, When,
 };
 use tau_sdk::App;
 
 use items::{Item, Tool};
-
-const MISTAKES: &str = "mistakes";
 
 const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, ⌘⇧P for commands)";
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
@@ -61,14 +51,6 @@ pub fn instructions() -> String {
     )
 }
 
-/// What's to go with what's sent next, under a tag.
-#[derive(Clone, Debug, PartialEq)]
-struct Context {
-    tag: String,
-    about: String,
-    texts: Vec<String>,
-}
-
 /// What happens to what's still queued when the turn ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterTurn {
@@ -76,16 +58,6 @@ enum AfterTurn {
     Send,
     /// It goes back in the prompt: the user stopped the turn.
     GiveBack,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Opened {
-    id: String,
-    plugin: String,
-    file: Option<String>,
-    models: bool,
-    #[serde(default)]
-    input: Value,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -96,10 +68,6 @@ pub struct Chat {
     usage: Option<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    opened: Vec<Opened>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    opens: u64,
     #[serde(skip)]
     titled: bool,
     #[serde(skip)]
@@ -124,20 +92,6 @@ pub struct Chat {
     typed: String,
     #[serde(skip)]
     granted: Vec<Grant>,
-    #[serde(skip)]
-    tools: Vec<(String, tau_protocol::Tool)>,
-    #[serde(skip)]
-    openers: Vec<Opener>,
-    #[serde(skip)]
-    setup: Vec<tau_protocol::Tool>,
-    #[serde(skip)]
-    context: Vec<Context>,
-    #[serde(skip)]
-    loaded: usize,
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
 }
 
 impl App for Chat {
@@ -149,10 +103,8 @@ impl App for Chat {
     fn init(flags: Flags) -> (Chat, Vec<Cmd>) {
         let mut chat: Chat = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         chat.titled = chat.title.is_some() || !chat.items.is_empty();
-        chat.loaded = chat.items.len();
-        (chat.granted, chat.openers) = (flags.grants, flags.openers);
+        chat.granted = flags.grants;
         chat.props(&flags.props);
-        chat.setup = chat.tools();
         (chat, vec![])
     }
 
@@ -164,18 +116,8 @@ impl App for Chat {
     }
 
     fn view(&self) -> View {
-        let has = |grant: &Grant| self.granted.iter().any(|mine| mine.covers(grant));
-        let agents = (has(&Grant::Models) && has(&Grant::Tools))
-            .then(|| Agent { id: MAIN, setup: Setup { instructions: instructions(), offered: self.setup.clone(), ..Setup::default() } });
-        let mut children = vec![Child { id: MISTAKES.into(), plugin: MISTAKES.into(), optional: true, ..Child::default() }];
-        children.extend(self.opened.iter().map(|opened| {
-            let mut grants: Vec<Grant> = opened.file.iter().map(|path| Grant::Files(path.clone())).collect();
-            if opened.models {
-                grants.push(Grant::Models);
-            }
-            let grants = grants.into_iter().filter(has).collect();
-            Child { id: opened.id.clone(), plugin: opened.plugin.clone(), props: opened.input.clone(), grants, place: Place::Window, ..Child::default() }
-        }));
+        let has = |grant: &Grant| self.granted.contains(grant);
+        let agents = (has(&Grant::Models) && has(&Grant::Tools)).then(|| Agent { id: MAIN, setup: Setup { instructions: instructions(), ..Setup::default() } });
         View {
             title: self.title.clone().unwrap_or_default(),
             listed: true,
@@ -183,7 +125,6 @@ impl App for Chat {
             blocks: (0..self.items.len()).map(|ix| self.block(ix)).collect(),
             presence: Some(Presence { actions: commands::actions(&self.models, &self.model), status: Some(self.status()), ..Presence::default() }),
             agents: agents.into_iter().collect(),
-            children,
             ..View::default()
         }
     }
@@ -204,30 +145,12 @@ impl Chat {
             Msg::Plugins(report) => self.say(report, out),
             Msg::Agent(MAIN, heard) => self.heard(heard, out),
             Msg::Owner(Message::Text(said)) => self.say(said, out),
-            Msg::Owner(Message::Context { tag, about, text, alone }) => self.know(tag, about, text, alone),
             Msg::Owner(Message::Do(what)) => {
                 if let Some((name, arg)) = commands::parse(&what) {
                     self.run_command(name, arg, out);
                 }
             }
             Msg::Props(props) => self.props(&props),
-            Msg::Child { id, body } => self.told_by(id, body, out),
-            Msg::Offered { child, tools } => {
-                self.tools.retain(|(by, _)| *by != child);
-                self.tools.extend(tools.into_iter().map(|tool| (child.clone(), tool)));
-                self.retool();
-            }
-            Msg::Ended(id) => {
-                self.tools.retain(|(by, _)| *by != id);
-                self.opened.retain(|opened| opened.id != id);
-            }
-            Msg::Untypeset { block, text, why } if block as usize >= self.loaded && matches!(self.items.get(block as usize), Some(Item::Reply(_))) => {
-                let told = Message::Untypeset { text, why };
-                let owned = [MISTAKES.to_string()].into_iter().chain(self.opened.iter().map(|opened| opened.id.clone()));
-                for id in owned {
-                    out.push(Cmd::Send { to: To::Child(id), body: told.clone() });
-                }
-            }
             Msg::Grants(grants) => self.granted = grants,
             Msg::Failed(why) => self.push(Item::Error(why)),
             Msg::Closing => {
@@ -246,81 +169,8 @@ impl Chat {
         }
     }
 
-    /// The tools its agent may call: the plugins' openers, and what those it owns offer.
-    fn tools(&self) -> Vec<tau_protocol::Tool> {
-        self.openers.iter().map(|opener| opener.tool.clone()).chain(self.tools.iter().map(|(_, tool)| tool.clone())).collect()
-    }
-
-    fn retool(&mut self) {
-        if !self.working {
-            self.setup = self.tools();
-        }
-    }
-
-    fn open(&mut self, name: &str, input: String) -> Result<String, String> {
-        let Some(opener) = self.openers.iter().find(|opener| opener.tool.name == name).cloned() else {
-            return Err(format!("nothing here answers `{name}`"));
-        };
-        let file = match &opener.file {
-            Some(field) => {
-                let given: Value = serde_json::from_str(&input).unwrap_or_default();
-                match given[field].as_str().filter(|path| path.starts_with('/')) {
-                    Some(path) => Some(path.to_string()),
-                    None => return Err(format!("`{field}` is to be a full path.")),
-                }
-            }
-            None => None,
-        };
-        let what = file.clone().unwrap_or_else(|| opener.plugin.clone());
-        if file.is_some() && self.opened.iter().any(|opened| opened.plugin == opener.plugin && opened.file == file) {
-            return Ok(format!("{what} was open already, in a session of its own beside this one: the user goes to it with ⌥Tab."));
-        }
-        self.opens += 1;
-        let id = format!("{}:{}", opener.plugin, self.opens);
-        let input = serde_json::from_str(&input).unwrap_or_default();
-        self.opened.push(Opened { id, plugin: opener.plugin.clone(), file, models: opener.models, input });
-        Ok(format!("{what} is open in a session of its own beside this one: the user goes to it with ⌥Tab."))
-    }
-
     fn agent(&mut self, command: Command, out: &mut Vec<Cmd>) {
         out.push(Cmd::Agent(MAIN, command));
-    }
-
-    fn know(&mut self, tag: String, about: String, text: String, alone: bool) {
-        match self.context.iter_mut().find(|context| context.tag == tag) {
-            Some(context) => {
-                if alone {
-                    context.texts.clear();
-                }
-                context.about = about;
-                context.texts.push(text);
-            }
-            None => self.context.push(Context { tag, about, texts: vec![text] }),
-        }
-    }
-
-    /// `prompt`, and what the model's to know with it, each under its tag.
-    fn with_context(&mut self, prompt: String) -> String {
-        let mut told = prompt;
-        for Context { tag, about, texts } in self.context.drain(..) {
-            told.push_str(&format!("\n\n<{tag}>\n"));
-            if !about.is_empty() {
-                told.push_str(&format!("{about}\n"));
-            }
-            told.push_str(&format!("{}\n</{tag}>", texts.join("\n")));
-        }
-        told
-    }
-
-    /// What one it owns says.
-    fn told_by(&mut self, id: String, body: Message, out: &mut Vec<Cmd>) {
-        match body {
-            Message::Context { tag, about, text, alone } => self.know(tag, about, text, alone),
-            Message::Answer { call, result } => self.agent(Command::Return { call, result }, out),
-            Message::Close => self.opened.retain(|opened| opened.id != id),
-            Message::Text(said) => self.say(said, out),
-            _ => {}
-        }
     }
 
     fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) {
@@ -343,14 +193,7 @@ impl Chat {
                     self.start_turn(String::new(), out);
                 }
             }
-            Heard::Asks { call, name, input } if self.openers.iter().any(|opener| opener.tool.name == name) => {
-                let result = self.open(&name, input);
-                self.agent(Command::Return { call, result }, out);
-            }
-            Heard::Asks { call, name, input } => match self.tools.iter().find(|(_, tool)| tool.name == name) {
-                Some((by, _)) => out.push(Cmd::Send { to: To::Child(by.clone()), body: Message::Call { call, name, input } }),
-                None => self.agent(Command::Refuse { call, why: format!("nothing here answers `{name}`") }, out),
-            },
+            Heard::Asks { call, name, .. } => self.agent(Command::Refuse { call, why: format!("nothing here answers `{name}`") }, out),
             Heard::Text(text) => self.reply(text),
             Heard::Steered(said) => {
                 for text in said {
@@ -550,7 +393,7 @@ impl Chat {
                 self.agent(Command::Clear, out);
                 out.push(Cmd::Save);
                 self.items.clear();
-                (self.usage, self.titled, self.loaded) = (None, false, 0);
+                (self.usage, self.titled) = (None, false);
                 self.say("Started over.".into(), out);
             }
             "copy" => match self.items.iter().rev().find_map(|item| if let Item::Reply(text) = item { Some(text.clone()) } else { None }) {
@@ -575,14 +418,12 @@ impl Chat {
             self.user(prompt.clone());
             out.push(Cmd::Scroll(Scroll::End));
         }
-        let prompt = self.with_context(prompt);
         self.agent(Command::Run(prompt), out);
     }
 
     fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Cmd>) {
         let stopped = self.stopping.take();
         self.working = false;
-        self.setup = self.tools();
         self.queued.clear();
         if stopped == Some(AfterTurn::GiveBack) {
             self.push(Item::Note("Stopped.".into()));
@@ -646,10 +487,6 @@ mod tests {
 
     fn agent(command: Command) -> Cmd {
         Cmd::Agent(MAIN, command)
-    }
-
-    fn from(chat: &mut Running, id: &str, body: Message) -> Step {
-        chat.update(Msg::Child { id: id.into(), body }, 0)
     }
 
     fn send(chat: &mut Running, text: &str, when: When) -> Step {
@@ -749,96 +586,20 @@ mod tests {
         assert_eq!(fresh().save(), None, "nothing said: nothing to save");
     }
 
-    fn tool(name: &str) -> tau_protocol::Tool {
-        tau_protocol::Tool { name: name.into(), description: String::new(), schema: "{}".into() }
-    }
-
     #[test]
     fn its_agent_is_there_once_it_may_use_the_models_and_the_tools() {
         let (mut chat, first) = opened(None, vec![Grant::Models]);
-        assert!(view(&first).agents.is_empty());
-        assert_eq!(view(&first).children[0], Child { id: MISTAKES.into(), plugin: MISTAKES.into(), optional: true, ..Child::default() });
+        assert!(view(&first).agents.is_empty() && view(&first).children.is_empty());
         let given = chat.update(Msg::Grants(vec![Grant::Models, Grant::Tools]), 0);
         assert!(setup(&given).unwrap().instructions.contains("You are tau"));
     }
 
     #[test]
-    fn what_is_offered_its_agent_is_taken_up_between_turns() {
+    fn a_call_it_wasnt_given_is_refused() {
         let mut chat = fresh();
-        let offered = |chat: &mut Running, tools: Vec<tau_protocol::Tool>| chat.update(Msg::Offered { child: "sezai:1".into(), tools }, 0);
-        assert_eq!(setup(&offered(&mut chat, vec![tool("look")])).unwrap().offered, [tool("look")], "idle: at once");
-        send(&mut chat, "go", When::Next);
-        send(&mut chat, "then", When::Later);
-        assert_eq!(setup(&offered(&mut chat, vec![tool("look"), tool("more")])).unwrap().offered, [tool("look")], "not while a turn runs");
-        let ended = done(&mut chat, &[]);
-        assert_eq!(setup(&ended).unwrap().offered, [tool("look"), tool("more")], "before the next turn, which this update starts");
-        assert_eq!(started(&ended), Some("then"));
-    }
-
-    #[test]
-    fn what_didnt_typeset_goes_to_those_it_owns_and_what_they_say_to_the_agent() {
-        let mut chat = fresh();
-        send(&mut chat, "price?", When::Next);
-        hear(&mut chat, Heard::Text("It costs $5.".into()), 0);
-        done(&mut chat, &[]);
-        let reply = model(&chat).items.iter().position(|item| matches!(item, Item::Reply(_))).unwrap() as u64;
-        let untypeset = || Msg::Untypeset { block: reply, text: "It costs $5.".into(), why: "unclosed delimiter".into() };
-        let failed = chat.update(untypeset(), 0);
-        let told = Message::Untypeset { text: "It costs $5.".into(), why: "unclosed delimiter".into() };
-        assert!(failed.cmds.contains(&Cmd::Send { to: To::Child(MISTAKES.into()), body: told }));
-        let context = |tag: &str, text: &str, alone| Message::Context { tag: tag.into(), about: format!("About {tag}:"), text: text.into(), alone };
-        assert!(from(&mut chat, MISTAKES, context("typst-failed", "- a", false)).cmds.is_empty(), "it goes with what's sent next");
-        from(&mut chat, MISTAKES, context("typst-lessons", "old", true));
-        from(&mut chat, MISTAKES, context("typst-failed", "- b", false));
-        from(&mut chat, MISTAKES, context("typst-lessons", "new", true));
-        chat.update(Msg::Owner(context("tutor", "the slide", true)), 0);
-        let run = send(&mut chat, "hi", When::Next);
-        let told = "hi\n\n<typst-failed>\nAbout typst-failed:\n- a\n- b\n</typst-failed>\n\n<typst-lessons>\nAbout typst-lessons:\nnew\n</typst-lessons>\n\n<tutor>\nAbout tutor:\nthe slide\n</tutor>";
-        assert_eq!(started(&run), Some(told), "a chat's owner tells it what's in front of the user, too");
-        assert!(shown(&run).contains("\"hi\""), "what's shown is what was typed");
-        done(&mut chat, &[]);
-        assert_eq!(started(&send(&mut chat, "again", When::Next)), Some("again"), "once");
-        let (mut again, _) = opened(chat.save(), vec![]);
-        assert!(again.update(untypeset(), 0).cmds.is_empty(), "a reply from before isn't told again");
-    }
-
-    #[test]
-    fn a_tool_offered_is_called_on_who_offered_it() {
-        let mut chat = fresh();
-        chat.update(Msg::Offered { child: "sezai:1".into(), tools: vec![tool("look")] }, 0);
         send(&mut chat, "write", When::Next);
-        let asks = |name: &str| Heard::Asks { call: "c".into(), name: name.into(), input: "{}".into() };
-        let call = Message::Call { call: "c".into(), name: "look".into(), input: "{}".into() };
-        assert!(hear(&mut chat, asks("look"), 0).cmds.contains(&Cmd::Send { to: To::Child("sezai:1".into()), body: call }));
-        let answered = from(&mut chat, "sezai:1", Message::Answer { call: "c".into(), result: Ok("open".into()) });
-        assert!(answered.cmds.contains(&agent(Command::Return { call: "c".into(), result: Ok("open".into()) })));
-        assert!(matches!(&hear(&mut chat, asks("else"), 0).cmds[..], [Cmd::Agent(_, Command::Refuse { .. }), ..]));
-        chat.update(Msg::Ended("sezai:1".into()), 0);
-        assert!(matches!(&hear(&mut chat, asks("look"), 0).cmds[..], [Cmd::Agent(_, Command::Refuse { .. }), ..]), "gone");
-    }
-
-    #[test]
-    fn an_opener_called_opens_its_plugin_beside_the_chat_with_the_file_alone() {
-        let tool = tau_protocol::Tool { name: "open_sezai".into(), description: String::new(), schema: r#"{"type": "object"}"#.into() };
-        let opener = Opener { plugin: "sezai".into(), tool: tool.clone(), file: Some("path".into()), models: true };
-        let mut chat = Running::default();
-        let grants = vec![Grant::Files("/".into()), Grant::Models, Grant::Tools, Grant::Window];
-        let first = chat.init(Flags { grants, openers: vec![opener], ..Flags::default() }, 0);
-        assert_eq!(setup(&first).unwrap().offered, [tool]);
-        send(&mut chat, "write", When::Next);
-        let asks = |path: &str| Heard::Asks { call: "c".into(), name: "open_sezai".into(), input: json!({ "path": path }).to_string() };
-        let returned = |step: &Step| step.cmds.iter().find_map(|c| if let Cmd::Agent(_, Command::Return { result, .. }) = c { Some(result.clone()) } else { None });
-        assert!(matches!(returned(&hear(&mut chat, asks("a.typ"), 0)), Some(Err(_))), "a full path");
-        let asked = hear(&mut chat, asks("/d/a.typ"), 0);
-        assert!(matches!(returned(&asked), Some(Ok(said)) if said.contains("/d/a.typ")));
-        let sezai = view(&asked).children.iter().find(|child| child.plugin == "sezai").unwrap().clone();
-        assert_eq!(sezai.grants, [Grant::Files("/d/a.typ".into()), Grant::Models], "the file alone, and the models");
-        assert_eq!((sezai.place, sezai.props), (Place::Window, json!({ "path": "/d/a.typ" })));
-        assert_eq!(view(&hear(&mut chat, asks("/d/a.typ"), 0)).children.len(), 2, "open already");
-        let (again, _) = opened(chat.save(), vec![]);
-        assert_eq!(model(&again).opened.len(), 1, "it comes back with it");
-        chat.update(Msg::Ended(sezai.id), 0);
-        assert_eq!(view(&hear(&mut chat, asks("/d/a.typ"), 0)).children.len(), 2, "closed, it opens again");
+        let asks = Heard::Asks { call: "c".into(), name: "look".into(), input: "{}".into() };
+        assert!(matches!(&hear(&mut chat, asks, 0).cmds[..], [Cmd::Agent(_, Command::Refuse { .. }), ..]));
     }
 
     #[test]
