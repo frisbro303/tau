@@ -156,7 +156,7 @@ impl App for Today {
         let agents = if self.able { vec![Agent { id: PLANNER, setup: Setup { instructions: guide::INSTRUCTIONS.into(), tools: None, approve: false } }] } else { vec![] };
         let blocks = vec![block(0, self.head(), false), block(1, self.fixed(), false), block(2, self.todos(), false)];
         let field = Node::Field { id: ADD.into(), placeholder: "Add a to-do (↵), or tell the planner something (⌘↵)…".into() };
-        let bar = div().row().gap(12).center().pad(16, 6).fill(Color::Surface).child(field).child(button("Plan again", "plan"));
+        let bar = div().row().gap(12).center().pad(16, 6).fill(Color::Surface).child(field);
         let ui = div().grow().child(Node::Blocks { empty: None }).child(bar);
         View { title: "Today".into(), ui: Some(ui.into()), blocks, presence: Some(self.presence()), agents, ..View::default() }
     }
