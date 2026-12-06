@@ -13,8 +13,6 @@ use crate::{NEW_PER_DAY, SHEET, Tutor, page};
 /// How wide a page is, and the answer key beside the sheet.
 const PAGE: u16 = 640;
 const KEY: u16 = 380;
-/// How large what's written on the sheet is.
-const WRITING: u8 = 17;
 
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
@@ -174,15 +172,15 @@ impl Tutor {
         let measure = page::read(&self.text);
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
-            width: None,
-            page: None,
+            width: Some(measure.text_width.round() as u16),
+            page: Some(measure.width.round() as u16),
             font: Some(measure.font.clone()),
-            size: Some(WRITING),
+            size: Some(measure.size.round() as u8),
             leading: Some((measure.leading * 100.).round() as u16),
             keys: self.keys(),
         });
         let hint = div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim));
-        let paper = div().grow().child(question).child(hint).child(div().grow().pad(28, 10).child(editor));
+        let paper = div().grow().child(question).child(hint).child(editor);
         let answer_key = div().grow().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: Some(Box::new(self.blank_side())) });
         div().grow().child(self.header()).child(div().row().grow().child(paper).child(answer_key)).child(self.bar()).into()
     }
@@ -263,8 +261,10 @@ impl Tutor {
     fn bar(&self) -> Node {
         let Some(sheet) = &self.sheet else { return div().into() };
         let mut bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border);
+        let errors = self.problems.iter().filter(|problem| problem.error).count();
         bar = match &self.failed {
             Some(failed) => bar.child(text(failed).color(Color::Danger).grow()),
+            None if errors > 0 => bar.child(text(format!("{errors} Typst {}", if errors == 1 { "error" } else { "errors" })).size(12).color(Color::Danger).grow()),
             None => bar.child(div().grow()),
         };
         bar = bar.child(button("Ask", "⌘/", "ask", false));
