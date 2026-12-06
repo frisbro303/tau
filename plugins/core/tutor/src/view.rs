@@ -56,6 +56,28 @@ fn label(said: &str) -> Node {
     text(said.to_uppercase()).size(11).color(Color::Dim).bold().into()
 }
 
+/// A course's Typst: its pictures' paths (`figures/x.svg`) from its folder.
+fn taught(course: &Course, source: &str) -> Node {
+    typst(&located(&course.folder, source))
+}
+
+/// `source` with the paths of what it shows from `folder`, unless they're whole already.
+pub fn located(folder: &str, source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find("image(\"") {
+        let (before, after) = rest.split_at(at + "image(\"".len());
+        out.push_str(before);
+        if !after.starts_with(['/', '~']) && !after.starts_with("http") {
+            out.push_str(folder.trim_end_matches('/'));
+            out.push('/');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn typst(source: &str) -> Node {
     Node::Typst { source: source.to_string(), whole: false }
 }
@@ -180,7 +202,7 @@ impl Tutor {
     /// A slide: a page of the book, its references at the foot.
     fn slide(&self) -> Vec<Shown> {
         let Some((course, concept)) = self.concept() else { return vec![] };
-        let mut page = vec![label("New"), text(&concept.title).size(24).bold().into(), typst(&concept.slide)];
+        let mut page = vec![label("New"), text(&concept.title).size(24).bold().into(), taught(course, &concept.slide)];
         if !concept.cites.is_empty() {
             let refs = concept.cites.iter().map(|cite| text(course.reference(cite)).size(12).color(Color::Dim).into());
             page.push(div().gap(2).pad(0, 10).rule(Color::Border).children(refs.collect::<Vec<Node>>()).into());
@@ -190,13 +212,13 @@ impl Tutor {
 
     /// The sheet: the question, typeset, over the room to write; the answer key beside it.
     fn sheet_layout(&self) -> Node {
-        let Some((_, _, card)) = self.card() else { return div().into() };
+        let Some((course, _, card)) = self.card() else { return div().into() };
         let kind = match card.kind {
             Kind::Recall => "Recall",
             Kind::Problem => "Problem",
             Kind::Write => "Explain",
         };
-        let question = div().gap(8).pad(28, 16).child(label(kind)).child(typst(&format!("#set text(size: 1.1em)\n{}", card.q)));
+        let question = div().gap(8).pad(28, 16).child(label(kind)).child(taught(course, &format!("#set text(size: 1.1em)\n{}", card.q)));
         let measure = page::read(&self.text);
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
@@ -246,7 +268,7 @@ impl Tutor {
         let mut blocks = vec![];
         let shown_steps = if sheet.turned { 0 } else { sheet.peeked };
         for (at, step) in card.steps.iter().take(shown_steps).enumerate() {
-            blocks.push(block(at as u64, side(vec![label(&format!("Step {} of {}", at + 1, card.steps.len())), typst(step)]), false));
+            blocks.push(block(at as u64, side(vec![label(&format!("Step {} of {}", at + 1, card.steps.len())), taught(course, step)]), false));
         }
         match &sheet.marking {
             Marking::Marking => {
@@ -363,15 +385,15 @@ fn solution(course: &Course, card: &Card) -> Vec<Node> {
     let mut said = vec![label(if card.kind == Kind::Recall { "Answer" } else { "Solution" })];
     if card.kind != Kind::Recall && !card.steps.is_empty() {
         let steps: Vec<String> = card.steps.iter().map(|step| format!("+ {}", step.trim())).collect();
-        said.push(typst(&steps.join("\n")));
+        said.push(taught(course, &steps.join("\n")));
     }
     if !card.a.trim().is_empty() {
-        said.push(typst(&card.a));
+        said.push(taught(course, &card.a));
     }
     if !card.points.is_empty() {
         said.push(label("A full answer"));
         let points: Vec<String> = card.points.iter().map(|point| format!("- {}", point.trim())).collect();
-        said.push(typst(&points.join("\n")));
+        said.push(taught(course, &points.join("\n")));
     }
     if let Some(cite) = &card.cite {
         said.push(text(course.reference(cite)).size(12).color(Color::Dim).into());

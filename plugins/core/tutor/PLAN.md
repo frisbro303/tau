@@ -84,6 +84,12 @@ Courses introduce; review retains. The two are kept apart.
   today's time holds), and the time a day, to set. What's wrong with a course is under it. The tutor lists its folder every three
   seconds and reads again what's changed, so what chat writes shows up.
 - A slide is a page of the book, its references at its foot: ↵, → or ⌘↵ goes on to its cards.
+  Slides and cards teach with figures as well as words: diagrams and plots drawn in Typst
+  (cetz, fletcher, lilaq, in the text's color so they read on a dark page or a light one), tables,
+  and pictures kept in the course's `figures/`, whose paths are from the course folder.
+- Today: once a day, once the courses are read, the day's study time goes into the user's plan
+  in Today, as a to-do ("Study in Tutor": how many reviews, and the concept next), if there's
+  anything to study.
 - A card is a sheet. The question's typeset at the top, and under it is room to write, in
   Typst, the math typeset in place as it's written, as in the editor, and completed with Tab
   (`alp` → `alpha`). What's written is kept till the card's graded. Beside the sheet is the answer

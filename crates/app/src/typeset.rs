@@ -178,14 +178,30 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
     };
     let count = blocks.len();
     let mut shown = vec![];
-    for (i, block) in blocks.into_iter().enumerate() {
-        let text = &source[block];
+    let texts: Vec<&str> = blocks.into_iter().map(|block| &source[block]).collect();
+    for (i, (text, imports)) in texts.iter().zip(imported(&texts)).enumerate() {
         // The block being written: what's open in it, closed for now.
         let writing = streaming && i + 1 == count;
         let typst = if writing { repair(text) } else { text.to_string() };
-        shown.push(piece(&mut state, format!("{slot}-{i}"), typst, text, writing, &look));
+        shown.push(piece(&mut state, format!("{slot}-{i}"), format!("{imports}{typst}"), text, writing, &look));
     }
     shown
+}
+
+/// What the blocks before each import, which it has too: a package's, say, for a figure.
+fn imported(texts: &[&str]) -> Vec<String> {
+    let mut imports = String::new();
+    texts
+        .iter()
+        .map(|text| {
+            let before = imports.clone();
+            for line in text.lines().filter(|line| line.starts_with("#import ")) {
+                imports.push_str(line);
+                imports.push('\n');
+            }
+            before
+        })
+        .collect()
 }
 
 /// `source`, typeset whole, as one page with no margin (a tool's command, say): `width` pixels
@@ -1019,6 +1035,26 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
         let source = "#import \"@preview/example:0.1.0\": add\n#add(2, 3)";
         assert!(world::Doc::new().check(source, None).is_empty());
         assert!(world::Doc::new().typeset(source, &look).is_ok());
+    }
+
+    #[test]
+    #[ignore = "it downloads from Typst Universe"]
+    fn figures_as_the_tutors_guide_says() {
+        let look = look(500., 1., 1., &crate::theme::dark());
+        let mut doc = world::Doc::new();
+        for source in [
+            "#import \"@preview/cetz:0.5.3\": canvas, draw\n#context canvas({ import draw: *; set-style(stroke: text.fill); line((0, 0), (2, 1)); circle((1, 1), radius: 0.5, fill: blue.transparentize(60%)) })",
+            "#import \"@preview/fletcher:0.6.0\" as fletcher: diagram, node, edge\n#diagram(node((0, 0), $A$), edge(\"->\", $f$), node((1, 0), $B$))",
+            "#import \"@preview/lilaq:0.6.0\" as lq\n#lq.diagram(lq.plot((0, 1, 2, 3), (0, 1, 4, 9)))",
+        ] {
+            assert!(doc.typeset(source, &look).is_ok(), "{source}: {:?}", doc.typeset(source, &look).err());
+        }
+    }
+
+    #[test]
+    fn what_a_block_imports_the_ones_after_it_have_too() {
+        let had = imported(&["#import \"a.typ\": x\nA", "B", "#import \"b.typ\"", "C"]);
+        assert_eq!(had, ["", "#import \"a.typ\": x\n", "#import \"a.typ\": x\n", "#import \"a.typ\": x\n#import \"b.typ\"\n"]);
     }
 
     #[test]

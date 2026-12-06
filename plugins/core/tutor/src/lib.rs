@@ -25,7 +25,7 @@ pub mod look;
 pub mod page;
 mod pace;
 mod sheet;
-mod view;
+pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,6 +78,8 @@ pub struct Tutor {
     /// The minutes a day set aside for studying, and the slides read today (they aren't logged).
     budget: u32,
     slides: (i64, usize),
+    /// The day the study time was last put in the user's plan, in Today.
+    planned: i64,
 }
 
 impl App for Tutor {
@@ -99,7 +101,8 @@ impl App for Tutor {
         let drafts = serde_json::from_value(saved["drafts"].clone()).unwrap_or_default();
         let budget = saved["minutes"].as_u64().map_or(BUDGET, |minutes| (minutes as u32).clamp(*BUDGETS.start(), *BUDGETS.end()));
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
-        let tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, ..Tutor::default() };
+        let planned = saved["planned"].as_i64().unwrap_or_default();
+        let tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, ..Tutor::default() };
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
     }
 
@@ -150,7 +153,7 @@ impl App for Tutor {
 
     /// What's written on sheets not yet graded.
     fn save(&self) -> Option<String> {
-        Some(json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides }).to_string())
+        Some(json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned }).to_string())
     }
 }
 
@@ -206,6 +209,31 @@ impl Tutor {
         pace::room(self.left() - reviewing, pace.concept(course, at), ahead, f64::from(self.budget) * 60.)
     }
 
+    /// Once a day, once the courses are read: the day's study time put in the user's plan, in
+    /// Today, with what it's for, if there's anything to study.
+    fn plan(&mut self, out: &mut Vec<Cmd>) {
+        let today = self.today();
+        if self.clock.is_none() || self.planned == today {
+            return;
+        }
+        let (due, fit) = self.reviews();
+        let new = self.courses.iter().find(|course| self.room_for(course)).and_then(|course| Some(course.concepts.get(course.next_new()?)?.title.clone()));
+        let mut parts = vec![];
+        if fit > 0 {
+            parts.push(format!("{fit} {}", if fit == 1 { "review" } else { "reviews" }));
+        }
+        if let Some(title) = &new {
+            parts.push(format!("then {title}"));
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let minutes = self.budget.min((due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.).ceil() as u32 + if new.is_some() { self.budget } else { 0 });
+        self.planned = today;
+        let add = json!({ "title": "Study in Tutor", "why": parts.join(", "), "minutes": minutes.max(5) });
+        out.extend([Cmd::Start { plugin: "today".into(), props: json!({ "add": add, "asked": self.now }) }, Cmd::Save]);
+    }
+
     /// The time a day set aside, `by` minutes more.
     fn budget(&mut self, by: i32, out: &mut Vec<Cmd>) {
         self.budget = (self.budget as i32 + by).clamp(*BUDGETS.start() as i32, *BUDGETS.end() as i32) as u32;
@@ -229,7 +257,7 @@ impl Tutor {
             }
             out.extend(folders.into_iter().map(Cmd::List));
             if !gone.is_empty() || (self.listed.is_empty() && self.pending.is_empty()) {
-                self.assemble();
+                self.assemble(out);
             }
             return;
         }
@@ -248,7 +276,7 @@ impl Tutor {
         }
         self.listed.insert(path, stamp);
         if self.pending.is_empty() {
-            self.assemble();
+            self.assemble(out);
         }
     }
 
@@ -269,12 +297,12 @@ impl Tutor {
             self.files.insert(path, text);
         }
         if self.pending.is_empty() {
-            self.assemble();
+            self.assemble(out);
         }
     }
 
     /// The courses, from their files: reviews made meanwhile and not yet read back are kept.
-    fn assemble(&mut self) {
+    fn assemble(&mut self, out: &mut Vec<Cmd>) {
         let offset = self.clock.map_or(0, |(.., offset)| offset);
         let mut courses = vec![];
         for folder in self.listed.keys() {
@@ -329,6 +357,7 @@ impl Tutor {
         courses.sort_by(|a, b| a.outline.title.cmp(&b.outline.title));
         self.courses = courses;
         self.loaded = true;
+        self.plan(out);
     }
 
     /// Cites whose passages aren't in their source's saved text.

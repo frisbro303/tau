@@ -252,3 +252,32 @@ fn the_time_set_aside_decides_whether_a_new_concept_comes() {
     let (again, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
     assert_eq!(again.budget, 5, "kept");
 }
+
+#[test]
+fn a_courses_pictures_are_found_in_its_folder() {
+    let shown = crate::view::located(FOLDER, "#image(\"figures/a.svg\") #image(\"/abs.png\") #image(\"~/x.png\")");
+    assert_eq!(shown, format!("#image(\"{FOLDER}/figures/a.svg\") #image(\"/abs.png\") #image(\"~/x.png\")"));
+}
+
+#[test]
+fn the_days_study_time_is_put_in_the_plan_once_a_day() {
+    let (mut tutor, _) = Tutor::init(Flags::default());
+    tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    tutor.update(Msg::Listed { path: HOME.into(), files: Ok(vec![File { name: "groups".into(), folder: true, modified: 0 }]) }, 0);
+    let listing = files().iter().map(|(name, _)| file(name, 1)).collect();
+    tutor.update(Msg::Listed { path: FOLDER.into(), files: Ok(listing) }, 0);
+    let mut told = vec![];
+    for (name, text) in files() {
+        told.extend(tutor.update(Msg::Read { path: format!("{FOLDER}/{name}"), text: Ok(text) }, 0));
+    }
+    let planned: Vec<&serde_json::Value> = told.iter().filter_map(|cmd| if let Cmd::Start { plugin, props } = cmd { (plugin == "today").then_some(props) } else { None }).collect();
+    assert_eq!(planned.len(), 1);
+    assert_eq!((planned[0]["add"]["title"].as_str(), planned[0]["add"]["why"].as_str()), (Some("Study in Tutor"), Some("then Group")));
+    assert_eq!(planned[0]["add"]["minutes"].as_u64(), Some(20));
+    let mut again = files();
+    again[0].1 = json!({ "title": "Groups!", "concepts": ["group"] }).to_string();
+    let reread = read_folder(&mut tutor, 2, &again);
+    assert!(!reread.iter().any(|cmd| matches!(cmd, Cmd::Start { .. })), "once a day");
+    let (later, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
+    assert_eq!(later.planned, tutor.today());
+}
