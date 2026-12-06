@@ -448,11 +448,11 @@ impl Today {
         }
         let offset = self.clock.map_or(0, |(_, _, offset)| offset as i64 * 60);
         let mut when = div().row().gap(6).center().size(12);
-        match (plan.and_then(|plan| plan.checked), self.running.is_some()) {
-            (Some(at), true) => when = when.child(text(format!("Planned at {}", clock(at + offset))).color(Color::Dim)).child(text("· updating…").color(Color::Accent)),
-            (Some(at), false) => when = when.child(text(format!("Planned at {} · it looks again around {}", clock(at + offset), clock(at + offset + EVERY))).color(Color::Dim)),
-            (None, true) => when = when.child(text("Planning your days…").color(Color::Accent)),
-            (None, false) => {}
+        if self.running.is_some() {
+            when = when.child(text("●").color(Color::Accent));
+        }
+        if let Some(at) = plan.and_then(|plan| plan.checked) {
+            when = when.child(text(format!("Planned at {}, next look around {}", clock(at + offset), clock(at + offset + EVERY))).color(Color::Dim));
         }
         head = head.child(when);
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
