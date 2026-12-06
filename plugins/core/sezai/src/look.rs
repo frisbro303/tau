@@ -1,7 +1,8 @@
 //! How a Typst document looks as it's written, as in Sezai: markup fades away when the cursor
 //! isn't at it, so the prose reads clean while staying plain text. Headings are set large, strong
-//! and emphasis as they'll be, list markers as Typst draws them, and the code that sets the
-//! document up (`#set`, `#show`, `#let`, `#import`) recedes.
+//! and emphasis as they'll be, list markers as Typst draws them, math typeset (its source shown
+//! while the cursor's in it), and the code that sets the document up (`#set`, `#show`, `#let`,
+//! `#import`) recedes.
 
 use std::ops::Range;
 
@@ -90,7 +91,11 @@ impl Marking<'_> {
                 }
             }
             SyntaxKind::Equation => {
-                self.style(range, Style { mono: true, ..Style::default() });
+                let source = &self.text[range.clone()];
+                match self.touches(&range) || source.contains('\n') {
+                    true => self.style(range, Style { mono: true, ..Style::default() }),
+                    false => self.out.push(Mark { from: range.start, to: range.end, look: Look::Typeset { source: source.to_string() } }),
+                }
                 return;
             }
             SyntaxKind::Label => self.style(range, Style { mono: true, tone: Some(Tone::Dim), ..Style::default() }),

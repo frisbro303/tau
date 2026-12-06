@@ -237,16 +237,24 @@ impl Surface {
         let mut all = vec![];
         if let Some(store) = Store::new() {
             let now = SystemTime::now();
-            all.extend(store.list().into_iter().filter(|s| !open.contains(&s.id) && !s.owned).map(|s| {
+            all.extend(store.list().into_iter().filter(|s| !open.contains(&s.id) && !s.owned && s.listed).map(|s| {
                 let about = ago(now.duration_since(s.saved).unwrap_or_default());
                 Listed { target: Target::Saved(s.id), description: s.description, about }
             }));
         }
-        all.extend(available().into_iter().filter(|plugin| !tau_host::sandboxed::GIVEN.contains(&plugin.name.as_str())).map(|plugin| {
-            let about = if plugin.allowed() { "" } else { "not run before" };
-            Listed { description: format!("New {}", plugin.name), about: about.into(), target: Target::New(plugin.name) }
-        }));
         all
+    }
+
+    pub(super) fn saved_of(&self, plugin: &str, cx: &App) -> Vec<Listed> {
+        let open: Vec<u64> = self.children.values().filter_map(|child| child.view.read(cx).session).collect();
+        let Some(store) = Store::new() else { return vec![] };
+        let now = SystemTime::now();
+        store
+            .list()
+            .into_iter()
+            .filter(|s| s.plugin == plugin && !open.contains(&s.id) && !s.owned)
+            .map(|s| Listed { target: Target::Saved(s.id), description: s.description, about: ago(now.duration_since(s.saved).unwrap_or_default()) })
+            .collect()
     }
 
     /// It's being closed, and all it owns.

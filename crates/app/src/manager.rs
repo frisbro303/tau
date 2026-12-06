@@ -21,7 +21,7 @@
 //! (each one's `Presence`), and has the shown one's own status.
 
 use serde_json::{Value, json};
-use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Message, Node, Open, Peer, Plugin, Presence, Round, Shortcut, Target, Text, Tone};
+use tau_protocol::{Effect, Event, Fill, Frame, Key, Listed, Message, Node, Offered, Open, Peer, Plugin, Presence, Round, Shortcut, Target, Text, Tone};
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
 const ROWS: usize = 12;
@@ -33,12 +33,13 @@ enum Pick {
     Relaunch,
     ReloadPlugins,
     Do(u64, String),
+    Run(String, String),
     ReloadShown,
     Own(Own),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Own {
+pub(crate) enum Own {
     New,
     Close,
     Find,
@@ -47,7 +48,7 @@ enum Own {
     Later,
 }
 
-const KEYS: [(&str, Own); 8] = [
+pub(crate) const KEYS: [(&str, Own); 8] = [
     ("cmd-t", Own::New),
     ("cmd-w", Own::Close),
     ("cmd-p", Own::Find),
@@ -122,6 +123,7 @@ pub struct Manager {
     /// It's to relaunch once nothing's working.
     relaunching: bool,
     presences: Vec<(u64, Presence)>,
+    offered: Vec<Offered>,
     told_keys: Option<Vec<String>>,
 }
 
@@ -158,6 +160,7 @@ impl Manager {
             Event::Opened { saved } => {
                 let saved: Value = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 self.order = saved["order"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                out.push(Effect::ListCommands);
             }
             Event::Open(open) => {
                 self.order.retain(|key| open.iter().any(|o| o.key == *key));
@@ -208,18 +211,13 @@ impl Manager {
                     self.take(ix, &mut out);
                 }
             }
-            Event::Message { from: Peer::Child(from), body } => match body {
-                Message::Find => self.find(&mut out),
-                Message::Go(target) => self.go(target, &mut out),
-                Message::Close => self.close(from, &mut out),
-                Message::Relaunch => self.relaunch(&mut out),
-                Message::ReloadPlugins => out.push(Effect::ReloadPlugins),
-                Message::Presence(presence) => {
-                    self.presences.retain(|(key, _)| *key != from);
-                    self.presences.push((from, presence));
+            Event::Commands(offered) => self.offered = offered,
+            Event::Commanded(said) => {
+                for body in said {
+                    self.told(None, body, &mut out);
                 }
-                _ => {}
-            },
+            }
+            Event::Message { from: Peer::Child(from), body } => self.told(Some(from), body, &mut out),
             Event::Failed(said) | Event::Plugins(said) => self.say(said, &mut out),
             _ => {}
         }
@@ -232,6 +230,49 @@ impl Manager {
         out
     }
 
+    fn told(&mut self, from: Option<u64>, body: Message, out: &mut Vec<Effect>) {
+        match (body, from) {
+            (Message::Find, _) => self.find(out),
+            (Message::Go(target), _) => self.go(target, out),
+            (Message::Close, Some(from)) => self.close(from, out),
+            (Message::Relaunch, _) => self.relaunch(out),
+            (Message::ReloadPlugins, _) => {
+                out.push(Effect::ReloadPlugins);
+                out.push(Effect::ListCommands);
+            }
+            (Message::Presence(presence), Some(from)) => {
+                self.presences.retain(|(key, _)| *key != from);
+                self.presences.push((from, presence));
+            }
+            _ => {}
+        }
+    }
+
+    fn offered_keys(&self) -> Vec<(&str, &Offered)> {
+        let mut all: Vec<(&str, &Offered)> = vec![];
+        for offered in &self.offered {
+            if let Some(keys) = offered.keys.as_deref()
+                && own_key(keys).is_none()
+                && !all.iter().any(|(had, _)| *had == keys)
+            {
+                all.push((keys, offered));
+            }
+        }
+        all
+    }
+
+    fn run(&mut self, plugin: String, id: String, out: &mut Vec<Effect>) {
+        self.list = None;
+        let open = self
+            .order
+            .iter()
+            .filter_map(|&key| self.get(key))
+            .filter(|o| o.plugin == plugin)
+            .map(|o| Listed { target: Target::Open(o.key), description: o.description.clone(), about: String::new() })
+            .collect();
+        out.push(Effect::Run { plugin, id, open });
+    }
+
     fn presence(&self, key: u64) -> Option<&Presence> {
         self.presences.iter().find(|(by, _)| *by == key).map(|(_, presence)| presence)
     }
@@ -241,6 +282,7 @@ impl Manager {
         for (key, presence) in &self.presences {
             if let Some(shortcut) = &presence.shortcut
                 && own_key(&shortcut.keys).is_none()
+                && !self.offered_keys().iter().any(|(keys, _)| *keys == shortcut.keys)
                 && !all.iter().any(|(_, had)| had.keys == shortcut.keys)
             {
                 all.push((*key, shortcut));
@@ -250,7 +292,8 @@ impl Manager {
     }
 
     fn keys(&self) -> Vec<String> {
-        KEYS.iter().map(|(keys, _)| keys.to_string()).chain(self.shortcuts().into_iter().map(|(_, shortcut)| shortcut.keys.clone())).collect()
+        let offered = self.offered_keys().into_iter().map(|(keys, _)| keys.to_string());
+        KEYS.iter().map(|(keys, _)| keys.to_string()).chain(offered).chain(self.shortcuts().into_iter().map(|(_, shortcut)| shortcut.keys.clone())).collect()
     }
 
     fn own(&mut self, own: Own, out: &mut Vec<Effect>) {
@@ -278,7 +321,7 @@ impl Manager {
             Own::Commands if self.list.as_ref().is_some_and(|list| list.commands) => self.list = None,
             Own::Commands => {
                 self.list = Some(List { commands: true, ..List::default() });
-                out.push(Effect::ListSessions);
+                out.push(Effect::ListCommands);
             }
             Own::Earlier | Own::Later if self.order.len() < 2 => {}
             Own::Earlier | Own::Later => {
@@ -334,7 +377,10 @@ impl Manager {
             }
             Key::Escape => self.list = None,
             Key::Shortcut(keys) => {
-                if let Some((key, _)) = self.shortcuts().into_iter().find(|(_, shortcut)| shortcut.keys == keys) {
+                if let Some((_, offered)) = self.offered_keys().into_iter().find(|(had, _)| *had == keys) {
+                    let (plugin, id) = (offered.plugin.clone(), offered.id.clone());
+                    self.run(plugin, id, out);
+                } else if let Some((key, _)) = self.shortcuts().into_iter().find(|(_, shortcut)| shortcut.keys == keys) {
                     self.show(key, out);
                 }
             }
@@ -383,9 +429,12 @@ impl Manager {
                 description: format!("Go to {}", shortcut.name),
                 about: pretty(&shortcut.keys),
             });
-            let chat = Row { pick: Pick::Own(Own::New), description: "New chat".into(), about: keys_of(Own::New) };
-            let starts = list.more.iter().filter(|listed| matches!(&listed.target, Target::New(name) if name != "chat")).cloned().map(Row::from);
-            let all: Vec<Row> = theirs.chain(std::iter::once(chat)).chain(starts).chain(goes).chain(own_commands()).collect();
+            let offered = self.offered.iter().map(|offered| Row {
+                pick: Pick::Run(offered.plugin.clone(), offered.id.clone()),
+                description: offered.name.clone(),
+                about: offered.keys.as_deref().map(pretty).unwrap_or_else(|| offered.about.clone()),
+            });
+            let all: Vec<Row> = theirs.chain(offered).chain(goes).chain(own_commands()).collect();
             let descriptions: Vec<&str> = all.iter().map(|row| row.description.as_str()).collect();
             return matching(&descriptions, &list.typed).into_iter().map(|ix| all[ix].clone()).collect();
         }
@@ -419,8 +468,12 @@ impl Manager {
         match row.pick {
             Pick::Go(target) => self.go(target, out),
             Pick::Relaunch => self.relaunch(out),
-            Pick::ReloadPlugins => out.push(Effect::ReloadPlugins),
+            Pick::ReloadPlugins => {
+                out.push(Effect::ReloadPlugins);
+                out.push(Effect::ListCommands);
+            }
             Pick::Do(key, id) => out.push(Effect::Send { to: Peer::Child(key), body: Message::Do(id) }),
+            Pick::Run(plugin, id) => self.run(plugin, id, out),
             Pick::ReloadShown => {
                 if let Some(&key) = self.order.first() {
                     out.push(Effect::Reload(key));
@@ -647,6 +700,7 @@ mod tests {
         s.handle(Event::Message { from: Peer::Child(0), body: actions(vec![action("x", "Not this one's")]) });
         s.handle(Event::Message { from: Peer::Child(1), body: actions(vec![action("new", "New course"), action("pick", "Change folder")]) });
         s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-shift-p".into()) });
+        s.handle(Event::Commands(vec![offered("chat", "new", "New chat", None)]));
         let names: Vec<String> = s.rows().into_iter().map(|row| row.description).collect();
         assert_eq!(names[..3], ["New course", "Change folder", "New chat"]);
         assert!(!names.contains(&"Not this one's".to_string()));
@@ -672,7 +726,7 @@ mod tests {
     #[test]
     fn whats_waiting_is_named_or_counted() {
         let mut s = Manager::default();
-        s.handle(Event::Open(vec![open(0, "Fix the build"), open(1, "Seminal diffusion model papers"), open(2, "Learn"), open(3, "é".repeat(41).as_str())]));
+        s.handle(Event::Open(vec![open(0, "Fix the build"), open(1, "Seminal diffusion model papers"), open(2, "Tutor"), open(3, "é".repeat(41).as_str())]));
         s.handle(Event::Started(3));
         s.open[0].waiting = true;
         assert_eq!(s.waiting_for(0).as_deref(), Some("Fix the build waiting"));
@@ -687,9 +741,9 @@ mod tests {
     #[test]
     fn a_session_may_have_a_key_that_shows_it_from_anywhere() {
         let mut s = Manager::default();
-        s.handle(Event::Open(vec![open(0, "Chat"), open(1, "Learn")]));
+        s.handle(Event::Open(vec![open(0, "Chat"), open(1, "Tutor")]));
         s.handle(Event::Started(0));
-        let shortcut = Some(Shortcut { keys: "cmd-l".into(), name: "Learn".into() });
+        let shortcut = Some(Shortcut { keys: "cmd-l".into(), name: "Tutor".into() });
         let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Presence(Presence { shortcut, ..Presence::default() }) });
         let keys = |out: &[Effect]| out.iter().find_map(|e| if let Effect::Shortcuts(keys) = e { Some(keys.clone()) } else { None });
         assert_eq!(keys(&out).unwrap().last().map(String::as_str), Some("cmd-l"), "the window's told which keys are bound");
@@ -699,7 +753,7 @@ mod tests {
         let out = s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-l".into()) });
         assert!(out.contains(&Effect::Focus(1)));
         s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-shift-p".into()) });
-        assert!(s.rows().iter().any(|row| row.description == "Go to Learn" && row.about == "⌘L"));
+        assert!(s.rows().iter().any(|row| row.description == "Go to Tutor" && row.about == "⌘L"));
         let out = s.handle(Event::Open(vec![open(0, "Chat")]));
         assert!(!keys(&out).unwrap().contains(&"cmd-l".to_string()), "closed, its key's free");
     }
@@ -707,14 +761,14 @@ mod tests {
     #[test]
     fn a_session_says_what_waits_in_it_and_its_status_for_the_bar() {
         let mut s = Manager::default();
-        s.handle(Event::Open(vec![open(0, "Chat"), open(1, "Learn")]));
+        s.handle(Event::Open(vec![open(0, "Chat"), open(1, "Tutor")]));
         s.handle(Event::Started(0));
         let status = Node::Text(Text { text: "opus".into(), ..Text::default() });
         s.handle(Event::Message { from: Peer::Child(0), body: Message::Presence(Presence { status: Some(status), ..Presence::default() }) });
         let notice = Some("The outline to accept".into());
         let out = s.handle(Event::Message { from: Peer::Child(1), body: Message::Presence(Presence { notice, ..Presence::default() }) });
         let said = format!("{:?}", out.last());
-        assert!(said.contains("opus") && said.contains("Learn: The outline to accept"), "{said}");
+        assert!(said.contains("opus") && said.contains("Tutor: The outline to accept"), "{said}");
         let out = s.handle(Event::Pressed("waiting".into()));
         assert_eq!(focused(&out), Some(1));
         let said = format!("{:?}", out.last());
@@ -769,27 +823,34 @@ mod tests {
         assert!(relaunched(&s.handle(Event::Message { from: Peer::Child(1), body: Message::Relaunch })).is_some(), "asked again: now");
     }
 
+    fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {
+        Offered { plugin: plugin.into(), id: id.into(), name: name.into(), about: String::new(), keys: keys.map(Into::into) }
+    }
+
     #[test]
-    fn plugins_are_started_by_command_not_found() {
+    fn plugins_commands_are_theirs_and_run_by_them_not_found() {
         let mut s = Manager::default();
-        s.handle(Event::Open(vec![open(0, "a")]));
-        let listed = vec![
-            Listed { target: Target::Saved(7), description: "Fix the build".into(), about: "1h ago".into() },
-            Listed { target: Target::New("chat".into()), description: "New chat".into(), about: String::new() },
-            Listed { target: Target::New("learn".into()), description: "New learn".into(), about: String::new() },
-        ];
+        s.handle(Event::Open(vec![open(0, "a"), Open { key: 3, description: "Courses".into(), plugin: "tutor".into(), ..Open::default() }]));
+        let offered = vec![offered("chat", "new", "New chat", None), offered("tutor", "tutor", "Tutor", Some("cmd-l"))];
+        let out = s.handle(Event::Commands(offered));
+        let keys = |out: &[Effect]| out.iter().find_map(|e| if let Effect::Shortcuts(keys) = e { Some(keys.clone()) } else { None });
+        assert!(keys(&out).unwrap().contains(&"cmd-l".to_string()), "a command's keys are bound");
         s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-p".into()) });
-        s.handle(Event::Sessions(listed.clone()));
+        s.handle(Event::Sessions(vec![Listed { target: Target::Saved(7), description: "Fix the build".into(), about: "1h ago".into() }]));
         let names: Vec<String> = s.rows().into_iter().map(|row| row.description).collect();
-        assert!(names.contains(&"Fix the build".to_string()) && !names.iter().any(|name| name.starts_with("New")), "{names:?}");
+        assert!(names.contains(&"Fix the build".to_string()) && !names.contains(&"Tutor".to_string()) && !names.contains(&"New chat".to_string()), "{names:?}");
         let out = s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-shift-p".into()) });
-        assert!(out.contains(&Effect::ListSessions));
-        s.handle(Event::Sessions(listed));
+        assert!(out.contains(&Effect::ListCommands));
         let names: Vec<String> = s.rows().into_iter().map(|row| row.description).collect();
-        assert_eq!(names.iter().filter(|name| name.starts_with("New")).collect::<Vec<_>>(), ["New chat", "New learn"]);
-        assert!(!names.contains(&"Fix the build".to_string()));
-        s.handle(Event::Typed { field: "command".into(), text: "new learn".into() });
-        assert!(s.handle(Event::Key { field: None, key: Key::Enter }).contains(&Effect::Start(Target::New("learn".into()))));
+        assert!(names.contains(&"New chat".to_string()) && names.contains(&"Tutor".to_string()), "{names:?}");
+        s.handle(Event::Typed { field: "command".into(), text: "tutor".into() });
+        let tutor = Listed { target: Target::Open(3), description: "Courses".into(), about: String::new() };
+        let run = Effect::Run { plugin: "tutor".into(), id: "tutor".into(), open: vec![tutor.clone()] };
+        assert!(s.handle(Event::Key { field: None, key: Key::Enter }).contains(&run));
+        assert!(s.handle(Event::Key { field: None, key: Key::Shortcut("cmd-l".into()) }).contains(&run), "or on its keys");
+        let out = s.handle(Event::Commanded(vec![Message::Go(Target::Open(3))]));
+        assert_eq!(focused(&out), Some(3), "it says where to go");
+        assert!(s.handle(Event::Commanded(vec![Message::Go(Target::New("chat".into()))])).contains(&Effect::Start(Target::New("chat".into()))));
     }
 
     #[test]

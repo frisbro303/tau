@@ -55,7 +55,7 @@ impl Resident {
         let mut store = store(Arc::new(AtomicBool::new(false)));
         store.data_mut().deadline = Instant::now() + ANSWER;
         let session = session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|_| ANOTHER_TAU.to_string())?;
-        if session.call_protocol(&mut store).map_err(|e| e.to_string())? != tau_protocol::PROTOCOL {
+        if !tau_protocol::compatible(&session.call_protocol(&mut store).map_err(|e| e.to_string())?) {
             return Err(ANOTHER_TAU.to_string());
         }
         Ok(Self { store, session })
@@ -141,6 +141,44 @@ pub fn openers(file: &Path) -> Vec<Opener> {
     let Ok(instance) = Linker::new(engine()).instantiate(&mut store, &component) else { return vec![] };
     let Ok(openers) = instance.get_typed_func::<(), (Vec<Opener>,)>(&mut store, "openers") else { return vec![] };
     openers.call(&mut store, ()).map(|(openers,)| openers).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, PartialEq, wasmtime::component::ComponentType, wasmtime::component::Lift)]
+#[component(record)]
+pub struct Command {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub keys: Option<String>,
+}
+
+pub fn commands(file: &Path) -> Option<Vec<Command>> {
+    let component = compiled(file).ok()?;
+    let mut store = store(Arc::new(AtomicBool::new(false)));
+    store.data_mut().deadline = Instant::now() + ANSWER;
+    store.set_epoch_deadline(1);
+    let instance = Linker::new(engine()).instantiate(&mut store, &component).ok()?;
+    let commands = instance.get_typed_func::<(), (Vec<Command>,)>(&mut store, "commands").ok()?;
+    commands.call(&mut store, ()).ok().map(|(commands,)| commands)
+}
+
+pub fn command(file: &Path, id: &str, sessions: &str) -> Result<Option<String>, String> {
+    let component = compiled(file)?;
+    let mut store = store(Arc::new(AtomicBool::new(false)));
+    store.data_mut().deadline = Instant::now() + ANSWER;
+    store.set_epoch_deadline(1);
+    let instance = Linker::new(engine()).instantiate(&mut store, &component).map_err(|_| ANOTHER_TAU.to_string())?;
+    let protocol = instance.get_typed_func::<(), (String,)>(&mut store, "protocol").map_err(|_| ANOTHER_TAU.to_string())?;
+    if !tau_protocol::compatible(&protocol.call(&mut store, ()).map_err(|e| e.to_string())?.0) {
+        return Err(ANOTHER_TAU.to_string());
+    }
+    let Ok(command) = instance.get_typed_func::<(&str, &str), (String,)>(&mut store, "command") else { return Ok(None) };
+    let said = command.call(&mut store, (id, sessions)).map_err(|e| match (store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
+        (Some(why), _) => why.to_string(),
+        (None, Some(trap)) => format!("it crashed: {trap}"),
+        (None, None) => e.to_string(),
+    })?;
+    Ok(Some(said.0))
 }
 
 pub fn fingerprint(bytes: &[u8]) -> String {

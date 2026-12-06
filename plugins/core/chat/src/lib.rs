@@ -107,7 +107,7 @@ impl Plugin for Chat {
         let mut out = vec![];
         match event {
             Event::Opened { saved } => {
-                out.push(Effect::ListOpeners);
+                out.extend([Effect::Listed, Effect::ListOpeners]);
                 for (plugin, _) in helpers() {
                     if self.owned_of(plugin).is_none() {
                         out.push(if OPTIONAL.contains(&plugin) { Effect::StartIfThere(plugin.into()) } else { Effect::Start(Target::New(plugin.into())) });
@@ -528,6 +528,10 @@ impl Chat {
             "jobs" => self.agent(Command::Jobs, out),
             "plugins" => out.push(Effect::ListPlugins),
             "model" => self.agent(Command::SetModel(arg), out),
+            "title" if !arg.is_empty() => {
+                self.titled = true;
+                out.push(Effect::Describe(arg.chars().take(60).collect()));
+            }
             _ => {}
         }
     }
@@ -679,6 +683,10 @@ mod tests {
         let done = chat.handle(Event::Message { from: Peer::Owner, body: Message::Do("model claude/sonnet".into()) }, 0);
         assert!(done.contains(&agent(Command::SetModel("claude/sonnet".into()))));
         assert_eq!(started(&send(&mut chat, "/clear", When::Next)), Some("/clear"), "typed, it's said to the model");
+        let mut chat = with_owned();
+        let named = chat.handle(Event::Message { from: Peer::Owner, body: Message::Do("title Tutor: questions".into()) }, 0);
+        assert!(named.contains(&Effect::Describe("Tutor: questions".into())), "the session that started it names it");
+        assert!(!send(&mut chat, "why?", When::Next).iter().any(|e| matches!(e, Effect::Describe(_))), "and what's asked doesn't rename it");
     }
 
     #[test]
@@ -750,7 +758,7 @@ mod tests {
         }
         let context = Message::Context { tag: "typst-lessons".into(), about: String::new(), text: "escape $".into(), alone: true };
         assert_eq!(but_presence(from(&mut chat, 1, context.clone())), [Effect::Send { to: Peer::Child(0), body: context }]);
-        let learning = Message::Context { tag: "learn".into(), about: "What's studied".into(), text: "the slide".into(), alone: true };
+        let learning = Message::Context { tag: "tutor".into(), about: "What's studied".into(), text: "the slide".into(), alone: true };
         let told = chat.handle(Event::Message { from: Peer::Owner, body: learning.clone() }, 0);
         assert_eq!(but_presence(told), [Effect::Send { to: Peer::Child(0), body: learning }], "a chat's owner tells its agent what's in front of the user, too");
         let mut again = with_owned();

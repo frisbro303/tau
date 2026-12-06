@@ -70,6 +70,9 @@ impl Surface {
 
     /// What its plugin asked for, done; what comes of it, told.
     pub(super) fn answered(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        for skipped in &answer.skipped {
+            inspect::noted(self.slot, skipped);
+        }
         if !self.plugin.current(&answer) {
             return;
         }
@@ -238,6 +241,10 @@ impl Surface {
                 self.description = Some(description);
                 None
             }
+            Effect::Listed => {
+                self.listed = true;
+                None
+            }
             Effect::Save => self.save_session(cx).err().map(|why| Event::Failed(format!("Couldn't save the conversation: {why}"))),
             Effect::Agent(id, Command::Create(setup)) if !self.has(&Grant::Models) || (setup.tools != Some(vec![]) && !self.has(&Grant::Tools)) => {
                 let what = if self.has(&Grant::Models) { "tau's tools" } else { "your models" };
@@ -265,9 +272,17 @@ impl Surface {
                 cx.emit(SurfaceEvent::Idle);
                 None
             }
-            Effect::ListSessions | Effect::Focus(_) | Effect::Reload(_) | Effect::Shortcuts(_) if !self.root => Some(self.refused("manage the window")),
+            Effect::ListSessions | Effect::ListCommands | Effect::Run { .. } | Effect::Focus(_) | Effect::Reload(_) | Effect::Shortcuts(_) if !self.root => Some(self.refused("manage the window")),
             Effect::Start(Target::Open(_) | Target::Saved(_)) if !self.root => Some(self.refused("open sessions")),
             Effect::ListSessions => Some(Event::Sessions(self.listed(cx))),
+            Effect::ListCommands => Some(Event::Commands(tau_host::sandboxed::commands())),
+            Effect::Run { plugin, id, mut open } => {
+                open.extend(self.saved_of(&plugin, cx));
+                Some(match tau_host::sandboxed::command(&plugin, &id, &open) {
+                    Ok(said) => Event::Commanded(said),
+                    Err(why) => Event::Failed(format!("{plugin}: {why}")),
+                })
+            }
             Effect::ListOpeners => Some(Event::Openers(tau_host::sandboxed::openers())),
             Effect::StartIfThere(name) if tau_host::sandboxed::named(&name).is_none() => None,
             Effect::StartIfThere(name) => {

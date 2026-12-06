@@ -103,12 +103,12 @@ fn a_plugin_wanting_more_than_our_interface_isnt_loaded() {
 #[test]
 fn any_plugin_may_register_skills() {
     let plugins = setup("skills");
-    std::fs::copy(built(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/extended/learn"), "learn"), plugins.join("learn.wasm")).unwrap();
+    std::fs::copy(built(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/extended/tutor"), "tutor"), plugins.join("tutor.wasm")).unwrap();
     std::fs::copy(built(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/extended/count"), "count"), plugins.join("count.wasm")).unwrap();
     let loaded = load(&plugins);
-    assert_eq!(loaded.sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["learn"], "it's a session plugin all the same");
+    assert_eq!(loaded.sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["tutor"], "it's a session plugin all the same");
     assert_eq!(loaded.plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["count", "probe"]);
     let names: Vec<&str> = loaded.skills.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["counting", "learn-courses"], "and the probe has none");
+    assert_eq!(names, ["counting", "tutor-courses"], "and the probe has none");
     assert!(loaded.skills[1].text.contains("course.json"));
 }

@@ -27,6 +27,14 @@ pub(super) fn said(from: u64, to: u64, body: &Message) {
     }
 }
 
+pub(super) fn noted(slot: u64, what: &str) {
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    said.push_back(Said { at: crate::nodes::now(), from: slot, to: slot, what: what.to_string() });
+    while said.len() > KEPT {
+        said.pop_front();
+    }
+}
+
 impl Surface {
     /// The tree, from the root, and what's been said in it: `me`, which asked, is being changed,
     /// so it's read as it is, not looked up.

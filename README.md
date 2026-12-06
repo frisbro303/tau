@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the Typst editor and the spaced-repetition trainer are all plugins.
+- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the Typst editor and the spaced-repetition tutor are all plugins.
 
 ## Quick start
 
@@ -38,10 +38,10 @@ You can add other OpenAI-compatible servers under `"providers"` in `~/.tau/setti
 | --- | --- |
 | ⌘T / ⌘W | New chat / close it (press twice if it's working) |
 | ⌘P | Find a session |
-| ⌘⇧P | Commands, including *New …* for each plugin (chat, learn, …) |
+| ⌘⇧P | Commands, including *New …* for each plugin (chat, Tutor, …) |
 | ⌃Tab, ⌥Tab | Previous session (hold to go further back) |
 | ⌃J / ⌃K, ⌃U / ⌃D | Move through lists, or scroll |
-| ⌘L | Go to Learn, once open (plugins can register keys) |
+| ⌘L | Tutor (plugins can register commands and their keys) |
 
 ## Architecture
 
@@ -65,7 +65,7 @@ Each plugin describes its UI as a tree of plain-data nodes, and tau draws it. Pl
 
 | Extended | |
 | --- | --- |
-| `learn` | Spaced repetition: courses, worked exercises, a grader |
+| `tutor` | Spaced repetition: courses, worked exercises, a grader |
 | `calendar` | Your calendar as `.ics` files, kept by an agent that proposes events from your mail |
 | `mistakes` | Collects Typst errors in replies, locally, and feeds lessons back to the model |
 | `inspector` | Shows the plugin tree and the messages passing through it |
@@ -77,7 +77,7 @@ Plugins link nothing, not even WASI, so they can only use the host interface. An
 
 ```sh
 rustup target add wasm32-unknown-unknown
-script/plugin learn           # build plugins/extended/learn into ~/.tau/plugins/
+script/plugin tutor           # build plugins/extended/tutor into ~/.tau/plugins/
 ```
 
 Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. Plugins can also register *skills*, task instructions that the model reads on demand, and *openers*, tools that open a session of the plugin beside the chat (as `open_sezai` does).

@@ -121,7 +121,7 @@ fn only_files_given_can_be_used() {
     assert!(usable(&picked, &path("in/new/../../out.typ")).is_err(), "nor up out of those");
     assert!(usable(&picked, "in/a.typ").is_err(), "not a full path");
     let home = std::env::home_dir().unwrap();
-    assert_eq!(from_home("~/.tau/learn"), home.join(".tau/learn"));
+    assert_eq!(from_home("~/.tau/tutor"), home.join(".tau/tutor"));
     assert_eq!(from_home("~"), home);
     assert_eq!(from_home("~other/x"), PathBuf::from("~other/x"));
     assert!(usable(&Grant::all(), &path("out.typ")).is_ok(), "the manager's has all");
@@ -280,11 +280,11 @@ fn a_line_set_by_a_plugin_behind_what_was_typed_keeps_what_was_typed(cx: &mut gp
         surface.lay_out(Node::Field { id: "say".into(), placeholder: String::new() }, window, cx);
         surface.tell(Event::Pressed("ignored".into()), window, cx);
         surface.unanswered.push((surface.plugin.tell(Event::Pressed("later".into())).0 + 5, "say".into(), None));
-        let answer = Answer { effects: vec![(0, Effect::SetField { id: "say".into(), text: "stale".into() })], saved: None, told: 0, swaps: 0 };
+        let answer = Answer { effects: vec![(0, Effect::SetField { id: "say".into(), text: "stale".into() })], saved: None, told: 0, swaps: 0, skipped: vec![] };
         surface.answered(answer, window, cx);
         assert_eq!(surface.fields["say"].view.text(cx), "", "typed since: not set");
         surface.unanswered.clear();
-        let answer = Answer { effects: vec![(9, Effect::SetField { id: "say".into(), text: "now".into() })], saved: None, told: 9, swaps: 0 };
+        let answer = Answer { effects: vec![(9, Effect::SetField { id: "say".into(), text: "now".into() })], saved: None, told: 9, swaps: 0, skipped: vec![] };
         surface.answered(answer, window, cx);
         assert_eq!(surface.fields["say"].view.text(cx), "now");
     });

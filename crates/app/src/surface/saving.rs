@@ -13,6 +13,9 @@ impl Surface {
         if self.owned {
             session.insert("owned".into(), true.into());
         }
+        if self.listed {
+            session.insert("listed".into(), true.into());
+        }
         session.insert("next".into(), self.next.into());
         let children: Vec<Value> = self
             .children

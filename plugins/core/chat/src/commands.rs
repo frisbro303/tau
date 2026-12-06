@@ -19,7 +19,7 @@ pub fn actions(models: &[Model], current: &str) -> Vec<Action> {
 
 pub fn parse(id: &str) -> Option<(&'static str, String)> {
     let (name, arg) = id.trim().split_once(' ').unwrap_or((id.trim(), ""));
-    let name = COMMANDS.iter().map(|(name, _)| *name).chain(["model"]).find(|known| *known == name)?;
+    let name = COMMANDS.iter().map(|(name, _)| *name).chain(["model", "title"]).find(|known| *known == name)?;
     Some((name, arg.trim().to_string()))
 }
 
@@ -44,5 +44,6 @@ mod tests {
         assert_eq!(parse("clear"), Some(("clear", String::new())));
         assert_eq!(parse("clearly"), None);
         assert_eq!(parse("relaunch"), None, "tau's own");
+        assert_eq!(parse("title Tutor: questions"), Some(("title", "Tutor: questions".into())), "an owner names it");
     }
 }

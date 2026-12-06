@@ -32,7 +32,7 @@ use gpui::{
 use serde_json::Value;
 use tau_host::host::{Host as Agents, Incoming};
 use tau_host::jobs;
-use tau_host::sandboxed::{Available, available};
+use tau_host::sandboxed::Available;
 use tau_host::session::Store;
 use tau_protocol::{
     Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Listed, Mark, Message, Node, Open, Peer, Pick, Plugin, Round, Scroll, Target, Text, Tone, When,
@@ -71,10 +71,46 @@ pub struct Shortcut {
     pub keys: String,
 }
 
+static TAKEN: std::sync::Mutex<Vec<(String, gpui::Keystroke)>> = std::sync::Mutex::new(vec![]);
+
 pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
     let ctx = Some("Surface");
     cx.bind_keys([KeyBinding::new("escape", Stop, ctx), KeyBinding::new("cmd-c", CopySelected, ctx)]);
-    cx.bind_keys(shortcuts.iter().filter(|keys| gpui::Keystroke::parse(keys).is_ok()).map(|keys| KeyBinding::new(keys, Shortcut { keys: keys.clone() }, ctx)));
+    let own = crate::manager::KEYS.iter().map(|(keys, _)| keys.to_string());
+    let mut all: Vec<String> = own.chain(shortcuts.iter().cloned()).collect();
+    all.sort();
+    all.dedup();
+    let taken: Vec<(String, gpui::Keystroke)> = all.iter().filter_map(|keys| Some((keys.clone(), gpui::Keystroke::parse(keys).ok()?))).collect();
+    cx.bind_keys(taken.iter().map(|(keys, _)| KeyBinding::new(keys, Shortcut { keys: keys.clone() }, None)));
+    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = taken;
+}
+
+pub fn taken(pressed: &gpui::Keystroke) -> Option<String> {
+    let taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    taken.iter().find(|(_, key)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key)).map(|(keys, _)| keys.clone())
+}
+
+pub fn intercept(cx: &mut App) {
+    cx.intercept_keystrokes(|event, window, cx| {
+        let Some(keys) = taken(&event.keystroke) else { return };
+        let Some(Some(root)) = window.root::<Surface>() else { return };
+        root.update(cx, |root, cx| root.shortcut(keys, window, cx));
+        cx.stop_propagation();
+    })
+    .detach();
+    cx.on_action(|shortcut: &Shortcut, cx| {
+        let keys = shortcut.keys.clone();
+        cx.defer(move |cx| {
+            let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+            handle
+                .update(cx, |_, window, cx| {
+                    if let Some(Some(root)) = window.root::<Surface>() {
+                        root.update(cx, |root, cx| root.shortcut(keys, window, cx));
+                    }
+                })
+                .ok();
+        });
+    });
 }
 
 /// What a surface tells the one that owns it, or the window it's presented in.
@@ -140,6 +176,7 @@ pub struct Surface {
     grants: Vec<Grant>,
     /// Owned by another than the manager: saved with it, not resumed on its own.
     owned: bool,
+    listed: bool,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -181,6 +218,20 @@ impl Surface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::made(plugin, from, grants, model, saved, false, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn made(
+        plugin: Box<dyn Plugin + Send>,
+        from: Option<Available>,
+        grants: Vec<Grant>,
+        model: Option<String>,
+        saved: Option<(u64, Value)>,
+        root: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone());
         let wanted = if saved.is_some() { None } else { model.or_else(|| std::env::var("TAU_MODEL").ok()) };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Incoming>();
@@ -219,6 +270,7 @@ impl Surface {
             focus_order: vec![],
             grants,
             owned: false,
+            listed: false,
             beside: vec![],
             shown: false,
             unseen: false,
@@ -230,7 +282,7 @@ impl Surface {
             closing: vec![],
             focused: None,
             told: vec![],
-            root: false,
+            root,
             owner: WeakEntity::new_invalid(),
             owner_slot: 0,
             settling: Default::default(),
@@ -253,11 +305,12 @@ impl Surface {
             let granted = saved["granted"].as_array().into_iter().flatten().filter_map(Value::as_str);
             surface.grants.extend(granted.map(|path| Grant::Files(path.into())));
             surface.owned = saved["owned"].as_bool().unwrap_or(false);
+            surface.listed = saved["listed"].as_bool().unwrap_or(false);
             surface.next = saved["next"].as_u64().unwrap_or(0);
             let children: Vec<Value> = saved["children"].as_array().cloned().unwrap_or_default();
             surface.restore(&children, window, cx);
             if let Some(fields) = saved.as_object_mut() {
-                for ours in ["plugin", "description", "agent", "granted", "grants", "owned", "next", "children"] {
+                for ours in ["plugin", "description", "agent", "granted", "grants", "owned", "listed", "next", "children"] {
                     fields.remove(ours);
                 }
             }
@@ -286,8 +339,8 @@ impl Surface {
 
     /// The window: a surface of tau's manager, with every grant and the window's keys.
     pub fn window(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::new(Box::new(crate::manager::Manager::default()), None, Grant::all(), None, None, window, cx);
-        (this.root, this.shown) = (true, true);
+        let mut this = Self::made(Box::new(crate::manager::Manager::default()), None, Grant::all(), None, None, true, window, cx);
+        this.shown = true;
         let (finished_tx, mut finished_rx) = futures::channel::mpsc::unbounded::<jobs::Job>();
         jobs::on_finished(move |job| drop(finished_tx.unbounded_send(job.clone())));
         cx.spawn_in(window, async move |this, cx| {
@@ -503,7 +556,7 @@ impl Surface {
 
     /// A key the manager declared; with nothing held to let go of (from the menu, say, or not
     /// ⌃Tab), let go of at once.
-    fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
         self.key(Key::Shortcut(keys), window, cx);
         let held = window.modifiers();
         if !held.control && !held.alt {

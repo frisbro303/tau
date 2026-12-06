@@ -76,6 +76,15 @@ enum Kind {
     Shown,
 }
 
+/// Typeset, in place of part of a line: drawn over the room kept for it at `at` of the line as
+/// it's shown.
+#[derive(Clone)]
+struct Picture {
+    at: usize,
+    room: Pixels,
+    page: crate::typeset::Page,
+}
+
 /// A line as it's to be shown: where it is in the text, what's shown, and how.
 struct Plan {
     start: usize,
@@ -85,6 +94,7 @@ struct Plan {
     size: Pixels,
     line_height: Pixels,
     pieces: Vec<Piece>,
+    pictures: Vec<Picture>,
 }
 
 /// A line as it was laid out: its plan, its top, and its shape.
@@ -95,6 +105,7 @@ struct Shaped {
     line_height: Pixels,
     line: WrappedLine,
     pieces: Vec<Piece>,
+    pictures: Vec<Picture>,
 }
 
 impl Shaped {
@@ -211,6 +222,9 @@ impl Editor {
                     return;
                 }
                 let pressed = &event.keystroke;
+                if crate::surface::taken(pressed).is_some() {
+                    return;
+                }
                 let taken = editor.keys.iter().find(|(_, key, _)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key));
                 if let Some((name, _, act)) = taken.cloned() {
                     match act {
@@ -721,6 +735,10 @@ struct Base {
     size: Pixels,
     line_height: Pixels,
     scale: f32,
+    /// How wide a no-break space is: what room for a picture is kept with.
+    space: Pixels,
+    /// Pixels to a pixel, on the screen.
+    dpi: f32,
 }
 
 impl Base {
@@ -798,7 +816,7 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
         })
         .collect();
     let mut size = styles.iter().filter_map(|(.., style)| style.size).max();
-    let (mut shown, mut runs, mut pieces, mut at) = (String::new(), vec![], vec![], start);
+    let (mut shown, mut runs, mut pieces, mut pictures, mut at) = (String::new(), vec![], vec![], vec![], start);
     let text_piece = |from: usize, to: usize, shown: &mut String, runs: &mut Vec<TextRun>, pieces: &mut Vec<Piece>| {
         pieces.push(Piece { from, to, at: shown.len(), len: to - from, kind: Kind::Text });
         let mut cuts: Vec<usize> = styles.iter().flat_map(|(a, b, _)| [*a, *b]).filter(|cut| from < *cut && *cut < to).collect();
@@ -825,13 +843,28 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
                 runs.push(base.run(instead.len(), style, theme));
                 shown.push_str(&instead);
             }
-            _ => pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: 0, kind: Kind::Hidden }),
+            Look::Typeset { source } => match crate::typeset::math(source, f32::from(base.size), base.color, base.dpi, theme) {
+                Some(page) if base.space > px(0.) => {
+                    let room = px(page.width);
+                    let spaces = (room / base.space).ceil().max(1.) as usize;
+                    let kept = "\u{a0}".repeat(spaces);
+                    pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: kept.len(), kind: Kind::Shown });
+                    pictures.push(Picture { at: shown.len(), room: base.space * spaces as f32, page });
+                    runs.push(base.run(kept.len(), &Style::default(), theme));
+                    shown.push_str(&kept);
+                }
+                _ => text_piece(mark.from, mark.to, &mut shown, &mut runs, &mut pieces),
+            },
+            Look::Hide => pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: 0, kind: Kind::Hidden }),
+            Look::Style(_) => {}
         }
         at = mark.to;
     }
     text_piece(at, end, &mut shown, &mut runs, &mut pieces);
     let size = size.map_or(base.size, |size| px(f32::from(size)) * base.scale);
-    Plan { start, end, shown: shown.into(), runs, line_height: base.line_height * (size / base.size), size, pieces }
+    let tallest = pictures.iter().map(|picture| px(picture.page.height)).fold(px(0.), Pixels::max);
+    let line_height = (base.line_height * (size / base.size)).max(tallest);
+    Plan { start, end, shown: shown.into(), runs, line_height, size, pieces, pictures }
 }
 
 /// Each line, shaped and wrapped at `width`, under the one before.
@@ -842,7 +875,8 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
         .map(|plan| {
             let shaped = window.text_system().shape_text(plan.shown.clone(), plan.size, &plan.runs, Some(width.max(px(20.))), None);
             let line = shaped.ok().and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0))).unwrap_or_default();
-            let laid = Shaped { start: plan.start, end: plan.end, top, line_height: plan.line_height, line, pieces: plan.pieces.clone() };
+            let laid =
+                Shaped { start: plan.start, end: plan.end, top, line_height: plan.line_height, line, pieces: plan.pieces.clone(), pictures: plan.pictures.clone() };
             top += laid.height();
             laid
         })
@@ -879,8 +913,18 @@ impl Element for EditorElement {
         let theme = theme(cx);
         let style = window.text_style();
         let scale = editor.scale();
-        let base =
-            Base { font: style.font(), mono: theme.mono_font.clone(), color: style.color, size: editor.size(), line_height: editor.line_height(), scale };
+        let font = style.font();
+        let space = window.text_system().advance(window.text_system().resolve_font(&font), editor.size(), '\u{a0}').map_or(px(0.), |advance| advance.width);
+        let base = Base {
+            font,
+            mono: theme.mono_font.clone(),
+            color: style.color,
+            size: editor.size(),
+            line_height: editor.line_height(),
+            scale,
+            space,
+            dpi: window.scale_factor(),
+        };
         let plans = Rc::new(plan(&editor.text, &editor.marks, editor.marked.as_ref(), &base, theme));
         let (measured, look) = (plans.clone(), editor.look.width);
         let line_height = base.line_height;
@@ -990,6 +1034,12 @@ impl Element for EditorElement {
         for line in prepainted.lines.iter().filter(|line| visible(line)) {
             let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
             line.line.paint(at, line.line_height, TextAlign::Left, None, window, cx).ok();
+            for picture in &line.pictures {
+                let Some(place) = line.line.position_for_index(picture.at, line.line_height) else { continue };
+                let (width, height) = (px(picture.page.width), px(picture.page.height));
+                let corner = at + place + point((picture.room - width) / 2., (line.line_height - height) / 2.);
+                window.paint_image(Bounds::new(corner, size(width, height)), Default::default(), picture.page.image.clone(), 0, false).ok();
+            }
         }
         if focus.is_focused(window)
             && let Some(cursor) = prepainted.cursor.take()
@@ -1018,7 +1068,7 @@ mod tests {
     #[test]
     fn marks_hide_restyle_and_add_to_what_is_shown() {
         let theme = crate::theme::dark();
-        let base = Base { font: gpui::font("Libertinus Serif"), mono: "Menlo".into(), color: theme.foreground, size: px(15.), line_height: px(24.), scale: 1. };
+        let base = Base { font: gpui::font("Libertinus Serif"), mono: "Menlo".into(), color: theme.foreground, size: px(15.), line_height: px(24.), scale: 1., space: px(4.), dpi: 1. };
         let mark = |from, to, look| Mark { from, to, look };
         let big = Look::Style(Style { size: Some(30), bold: true, ..Style::default() });
         let ghost = Look::Show { text: " and more".into(), style: Style { tone: Some(tau_protocol::Tone::Dim), ..Style::default() } };

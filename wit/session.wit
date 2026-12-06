@@ -32,3 +32,31 @@ world opening-session {
 
   export openers: func() -> list<opener>;
 }
+
+world commanding-session {
+  include session;
+
+  record command {
+    id: string,
+    name: string,
+    about: string,
+    keys: option<string>,
+  }
+
+  export commands: func() -> list<command>;
+  export command: func(id: string, sessions: string) -> string;
+}
+
+world skilled-commanding-session {
+  include skilled-session;
+
+  record command {
+    id: string,
+    name: string,
+    about: string,
+    keys: option<string>,
+  }
+
+  export commands: func() -> list<command>;
+  export command: func(id: string, sessions: string) -> string;
+}

@@ -21,6 +21,7 @@ pub struct Answer {
     pub told: u64,
     /// How many times it had been swapped.
     pub swaps: u64,
+    pub skipped: Vec<String>,
 }
 
 enum Order {
@@ -121,7 +122,7 @@ pub fn answer(plugin: &mut (dyn Plugin + Send), events: Vec<(u64, Event)>, swaps
         effects.extend(plugin.handle(event, crate::nodes::now()).into_iter().map(|effect| (n, effect)));
     }
     let saved = effects.iter().any(|(_, effect)| matches!(effect, Effect::Save)).then(|| plugin.save());
-    Answer { effects, saved, told, swaps }
+    Answer { effects, saved, told, swaps, skipped: plugin.skipped() }
 }
 
 #[cfg(test)]

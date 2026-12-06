@@ -42,7 +42,7 @@ impl Available {
 
     pub fn open(&self) -> Sandboxed {
         let check = (!self.trusted()).then(|| self.fingerprint.clone());
-        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false }
+        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false, skipped: vec![] }
     }
 }
 
@@ -121,6 +121,52 @@ pub fn openers() -> Vec<tau_protocol::Opener> {
     all
 }
 
+pub fn commands() -> Vec<tau_protocol::Offered> {
+    static KNOWN: std::sync::Mutex<Vec<(String, Option<Vec<crate::plugins::Command>>)>> = std::sync::Mutex::new(Vec::new());
+    let mut all = vec![];
+    for plugin in available().into_iter().filter(|plugin| !GIVEN.contains(&plugin.name.as_str())) {
+        let declared = if plugin.allowed() {
+            let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+            if !known.iter().any(|(fingerprint, _)| *fingerprint == plugin.fingerprint) {
+                known.push((plugin.fingerprint.clone(), crate::plugins::commands(&plugin.file)));
+            }
+            known.iter().find(|(fingerprint, _)| *fingerprint == plugin.fingerprint).and_then(|(_, commands)| commands.clone())
+        } else {
+            None
+        };
+        match declared {
+            Some(commands) => all.extend(commands.into_iter().map(|command| tau_protocol::Offered {
+                plugin: plugin.name.clone(),
+                id: command.id,
+                name: command.name,
+                about: command.about,
+                keys: command.keys,
+            })),
+            None => all.push(tau_protocol::Offered {
+                plugin: plugin.name.clone(),
+                id: String::new(),
+                name: format!("New {}", plugin.name),
+                about: if plugin.allowed() { String::new() } else { "not run before".into() },
+                keys: None,
+            }),
+        }
+    }
+    all
+}
+
+pub fn command(plugin: &str, id: &str, sessions: &[tau_protocol::Listed]) -> Result<Vec<tau_protocol::Message>, String> {
+    let new = || vec![tau_protocol::Message::Go(tau_protocol::Target::New(plugin.into()))];
+    let Some(available) = named(plugin) else { return Err(format!("there's no plugin {plugin}")) };
+    if id.is_empty() || !available.allowed() {
+        return Ok(new());
+    }
+    let sessions = serde_json::to_string(sessions).map_err(|e| e.to_string())?;
+    match crate::plugins::command(&available.file, id, &sessions)? {
+        Some(said) => serde_json::from_str(&said).map_err(|e| format!("{plugin} said what tau can't read: {e}")),
+        None => Ok(new()),
+    }
+}
+
 /// One of tau's own, `name`. If there's none, opening it says so.
 pub fn ours(name: &str) -> Available {
     named(name).unwrap_or_else(|| Available {
@@ -154,6 +200,7 @@ pub struct Sandboxed {
     check: Option<String>,
     instance: RefCell<Option<Result<Resident, String>>>,
     told: bool,
+    skipped: Vec<String>,
 }
 
 impl Sandboxed {
@@ -211,14 +258,30 @@ impl Plugin for Sandboxed {
     }
 
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect> {
-        let effects = self.call(|instance| {
+        let asked = self.call(|instance| {
             let sent = serde_json::to_string(&event).map_err(|e| e.to_string())?;
-            serde_json::from_str(&instance.handle(&sent, now)?).map_err(|e| format!("what it asked for can't be read: {e}"))
+            serde_json::from_str::<Vec<Value>>(&instance.handle(&sent, now)?).map_err(|e| format!("what it asked for can't be read: {e}"))
         });
-        match effects {
-            Some(effects) => effects,
-            None => self.broken(&event),
+        let Some(asked) = asked else { return self.broken(&event) };
+        let mut effects = vec![];
+        for effect in asked {
+            match serde_json::from_value::<Effect>(effect.clone()) {
+                Ok(effect) => effects.push(effect),
+                Err(why) => {
+                    let mut what = effect.to_string();
+                    if let Some((cut, _)) = what.char_indices().nth(160) {
+                        what.truncate(cut);
+                        what.push('…');
+                    }
+                    self.skipped.push(format!("skipped, tau can't read it ({why}): {what}"));
+                }
+            }
         }
+        effects
+    }
+
+    fn skipped(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.skipped)
     }
 
     fn save(&self) -> Option<String> {

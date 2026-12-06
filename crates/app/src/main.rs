@@ -51,6 +51,7 @@ fn main() {
         cx.text_system().add_fonts(typst_assets::fonts().map(std::borrow::Cow::Borrowed).collect()).ok();
         zoom::load();
         keymap(cx, &[]);
+        surface::intercept(cx);
         cx.on_action(|_: &Quit, cx| {
             tau_host::jobs::kill_all();
             cx.quit();

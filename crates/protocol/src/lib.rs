@@ -1,6 +1,18 @@
 use serde::{Deserialize, Serialize};
 
-include!(concat!(env!("OUT_DIR"), "/protocol.rs"));
+// The protocol's version, "major.minor". A plugin is refused only when its major differs from
+// tau's. Raise the major only for a breaking change: a variant or field renamed, removed, or
+// given another type or meaning. Raise the minor for anything added.
+//
+// Rules for changing what's here:
+// - Never rename or remove: add, and deprecate what's replaced.
+// - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
+// - Both sides skip what they can't read: plugins an event, tau an effect.
+pub const PROTOCOL: &str = "1.0";
+
+pub fn compatible(theirs: &str) -> bool {
+    theirs.split('.').next() == PROTOCOL.split('.').next()
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -239,6 +251,15 @@ pub struct Opener {
     pub tool: Tool,
     pub file: Option<String>,
     pub models: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offered {
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub keys: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -491,6 +512,11 @@ pub enum Look {
         text: String,
         style: Style,
     },
+    /// Shown typeset by Typst in place of what's there, on its line, in the editor's size and
+    /// color: `source` is Typst (math, say: `$x^2$`). As it is till it's typeset, or if it can't be.
+    Typeset {
+        source: String,
+    },
 }
 
 /// `from..to` of an editor's text (byte offsets), as `look` says.
@@ -531,6 +557,8 @@ pub enum Event {
     Failed(String),
     Sessions(Vec<Listed>),
     Openers(Vec<Opener>),
+    Commands(Vec<Offered>),
+    Commanded(Vec<Message>),
     Closing,
     Open(Vec<Open>),
     /// A key, in a field or not.
@@ -629,11 +657,18 @@ pub enum Effect {
     },
     Clear,
     Describe(String),
+    Listed,
     Save,
     Agent(AgentId, Command),
     Copy(String),
     ListPlugins,
     ListOpeners,
+    ListCommands,
+    Run {
+        plugin: String,
+        id: String,
+        open: Vec<Listed>,
+    },
     /// The manager's: what's saved, and what can be started.
     ListSessions,
     YourTurn,
@@ -755,11 +790,20 @@ pub trait Plugin {
     fn name(&self) -> &str;
     fn handle(&mut self, event: Event, now: u64) -> Vec<Effect>;
     fn save(&self) -> Option<String>;
+    fn skipped(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Frame, Grant, Node, Text};
+
+    #[test]
+    fn a_plugin_is_refused_only_for_another_major() {
+        assert!(super::compatible("1.0") && super::compatible("1.7") && super::compatible("1"));
+        assert!(!super::compatible("2.0") && !super::compatible("0f1e2d3c4b5a6978"));
+    }
 
     #[test]
     fn in_a_row_what_grows_is_what_has_room_to_fill_in_it() {
