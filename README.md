@@ -69,7 +69,6 @@ Each plugin describes its UI as a tree of plain-data nodes, and tau draws it. Pl
 | `calendar` | Your calendar as `.ics` files, kept by an agent that proposes events from your mail |
 | `mistakes` | Collects Typst errors in replies, locally, and feeds lessons back to the model |
 | `inspector` | Shows the plugin tree and the messages passing through it |
-| `ask`, `count` | Minimal examples of a session plugin and a tool plugin |
 
 ## Writing plugins
 

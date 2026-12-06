@@ -67,8 +67,9 @@ it is works everywhere.
 
 - **Saving is free.** tau keeps the model, so `save()`, `Effect::Save` and `Opened { saved }`
   go: an instance is saved by writing its model, and its children's.
-- **Reloading is free.** A new build is given the same model (through `migrate`, if its shape
-  changed). Nothing is lost, nothing's handed over by hand.
+- **Reloading is free.** A new build is given the same model. Nothing is lost, nothing's
+  handed over by hand. There are no migrations in the code: while tau is young, when a saved
+  shape changes, the saves are rewritten once.
 - **Declarations stop being messages.** The manager doesn't rebuild a picture of its sessions
   from what they've said (`Presence`, `Describe`, `Listed`, …): it reads their `View`s.
   Adding something an instance declares is adding a field to `View`, which old plugins
@@ -282,7 +283,7 @@ commands' keys, and whose `ui` is the window. What's manager-only today becomes 
 
 In meaning, tau holds the model and `update` is pure. In practice, crossing the boundary with a
 chat's whole model on every message would be slow, so an instance keeps the model it last
-returned, and tau asks for it (`model() -> string`) when it saves, reloads or migrates. This is
+returned, and tau asks for it (`model() -> string`) when it saves or reloads. This is
 only correct if `update` really is pure, which the SDK and its tests keep to: the test harness
 round-trips the model through JSON between messages, and a plugin whose behaviour changes for it
 is wrong.
@@ -299,7 +300,6 @@ trait App {
     fn update(model: Self::Model, msg: Msg, now: u64) -> (Self::Model, Vec<Cmd>);
     fn view(model: &Self::Model) -> View;
     fn subscriptions(model: &Self::Model) -> Vec<Sub> { vec![] }
-    fn migrate(old: Value) -> Option<Self::Model> { None }
 }
 ```
 
@@ -316,15 +316,12 @@ trait App {
   anew when its setup changes, before the commands of the update that changed it; commands
   for an agent not yet declared wait for it.
 - `Sub` is `Timer { tag, at }`, `Watch(path)` and `Clock { every }`.
-- A child may be `optional` (started only if its plugin is there). Children a session had
-  before it used the SDK are taken up, when it's opened, by the declared child of the same
-  plugin; any it doesn't declare are named `#<key>`, so they can still be told (`Send`) and
-  closed (`Cmd::Close`).
+- A child may be `optional` (started only if its plugin is there). Children it doesn't declare
+  are named `#<key>`, so they can still be told (`Send`) and closed (`Cmd::Close`).
 - The model is saved whenever it changes, as its own fields with the children's keys beside
-  them (`tau-sdk-children`), so what it saved reads as it did before; `keep` says whether
-  there's anything to save yet. What was saved some other way is given to `migrate`.
+  them (`tau-sdk-children`); `keep` says whether there's anything to save yet.
 
-`plugins/core/chat` and `plugins/extended/ask` are written this way.
+`plugins/core/chat` is written this way.
 
 ## Getting there
 
