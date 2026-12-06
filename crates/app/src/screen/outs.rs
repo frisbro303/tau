@@ -93,6 +93,11 @@ impl Tau {
                     editor.update(cx, |editor, cx| editor.edit(from, to, &text, cx));
                 }
             }
+            Cmd::Select { id, from, to } => {
+                if let Some(editor) = editor(&id) {
+                    editor.update(cx, |editor, cx| editor.select(from, to, cx));
+                }
+            }
             Cmd::Mark { id, marks } => {
                 if let Some(editor) = editor(&id) {
                     editor.update(cx, |editor, cx| editor.set_marks(marks, cx));
@@ -156,6 +161,7 @@ pub(super) fn rebased(screen: &Screen, cmd: Cmd, since: u64) -> Cmd {
     let moved = |id: &str, at| moved(screen, id, at, since);
     match cmd {
         Cmd::Edit { id, from, to, text } => Cmd::Edit { from: moved(&id, from), to: moved(&id, to), id, text },
+        Cmd::Select { id, from, to } => Cmd::Select { from: moved(&id, from), to: moved(&id, to), id },
         Cmd::Mark { id, marks } => {
             let marks = marks.into_iter().map(|mark| Mark { from: moved(&id, mark.from), to: moved(&id, mark.to), ..mark }).collect();
             Cmd::Mark { id, marks }

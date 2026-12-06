@@ -58,7 +58,7 @@ impl Tree {
                 }
                 screen(self, cmd)
             }
-            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Edit { .. } | Cmd::Mark { .. } | Cmd::Check { .. } => screen(self, cmd),
+            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Edit { .. } | Cmd::Select { .. } | Cmd::Mark { .. } | Cmd::Check { .. } => screen(self, cmd),
             Cmd::Read(_) | Cmd::Write { .. } if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
             Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(&path).map_err(|e| e.to_string()), path }),
             Cmd::Write { path, text } => Some(Msg::Wrote { done: std::fs::write(&path, &text).map_err(|e| e.to_string()), path }),

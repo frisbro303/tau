@@ -242,6 +242,10 @@ pub struct Editor {
     pub size: Option<u8>,
     /// A line's height, in hundredths of its size.
     pub leading: Option<u16>,
+    /// Keys its owner takes, as `cmd-k`: told as `Key { field, key: Shortcut }`, in place of
+    /// what they'd do.
+    #[serde(default)]
+    pub keys: Vec<String>,
 }
 
 /// How part of an editor's text looks.
@@ -256,6 +260,8 @@ pub struct Style {
     pub underline: Option<Color>,
     pub wavy: bool,
     pub fill: Option<Color>,
+    #[serde(default)]
+    pub strike: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

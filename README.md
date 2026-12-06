@@ -64,7 +64,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | Core | |
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
-| `sezai` | A Typst editor: the text styled as it'll be typeset, Typst's errors underlined, saved as you type. The model opens files in it with `sezai_open` |
+| `sezai` | A Typst editor: the text styled as it'll be typeset, Typst's errors underlined, saved as you type. On your models it suggests grammar and style fixes as you pause, rewrites the selection as you ask (⌘K), and reviews the document (⌘R). The model opens files in it with `sezai_open` |
 
 The extended plugins are still written for the interface before this one, so tau refuses them until they're ported; the protocol gets back what they need as they are:
 

@@ -87,6 +87,7 @@ impl Tau {
                 let event = match event.clone() {
                     EditorEvent::Edited { from, to, text } => Msg::Edited { field, from, to, text },
                     EditorEvent::Selected(range) => Msg::Selected { field, from: range.start, to: range.end },
+                    EditorEvent::Key(keys) => Msg::Key { field: Some(field), key: Key::Shortcut(keys) },
                 };
                 this.tell(at, event, window, cx);
             });

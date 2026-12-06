@@ -15,7 +15,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, Keystroke, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollHandle, SharedString, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div,
+    Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div,
     fill, point, prelude::*, px, relative, size,
 };
 use tau_protocol::{Color, Look, Mark, Style};
@@ -31,6 +31,8 @@ pub enum EditorEvent {
         text: String,
     },
     Selected(Range<usize>),
+    /// One of the keys its owner takes.
+    Key(String),
 }
 
 /// What a key does.
@@ -313,6 +315,12 @@ impl Editor {
                 if crate::screen::taken(pressed).is_some() {
                     return;
                 }
+                let owners = editor.look.keys.iter().find(|keys| Keystroke::parse(keys).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key)));
+                if let Some(keys) = owners.cloned() {
+                    cx.emit(EditorEvent::Key(keys));
+                    cx.stop_propagation();
+                    return;
+                }
                 let taken = editor.keys.iter().find(|(key, _)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key));
                 if let Some(&(_, act)) = taken {
                     editor.act(act, cx);
@@ -405,7 +413,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn select(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+    pub fn select(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let (from, to) = (self.boundary(from.min(self.text.len())), self.boundary(to.min(self.text.len())));
         (self.selected, self.reversed) = (from.min(to)..to.max(from), to < from);
         (self.goal, self.typing, self.reveal) = (None, false, true);
@@ -843,7 +851,7 @@ impl Base {
             color,
             background_color: style.fill.map(|fill| tone(fill).opacity(0.3)),
             underline: style.underline.map(|under| UnderlineStyle { color: Some(tone(under)), thickness: px(1.5), wavy: style.wavy }),
-            strikethrough: None,
+            strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.5), color: Some(color) }),
         }
     }
 }
@@ -859,6 +867,7 @@ fn layered(under: &Style, over: &Style) -> Style {
         underline: over.underline.or(under.underline),
         wavy: under.wavy || over.wavy,
         fill: over.fill.or(under.fill),
+        strike: under.strike || over.strike,
     }
 }
 

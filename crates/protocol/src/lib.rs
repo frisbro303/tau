@@ -355,6 +355,12 @@ pub enum Cmd {
         to: usize,
         text: String,
     },
+    /// What's selected in an editor (an empty range: where the cursor is), told back as `Selected`.
+    Select {
+        id: String,
+        from: usize,
+        to: usize,
+    },
     /// How an editor's text looks: all of it, anew.
     Mark {
         id: String,

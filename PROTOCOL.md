@@ -101,9 +101,11 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
 - `Editor`: text to write, many lines, in a column like a page's (`width`, `page`, `font`,
   `size`, `leading`). Its changes are told as they happen (`Edited { from, to, text }`, byte
   offsets of the text as it was), and its selection (`Selected`); its plugin changes part of it
-  with `Edit`, all of it with `SetField`, and says how it looks with `Mark`: parts styled,
-  hidden, shown as something else, or typeset by Typst. What it asks of an editor, answering
-  what was typed since, is moved past that.
+  with `Edit`, all of it with `SetField`, moves the selection with `Select`, and says how it
+  looks with `Mark`: parts styled (struck out, say), hidden, shown as something else, or
+  typeset by Typst. The keys it lists in `keys` (`cmd-k`, `tab`) are told its plugin as
+  `Key { field, key: Shortcut }` instead of doing what they'd do. What it asks of an editor,
+  answering what was typed since, is moved past that.
 
 Colors are the theme's, by name (`Color::Accent`, `Color::Failed`, …), never values: a
 plugin looks right in every theme.
@@ -111,7 +113,7 @@ plugin looks right in every theme.
 ## Cmd: what it asks for
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
-child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit` and `Mark`),
+child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
 `Scroll`, `Copy` (`Grant::Clipboard`), files (`Read`, `Write`: `Grant::Files`), `Check` (what
 Typst finds wrong in a source), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
 `ListPlugins` and `Save`; and the manager's `Ask(Request)`. What answers, answers as a `Msg`. A
