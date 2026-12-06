@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat is one; a Typst editor, a spaced-repetition tutor and a calendar are others you can build and install.
+- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat and Sezai, a Typst editor, ship with tau; a spaced-repetition tutor and a calendar are others you can build and install.
 
 ## Quick start
 
@@ -52,7 +52,7 @@ crates/host     the tree of plugin instances and the manager at its root, the pl
                 providers (Claude SDK, Anthropic, OpenAI-compatible), tools, jobs, saved sessions
 crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md)
 crates/sdk       writing a session plugin the Elm way: an App, and app! to build it
-crates/app       the gpui app: the tree drawn in one window, fields, editor, Typst rendering
+crates/app       the gpui app: the tree drawn in one window, fields, the editor, Typst rendering
 plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown)
 plugins/extended optional plugins, built and installed yourself
 wit/             the plugin interface (app.wit)
@@ -64,12 +64,12 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | Core | |
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
+| `sezai` | A Typst editor: the text styled as it'll be typeset, Typst's errors underlined, saved as you type. The model opens files in it with `sezai_open` |
 
-The extended plugins are still written for the interface before this one, so tau refuses them as sessions until they're ported; the protocol gets back what they need as they are:
+The extended plugins are still written for the interface before this one, so tau refuses them until they're ported; the protocol gets back what they need as they are:
 
 | Extended | |
 | --- | --- |
-| `sezai` | A Typst editor with inline AI. The model opens files in it with `open_sezai` |
 | `tutor` | Spaced repetition: courses, worked exercises, a grader |
 | `calendar` | Your calendar as `.ics` files, kept by an agent that proposes events from your mail |
 | `mistakes` | Collects Typst errors in replies, locally, and feeds lessons back to the model |

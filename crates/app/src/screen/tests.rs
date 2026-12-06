@@ -126,7 +126,7 @@ fn what_a_plugin_shows_is_drawn_and_what_happens_in_it_is_told(cx: &mut gpui::Te
     tau.update_in(cx, |tau, window, cx| {
         assert!(tau.screens[&at].slots.contains_key(&8), "drawn");
         Host::press(tau, at, "open".into(), window, cx);
-        tau.screens[&at].fields["say"].line.clone().update(cx, |field, cx| field.insert("hi", cx));
+        tau.screens[&at].fields["say"].view.line().unwrap().clone().update(cx, |field, cx| field.insert("hi", cx));
     });
     cx.run_until_parked();
     assert!(script.was_told(&Msg::Pressed("open".into())));
@@ -163,8 +163,7 @@ fn what_is_typed_away_from_its_field_goes_into_it(cx: &mut gpui::TestAppContext)
     tau.update_in(cx, |tau, window, _| tau.take_keys(at, window));
     cx.simulate_keystrokes("h i enter");
     tau.update_in(cx, |tau, window, cx| {
-        let line = tau.screens[&at].fields["say"].line.read(cx);
-        assert!(gpui::Focusable::focus_handle(line, cx).is_focused(window), "it has the keys now");
+        assert!(tau.screens[&at].fields["say"].view.focused(window, cx), "it has the keys now");
     });
     let told = script.told();
     assert!(told.iter().any(|msg| matches!(msg, Msg::Entered { field, text, .. } if field == "say" && text == "hi")), "{told:?}");
@@ -178,13 +177,13 @@ fn a_line_set_by_a_plugin_behind_what_was_typed_keeps_what_was_typed(cx: &mut gp
     let (tau, at, cx) = scripted(&script, cx);
     tau.update_in(cx, |tau, window, cx| {
         let sent = tau.tree.tell(at, Msg::Pressed("later".into()));
-        tau.screen(at, cx).unanswered.push((sent + 5, "say".into()));
+        tau.screen(at, cx).unanswered.push((sent + 5, "say".into(), None));
         let set = |text: &str| Cmd::SetField { id: "say".into(), text: text.into() };
-        tau.apply(Out::Screen { at, since: 0, cmd: set("stale") }, window, cx);
-        assert_eq!(tau.screens[&at].fields["say"].line.read(cx).text(), "", "typed since: not set");
+        tau.apply(Out::Screen { at, since: 0, cmd: set("stale") }, &mut vec![], window, cx);
+        assert_eq!(tau.screens[&at].fields["say"].view.text(cx), "", "typed since: not set");
         tau.screen(at, cx).unanswered.clear();
-        tau.apply(Out::Screen { at, since: 9, cmd: set("now") }, window, cx);
-        assert_eq!(tau.screens[&at].fields["say"].line.read(cx).text(), "now");
+        tau.apply(Out::Screen { at, since: 9, cmd: set("now") }, &mut vec![], window, cx);
+        assert_eq!(tau.screens[&at].fields["say"].view.text(cx), "now");
     });
 }
 
@@ -221,7 +220,7 @@ fn a_plugin_answering_late_on_its_thread_leaves_what_was_typed_since(cx: &mut gp
     let (tau, at, cx) = session(|| Box::new(Late), true, cx);
     let started = std::time::Instant::now();
     let line = loop {
-        if let Some(field) = tau.read_with(cx, |tau, _| tau.screens.get(&at).and_then(|screen| screen.fields.get("say")).map(|field| field.line.clone())) {
+        if let Some(field) = tau.read_with(cx, |tau, _| tau.screens.get(&at).and_then(|screen| screen.fields.get("say")).and_then(|field| field.view.line().cloned())) {
             break field;
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "never laid out");
@@ -253,7 +252,7 @@ fn what_is_typed_goes_to_the_field_last_asked_for_or_come_and_back_when_it_goes(
             let focused: Vec<&String> = screen
                 .fields
                 .iter()
-                .filter(|(_, f)| gpui::Focusable::focus_handle(f.line.read(cx), cx).is_focused(window))
+                .filter(|(_, f)| f.view.focused(window, cx))
                 .map(|(id, _)| id)
                 .collect();
             assert_eq!(focused.len(), 1, "one field takes what's typed");
@@ -300,4 +299,86 @@ fn the_managers_finder_floats_over_the_window_and_goes_with_escape(cx: &mut gpui
         tau.key(root, Key::Escape, window, cx);
         assert!(!tau.overlaid(root));
     });
+}
+
+#[test]
+fn what_a_plugin_asks_of_an_editor_is_moved_past_what_was_typed_since() {
+    let typed = Changed { from: 4, to: 4, len: 3 };
+    assert_eq!([2, 4, 5].map(|at| typed.moved(at)), [2, 4, 8]);
+    let replaced = Changed { from: 2, to: 6, len: 1 };
+    assert_eq!([1, 3, 6, 9].map(|at| replaced.moved(at)), [1, 3, 3, 6]);
+}
+
+/// Keeps a copy of its editor's text; pressed "late", it waits, then appends "!" to the text as
+/// it had it.
+struct Writer(Arc<Mutex<String>>);
+
+impl Plugin for Writer {
+    fn name(&self) -> &str {
+        "writer"
+    }
+
+    fn init(&mut self, _: Flags, _: u64) -> Step {
+        Step { cmds: vec![], view: laid(Node::Editor(tau_protocol::Editor { id: "text".into(), ..Default::default() })) }
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Step {
+        let mut text = self.0.lock().unwrap();
+        let cmds = match msg {
+            Msg::Edited { from, to, text: typed, .. } => {
+                let to = to.min(text.len());
+                text.replace_range(from..to, &typed);
+                vec![]
+            }
+            Msg::Pressed(what) if what == "late" => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let end = text.len();
+                text.push('!');
+                vec![Cmd::Edit { id: "text".into(), from: end, to: end, text: "!".into() }]
+            }
+            _ => vec![],
+        };
+        Step { cmds, view: None }
+    }
+
+    fn save(&self) -> Option<String> {
+        None
+    }
+}
+
+#[gpui::test]
+fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(cx: &mut gpui::TestAppContext) {
+    let copy = Arc::new(Mutex::new(String::new()));
+    let made = copy.clone();
+    let (tau, at, cx) = session(move || Box::new(Writer(made.clone())), true, cx);
+    let started = std::time::Instant::now();
+    let editor = loop {
+        let editor = tau.read_with(cx, |tau, _| match tau.screens.get(&at).and_then(|screen| screen.fields.get("text")) {
+            Some(Field { view: View::Text(editor), .. }) => Some(editor.clone()),
+            _ => None,
+        });
+        if let Some(editor) = editor {
+            break editor;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "never laid out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    };
+    editor.update(cx, |editor, cx| editor.typed_at(0, "abc", cx));
+    cx.run_until_parked();
+    tau.update_in(cx, |tau, window, cx| {
+        Host::press(tau, at, "late".into(), window, cx);
+        editor.update(cx, |editor, cx| editor.typed_at(0, "123", cx));
+    });
+    while !editor.read_with(cx, |editor, _| editor.text().contains('!')) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "never edited");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert_eq!(editor.read_with(cx, |editor, _| editor.text().to_string()), "123abc!", "its \"end\" was before what was typed since");
+    while copy.lock().unwrap().as_str() != "123abc!" {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "its copy is {:?}", copy.lock().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
 }

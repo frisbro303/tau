@@ -101,13 +101,24 @@ pub enum Grant {
     /// Tau's tools for those agents: they read and change any file, and run any command.
     Tools,
     Clipboard,
+    /// Read and write any file.
+    Files,
 }
 
 impl Grant {
     /// All there is: the manager's.
     pub fn all() -> Vec<Grant> {
-        vec![Grant::Models, Grant::Tools, Grant::Clipboard]
+        vec![Grant::Models, Grant::Tools, Grant::Clipboard, Grant::Files]
     }
+}
+
+/// A problem Typst found in a source: where (byte offsets), and what.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Problem {
+    pub from: usize,
+    pub to: usize,
+    pub message: String,
+    pub error: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +248,33 @@ pub enum Msg {
         text: String,
         when: When,
     },
+    /// In an editor, `from..to` of the text as it was is now `text`.
+    Edited {
+        field: String,
+        from: usize,
+        to: usize,
+        text: String,
+    },
+    Selected {
+        field: String,
+        from: usize,
+        to: usize,
+    },
+    Read {
+        path: String,
+        text: Result<String, String>,
+    },
+    Wrote {
+        path: String,
+        done: Result<(), String>,
+    },
+    /// What Typst found in what `Check` gave it.
+    Checked {
+        tag: u64,
+        problems: Vec<Problem>,
+    },
+    /// The `Wake` of this tag.
+    Woke(String),
     /// From its owner.
     Owner(Message),
     /// From one it owns, by the name it gave it.
@@ -310,8 +348,37 @@ pub enum Cmd {
     /// the one last asked for so, or else the one that last came into its layout, or else its
     /// first; when that one leaves the layout, the one that had it before takes it back.
     FocusField(String),
+    /// `from..to` of an editor's text replaced with `text`: it can be undone, and isn't told back.
+    Edit {
+        id: String,
+        from: usize,
+        to: usize,
+        text: String,
+    },
+    /// How an editor's text looks: all of it, anew.
+    Mark {
+        id: String,
+        marks: Vec<Mark>,
+    },
     Scroll(Scroll),
     Copy(String),
+    /// A file, told as `Read` (`Grant::Files`).
+    Read(String),
+    Write {
+        path: String,
+        text: String,
+    },
+    /// What Typst makes of `source`, told as `Checked`: a newer one takes the place of one not
+    /// yet begun.
+    Check {
+        tag: u64,
+        source: String,
+    },
+    /// Told `Woke(tag)` after `after` milliseconds.
+    Wake {
+        after: u64,
+        tag: String,
+    },
     ListPlugins,
     /// It's saved, as `save` has it.
     Save,

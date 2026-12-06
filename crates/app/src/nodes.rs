@@ -84,6 +84,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             gpui::div().child(render_shown(id, shown, theme.foreground, theme)).into_any_element()
         }
         Node::Field { id, .. } => host.field(place.at, id),
+        Node::Editor(look) => host.field(place.at, &look.id),
         Node::Child { id } => host.child(place.at, id, theme, window, cx),
         Node::Blocks { .. } => host.blocks(place.at),
     }

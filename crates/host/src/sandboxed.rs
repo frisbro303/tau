@@ -64,7 +64,7 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
-pub const SHIPPED: [&str; 1] = ["chat"];
+pub const SHIPPED: [&str; 2] = ["chat", "sezai"];
 
 /// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.

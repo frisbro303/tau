@@ -47,6 +47,8 @@ pub enum Event {
     Answer(Id, Answer),
     Agent(Id, Incoming),
     Job(jobs::Job),
+    /// Its `Wake`.
+    Woke(Id, String),
 }
 
 /// What's for whatever draws the tree.
@@ -348,6 +350,7 @@ impl Tree {
                     self.queue.push_back(msg);
                 }
             }
+            Event::Woke(at, tag) => self.queue.push_back((at, Msg::Woke(tag))),
             Event::Job(job) => {
                 let Some((&at, instance)) = self.instances.iter_mut().find(|(_, instance)| instance.agents.owns(&job)) else { return };
                 for (id, heard) in instance.agents.job_finished(job) {

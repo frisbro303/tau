@@ -284,3 +284,40 @@ fn a_plugin_on_its_thread_answers_through_the_inbox() {
         tree.pump();
     }
 }
+
+#[test]
+fn files_are_read_and_written_only_with_the_grant_and_a_wake_comes() {
+    let path = std::env::temp_dir().join(format!("tau-test-file-{}.typ", std::process::id()));
+    let file = path.display().to_string();
+    let script = Script::default();
+    let (mut tree, root) = rooted(&script, vec![]);
+    go(&mut tree, root, &script, vec![Cmd::Read(file.clone())], None);
+    assert!(script.told().iter().any(|msg| matches!(msg, Msg::Failed(why) if why.contains("files"))));
+    let (mut tree, root) = rooted(&script, vec![Grant::Files]);
+    go(&mut tree, root, &script, vec![Cmd::Write { path: file.clone(), text: "= Hi".into() }, Cmd::Read(file.clone())], None);
+    assert!(script.was_told(&Msg::Wrote { path: file.clone(), done: Ok(()) }));
+    assert!(script.was_told(&Msg::Read { path: file.clone(), text: Ok("= Hi".into()) }));
+    go(&mut tree, root, &script, vec![Cmd::Wake { after: 10, tag: "later".into() }], None);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !script.was_told(&Msg::Woke("later".into())) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tree.pump();
+    }
+    assert!(script.was_told(&Msg::Woke("later".into())));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_session_asked_for_is_opened_by_the_manager_beside_the_one_shown() {
+    let mut tree = tree();
+    let made = Script::default();
+    made.as_plugin(&mut tree, "made");
+    let chat = chat(&mut tree);
+    let root = tree.open_manager();
+    let s1 = tree.child(root, "s1").unwrap();
+    go(&mut tree, s1, &chat, vec![Cmd::Start { plugin: "made".into(), props: serde_json::json!({ "path": "/a" }) }], None);
+    let started = tree.get(root).unwrap().children.values().map(|child| child.id).find(|&id| tree.get(id).unwrap().plugin() == "made");
+    assert!(started.is_some(), "{:?}", names(&tree, root));
+    assert_eq!(made.flags.lock().unwrap().clone().unwrap().props, serde_json::json!({ "path": "/a" }));
+    assert_eq!(tree.shown(), Some(s1), "beside the one shown");
+}

@@ -98,6 +98,12 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
   diffs are Typst too, written by the plugin.
 - `Clock { since }`: the time since then, ticking. `Field { id, placeholder }`: a line to
   type in. `Child { id }` and `Blocks { empty }`: where a child and the transcript go.
+- `Editor`: text to write, many lines, in a column like a page's (`width`, `page`, `font`,
+  `size`, `leading`). Its changes are told as they happen (`Edited { from, to, text }`, byte
+  offsets of the text as it was), and its selection (`Selected`); its plugin changes part of it
+  with `Edit`, all of it with `SetField`, and says how it looks with `Mark`: parts styled,
+  hidden, shown as something else, or typeset by Typst. What it asks of an editor, answering
+  what was typed since, is moved past that.
 
 Colors are the theme's, by name (`Color::Accent`, `Color::Failed`, …), never values: a
 plugin looks right in every theme.
@@ -105,9 +111,11 @@ plugin looks right in every theme.
 ## Cmd: what it asks for
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
-child by name), the fields' (`SetField`, `FocusField`), `Scroll`, `Copy` (`Grant::Clipboard`),
+child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit` and `Mark`),
+`Scroll`, `Copy` (`Grant::Clipboard`), files (`Read`, `Write`: `Grant::Files`), `Check` (what
+Typst finds wrong in a source), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
 `ListPlugins` and `Save`; and the manager's `Ask(Request)`. What answers, answers as a `Msg`. A
-field set as it was before what's been typed in it since keeps what's typed.
+line set as it was before what's been typed in it since keeps what's typed.
 
 `Save` saves it: tau calls `save`, and keeps that as `"model"`, beside what's tau's (its title,
 its agents' conversations, and its children's sessions by name). A plugin that saves nothing
@@ -115,9 +123,10 @@ after it saved something starts a new session; the old one stays.
 
 ## Msg: what happens
 
-Input (`Key`, `Typed`, `Entered`, `Pressed`), its agents (`Agent(id, Heard)`), the tree
-(`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`, `Grants`), answers to commands
-(`Plugins`, `Failed`), and `Closing`. The manager's own: `Open`, `Sessions`, `Commands`.
+Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`), its agents
+(`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`,
+`Grants`), a tool's `Call`, answers to commands (`Read`, `Wrote`, `Checked`, `Woke`, `Plugins`,
+`Failed`), and `Closing`. The manager's own: `Open`, `Sessions`, `Commands`, `Start`.
 
 ## Flags: what it starts with
 
@@ -148,7 +157,7 @@ of every session (`Msg::Open`). It asks tau (`Cmd::Ask`) for what only it may: `
 ## Kept small
 
 The protocol has what the shipped plugins use, and grows with the plugins that need more:
-editors, files, watching and presenting a child in the window were taken out until a plugin
+picking files, watching them and presenting a child in the window were taken out until a plugin
 ported to it needs them again.
 
 ## No migrations

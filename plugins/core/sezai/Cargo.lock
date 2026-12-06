@@ -329,6 +329,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tau-protocol",
+ "tau-sdk",
  "typst-syntax",
  "wit-bindgen",
 ]
@@ -361,6 +362,16 @@ name = "tau-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tau-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tau-protocol",
 ]
 
 [[package]]

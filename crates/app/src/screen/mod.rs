@@ -31,6 +31,7 @@ use tau_protocol::{BlockId, Color, Key, Msg, Node, div as boxed, text};
 mod blocks;
 mod fields;
 mod outs;
+use outs::Changed;
 #[cfg(test)]
 mod tests;
 
@@ -104,9 +105,9 @@ pub(crate) struct Screen {
     focus_order: Vec<String>,
     /// Its `ui`, as its fields were made for it.
     laid: Option<Node>,
-    /// What's been typed in its fields that its plugin hasn't answered yet: what told it, and
-    /// the field.
-    unanswered: Vec<(u64, String)>,
+    /// What's been typed in its fields that its plugin hasn't answered yet: what told it, the
+    /// field, and in an editor, what changed.
+    unanswered: Vec<(u64, String, Option<Changed>)>,
     scroll: ScrollHandle,
     transcript: crate::transcript::Layout,
     /// Kept at the end, as what was opened is typeset.
@@ -221,13 +222,14 @@ impl Tau {
 
     /// It's told: what's typed is kept till it's answered.
     fn send(&mut self, at: Id, msg: Msg, cx: &mut Context<Self>) {
-        let typed = match &msg {
-            Msg::Typed { field, .. } => Some(field.clone()),
+        let edited = match &msg {
+            Msg::Edited { field, from, to, text } => Some((field.clone(), Some(Changed { from: *from, to: *to, len: text.len() }))),
+            Msg::Typed { field, .. } => Some((field.clone(), None)),
             _ => None,
         };
         let sent = self.tree.tell(at, msg);
-        if let Some(field) = typed {
-            self.screen(at, cx).unanswered.push((sent, field));
+        if let Some((field, changed)) = edited {
+            self.screen(at, cx).unanswered.push((sent, field, changed));
         }
     }
 
@@ -241,7 +243,7 @@ impl Tau {
         // A selection is this one's blocks, no one else's.
         crate::pick::forget();
         match self.focused_field(at) {
-            Some(field) => field.line.read(cx).focus(window),
+            Some(field) => field.view.focus(window, cx),
             None => self.take_keys(at, window),
         }
         if let Some(field) = self.first_field(at).cloned() {
@@ -410,7 +412,7 @@ impl Host for Tau {
 
     fn field(&self, at: Id, id: &str) -> AnyElement {
         match self.screens.get(&at).and_then(|screen| screen.fields.get(id)) {
-            Some(field) => div().w_full().child(field.line.clone()).into_any_element(),
+            Some(field) => field.view.element(),
             None => div().into_any_element(),
         }
     }

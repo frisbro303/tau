@@ -38,6 +38,10 @@ pub enum Node {
     Clock { since: u64 },
     /// Text to type in: told as it changes, and when Enter's pressed.
     Field { id: String, placeholder: String },
+    /// Text to write: many lines, as tall as it's given, scrolled. Its changes are told as they
+    /// happen (`Edited`), and where the selection is (`Selected`); `SetField` sets it all anew,
+    /// `Edit` part of it, and `Mark` says how it looks.
+    Editor(Editor),
     /// The child `id`.
     Child { id: String },
     /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
@@ -220,10 +224,58 @@ impl Node {
         match self {
             Node::Div(div) => div.grow,
             Node::Text(text) => text.grow,
-            Node::Field { .. } | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } => true,
+            Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } => true,
             Node::Clock { .. } => false,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Editor {
+    pub id: String,
+    /// The text's column, in pixels: all it's given, if none.
+    pub width: Option<u16>,
+    /// The page the column is part of, as wide as this: all of it (column, sizes) is scaled
+    /// so the page fits what it's given, from 0.6 to 1.75 times.
+    pub page: Option<u16>,
+    pub font: Option<String>,
+    pub size: Option<u8>,
+    /// A line's height, in hundredths of its size.
+    pub leading: Option<u16>,
+}
+
+/// How part of an editor's text looks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Style {
+    pub bold: bool,
+    pub italic: bool,
+    /// The size of the line it's on: its largest.
+    pub size: Option<u8>,
+    pub color: Option<Color>,
+    pub mono: bool,
+    pub underline: Option<Color>,
+    pub wavy: bool,
+    pub fill: Option<Color>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Look {
+    Style(Style),
+    /// Not shown.
+    Hide,
+    /// Shown as `text`: in place of what's there, or (an empty range) as well as it, at its place.
+    Show { text: String, style: Style },
+    /// Typeset by Typst in place of what's there, on its line, in the editor's size and color:
+    /// `source` is Typst (`$x^2$`, say). As it is till it's typeset, or if it can't be.
+    Typeset { source: String },
+}
+
+/// `from..to` of an editor's text (byte offsets), as `look` says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub from: usize,
+    pub to: usize,
+    pub look: Look,
 }
 
 pub fn elapsed(ms: u64, done: bool) -> String {
