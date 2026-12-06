@@ -1051,6 +1051,37 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
         }
     }
 
+    /// Every slide of the tutor's courses in `TUTOR` (`~/.tau/tutor` say), typeset as the tutor
+    /// shows it, a block at a time, into `TUTOR_OUT/<course>-<concept>.png`; what fails, said.
+    #[test]
+    #[ignore = "it reads the user's courses"]
+    fn the_tutors_slides_typeset() {
+        let (Ok(root), Ok(out)) = (std::env::var("TUTOR"), std::env::var("TUTOR_OUT")) else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        let look = look(560., 2., 1., &crate::theme::dark());
+        let mut doc = world::Doc::new();
+        let mut failed = vec![];
+        for course in std::fs::read_dir(&root).unwrap().flatten().filter(|entry| entry.path().is_dir()) {
+            for slide in std::fs::read_dir(course.path()).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "typ")) {
+                let name = format!("{}-{}", course.file_name().to_string_lossy(), slide.file_stem().unwrap().to_string_lossy());
+                let source = std::fs::read_to_string(&slide).unwrap().replace("image(\"figures/", &format!("image(\"{}/figures/", course.path().display()));
+                let texts: Vec<&str> = blocks(&source).into_iter().map(|block| &source[block]).collect();
+                for (i, (text, imports)) in texts.iter().zip(imported(&texts)).enumerate() {
+                    match doc.laid_out(&format!("{imports}#set page(fill: rgb(\"#22252c\"))\n{text}"), &look) {
+                        Ok(document) if text.contains('#') => {
+                            let options = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(2.), ..Default::default() };
+                            let drawn = typst_render::render(&document.pages()[0], &options);
+                            drawn.save_png(format!("{out}/{name}-{i}.png")).unwrap();
+                        }
+                        Ok(_) => {}
+                        Err(why) => failed.push(format!("{name} block {i}: {why}")),
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
     #[test]
     fn what_a_block_imports_the_ones_after_it_have_too() {
         let had = imported(&["#import \"a.typ\": x\nA", "B", "#import \"b.typ\"", "C"]);
