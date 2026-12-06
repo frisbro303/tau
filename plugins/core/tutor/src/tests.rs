@@ -217,3 +217,22 @@ fn asking_opens_a_chat_told_what_is_on_the_sheet_but_not_the_answer() {
     assert_eq!((plugin.as_str(), props["title"].as_str()), ("chat", Some("Tutor: Group")));
     assert!(props["context"].as_str().unwrap().contains("don't give it away"));
 }
+
+#[test]
+fn a_dollar_opens_and_closes_math_and_steps_over_its_close() {
+    let mut tutor = opened(vec![]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    let opened = tutor.update(Msg::Edited { field: SHEET.into(), from: 0, to: 0, text: "$".into() }, 0);
+    assert!(opened.contains(&Cmd::Edit { id: SHEET.into(), from: 1, to: 1, text: "$".into() }));
+    assert!(opened.contains(&Cmd::Select { id: SHEET.into(), from: 1, to: 1 }));
+    assert_eq!(tutor.text, "$$");
+    tutor.update(Msg::Edited { field: SHEET.into(), from: 1, to: 1, text: "x".into() }, 0);
+    tutor.update(Msg::Edited { field: SHEET.into(), from: 2, to: 2, text: "$".into() }, 0);
+    assert_eq!(tutor.text, "$x$", "stepped over");
+    tutor.update(Msg::Edited { field: SHEET.into(), from: 3, to: 3, text: " ".into() }, 0);
+    tutor.update(Msg::Edited { field: SHEET.into(), from: 4, to: 4, text: "$".into() }, 0);
+    assert_eq!(tutor.text, "$x$ $$");
+    tutor.update(Msg::Edited { field: SHEET.into(), from: 4, to: 5, text: String::new() }, 0);
+    assert_eq!(tutor.text, "$x$ ", "an empty pair deleted whole");
+}

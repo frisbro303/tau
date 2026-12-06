@@ -303,7 +303,9 @@ impl Tutor {
         if !(from <= to && self.text.is_char_boundary(from) && self.text.is_char_boundary(to)) {
             return;
         }
+        let deleted = self.text[from..to].to_string();
         self.applied(from, to, text);
+        self.paired(from, &deleted, text, out);
         self.failed = None;
         if let Some(Item::Card(_, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.as_ref()) {
             match self.text.trim().is_empty() {
@@ -312,6 +314,24 @@ impl Tutor {
             };
         }
         self.changed(out);
+    }
+
+    /// Math's dollars come in pairs: one typed opens and closes it, the cursor between; one typed
+    /// at the closing one steps over it; and one opening an empty pair, deleted, takes it along.
+    fn paired(&mut self, from: usize, deleted: &str, typed: &str, out: &mut Vec<Cmd>) {
+        let opens = |text: &str, at: usize| text[..at].char_indices().filter(|&(ix, c)| c == '$' && !text[..ix].ends_with('\\')).count() % 2 == 0;
+        let mut change = |tutor: &mut Self, at: usize, to: usize, text: &str, cursor: usize| {
+            out.extend([Cmd::Edit { id: SHEET.into(), from: at, to, text: text.into() }, Cmd::Select { id: SHEET.into(), from: cursor, to: cursor }]);
+            tutor.applied(at, to, text);
+            tutor.selected = (cursor, cursor);
+        };
+        let after = |tutor: &Self, at: usize| tutor.text[at..].starts_with('$');
+        match (deleted, typed) {
+            ("", "$") if after(self, from + 1) && !opens(&self.text, from) => change(self, from + 1, from + 2, "", from + 1),
+            ("", "$") if opens(&self.text, from) && !self.text[..from].ends_with('\\') => change(self, from + 1, from + 1, "$", from + 1),
+            ("$", "") if after(self, from) && opens(&self.text, from) => change(self, from, from + 1, "", from),
+            _ => {}
+        }
     }
 
     fn applied(&mut self, from: usize, to: usize, text: &str) {
