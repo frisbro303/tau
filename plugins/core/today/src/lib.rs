@@ -3,8 +3,8 @@
 //! mail and calendar (`guide`), as a file a day (`plan`). Tau runs it from the start, out of
 //! sight: it plans each morning from six by itself, and looks again every two hours through the
 //! day, on Sonnet. What the user checks off or adds stays
-//! theirs: here, or from any chat, with its tool (`today_add`), which the session's told
-//! where it is (`Props`).
+//! theirs. Any chat adds to the plan (`today_add`) and tells the planner what the user says
+//! (`today_tell`): the session's told where it is (`Props`).
 
 pub mod guide;
 pub mod plan;
@@ -12,11 +12,10 @@ pub mod plan;
 use plan::{Plan, minutes};
 use serde_json::json;
 use serde_json::Value;
-use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, When, div, text};
+use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, div, text};
 use tau_sdk::{App, block};
 
 const PLANNER: u32 = 1;
-const ADD: &str = "add";
 const FOLDER: &str = "~/.tau/today";
 /// How often it looks at the time, and how long between the planner's looks through the day.
 const TICK: u64 = 5 * 60 * 1000;
@@ -89,14 +88,26 @@ impl App for Today {
                 "required": ["title"]
             }),
         };
-        Manifest { commands: vec![today], tools: vec![add], ..tau_sdk::manifest("today") }
+        let tell = Tool {
+            name: "tell".into(),
+            description: "Tell the planner of the user's day, in tau's Today session, what the user says for it: an answer to a question \
+                          it asked, how they read their mail, or what they want in their plan or not. It plans the day again with it."
+                .into(),
+            input: json!({
+                "type": "object",
+                "properties": { "said": { "type": "string", "description": "What the user says, in their words" } },
+                "required": ["said"]
+            }),
+        };
+        Manifest { commands: vec![today], tools: vec![add, tell], ..tau_sdk::manifest("today") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let able = flags.grants.contains(&Grant::Models) && flags.grants.contains(&Grant::Tools) && flags.grants.contains(&Grant::Files);
-        let asked = flags.props.get("add").cloned().into_iter().collect();
-        let today = Today { able, asked, ..Today::default() };
-        (today, vec![Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }])
+        let mut today = Today { able, ..Today::default() };
+        let mut out = vec![Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }];
+        today.given(&flags.props, &mut out);
+        (today, out)
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
@@ -104,7 +115,15 @@ impl App for Today {
         let mut out = vec![];
         match msg {
             Msg::Call { tool, input } if tool == "add" => return called(input, now),
-            Msg::Props(props) => self.asked.extend(props.get("add").cloned()),
+            Msg::Call { tool, input } if tool == "tell" => {
+                let said = input["said"].as_str().map(str::trim).unwrap_or_default();
+                if said.is_empty() {
+                    return vec![Cmd::Answer(Err("give it what the user `said`".into()))];
+                }
+                let props = json!({ "tell": said, "asked": now });
+                return vec![Cmd::Start { plugin: "today".into(), props }, Cmd::Answer(Ok("Told the planner: it plans the day again with it.".into()))];
+            }
+            Msg::Props(props) => self.given(&props, &mut out),
             Msg::Read { path, text } if self.elsewhere.iter().any(|(date, _)| path == dated(date)) => {
                 let Some(at) = self.elsewhere.iter().position(|(date, _)| path == dated(date)) else { return out };
                 let (date, asked) = self.elsewhere.remove(at);
@@ -130,21 +149,6 @@ impl App for Today {
             Msg::Wrote { done: Err(why), .. } => self.failed = Some(format!("Couldn't save the plan: {why}")),
             Msg::Agent(PLANNER, heard) => self.heard(heard, &mut out),
             Msg::Pressed(what) | Msg::Owner(Message::Do(what)) => self.pressed(&what, &mut out),
-            Msg::Entered { field, text, when } if field == ADD && !text.trim().is_empty() => {
-                out.push(Cmd::SetField { id: ADD.into(), text: String::new() });
-                match when {
-                    When::Next => {
-                        if let Some(plan) = &mut self.plan {
-                            plan.add(&text);
-                        }
-                        self.write(&mut out);
-                    }
-                    _ => {
-                        self.told.push(text.trim().to_string());
-                        self.ask(Why::Asked, &mut out);
-                    }
-                }
-            }
             _ => {}
         }
         self.settle(&mut out);
@@ -155,9 +159,7 @@ impl App for Today {
     fn view(&self) -> View {
         let agents = if self.able { vec![Agent { id: PLANNER, setup: Setup { instructions: guide::INSTRUCTIONS.into(), tools: None, approve: false } }] } else { vec![] };
         let blocks = vec![block(0, self.head(), false), block(1, self.fixed(), false), block(2, self.todos(), false)];
-        let field = Node::Field { id: ADD.into(), placeholder: "Add a to-do (↵), or tell the planner something (⌘↵)…".into() };
-        let bar = div().row().gap(12).center().pad(16, 6).fill(Color::Surface).child(field);
-        let ui = div().grow().child(Node::Blocks { empty: None }).child(bar);
+        let ui = div().grow().child(Node::Blocks { empty: None });
         View { title: "Today".into(), ui: Some(ui.into()), blocks, presence: Some(self.presence()), agents, ..View::default() }
     }
 
@@ -214,6 +216,15 @@ impl Today {
         if self.day != Some(day) {
             (self.day, self.plan) = (Some(day), None);
             out.push(Cmd::Read(file(day)));
+        }
+    }
+
+    /// What a chat asked of it: something put in the plan, or said to the planner.
+    fn given(&mut self, props: &Value, out: &mut Vec<Cmd>) {
+        self.asked.extend(props.get("add").cloned());
+        if let Some(said) = props["tell"].as_str() {
+            self.told.push(said.to_string());
+            self.ask(Why::Asked, out);
         }
     }
 
@@ -386,7 +397,7 @@ impl Today {
             head = head.child(text(said).size(12).color(Color::Dim));
         }
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
-            head = head.child(text(format!("The planner asks: {question} (answer below, with ⌘↵)")).color(Color::Warning));
+            head = head.child(text(format!("The planner asks: {question} (answer in any chat)")).color(Color::Warning));
         }
         if let Some(failed) = &self.failed {
             head = head.child(text(failed.clone()).color(Color::Danger));

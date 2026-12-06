@@ -65,7 +65,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
 | `sezai` | A Typst editor: the text styled as it'll be typeset, Typst's errors underlined, saved as you type; packages and files next to it can be imported. On your models it suggests grammar and style fixes as you pause, rewrites the selection as you ask (⌘K), and reviews the document (⌘R). The model opens files in it with `sezai_open` |
-| `today` | Your day: what's at a set time (meetings, appointments) and what to do (mail to answer, say), planned by an agent that reads your mail and calendar, only reading. It runs in the background from the start, on its own: it plans each morning from six and looks again every two hours. Any chat can add to it (`today_add`) |
+| `today` | Your day: what's at a set time (meetings, appointments) and what to do (mail to answer, say), planned by an agent that reads your mail and calendar, only reading. It runs in the background from the start, on its own: it plans each morning from six and looks again every two hours. Any chat adds to it (`today_add`) and tells its planner what you say (`today_tell`), such as an answer to its question |
 
 The extended plugin is still written for the interface before this one, so tau refuses it until it's ported:
 

@@ -1,5 +1,5 @@
 use serde_json::json;
-use tau_protocol::{Cmd, Command, Flags, Grant, Heard, Msg, When};
+use tau_protocol::{Cmd, Command, Flags, Grant, Heard, Msg};
 use tau_sdk::App;
 
 use super::*;
@@ -57,13 +57,13 @@ fn the_planners_answer_is_the_plan_and_it_looks_again_later() {
 }
 
 #[test]
-fn what_is_typed_is_a_to_do_or_said_to_the_planner() {
+fn what_a_chat_tells_the_planner_has_it_plan_again() {
+    let called = Today::default().update(Msg::Call { tool: "tell".into(), input: json!({ "said": "I read mail in Gmail" }) }, 3);
+    let Cmd::Start { props, .. } = &called[0] else { panic!("{called:?}") };
     let mut today = started();
     today.update(at(22), 0);
     read(&mut today, Ok(r#"{"date": "2026-12-07", "checked": 1, "todos": []}"#));
-    today.update(Msg::Entered { field: ADD.into(), text: "Buy milk".into(), when: When::Next }, 0);
-    assert_eq!(today.plan.as_ref().unwrap().todos[0].title, "Buy milk");
-    let told = today.update(Msg::Entered { field: ADD.into(), text: "I read mail in Gmail".into(), when: When::Now }, 0);
+    let told = today.update(Msg::Props(props.clone()), 0);
     assert!(asked(&told).unwrap().ends_with("The user says:\nI read mail in Gmail\n"));
 }
 
