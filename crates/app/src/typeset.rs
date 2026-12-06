@@ -29,12 +29,15 @@ use crate::theme::Theme;
 /// The reply's text size, in points (shown a point to a pixel).
 const SIZE: f32 = 14.;
 const MONO_SIZE: f32 = 12.;
+/// How tall a strip of a page's pixels is at most: a GPU's textures are 8192 high, or 16384.
+const STRIP: u32 = 4096;
 
 /// A block typeset: the picture, its size in (logical) pixels, and where its glyphs
 /// and links are.
 #[derive(Clone)]
 pub struct Page {
-    pub image: Arc<RenderImage>,
+    /// Its pixels, top to bottom, in strips a texture can hold, each as tall as it says.
+    pub images: Arc<Vec<(Arc<RenderImage>, f32)>>,
     pub width: f32,
     pub height: f32,
     pub zoom_x100: u32,
@@ -537,7 +540,15 @@ mod world {
                 let color = pixel.demultiply();
                 pixels.extend([color.blue(), color.green(), color.red(), color.alpha()]);
             }
-            let frame = image::RgbaImage::from_raw(drawn.width(), drawn.height(), pixels).ok_or("nothing drawn")?;
+            let (width, height) = (drawn.width(), drawn.height());
+            let row = width as usize * 4;
+            let mut images = vec![];
+            for top in (0..height).step_by(super::STRIP as usize) {
+                let rows = super::STRIP.min(height - top);
+                let strip = pixels[top as usize * row..(top + rows) as usize * row].to_vec();
+                let frame = image::RgbaImage::from_raw(width, rows, strip).ok_or("nothing drawn")?;
+                images.push((std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])), rows as f32 * zoom / scale));
+            }
             let size = page.frame.size();
             let (mut glyphs, mut links) = (vec![], vec![]);
             walk(&page.frame, Transform::identity(), &mut glyphs, &mut links);
@@ -548,7 +559,7 @@ mod world {
                 (l.x, l.y, l.w, l.h) = (l.x * zoom, l.y * zoom, l.w * zoom, l.h * zoom);
             }
             Ok(Page {
-                image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])),
+                images: std::sync::Arc::new(images),
                 width: size.x.to_pt() as f32 * zoom,
                 height: size.y.to_pt() as f32 * zoom,
                 zoom_x100: (zoom * 100.).round() as u32,
@@ -756,6 +767,16 @@ mod tests {
     }
 
     /// A page ends below its last line's descenders, not at its baseline.
+    #[test]
+    fn a_tall_page_is_drawn_in_strips_a_texture_holds() {
+        let theme = crate::theme::dark();
+        let look = Look { bare: true, ..look(400., 2., 1., &theme) };
+        let lines: Vec<String> = (0..1200).map(|n| format!("echo {n}")).collect();
+        let page = world::Doc::new().typeset(&format!("#raw(block: true, \"{}\")", lines.join("\\n")), &look).unwrap();
+        let tall: f32 = page.images.iter().map(|(_, height)| height).sum();
+        assert!(page.images.len() > 1 && (tall - page.height).abs() < 1., "{} strips, {tall} of {}", page.images.len(), page.height);
+    }
+
     #[test]
     fn the_bottoms_of_letters_are_on_the_page() {
         let theme = crate::theme::dark();
