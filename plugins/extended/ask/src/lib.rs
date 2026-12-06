@@ -1,21 +1,88 @@
 //! `ask`: questions answered by an agent that has no tools, so it can only talk. A session
-//! plugin, against `wit/session.wit`: it's told what happens, and says what to show and do.
+//! plugin written the Elm way, with `tau-sdk`: a model, `update` for what happens, and `view`
+//! for what it is.
 
-use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
+mod guest;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Node, Round, Scroll, Setup, Text, Tone};
+use tau_sdk::{Agent, App, Block, Cmd, Flags, Msg, View};
 
-wit_bindgen::generate!({ path: "../../../wit", world: "session" });
-
-#[derive(Default)]
-struct Ask {
+#[derive(Default, Serialize, Deserialize)]
+pub struct Model {
     said: Vec<(String, String)>,
     asking: bool,
 }
 
-thread_local! {
-    static ASK: RefCell<Ask> = RefCell::default();
+pub struct Ask;
+
+impl App for Ask {
+    type Model = Model;
+    const NAME: &'static str = "ask";
+
+    fn init(_: Flags, saved: Option<Model>) -> (Model, Vec<Cmd>) {
+        (saved.unwrap_or_default(), vec![])
+    }
+
+    fn update(mut model: Model, msg: Msg, _now: u64) -> (Model, Vec<Cmd>) {
+        let mut cmds: Vec<Cmd> = vec![];
+        match msg {
+            Msg::Event(Event::Entered { text, .. }) if !model.asking && !text.is_empty() => {
+                model.said.push((text.clone(), String::new()));
+                model.asking = true;
+                cmds.extend([Effect::SetField { id: "ask".into(), text: String::new() }, Effect::Scroll(Scroll::End), Effect::Agent(0, Command::Run(text))].map(Cmd::from));
+            }
+            Msg::Event(Event::Key { key: Key::Escape, .. } | Event::Closing) => cmds.push(Effect::Agent(0, Command::Cancel).into()),
+            Msg::Event(Event::Agent(0, Heard::Text(text))) => {
+                if let Some((_, answer)) = model.said.last_mut() {
+                    answer.push_str(&text);
+                }
+            }
+            Msg::Event(Event::Agent(0, Heard::Error(why))) => {
+                if let Some((_, answer)) = model.said.last_mut() {
+                    answer.push_str(&format!("\n\n_Failed: {why}_"));
+                }
+            }
+            Msg::Event(Event::Agent(0, Heard::Done { .. })) => {
+                model.asking = false;
+                cmds.push(Effect::YourTurn.into());
+            }
+            _ => {}
+        }
+        (model, cmds)
+    }
+
+    fn view(model: &Model) -> View {
+        let blocks = model
+            .said
+            .iter()
+            .enumerate()
+            .flat_map(|(at, (asked, answer))| {
+                let growing = model.asking && at + 1 == model.said.len();
+                [
+                    Block { id: 2 * at as u64, node: question(asked), growing: false },
+                    Block { id: 2 * at as u64 + 1, node: Node::Typst(answer.clone()), growing },
+                ]
+            })
+            .collect();
+        let setup = Setup { instructions: "Answer the user's questions briefly, in Typst markup.".into(), tools: Some(vec![]), ..Setup::default() };
+        View {
+            title: model.said.first().map(|(asked, _)| format!("Ask: {}", asked.chars().take(50).collect::<String>())).unwrap_or_default(),
+            listed: true,
+            ui: Some(layout(model.asking)),
+            blocks,
+            agents: vec![Agent { id: 0, setup }],
+            ..View::default()
+        }
+    }
+
+    fn migrate(old: Value) -> Option<Model> {
+        let pairs = old["said"].as_array()?;
+        let said = pairs.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect();
+        Some(Model { said, asking: false })
+    }
 }
 
 fn question(text: &str) -> Node {
@@ -23,94 +90,34 @@ fn question(text: &str) -> Node {
     Node::Frame(Frame { children: vec![text], fill: Some(Fill::User), pad: (12, 8), round: Round::Medium, ..Frame::default() })
 }
 
-impl Ask {
-    fn show(&self, out: &mut Vec<Effect>) {
-        for (ix, (asked, answer)) in self.said.iter().enumerate() {
-            out.push(Effect::Show { block: 2 * ix as u64, node: question(asked), growing: false });
-            let growing = self.asking && ix + 1 == self.said.len();
-            out.push(Effect::Show { block: 2 * ix as u64 + 1, node: Node::Typst(answer.clone()), growing });
-        }
-    }
-
-    fn handle(&mut self, event: Event) -> Vec<Effect> {
-        let mut out = vec![];
-        let at = 2 * self.said.len().saturating_sub(1) as u64 + 1;
-        match event {
-            Event::Opened { saved } => {
-                let setup = Setup { instructions: "Answer the user's questions briefly, in Typst markup.".into(), tools: Some(vec![]), ..Setup::default() };
-                out.push(Effect::Agent(0, Command::Create(setup)));
-                let saved: Value = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-                let pairs = saved["said"].as_array().into_iter().flatten();
-                self.said = pairs.filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect();
-                self.show(&mut out);
-            }
-            Event::Entered { text, .. } if !self.asking && !text.is_empty() => {
-                out.push(Effect::SetField { id: "ask".into(), text: String::new() });
-                if self.said.is_empty() {
-                    out.push(Effect::Describe(format!("Ask: {}", text.chars().take(50).collect::<String>())));
-                }
-                self.said.push((text.clone(), String::new()));
-                self.asking = true;
-                self.show(&mut out);
-                out.extend([Effect::Scroll(Scroll::End), Effect::Agent(0, Command::Run(text))]);
-            }
-            Event::Key { key: Key::Escape, .. } => out.push(Effect::Agent(0, Command::Cancel)),
-            Event::Closing => out.push(Effect::Agent(0, Command::Cancel)),
-            Event::Agent(0, Heard::Text(text)) => {
-                if let Some((_, answer)) = self.said.last_mut() {
-                    answer.push_str(&text);
-                    out.push(Effect::Append { block: at, text });
-                }
-            }
-            Event::Agent(0, Heard::Error(why)) => {
-                if let Some((_, answer)) = self.said.last_mut() {
-                    answer.push_str(&format!("\n\n_Failed: {why}_"));
-                    self.show(&mut out);
-                }
-            }
-            Event::Agent(0, Heard::Done { .. }) => {
-                self.asking = false;
-                self.show(&mut out);
-                out.extend([Effect::Save, Effect::YourTurn]);
-            }
-            _ => {}
-        }
-        out.push(Effect::Layout(self.layout()));
-        out
-    }
-
-    /// The questions and answers, and a field to ask in.
-    fn layout(&self) -> Node {
-        let empty = Node::Text(Text { text: "?".into(), tone: Some(Tone::Dim), size: Some(44), ..Text::default() });
-        let field = Node::Field { id: "ask".into(), placeholder: "Ask something…".into() };
-        let rule = Some(if self.asking { Tone::Accent } else { Tone::Border });
-        let footer = Node::Frame(Frame { children: vec![field], fill: Some(Fill::Surface), pad: (16, 12), rule, ..Frame::default() });
-        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer])
-    }
+fn layout(asking: bool) -> Node {
+    let empty = Node::Text(Text { text: "?".into(), tone: Some(Tone::Dim), size: Some(44), ..Text::default() });
+    let field = Node::Field { id: "ask".into(), placeholder: "Ask something…".into() };
+    let rule = Some(if asking { Tone::Accent } else { Tone::Border });
+    let footer = Node::Frame(Frame { children: vec![field], fill: Some(Fill::Surface), pad: (16, 12), rule, ..Frame::default() });
+    Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer])
 }
 
-struct Exported;
+#[cfg(test)]
+mod tests {
+    use tau_protocol::Plugin;
+    use tau_sdk::Runtime;
 
-impl Guest for Exported {
-    fn name() -> String {
-        "ask".into()
-    }
+    use super::*;
 
-    fn handle(event: String, _now: u64) -> String {
-        let effects = match serde_json::from_str(&event) {
-            Ok(event) => ASK.with_borrow_mut(|ask| ask.handle(event)),
-            Err(_) => vec![],
-        };
-        serde_json::to_string(&effects).unwrap_or_else(|_| "[]".into())
-    }
-
-    fn save() -> Option<String> {
-        ASK.with_borrow(|ask| (!ask.said.is_empty()).then(|| json!({ "said": ask.said }).to_string()))
-    }
-
-    fn protocol() -> String {
-        tau_protocol::PROTOCOL.into()
+    #[test]
+    fn a_question_is_asked_answered_and_kept() {
+        let mut ask = Runtime::<Ask>::default();
+        ask.handle(Event::Opened { saved: None }, 0);
+        let out = ask.handle(Event::Entered { field: "ask".into(), text: "why?".into(), when: tau_protocol::When::Next }, 1);
+        assert!(out.contains(&Effect::Agent(0, Command::Run("why?".into()))));
+        assert!(out.contains(&Effect::Describe("Ask: why?".into())));
+        ask.handle(Event::Agent(0, Heard::Text("Because.".into())), 2);
+        let out = ask.handle(Event::Agent(0, Heard::Done { left: vec![] }), 3);
+        assert!(out.contains(&Effect::YourTurn));
+        let saved = ask.save().unwrap();
+        let mut again = Runtime::<Ask>::default();
+        again.handle(Event::Opened { saved: Some(saved) }, 4);
+        assert_eq!(again.model().unwrap().said, [("why?".to_string(), "Because.".to_string())]);
     }
 }
-
-export!(Exported);

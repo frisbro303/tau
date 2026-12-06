@@ -8,7 +8,7 @@
 #   app       the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
-members = ["crates/host", "crates/app", "crates/protocol"]
+members = ["crates/host", "crates/app", "crates/protocol", "crates/sdk"]
 # Plugins build for wasm32-unknown-unknown, on their own.
 exclude = ["plugins", "crates/host/tests/plugin", "vendor"]
 default-members = ["crates/app"]
