@@ -177,6 +177,43 @@ impl Plan {
         }
     }
 
+    pub fn pull(&mut self, said: &str) -> Option<Item> {
+        let said = said.trim().to_lowercase();
+        let titles = self.todos.iter().map(|todo| (&todo.id, &todo.title)).chain(self.fixed.iter().map(|event| (&event.id, &event.title)));
+        let names: Vec<(String, String)> = titles.map(|(id, title)| (id.clone(), title.to_lowercase())).collect();
+        let id = names
+            .iter()
+            .find(|(id, title)| *id == said || *title == said)
+            .or_else(|| Some(names.iter().filter(|(_, title)| title.contains(&said)).collect::<Vec<_>>()).filter(|found| found.len() == 1).map(|found| found[0]))?
+            .0
+            .clone();
+        if let Some(at) = self.todos.iter().position(|todo| todo.id == id) {
+            return Some(Item::Todo(self.todos.remove(at)));
+        }
+        let at = self.fixed.iter().position(|event| event.id == id)?;
+        Some(Item::Fixed(self.fixed.remove(at)))
+    }
+
+    pub fn put(&mut self, item: Item) {
+        match item {
+            Item::Todo(mut todo) => {
+                while self.todos.iter().any(|had| had.id == todo.id) {
+                    todo.id.push('-');
+                }
+                (todo.mine, todo.at) = (true, None);
+                self.todos.push(todo);
+            }
+            Item::Fixed(mut event) => {
+                while self.fixed.iter().any(|had| had.id == event.id) {
+                    event.id.push('-');
+                }
+                event.mine = true;
+                self.fixed.push(event);
+                self.fixed.sort_by(|a, b| a.start.cmp(&b.start));
+            }
+        }
+    }
+
     pub fn toggle(&mut self, id: &str) {
         if let Some(todo) = self.todos.iter_mut().find(|todo| todo.id == id) {
             todo.done = !todo.done;
@@ -190,6 +227,21 @@ impl Plan {
     /// What's left to do.
     pub fn left(&self) -> usize {
         self.todos.iter().filter(|todo| !todo.done).count()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Todo(Todo),
+    Fixed(Fixed),
+}
+
+impl Item {
+    pub fn title(&self) -> &str {
+        match self {
+            Item::Todo(todo) => &todo.title,
+            Item::Fixed(event) => &event.title,
+        }
     }
 }
 

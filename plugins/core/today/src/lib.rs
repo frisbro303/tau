@@ -61,24 +61,26 @@ pub struct Today {
     now: u64,
     /// What's been asked for from a chat, not yet in its day's plan.
     asked: Vec<Value>,
+    moving: Vec<Value>,
 }
 
 impl App for Today {
     fn manifest() -> Manifest {
         let today = Entry {
             id: "today".into(),
-            name: "Today".into(),
+            name: "Planner".into(),
             about: "your day: meetings, and what to do from your mail".into(),
+            keys: Some("cmd-d".into()),
             one: true,
             background: true,
             ..Entry::default()
         };
         let add = Tool {
             name: "add".into(),
-            description: "Put something in the user's day plan, in tau's Today session: a to-do (a reply to write, a call to make), or, \
+            description: "Put something in the user's day plan, in tau's Planner session: a to-do (a reply to write, a call to make), or, \
                           with `kind: fixed` or an `end`, something at a set time (a meeting, an appointment). For when the user asks to \
                           add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/today/<YYYY-MM-DD>.json, to \
-                          read when they ask what's on it."
+                          read when they ask what's on it, never to edit: move or take things off with `today_move`."
                 .into(),
             input: json!({
                 "type": "object",
@@ -97,7 +99,7 @@ impl App for Today {
         };
         let tell = Tool {
             name: "tell".into(),
-            description: "Tell the planner of the user's day, in tau's Today session, what the user says for it: an answer to a question \
+            description: "Tell the planner of the user's day, in tau's Planner session, what the user says for it: an answer to a question \
                           it asked, how they read their mail, or what they want in their plan or not. It plans the day again with it."
                 .into(),
             input: json!({
@@ -106,7 +108,23 @@ impl App for Today {
                 "required": ["said"]
             }),
         };
-        Manifest { commands: vec![today], tools: vec![add, tell], ..tau_sdk::manifest("today") }
+        let shift = Tool {
+            name: "move".into(),
+            description: "Move a to-do or event in the user's day plan, in tau's Planner session, to another day, or take it off the plan. \
+                          For when the user wants something done another day, or not at all. Use this, never edit the plan's files: \
+                          the session keeps them and would write over the change."
+                .into(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Its title as in the plan, or its id" },
+                    "from": { "type": "string", "description": "YYYY-MM-DD, the day it's on; today if not given" },
+                    "to": { "type": "string", "description": "YYYY-MM-DD, the day to move it to; not given, it's taken off the plan" }
+                },
+                "required": ["title"]
+            }),
+        };
+        Manifest { commands: vec![today], tools: vec![add, tell, shift], ..tau_sdk::manifest("today") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -124,6 +142,7 @@ impl App for Today {
         let mut out = vec![];
         match msg {
             Msg::Call { tool, input } if tool == "add" => return called(input, now),
+            Msg::Call { tool, input } if tool == "move" => return moved(input, now),
             Msg::Call { tool, input } if tool == "tell" => {
                 let said = input["said"].as_str().map(str::trim).unwrap_or_default();
                 if said.is_empty() {
@@ -170,7 +189,7 @@ impl App for Today {
         let agents = if self.able { vec![Agent { id: PLANNER, setup: Setup { instructions: guide::INSTRUCTIONS.into(), tools: None, approve: false } }] } else { vec![] };
         let blocks = vec![block(0, self.head(), false), block(1, self.fixed(), false), block(2, self.todos(), false)];
         let ui = div().grow().child(Node::Blocks { empty: None });
-        View { title: "Today".into(), ui: Some(ui.into()), blocks, presence: Some(self.presence()), agents, ..View::default() }
+        View { title: "Planner".into(), ui: Some(ui.into()), blocks, presence: Some(self.presence()), agents, ..View::default() }
     }
 
     fn save(&self) -> Option<String> {
@@ -194,7 +213,7 @@ fn called(input: Value, now: u64) -> Vec<Cmd> {
         return vec![Cmd::Answer(Err("times are HH:MM".into()))];
     }
     if let Some(date) = input["date"].as_str()
-        && !(date.len() == 10 && date.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() }))
+        && !dated(date)
     {
         return vec![Cmd::Answer(Err("the date is YYYY-MM-DD".into()))];
     }
@@ -202,6 +221,26 @@ fn called(input: Value, now: u64) -> Vec<Cmd> {
     let when = input["date"].as_str().map_or("today".to_string(), |date| format!("on {date}"));
     let said = format!("Put {} \"{title}\" in the plan {when}.", if fixed { "the event" } else { "the to-do" });
     vec![Cmd::Start { plugin: "today".into(), props: json!({ "add": input, "asked": now }) }, Cmd::Answer(Ok(said))]
+}
+
+fn dated(date: &str) -> bool {
+    date.len() == 10 && date.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() })
+}
+
+fn moved(input: Value, now: u64) -> Vec<Cmd> {
+    let title = input["title"].as_str().map(str::trim).unwrap_or_default();
+    if title.is_empty() {
+        return vec![Cmd::Answer(Err("give it the `title` it has in the plan".into()))];
+    }
+    if ["from", "to"].iter().any(|name| input[*name].as_str().is_some_and(|date| !dated(date))) {
+        return vec![Cmd::Answer(Err("dates are YYYY-MM-DD".into()))];
+    }
+    let from = input["from"].as_str().map_or("today".to_string(), |date| format!("on {date}"));
+    let said = match input["to"].as_str() {
+        Some(to) => format!("Moving \"{title}\" {from} to {to}; if it isn't found there, the Planner says so."),
+        None => format!("Taking \"{title}\" {from} off the plan; if it isn't found there, the Planner says so."),
+    };
+    vec![Cmd::Start { plugin: "today".into(), props: json!({ "move": input, "asked": now }) }, Cmd::Answer(Ok(said))]
 }
 
 impl Today {
@@ -253,6 +292,7 @@ impl Today {
     /// What a chat asked of it: something put in the plan, or said to the planner.
     fn given(&mut self, props: &Value, out: &mut Vec<Cmd>) {
         self.asked.extend(props.get("add").cloned());
+        self.moving.extend(props.get("move").cloned());
         if let Some(said) = props["tell"].as_str() {
             self.told.push(said.to_string());
             self.ask(Why::Asked, out);
@@ -275,6 +315,36 @@ impl Today {
                 }
             }
         }
+        for asked in std::mem::take(&mut self.moving) {
+            let from = asked["from"].as_str().and_then(day_of).unwrap_or(today);
+            let to = asked["to"].as_str().and_then(day_of);
+            let missing: Vec<i64> = [Some(from), to].into_iter().flatten().filter(|day| !self.plans.contains_key(day)).collect();
+            if !missing.is_empty() {
+                for day in missing {
+                    self.load(day, out);
+                }
+                self.moving.push(asked);
+                continue;
+            }
+            let title = asked["title"].as_str().unwrap_or_default();
+            let Some(item) = self.plans.get_mut(&from).and_then(|plan| plan.pull(title)) else {
+                self.failed = Some(format!("Couldn't find \"{title}\" on {} to move it.", iso(from)));
+                continue;
+            };
+            self.told.push(match to {
+                Some(to) => format!("I moved \"{}\" from {} to {}.", item.title(), iso(from), iso(to)),
+                None => format!("I took \"{}\" off {}'s plan.", item.title(), iso(from)),
+            });
+            if let Some(to) = to {
+                if let Some(plan) = self.plans.get_mut(&to) {
+                    plan.put(item);
+                }
+                self.write(to, out);
+            }
+            if to != Some(from) {
+                self.write(from, out);
+            }
+        }
     }
 
     /// Whether it's time for the planner: the morning's plan, or a look later in the day.
@@ -295,7 +365,7 @@ impl Today {
     /// The planner asked to run, now or once the days it plans are read.
     fn ask(&mut self, why: Why, out: &mut Vec<Cmd>) {
         if !self.able {
-            self.failed = Some("Today needs your models, tau's tools and your files.".into());
+            self.failed = Some("The Planner needs your models, tau's tools and your files.".into());
         } else if self.running.is_some() || !self.ready() {
             self.wanted = Some(why);
             for day in self.window() {

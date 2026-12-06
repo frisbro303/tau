@@ -139,3 +139,23 @@ fn a_chat_adds_to_the_plan_of_today_or_another_day() {
     assert_eq!(titles, ["Standup", "Dentist"], "the user's own stays when the planner plans again");
     assert_eq!(day_of("2026-12-07"), Some(MONDAY));
 }
+
+#[test]
+fn a_chat_moves_something_to_another_day_or_takes_it_off() {
+    let called = Today::default().update(Msg::Call { tool: "move".into(), input: json!({ "title": "transcripts", "to": "2026-12-09" }) }, 1);
+    let Cmd::Start { props, .. } = &called[0] else { panic!("{called:?}") };
+    assert!(matches!(&Today::default().update(Msg::Call { tool: "move".into(), input: json!({ "title": "x", "to": "Tuesday" }) }, 0)[0], Cmd::Answer(Err(_))));
+    let mut today = started();
+    today.update(at(22), 0);
+    read_week(&mut today);
+    today.update(Msg::Props(json!({ "add": { "title": "Send my transcripts to MIT", "why": "Grad application" } })), 0);
+    today.update(Msg::Props(json!({ "add": { "title": "Message Maja" } })), 0);
+    let wrote = today.update(Msg::Props(props.clone()), 0);
+    assert!(!written(&wrote, MONDAY).unwrap().contains("MIT"));
+    assert!(written(&wrote, MONDAY + 2).unwrap().contains("Grad application"));
+    let gone = today.update(Msg::Props(json!({ "move": { "title": "message maja" } })), 0);
+    assert!(!written(&gone, MONDAY).unwrap().contains("Maja") && !gone.iter().any(|cmd| matches!(cmd, Cmd::Write { path: to, .. } if *to != path(MONDAY))));
+    today.update(Msg::Props(json!({ "move": { "title": "Dentist" } })), 0);
+    assert!(today.failed.as_deref().is_some_and(|why| why.contains("Dentist")));
+    assert!(today.told.iter().any(|said| said.contains("moved \"Send my transcripts to MIT\" from 2026-12-07 to 2026-12-09")));
+}
