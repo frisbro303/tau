@@ -38,6 +38,25 @@ impl Marking<'_> {
         }
     }
 
+    /// Math, typeset where it starts: over lines, all of it on its first, the others folded away
+    /// (those it shares with other text only hidden).
+    fn equation(&mut self, range: Range<usize>) {
+        let source = self.text[range.clone()].to_string();
+        let first = range.start + source.find('\n').unwrap_or(source.len());
+        self.out.push(Mark { from: range.start, to: first, look: Look::Typeset { source } });
+        let mut at = first;
+        while at < range.end {
+            let start = at + 1;
+            let end = self.text[start..range.end].find('\n').map_or(range.end, |ix| start + ix);
+            self.hide(start..end);
+            let line = self.line_of(start);
+            if self.text[line.start..start].trim().is_empty() && self.text[end..line.end.max(end)].trim().is_empty() {
+                self.out.push(Mark { from: start, to: end, look: Look::Style(Style { size: Some(1), ..Style::default() }) });
+            }
+            at = end;
+        }
+    }
+
     fn hide(&mut self, range: Range<usize>) {
         self.out.push(Mark { from: range.start, to: range.end, look: Look::Hide });
     }
@@ -91,10 +110,9 @@ impl Marking<'_> {
                 }
             }
             SyntaxKind::Equation => {
-                let source = &self.text[range.clone()];
-                match self.touches(&range) || source.contains('\n') {
+                match self.touches(&range) {
                     true => self.style(range, Style { mono: true, ..Style::default() }),
-                    false => self.out.push(Mark { from: range.start, to: range.end, look: Look::Typeset { source: source.to_string() } }),
+                    false => self.equation(range),
                 }
                 return;
             }
@@ -200,6 +218,16 @@ mod tests {
         assert_eq!(hidden(&looks(text, 16)), [(0, 2), (25, 26), (28, 29)], "in the bold");
         let heading = &looks(text, 12)[0];
         assert_eq!(heading.look, Look::Style(Style { bold: true, size: Some(15), ..Style::default() }));
+    }
+
+    #[test]
+    fn math_over_lines_is_typeset_whole_on_its_first_and_the_rest_folded_away() {
+        let text = "So\n$ a &= b \\\n  &= c $\nend";
+        let all = looks(text, text.len());
+        assert!(all.iter().any(|m| m.from == 3 && m.to == 13 && m.look == Look::Typeset { source: "$ a &= b \\\n  &= c $".into() }));
+        assert_eq!(hidden(&all), [(14, 22)]);
+        assert!(all.iter().any(|m| (m.from, m.to) == (14, 22) && matches!(m.look, Look::Style(Style { size: Some(1), .. }))));
+        assert!(looks(text, 5).iter().all(|m| !matches!(m.look, Look::Typeset { .. })), "written as it is where the cursor is");
     }
 
     #[test]
