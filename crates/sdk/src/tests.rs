@@ -74,10 +74,6 @@ impl App for Toy {
         model.nap.map(|at| Sub::Timer { tag: "nap".into(), at }).into_iter().collect()
     }
 
-    fn migrate(old: Value) -> Option<Model> {
-        let said = old["said"].as_array()?.iter().filter_map(|said| said.as_str().map(String::from)).collect();
-        Some(Model { said, ..Model::default() })
-    }
 }
 
 fn opened(saved: Option<&str>) -> (Runtime<Toy>, Vec<Effect>) {
@@ -168,9 +164,6 @@ fn it_goes_on_from_what_was_saved_and_takes_up_what_was_saved_before() {
     assert!(!out.contains(&Effect::Start(Target::New("chat".into()))), "its child is restored, not started again");
     again.handle(Event::Message { from: Peer::Child(7), body: Message::Text("back".into()) }, 4);
     assert_eq!(again.model().unwrap().said, ["hi", "helper: back"]);
-
-    let (old, _) = opened(Some(r#"{"said": ["from before"]}"#));
-    assert_eq!(old.model().unwrap().said, ["from before"], "migrated");
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -214,15 +207,15 @@ fn open(key: u64, plugin: &str) -> tau_protocol::Open {
 }
 
 #[test]
-fn children_saved_before_are_taken_up_by_their_plugin_and_an_optional_one_may_never_come() {
+fn children_are_started_and_told_by_name_and_an_optional_one_may_never_come() {
     let mut runtime = Runtime::<Helpers>::default();
-    runtime.handle(Event::Open(vec![open(4, "agent")]), 0);
-    let out = runtime.handle(Event::Opened { saved: Some(r#"{"items": []}"#.into()) }, 0);
-    assert!(!out.contains(&Effect::Start(Target::New("agent".into()))), "the agent it had is its agent: {out:?}");
-    assert!(out.contains(&Effect::Send { to: Peer::Child(4), body: Message::Text("first".into()) }));
-    assert!(out.contains(&Effect::Grant { to: 4, grant: Grant::Models }));
-    assert!(out.contains(&Effect::StartIfThere("mistakes".into())));
+    let out = runtime.handle(Event::Opened { saved: None }, 0);
+    assert!(out.contains(&Effect::Start(Target::New("agent".into()))) && out.contains(&Effect::StartIfThere("mistakes".into())));
     assert!(!out.contains(&Effect::Save), "nothing to keep");
+    runtime.handle(Event::Open(vec![open(4, "agent")]), 0);
+    let out = runtime.handle(Event::Started(4), 0);
+    assert!(out.contains(&Effect::Send { to: Peer::Child(4), body: Message::Text("first".into()) }), "what waited for it");
+    assert!(out.contains(&Effect::Grant { to: 4, grant: Grant::Models }));
 
     let out = runtime.handle(entered("a"), 1);
     assert!(!out.iter().any(|effect| matches!(effect, Effect::Send { to: Peer::Child(_), .. })), "what's for one that isn't there is dropped");

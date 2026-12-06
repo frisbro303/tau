@@ -389,24 +389,6 @@ fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(
 }
 
 #[gpui::test]
-fn a_conversation_saved_when_its_agent_was_a_session_it_owned_is_its_own_again(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
-    let store = store().unwrap();
-    let agent = store.create().unwrap();
-    store.save(agent, &serde_json::json!({ "plugin": "agent", "agent": { "said": "hi" } })).unwrap();
-    let opened = |saved: Value, cx: &mut gpui::TestAppContext| {
-        let plugin = Box::new(Scripted(Told::default(), Asks::default()));
-        let (owner, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![Grant::Models], None, Some((u64::MAX, saved)), window, cx));
-        cx.run_until_parked();
-        owner.update(cx, |owner, _| owner.agents.save())
-    };
-    let children = serde_json::json!([{ "key": 0, "session": agent }]);
-    assert_eq!(opened(serde_json::json!({ "agent": null, "children": children }), cx), serde_json::json!({ "said": "hi" }));
-    let own = serde_json::json!({ "agent": { "said": "mine" }, "children": children });
-    assert_eq!(opened(own, cx), serde_json::json!({ "said": "mine" }), "one of its own is kept");
-}
-
-#[gpui::test]
 fn what_is_typed_goes_to_the_field_last_asked_for_or_come_and_back_when_it_goes(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
     let (told, asks) = (Told::default(), Asks::default());

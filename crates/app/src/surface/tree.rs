@@ -139,7 +139,7 @@ impl Surface {
                     return Ok(self.adopt(child.view, None, None, window, cx));
                 }
                 let saved = store().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?;
-                let name = saved["plugin"].as_str().unwrap_or("chat").to_string();
+                let name = saved["plugin"].as_str().ok_or("Couldn't resume: it says of no plugin.".to_string())?.to_string();
                 let plugin =
                     tau_host::sandboxed::named(&name).ok_or(format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."))?;
                 Ok(self.create(plugin, None, Some((id, saved)), None, window, cx))

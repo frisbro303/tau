@@ -96,7 +96,7 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     opened: Vec<Opened>,
     #[serde(default, skip_serializing_if = "is_zero")]
-    next: u64,
+    opens: u64,
     #[serde(skip)]
     titled: bool,
     #[serde(skip)]
@@ -258,8 +258,8 @@ impl Chat {
         if file.is_some() && self.opened.iter().any(|opened| opened.plugin == opener.plugin && opened.file == file) {
             return Ok(format!("{what} was open already, in a session of its own beside this one: the user goes to it with ⌥Tab."));
         }
-        self.next += 1;
-        let id = format!("{}:{}", opener.plugin, self.next);
+        self.opens += 1;
+        let id = format!("{}:{}", opener.plugin, self.opens);
         self.opened.push(Opened { id: id.clone(), plugin: opener.plugin.clone(), file, models: opener.models });
         out.push(Cmd::Send { to: To::Child(id), body: Message::Open(input) });
         Ok(format!("{what} is open in a session of its own beside this one: the user goes to it with ⌥Tab."))
@@ -651,7 +651,9 @@ mod tests {
     }
 
     fn with_owned() -> Running {
-        let mut chat = opened(vec![open_one(1, "mistakes"), open_one(2, "sezai")], None).0;
+        let mut chat = opened(vec![], None).0;
+        chat.handle(Event::Open(vec![open_one(1, "mistakes"), open_one(2, "sezai")]), 0);
+        chat.handle(Event::Started(1), 0);
         for grant in [Grant::Models, Grant::Tools] {
             chat.handle(Event::Granted(grant), 0);
         }
@@ -781,7 +783,8 @@ mod tests {
         assert!(created(&given).unwrap().instructions.contains("You are tau"));
         assert!(given.iter().position(|e| created(std::slice::from_ref(e)).is_some()) < given.iter().position(|e| started(std::slice::from_ref(e)).is_some()));
         assert_eq!(started(&given), Some("hi"), "what waited for it");
-        let (_, restored) = opened(vec![open_one(1, "mistakes")], None);
+        let saved = json!({ "items": [{ "user": "hi" }], "tau-sdk-children": { "mistakes": 1 } });
+        let (_, restored) = opened(vec![open_one(1, "mistakes")], Some(saved.to_string()));
         assert!(!restored.iter().any(|e| matches!(e, Effect::Start(_) | Effect::StartIfThere(_))), "what it owns, saved, is there");
     }
 

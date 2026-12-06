@@ -1,5 +1,5 @@
 use serde_json::Value;
-use tau_protocol::{Effect, Event, Open, Plugin, Target};
+use tau_protocol::{Effect, Event, Open, Plugin};
 
 #[test]
 fn every_saved_chat_opens_as_it_was() {
@@ -23,7 +23,7 @@ fn every_saved_chat_opens_as_it_was() {
             })
             .collect();
         let fields = saved.as_object_mut().unwrap();
-        for ours in ["plugin", "description", "agent", "granted", "grants", "owned", "listed", "next", "children"] {
+        for ours in ["plugin", "description", "agent", "grants", "owned", "listed", "next", "children"] {
             fields.remove(ours);
         }
         for item in saved["items"].as_array_mut().into_iter().flatten() {
@@ -36,10 +36,6 @@ fn every_saved_chat_opens_as_it_was() {
         chat.handle(Event::Open(owned.clone()), 0);
         let out = chat.handle(Event::Opened { saved: Some(saved.to_string()) }, 0);
         let shown = out.iter().filter(|e| matches!(e, Effect::Show { .. })).count();
-        assert!(!out.iter().any(|e| matches!(e, Effect::Start(Target::New(plugin)) if plugin == "agent")), "{}: its agent is its own", path.display());
-        for agent in owned.iter().filter(|o| o.plugin == "agent" && saved["tau-sdk-children"]["agent"] == o.key) {
-            assert!(out.contains(&Effect::CloseSession(agent.key)), "{}: the agent it had is let go", path.display());
-        }
         if let Some(again) = chat.save() {
             let again: Value = serde_json::from_str(&again).unwrap();
             assert_eq!(again["items"].as_array().map_or(0, Vec::len), shown, "{}", path.display());

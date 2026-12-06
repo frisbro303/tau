@@ -6,7 +6,6 @@
 mod guest;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, Node, Round, Scroll, Setup, Text, Tone};
 use tau_sdk::{Agent, App, Block, Cmd, Flags, Msg, View};
 
@@ -76,12 +75,6 @@ impl App for Ask {
             agents: vec![Agent { id: 0, setup }],
             ..View::default()
         }
-    }
-
-    fn migrate(old: Value) -> Option<Model> {
-        let pairs = old["said"].as_array()?;
-        let said = pairs.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect();
-        Some(Model { said, asking: false })
     }
 }
 

@@ -8,7 +8,6 @@ use tau_protocol::{AgentId, BlockId, Command, Effect, Event, Grant, Message, Nod
 pub use tau_protocol as protocol;
 
 const TAG: &str = "tau-sdk:";
-const MARK: &str = "tau-sdk";
 const CHILDREN: &str = "tau-sdk-children";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,10 +24,6 @@ pub trait App {
 
     fn subscriptions(_model: &Self::Model) -> Vec<Sub> {
         Vec::new()
-    }
-
-    fn migrate(_old: Value) -> Option<Self::Model> {
-        None
     }
 
     fn keep(_model: &Self::Model) -> bool {
@@ -184,7 +179,6 @@ pub struct Runtime<A: App> {
     starting: VecDeque<(Option<String>, String)>,
     optional: BTreeSet<String>,
     owned: Vec<Open>,
-    adopting: bool,
     waiting: BTreeMap<String, Vec<Message>>,
     going: BTreeSet<String>,
     timers: BTreeMap<String, u64>,
@@ -211,7 +205,6 @@ impl<A: App> Default for Runtime<A> {
             starting: VecDeque::new(),
             optional: BTreeSet::new(),
             owned: Vec::new(),
-            adopting: false,
             waiting: BTreeMap::new(),
             going: BTreeSet::new(),
             timers: BTreeMap::new(),
@@ -242,13 +235,9 @@ impl<A: App> Runtime<A> {
     fn opened(&mut self, saved: Option<String>) -> Vec<Cmd> {
         let saved: Option<Value> = saved.and_then(|saved| serde_json::from_str(&saved).ok());
         let model = saved.and_then(|mut saved| {
-            if let Some(fields) = saved.as_object_mut()
-                && fields.remove(MARK).is_some()
-            {
-                let children = fields.remove(CHILDREN).unwrap_or_default();
-                self.children = serde_json::from_value(children).unwrap_or_default();
-            }
-            serde_json::from_value(saved.clone()).ok().or_else(|| A::migrate(saved))
+            let children = saved.as_object_mut()?.remove(CHILDREN).unwrap_or_default();
+            self.children = serde_json::from_value(children).unwrap_or_default();
+            serde_json::from_value(saved).ok()
         });
         let (model, cmds) = A::init(Flags::default(), model);
         self.model = Some(model);
@@ -320,13 +309,7 @@ impl<A: App> Runtime<A> {
     fn snapshot(&self) -> Option<String> {
         let model = self.model.as_ref().filter(|model| A::keep(model))?;
         let mut saved = serde_json::to_value(model).ok()?;
-        match saved.as_object_mut() {
-            Some(fields) => {
-                fields.insert(MARK.into(), json!(1));
-                fields.insert(CHILDREN.into(), json!(self.children));
-            }
-            None => saved = json!({ MARK: 1, CHILDREN: self.children, "model": saved }),
-        }
+        saved.as_object_mut()?.insert(CHILDREN.into(), json!(self.children));
         Some(saved.to_string())
     }
 
@@ -493,16 +476,6 @@ impl<A: App> Runtime<A> {
             self.presented.remove(&id);
         }
         for child in children {
-            if self.adopting
-                && !self.children.contains_key(&child.id)
-                && !self.starting.iter().any(|(starting, _)| starting.as_deref() == Some(child.id.as_str()))
-                && let Some(adopted) = self.owned.iter().find(|owned| owned.plugin == child.plugin && !self.children.values().any(|key| *key == owned.key)).map(|owned| owned.key)
-            {
-                self.children.insert(child.id.clone(), adopted);
-                for body in self.waiting.remove(&child.id).unwrap_or_default() {
-                    out.push(Effect::Send { to: Peer::Child(adopted), body });
-                }
-            }
             let Some(&key) = self.children.get(&child.id) else {
                 if !self.starting.iter().any(|(starting, _)| starting.as_deref() == Some(child.id.as_str())) {
                     if child.optional {
@@ -580,10 +553,7 @@ impl<A: App> Plugin for Runtime<A> {
         self.now = now;
         let mut out = vec![];
         let cmds = match event {
-            Event::Opened { saved } => {
-                self.adopting = true;
-                self.opened(saved)
-            }
+            Event::Opened { saved } => self.opened(saved),
             Event::Open(owned) if self.model.is_none() => {
                 self.owned = owned;
                 return out;
@@ -607,7 +577,6 @@ impl<A: App> Plugin for Runtime<A> {
         self.agents(&view.agents, &mut out);
         self.apply(cmds, &mut out);
         self.reconcile(view, &mut out);
-        self.adopting = false;
         out
     }
 

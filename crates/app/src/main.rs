@@ -33,9 +33,6 @@ pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
 }
 
 fn main() {
-    if let Some(store) = tau_host::session::Store::new() {
-        store.adopt();
-    }
     // Compiled ahead, so the first session needn't wait for it.
     std::thread::spawn(|| {
         for name in tau_host::sandboxed::SHIPPED {

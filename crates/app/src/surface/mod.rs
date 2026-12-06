@@ -78,18 +78,6 @@ pub(crate) fn store() -> Option<Store> {
     Store::new()
 }
 
-fn agent_child_conversation(session: &Value) -> Value {
-    let store = store();
-    session["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|child| store.as_ref()?.load(child["session"].as_u64()?).ok())
-        .find(|child| child["plugin"] == "agent" && !child["agent"].is_null())
-        .map(|child| child["agent"].clone())
-        .unwrap_or_default()
-}
-
 static TAKEN: std::sync::Mutex<Vec<(String, gpui::Keystroke)>> = std::sync::Mutex::new(vec![]);
 
 pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
@@ -251,10 +239,7 @@ impl Surface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let restoring = saved.as_ref().map(|(_, session)| match &session["agent"] {
-            Value::Null => agent_child_conversation(session),
-            had => had.clone(),
-        });
+        let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone());
         let wanted = if saved.is_some() { None } else { model.or_else(|| std::env::var("TAU_MODEL").ok()) };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Incoming>();
         cx.spawn_in(window, async move |this, cx| {
@@ -324,15 +309,13 @@ impl Surface {
                     surface.grants.push(grant);
                 }
             }
-            let granted = saved["granted"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            surface.grants.extend(granted.map(|path| Grant::Files(path.into())));
             surface.owned = saved["owned"].as_bool().unwrap_or(false);
             surface.listed = saved["listed"].as_bool().unwrap_or(false);
             surface.next = saved["next"].as_u64().unwrap_or(0);
             let children: Vec<Value> = saved["children"].as_array().cloned().unwrap_or_default();
             surface.restore(&children, window, cx);
             if let Some(fields) = saved.as_object_mut() {
-                for ours in ["plugin", "description", "agent", "granted", "grants", "owned", "listed", "next", "children"] {
+                for ours in ["plugin", "description", "agent", "grants", "owned", "listed", "next", "children"] {
                     fields.remove(ours);
                 }
             }
