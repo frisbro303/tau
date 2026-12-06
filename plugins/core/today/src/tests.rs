@@ -9,8 +9,8 @@ fn at(hour: i64) -> Msg {
     Msg::Clock { utc: 20_794 * DAY + hour * 3600 - 3600, offset: 60 }
 }
 
-fn started(set_up: bool) -> Today {
-    let flags = Flags { saved: Some(json!({ "set_up": set_up }).to_string()), grants: Grant::all(), ..Flags::default() };
+fn started() -> Today {
+    let flags = Flags { grants: Grant::all(), ..Flags::default() };
     Today::init(flags).0
 }
 
@@ -28,22 +28,19 @@ fn answer(today: &mut Today, said: &str) -> Vec<Cmd> {
 }
 
 #[test]
-fn it_plans_by_itself_only_once_the_user_has_had_it_plan() {
-    let mut new = started(false);
-    assert!(new.update(at(9), 0).contains(&Cmd::Read("~/.tau/today/2026-12-07.json".into())));
-    assert!(asked(&read(&mut new, Err("No such file"))).is_none(), "not set up: it waits for the user");
-    let planned = new.update(Msg::Pressed("plan".into()), 0);
-    assert!(asked(&planned).unwrap().contains("Run: asked. Now: Mon 2026-12-07 09:00, UTC+01:00."));
-    assert!(planned.contains(&Cmd::Save) && new.save().unwrap().contains("true"));
-    let mut early = started(true);
-    early.update(at(5), 0);
+fn it_plans_by_itself_from_six_in_the_morning() {
+    let mut early = started();
+    assert!(early.update(at(5), 0).contains(&Cmd::Read("~/.tau/today/2026-12-07.json".into())));
     assert!(asked(&read(&mut early, Err("No such file"))).is_none(), "before six");
-    assert!(asked(&early.update(at(6), 0)).unwrap().contains("Run: morning."), "the morning's plan, by itself");
+    assert!(asked(&early.update(at(6), 0)).unwrap().contains("Run: morning. Now: Mon 2026-12-07 06:00, UTC+01:00."), "the morning's plan, by itself");
+    let mut late = started();
+    late.update(at(14), 0);
+    assert!(asked(&read(&mut late, Err("No such file"))).unwrap().contains("Run: morning."), "started later in the day, at once");
 }
 
 #[test]
 fn the_planners_answer_is_the_plan_and_it_looks_again_later() {
-    let mut today = started(true);
+    let mut today = started();
     today.update(at(8), 0);
     read(&mut today, Err("No such file"));
     today.update(Msg::Agent(PLANNER, Heard::ToolCall { id: "1".into(), name: "bash".into(), summary: "reading Mail".into() }), 0);
@@ -61,7 +58,7 @@ fn the_planners_answer_is_the_plan_and_it_looks_again_later() {
 
 #[test]
 fn what_is_typed_is_a_to_do_or_said_to_the_planner() {
-    let mut today = started(true);
+    let mut today = started();
     today.update(at(22), 0);
     read(&mut today, Ok(r#"{"date": "2026-12-07", "checked": 1, "todos": []}"#));
     today.update(Msg::Entered { field: ADD.into(), text: "Buy milk".into(), when: When::Next }, 0);
@@ -72,7 +69,7 @@ fn what_is_typed_is_a_to_do_or_said_to_the_planner() {
 
 #[test]
 fn whats_next_is_in_the_status_and_about_to_start_is_a_notice() {
-    let mut today = started(true);
+    let mut today = started();
     today.update(at(22), 0);
     let plan = r#"{"date": "2026-12-07", "checked": 1, "fixed": [{"start": "22:05", "end": "22:30", "title": "Call Mum"}]}"#;
     read(&mut today, Ok(plan));
@@ -85,7 +82,7 @@ fn a_chat_adds_to_the_plan_of_today_or_another_day() {
     let Cmd::Start { plugin, props } = &called[0] else { panic!("{called:?}") };
     assert!(plugin == "today" && matches!(&called[1], Cmd::Answer(Ok(said)) if said.contains("the event \"Dentist\" in the plan today")));
     assert!(matches!(&Today::default().update(Msg::Call { tool: "add".into(), input: json!({ "title": "x", "start": "3pm" }) }, 0)[0], Cmd::Answer(Err(_))));
-    let mut today = started(true);
+    let mut today = started();
     today.update(Msg::Props(props.clone()), 0);
     today.update(at(22), 0);
     let written = read(&mut today, Ok(r#"{"date": "2026-12-07", "checked": 1}"#));

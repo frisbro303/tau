@@ -1,8 +1,8 @@
 //! Today: the day's plan, kept by an agent of its own, the planner, in the background. Its fixed
 //! events (meetings, appointments) and its to-dos (mail to answer, say), found in the user's
 //! mail and calendar (`guide`), as a file a day (`plan`). Tau runs it from the start, out of
-//! sight: once the user's had it plan a day, it plans each morning from six by itself, and looks
-//! again every two hours through the day, on Sonnet. What the user checks off or adds stays
+//! sight: it plans each morning from six by itself, and looks again every two hours through the
+//! day, on Sonnet. What the user checks off or adds stays
 //! theirs: here, or from any chat, with its tool (`today_add`), which the session's told
 //! where it is (`Props`).
 
@@ -37,8 +37,6 @@ enum Why {
 
 #[derive(Default)]
 pub struct Today {
-    /// The user's had it plan once: it plans by itself from then on.
-    set_up: bool,
     /// It's been given the user's models and tau's tools.
     able: bool,
     /// The time as last told (seconds, UTC), when (`now`), and the zone's minutes ahead of UTC.
@@ -71,7 +69,10 @@ impl App for Today {
         };
         let add = Tool {
             name: "add".into(),
-            description: "Put something in the user's day plan, in tau's Today session: a to-do (a reply to write, a call to make), or,                           with `kind: fixed` or an `end`, something at a set time (a meeting, an appointment). For when the user asks to                           add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/today/<YYYY-MM-DD>.json, to                           read when they ask what's on it."
+            description: "Put something in the user's day plan, in tau's Today session: a to-do (a reply to write, a call to make), or, \
+                          with `kind: fixed` or an `end`, something at a set time (a meeting, an appointment). For when the user asks to \
+                          add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/today/<YYYY-MM-DD>.json, to \
+                          read when they ask what's on it."
                 .into(),
             input: json!({
                 "type": "object",
@@ -92,10 +93,9 @@ impl App for Today {
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let saved: serde_json::Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let able = flags.grants.contains(&Grant::Models) && flags.grants.contains(&Grant::Tools) && flags.grants.contains(&Grant::Files);
         let asked = flags.props.get("add").cloned().into_iter().collect();
-        let today = Today { set_up: saved["set_up"].as_bool().unwrap_or(false), able, asked, ..Today::default() };
+        let today = Today { able, asked, ..Today::default() };
         (today, vec![Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }])
     }
 
@@ -162,7 +162,7 @@ impl App for Today {
     }
 
     fn save(&self) -> Option<String> {
-        Some(json!({ "set_up": self.set_up }).to_string())
+        Some("{}".into())
     }
 }
 
@@ -251,7 +251,7 @@ impl Today {
     /// Whether it's time for the planner: the morning's plan, or a look later in the day.
     fn consider(&mut self, out: &mut Vec<Cmd>) {
         let (Some(wall), Some(utc), Some(plan)) = (self.wall(), self.utc(), &self.plan) else { return };
-        if !self.set_up || !self.able || self.running.is_some() {
+        if !self.able || self.running.is_some() {
             return;
         }
         let hour = wall.rem_euclid(DAY) / 3600;
@@ -264,10 +264,6 @@ impl Today {
 
     /// The planner asked to run now, or once the day's plan is read.
     fn ask(&mut self, why: Why, out: &mut Vec<Cmd>) {
-        if !self.set_up {
-            self.set_up = true;
-            out.push(Cmd::Save);
-        }
         if !self.able {
             self.failed = Some("Today needs your models, tau's tools and your files.".into());
         } else if self.running.is_some() {
@@ -386,16 +382,8 @@ impl Today {
         }
         if let Some(checked) = plan.and_then(|plan| plan.checked).filter(|_| self.running.is_none()) {
             let offset = self.clock.map_or(0, |(_, _, offset)| offset as i64 * 60);
-            let mut said = format!("Planned at {}", clock(checked + offset));
-            if self.set_up {
-                said.push_str(&format!(" · it looks again around {}", clock(checked + offset + EVERY)));
-            }
+            let said = format!("Planned at {} · it looks again around {}", clock(checked + offset), clock(checked + offset + EVERY));
             head = head.child(text(said).size(12).color(Color::Dim));
-        }
-        if !self.set_up {
-            let about = "Today reads your mail and calendar with tau's tools, only reading, and plans your day: what's at a set time, and what to do. \
-                         Once it's planned a day, it keeps the plan up to date by itself: each morning from six, and every two hours through the day.";
-            head = head.child(text(about).color(Color::Muted)).child(div().row().child(button("Plan my day", "plan")));
         }
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
             head = head.child(text(format!("The planner asks: {question} (answer below, with ⌘↵)")).color(Color::Warning));
