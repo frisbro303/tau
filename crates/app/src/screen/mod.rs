@@ -359,6 +359,7 @@ impl Tau {
         }
         if let Some(empty) = blocks {
             crate::pick::frame();
+            let width = crate::nodes::blocks_width(&ui, width).unwrap_or(width);
             let drawn = self.draw_blocks(at, empty.cloned().as_ref(), width, window, cx);
             *self.screen(at, cx).drawn_blocks.borrow_mut() = Some(drawn);
         }

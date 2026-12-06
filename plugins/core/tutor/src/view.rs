@@ -13,6 +13,8 @@ use crate::{NEW_PER_DAY, SHEET, Tutor, page};
 /// How wide a page is, and the answer key beside the sheet.
 const PAGE: u16 = 640;
 const KEY: u16 = 380;
+/// How large what's written on the sheet is.
+const WRITING: u8 = 17;
 
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
@@ -168,19 +170,20 @@ impl Tutor {
             Kind::Problem => "Problem",
             Kind::Write => "Explain",
         };
-        let question = div().gap(8).pad(28, 16).child(label(kind)).child(typst(&format!("#set text(size: 1.15em)\n{}", card.q)));
+        let question = div().gap(8).pad(28, 16).child(label(kind)).child(typst(&format!("#set text(size: 1.1em)\n{}", card.q)));
         let measure = page::read(&self.text);
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
-            width: Some(PAGE - 56),
-            page: Some(PAGE),
+            width: None,
+            page: None,
             font: Some(measure.font.clone()),
-            size: Some(measure.size.round() as u8),
+            size: Some(WRITING),
             leading: Some((measure.leading * 100.).round() as u16),
             keys: self.keys(),
         });
-        let paper = div().grow().child(question).child(div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim))).child(editor);
-        let answer_key = div().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: Some(Box::new(self.blank_side())) });
+        let hint = div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim));
+        let paper = div().grow().child(question).child(hint).child(div().grow().pad(28, 10).child(editor));
+        let answer_key = div().grow().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: Some(Box::new(self.blank_side())) });
         div().grow().child(self.header()).child(div().row().grow().child(paper).child(answer_key)).child(self.bar()).into()
     }
 
@@ -211,7 +214,7 @@ impl Tutor {
             _ if self.able => ("The solution's here", "⌘. peeks at a step · ⌘↵ hands it in to be marked"),
             _ => ("The solution's here", "⌘. peeks at a step · ⌘↵ shows it, to mark yourself"),
         };
-        div().center().gap(6).pad(24, 0).child(text(title).color(Color::Dim)).child(text(said).size(12).color(Color::Dim)).into()
+        div().center().gap(6).pad(24, 0).child(text(title).color(Color::Dim)).child(text(said).size(12).color(Color::Dim).width(KEY - 64)).into()
     }
 
     /// The other side of the sheet: the steps peeked at, the grader's marks and verdict, the

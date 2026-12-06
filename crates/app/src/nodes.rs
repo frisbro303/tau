@@ -97,22 +97,18 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
     let width = node.width.map_or(width, |fixed| (f32::from(fixed) * zoom).min(width));
     let inner = width - 2. * f32::from(node.pad.0) * zoom;
     let (floats, flow): (Vec<&Node>, Vec<&Node>) = node.children.iter().partition(|child| matches!(child, Node::Div(Div { float: Some(_), .. })));
-    let share = match node.row {
-        true => {
-            let gaps = f32::from(node.gap) * flow.len().saturating_sub(1) as f32;
-            let growing = flow.iter().filter(|child| child.grows()).count().max(1) as f32;
-            (inner - (flow.iter().map(|child| reserved(child)).sum::<f32>() + gaps) * zoom) / growing
-        }
-        false => inner,
-    };
+    let share = shared(node, &flow, inner);
     let drawn: Vec<AnyElement> = flow
         .into_iter()
         .map(|child| {
-            let drawn = draw(host, child, place, if node.row && !child.grows() { inner } else { share }, theme, window, cx);
+            let drawn = draw(host, child, place, child_width(node, child, inner, share), theme, window, cx);
             match (node.row, child) {
                 (false, _) => drawn,
                 (true, Node::Text(Text { width: Some(fixed), .. })) => gpui::div().flex_none().w(px(f32::from(*fixed))).child(drawn).into_any_element(),
-                (true, child) if child.grows() => gpui::div().flex_1().min_w_0().child(drawn).into_any_element(),
+                (true, Node::Div(Div { width: Some(fixed), grow: true, .. })) => {
+                    gpui::div().flex_none().w(px(f32::from(*fixed))).flex().flex_col().child(drawn).into_any_element()
+                }
+                (true, child) if child.grows() => gpui::div().flex_1().min_w_0().flex().flex_col().child(drawn).into_any_element(),
                 (true, _) => gpui::div().flex_none().child(drawn).into_any_element(),
             }
         })
@@ -160,6 +156,43 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
                 .into_any_element()
         }
         None => boxed.into_any_element(),
+    }
+}
+
+/// Whether it takes a row's room left: what grows, unless it's as wide as it says (then it
+/// grows only down).
+fn shares(child: &Node) -> bool {
+    child.grows() && !matches!(child, Node::Div(Div { width: Some(_), .. }))
+}
+
+/// How wide each of a row's children that share its room is: what's left of `inner`.
+fn shared(node: &Div, flow: &[&Node], inner: f32) -> f32 {
+    if !node.row {
+        return inner;
+    }
+    let zoom = crate::zoom::get();
+    let gaps = f32::from(node.gap) * flow.len().saturating_sub(1) as f32;
+    let growing = flow.iter().filter(|child| shares(child)).count().max(1) as f32;
+    (inner - (flow.iter().map(|child| reserved(child)).sum::<f32>() + gaps) * zoom) / growing
+}
+
+fn child_width(node: &Div, child: &Node, inner: f32, share: f32) -> f32 {
+    if node.row && !shares(child) { inner } else { share }
+}
+
+/// How wide the blocks are where `node` places them, given `width`.
+pub fn blocks_width(node: &Node, width: f32) -> Option<f32> {
+    match node {
+        Node::Blocks { .. } => Some(width),
+        Node::Div(div) => {
+            let zoom = crate::zoom::get();
+            let width = div.width.map_or(width, |fixed| (f32::from(fixed) * zoom).min(width));
+            let inner = width - 2. * f32::from(div.pad.0) * zoom;
+            let flow: Vec<&Node> = div.children.iter().filter(|child| !matches!(child, Node::Div(Div { float: Some(_), .. }))).collect();
+            let share = shared(div, &flow, inner);
+            flow.iter().find_map(|child| blocks_width(child, child_width(div, child, inner, share)))
+        }
+        _ => None,
     }
 }
 
