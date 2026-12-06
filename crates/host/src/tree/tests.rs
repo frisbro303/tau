@@ -305,6 +305,13 @@ fn files_are_read_and_written_only_with_the_grant_and_a_wake_comes() {
     go(&mut tree, root, &script, vec![Cmd::Write { path: file.clone(), text: "= Hi".into() }, Cmd::Read(file.clone())], None);
     assert!(script.was_told(&Msg::Wrote { path: file.clone(), done: Ok(()) }));
     assert!(script.was_told(&Msg::Read { path: file.clone(), text: Ok("= Hi".into()) }));
+    go(&mut tree, root, &script, vec![Cmd::Append { path: file.clone(), text: "!".into() }, Cmd::Read(file.clone())], None);
+    assert!(script.was_told(&Msg::Read { path: file.clone(), text: Ok("= Hi!".into()) }));
+    let folder = std::env::temp_dir().display().to_string();
+    go(&mut tree, root, &script, vec![Cmd::List(folder.clone())], None);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let listed = script.told().into_iter().any(|msg| matches!(msg, Msg::Listed { files: Ok(files), .. } if files.iter().any(|f| f.name == name && !f.folder)));
+    assert!(listed, "the folder's files, by name");
     go(&mut tree, root, &script, vec![Cmd::Wake { after: 10, tag: "later".into() }], None);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !script.was_told(&Msg::Woke("later".into())) && std::time::Instant::now() < until {

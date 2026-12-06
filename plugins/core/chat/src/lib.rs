@@ -93,6 +93,9 @@ pub struct Chat {
     typed: String,
     #[serde(skip)]
     granted: Vec<Grant>,
+    /// What its opener told it, for the model with the first thing the user says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<String>,
 }
 
 impl App for Chat {
@@ -162,11 +165,14 @@ impl Chat {
         }
     }
 
-    /// What its owner gives it: a title (a tutor's chat, say).
+    /// What its opener gives it: a title, and what the model's to know (a tutor's chat, say).
     fn props(&mut self, props: &Value) {
         if let Some(title) = props["title"].as_str() {
             self.titled = true;
             self.title = Some(title.chars().take(60).collect());
+        }
+        if let Some(context) = props["context"].as_str().filter(|context| !context.trim().is_empty()) {
+            self.context = Some(context.to_string());
         }
     }
 
@@ -320,7 +326,11 @@ impl Chat {
     fn layout(&self) -> Node {
         // The mathematical tau, as on the icon.
         let empty = text("\u{1D70F}").color(Color::Dim).size(44).into();
-        let placeholder = if self.working { WORKING_PLACEHOLDER } else { IDLE_PLACEHOLDER };
+        let placeholder = match (self.working, &self.context) {
+            (true, _) => WORKING_PLACEHOLDER,
+            (false, Some(_)) => "Ask about it: it's been told what you're looking at",
+            (false, None) => IDLE_PLACEHOLDER,
+        };
         let footer = div()
             .fill(Color::Surface)
             .pad(16, 12)
@@ -427,6 +437,13 @@ impl Chat {
             self.user(prompt.clone());
             out.push(Cmd::Scroll(Scroll::End));
         }
+        let prompt = match self.context.take() {
+            Some(context) if !prompt.is_empty() => format!("<context>\n{context}\n</context>\n\n{prompt}"),
+            context => {
+                self.context = context;
+                prompt
+            }
+        };
         self.agent(Command::Run(prompt), out);
     }
 
@@ -576,6 +593,15 @@ mod tests {
         let named = chat.update(Msg::Props(json!({ "title": "Tutor: questions" })), 0);
         assert_eq!(view(&named).title, "Tutor: questions", "the session that started it names it");
         assert_eq!(view(&send(&mut chat, "why?", When::Next)).title, "Tutor: questions", "and what's asked doesn't rename it");
+    }
+
+    #[test]
+    fn what_its_opener_tells_it_goes_to_the_model_with_the_first_question() {
+        let mut chat = fresh();
+        chat.update(Msg::Props(json!({ "title": "Tutor: Group", "context": "On the card: a group's identity." })), 0);
+        let first = send(&mut chat, "why unique?", When::Next);
+        assert_eq!(started(&first), Some("<context>\nOn the card: a group's identity.\n</context>\n\nwhy unique?"));
+        assert!(format!("{:?}", view(&first).blocks).contains("why unique?") && !format!("{:?}", view(&first).blocks).contains("<context>"));
     }
 
     #[test]

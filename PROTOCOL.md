@@ -114,8 +114,8 @@ plugin looks right in every theme.
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
 child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
-`Scroll`, `Copy` (`Grant::Clipboard`), files (`Read`, `Write`: `Grant::Files`; `~/` is the
-user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
+`Scroll`, `Copy` (`Grant::Clipboard`), files (`Read`, `Write`, `Append`, and `List` for what's in a folder:
+`Grant::Files`; `~/` is the user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
 Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
 `root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
 `ListPlugins` and `Save`; and the manager's `Ask(Request)`. What answers, answers as a `Msg`. A
@@ -129,7 +129,7 @@ after it saved something starts a new session; the old one stays.
 
 Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`), its agents
 (`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`,
-`Grants`), a tool's `Call`, answers to commands (`Read`, `Wrote`, `Checked`, `Woke`, `Clock`, `Plugins`,
+`Grants`), a tool's `Call`, answers to commands (`Read`, `Wrote`, `Listed`, `Checked`, `Woke`, `Clock`, `Plugins`,
 `Failed`), and `Closing`. The manager's own: `Open`, `Sessions`, `Commands`, `Start`.
 
 ## Flags: what it starts with

@@ -12,7 +12,7 @@ pub use ui::*;
 // - Never rename or remove: add, and deprecate what's replaced.
 // - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
 // - Both sides skip what they can't read: plugins a message, tau a command.
-pub const PROTOCOL: &str = "1.0";
+pub const PROTOCOL: &str = "1.1";
 
 pub fn compatible(theirs: &str) -> bool {
     theirs.split('.').next() == PROTOCOL.split('.').next()
@@ -271,6 +271,11 @@ pub enum Msg {
         path: String,
         done: Result<(), String>,
     },
+    /// What's in the folder `path`, as `List` asked.
+    Listed {
+        path: String,
+        files: Result<Vec<File>, String>,
+    },
     /// What Typst found in what `Check` gave it.
     Checked {
         tag: u64,
@@ -315,6 +320,15 @@ pub enum Msg {
         tool: String,
         input: serde_json::Value,
     },
+}
+
+/// What's in a folder: a file or folder, by name, and when it last changed (milliseconds since
+/// 1970).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct File {
+    pub name: String,
+    pub folder: bool,
+    pub modified: u64,
 }
 
 /// Who a message goes to: its owner, or one it owns, by name.
@@ -383,6 +397,13 @@ pub enum Cmd {
         path: String,
         text: String,
     },
+    /// `text` put at the end of the file `path`, made if it isn't there: told as `Wrote`.
+    Append {
+        path: String,
+        text: String,
+    },
+    /// What's in a folder, told as `Listed` (`Grant::Files`).
+    List(String),
     /// What Typst makes of `source`, told as `Checked`: a newer one takes the place of one not
     /// yet begun. Its packages are fetched; what else it imports and reads is from `root`, the
     /// folder it's in (`Grant::Files`).

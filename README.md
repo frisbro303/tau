@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline. Typst packages (`@preview/…`) are downloaded on first use into the cache the `typst` command uses.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (for Typst documents) and Today (your day, planned from your mail and calendar in the background) ship with tau; a spaced-repetition tutor is another you can build and install.
+- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (for Typst documents), Today (your day, planned from your mail and calendar in the background) and the tutor (courses you work through on a sheet as on paper, reviewed with spaced repetition) ship with tau.
 
 ## Quick start
 
@@ -66,12 +66,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | `chat` | The conversation and its agent, with tau's tools |
 | `editor` | A Typst editor, as in the Sezai app: the text styled as it'll be typeset, Typst's errors underlined, saved as you type; packages and files next to it can be imported. On your models it suggests grammar and style fixes as you pause, rewrites the selection as you ask (⌘K), and reviews the document (⌘R). The model opens files in it with `editor_open` |
 | `today` | Your days, today and the week ahead, one at a time (← →): what's at a set time (meetings, appointments) and what to do (mail to answer, say), planned by an agent that reads your mail and calendar, only reading. It runs in the background from the start, on its own: it plans each morning from six and looks again every two hours. Any chat adds to it (`today_add`) and tells its planner what you say (`today_tell`), such as an answer to its question |
-
-The extended plugin is still written for the interface before this one, so tau refuses it until it's ported:
-
-| Extended | |
-| --- | --- |
-| `tutor` | Spaced repetition: courses, worked exercises, a grader |
+| `tutor` | Courses, a concept at a time: a slide, then cards on it, reviewed for years with FSRS. You work each on a sheet as on paper, the question typeset above and the math typeset as you write it, with the answer key beside it: turn a recall card over (⌘↵), peek at a step (⌘.), or hand in your work (⌘↵), and a grader on your models marks it in red pen, ticks and crosses on what you wrote, and suggests a grade. Courses are written in chat, with their sources (the skill `tutor-courses`); ⌘L opens it |
 
 ## Writing plugins
 

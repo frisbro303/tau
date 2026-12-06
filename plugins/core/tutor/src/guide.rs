@@ -2,9 +2,9 @@ pub const NAME: &str = "tutor-courses";
 
 pub const DESCRIPTION: &str = "Write a course for Tutor, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
 
-pub const GUIDE: &str = r#"Tutor is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Tutor rereads the files within a few seconds of a change, and shows what's wrong with a course on its home page.
+pub const GUIDE: &str = r#"Tutor is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Tutor rereads the files within a few seconds of a change, and shows what's wrong with a course on its desk, the page it opens on.
 
-Where: each folder in ~/.tau/tutor/ with a course.json is a course (the user may keep them elsewhere: if they say so, use that).
+Where: each folder in ~/.tau/tutor/ with a course.json is a course.
 
 The files of a course folder, say ~/.tau/tutor/groups/:
 - course.json: {"title": "Groups", "about": "A line: what it covers, for whom.", "concepts": ["group", "uniqueness", "subgroup"]}. The concepts' ids in the order they're taught; ids are lowercase-with-dashes.
@@ -16,7 +16,7 @@ The files of a course folder, say ~/.tau/tutor/groups/:
 
 Changing a course:
 - A card's history is kept by its id (concept id/card id): fixing a card's wording keeps its id; a card that asks something else gets a new id. Don't rename concepts or cards that have been studied (they're in reviews.jsonl) unless asked.
-- New concepts go into course.json's list where they belong; the user meets them in that order. Removing one from the list hides it, its reviews kept. The user can remove a concept in Tutor (x), which does the same, and a whole course, which sets \"removed\": true in its course.json and hides it; to bring either back, put the id back in the list or take \"removed\" out.
+- New concepts go into course.json's list where they belong; the user meets them in that order. Removing one from the list hides it, its reviews kept. To put a whole course away, set "removed": true in its course.json, which hides it; take it out to bring it back.
 - Write JSON whole and valid (check it with python3 -m json.tool).
 
 Writing a new course:

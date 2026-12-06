@@ -1,0 +1,354 @@
+//! How the tutor looks: the desk, a slide as a page of the book, and the sheet with the answer
+//! key beside it.
+
+use tau_protocol::{Action, Color, Div, Editor, Node, Presence, Shown, View, div, text};
+use tau_sdk::block;
+
+use crate::course::{Card, Course, Kind};
+use crate::fsrs::Grade;
+use crate::grader::Grader;
+use crate::sheet::{Item, Marking};
+use crate::{NEW_PER_DAY, SHEET, Tutor, page};
+
+/// How wide a page is, and the answer key beside the sheet.
+const PAGE: u16 = 640;
+const KEY: u16 = 380;
+
+pub fn view(tutor: &Tutor) -> View {
+    let (ui, blocks) = match &tutor.sheet {
+        None => (desk_layout(), tutor.desk_blocks()),
+        Some(sheet) => match &sheet.current {
+            None => (desk_layout(), tutor.finished()),
+            Some(Item::Slide(..)) => (tutor.slide_layout(), tutor.slide()),
+            Some(Item::Card(..)) => (tutor.sheet_layout(), tutor.answer_key()),
+        },
+    };
+    let title = match tutor.concept() {
+        Some((_, concept)) => format!("Tutor · {}", concept.title),
+        None => "Tutor".into(),
+    };
+    let agents = if tutor.able { vec![Grader::declared()] } else { vec![] };
+    View { title, listed: true, ui: Some(ui), blocks, presence: Some(tutor.presence()), agents, ..View::default() }
+}
+
+fn desk_layout() -> Node {
+    div().grow().child(Node::Blocks { empty: None }).into()
+}
+
+/// A button: `primary`, filled.
+fn button(label: &str, keys: &str, press: impl Into<String>, primary: bool) -> Div {
+    let mut button = div().row().gap(6).center().pad(12, 5).round(6).press(press);
+    button = match primary {
+        true => button.fill(Color::Accent).color(Color::Background).bold(),
+        false => button.border(Color::Border).hover(Color::Surface),
+    };
+    button = button.child(text(label));
+    if !keys.is_empty() {
+        button = button.child(text(keys).size(11).color(if primary { Color::Background } else { Color::Dim }));
+    }
+    button
+}
+
+fn label(said: &str) -> Node {
+    text(said.to_uppercase()).size(11).color(Color::Dim).bold().into()
+}
+
+fn typst(source: &str) -> Node {
+    Node::Typst { source: source.to_string(), whole: false }
+}
+
+/// A page's column, in the middle.
+fn page_of(children: Vec<Node>, gap: u16) -> Node {
+    div().center().child(div().width(PAGE).pad(28, 12).gap(gap).children(children)).into()
+}
+
+fn grade_name(grade: Grade) -> &'static str {
+    match grade {
+        Grade::Again => "Again",
+        Grade::Hard => "Hard",
+        Grade::Good => "Good",
+        Grade::Easy => "Easy",
+    }
+}
+
+impl Tutor {
+    fn desk_blocks(&self) -> Vec<Shown> {
+        if !self.loaded {
+            return vec![block(0, page_of(vec![text("Reading your courses…").color(Color::Dim).into()], 8), false)];
+        }
+        let due = self.due();
+        let mut blocks = vec![];
+        let review = match due {
+            0 if self.courses.is_empty() => div().child(text("No courses yet").size(18).bold()).child(
+                text("Ask any chat for a course on something you want to learn: it writes one here, with its sources, slides and exercises.").color(Color::Muted),
+            ),
+            0 => div().gap(4).child(text("Nothing to review ✓").size(18).bold()).child(text("Everything learned is fresh. Study something new below.").color(Color::Muted)),
+            due => div()
+                .row()
+                .gap(16)
+                .center()
+                .child(
+                    div()
+                        .grow()
+                        .gap(4)
+                        .child(text(format!("{due} to review")).size(20).bold())
+                        .child(text("From every course, the likeliest forgotten first.").color(Color::Muted)),
+                )
+                .child(button("Review", "↵", "review", true)),
+        };
+        blocks.push(block(0, page_of(vec![div().pad(20, 16).round(10).border(Color::Border).child(review).into()], 0), false));
+        let new_today = self.new_today();
+        for (at, course) in self.courses.iter().enumerate() {
+            blocks.push(block(1 + at as u64, page_of(vec![course_row(course, new_today, self.today()).into()], 0), false));
+        }
+        blocks
+    }
+
+    /// The pile's done.
+    fn finished(&self) -> Vec<Shown> {
+        let Some(sheet) = &self.sheet else { return vec![] };
+        let said = match sheet.done {
+            0 => "Nothing here for now.".to_string(),
+            1 => "One card done.".to_string(),
+            done => format!("{done} cards done."),
+        };
+        let mut buttons = div().row().gap(8).child(button("Back to the desk", "↵", "desk", true));
+        let more = sheet.course.as_deref().and_then(|folder| self.course(folder)).filter(|course| course.next_new().is_some());
+        if let Some(course) = more {
+            buttons = buttons.child(button("One more concept", "", format!("more:{}", course.folder), false));
+        }
+        let page = vec![text("All done ✓").size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
+        vec![block(0, page_of(page, 12), false)]
+    }
+
+    fn header(&self) -> Node {
+        let Some(sheet) = &self.sheet else { return div().into() };
+        let place = match self.concept() {
+            Some((course, concept)) => format!("{} · {}", course.outline.title, concept.title),
+            None => String::new(),
+        };
+        let left = sheet.queue.len() + usize::from(sheet.current.is_some());
+        let count = match sheet.done {
+            0 => format!("{left} to go"),
+            done => format!("{done} done · {left} to go"),
+        };
+        div()
+            .row()
+            .gap(12)
+            .center()
+            .pad(16, 6)
+            .size(13)
+            .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Desk").color(Color::Muted)))
+            .child(text(place).color(Color::Muted).grow())
+            .child(text(count).color(Color::Dim))
+            .into()
+    }
+
+    fn slide_layout(&self) -> Node {
+        let bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border).child(div().grow()).child(button("Ask", "?", "ask", false)).child(button("On to the cards", "↵", "on", true));
+        div().grow().child(self.header()).child(Node::Blocks { empty: None }).child(bar).into()
+    }
+
+    /// A slide: a page of the book, its references at the foot.
+    fn slide(&self) -> Vec<Shown> {
+        let Some((course, concept)) = self.concept() else { return vec![] };
+        let mut page = vec![label("New"), text(&concept.title).size(24).bold().into(), typst(&concept.slide)];
+        if !concept.cites.is_empty() {
+            let refs = concept.cites.iter().map(|cite| text(course.reference(cite)).size(12).color(Color::Dim).into());
+            page.push(div().gap(2).pad(0, 10).rule(Color::Border).children(refs.collect::<Vec<Node>>()).into());
+        }
+        vec![block(0, page_of(page, 14), false)]
+    }
+
+    /// The sheet: the question, typeset, over the room to write; the answer key beside it.
+    fn sheet_layout(&self) -> Node {
+        let Some((_, _, card)) = self.card() else { return div().into() };
+        let kind = match card.kind {
+            Kind::Recall => "Recall",
+            Kind::Problem => "Problem",
+            Kind::Write => "Explain",
+        };
+        let question = div().gap(8).pad(28, 16).child(label(kind)).child(typst(&format!("#set text(size: 1.15em)\n{}", card.q)));
+        let measure = page::read(&self.text);
+        let editor = Node::Editor(Editor {
+            id: SHEET.into(),
+            width: Some(PAGE - 56),
+            page: Some(PAGE),
+            font: Some(measure.font.clone()),
+            size: Some(measure.size.round() as u8),
+            leading: Some((measure.leading * 100.).round() as u16),
+            keys: self.keys(),
+        });
+        let paper = div().grow().child(question).child(div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim))).child(editor);
+        let answer_key = div().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: Some(Box::new(self.blank_side())) });
+        div().grow().child(self.header()).child(div().row().grow().child(paper).child(answer_key)).child(self.bar()).into()
+    }
+
+    /// What's said under the question: how to go on, or what the cursor's in.
+    fn hint(&self) -> String {
+        if let Some(pen) = self.pen() {
+            return format!("{} {}", if pen.ok { "✓" } else { "✗" }, pen.note);
+        }
+        let at = self.selected.0;
+        if let Some(problem) = self.problems.iter().find(|problem| problem.error && problem.from <= at && at <= problem.to.max(problem.from + 1)) {
+            return problem.message.clone();
+        }
+        if let Some(completion) = &self.completion {
+            let choice = completion.choice();
+            return format!("Tab: {} {}", choice.glyph, choice.name);
+        }
+        match (self.kind(), self.grading()) {
+            (_, true) => "Write on and ⌘↵ hands it in again".into(),
+            (Some(Kind::Recall), _) => "Write it down, or only think it, then ⌘↵ turns the card".into(),
+            _ => "Work it out here: math in $…$, typeset as you write".into(),
+        }
+    }
+
+    /// The answer key, before there's anything on it.
+    fn blank_side(&self) -> Node {
+        let (title, said) = match self.kind() {
+            Some(Kind::Recall) => ("The answer's on the back", "⌘↵ turns the card"),
+            _ if self.able => ("The solution's here", "⌘. peeks at a step · ⌘↵ hands it in to be marked"),
+            _ => ("The solution's here", "⌘. peeks at a step · ⌘↵ shows it, to mark yourself"),
+        };
+        div().center().gap(6).pad(24, 0).child(text(title).color(Color::Dim)).child(text(said).size(12).color(Color::Dim)).into()
+    }
+
+    /// The other side of the sheet: the steps peeked at, the grader's marks and verdict, the
+    /// answer.
+    fn answer_key(&self) -> Vec<Shown> {
+        let (Some(sheet), Some((course, _, card))) = (&self.sheet, self.card()) else { return vec![] };
+        let side = |children: Vec<Node>| div().pad(20, 12).gap(8).children(children).into();
+        let mut blocks = vec![];
+        let shown_steps = if sheet.turned { 0 } else { sheet.peeked };
+        for (at, step) in card.steps.iter().take(shown_steps).enumerate() {
+            blocks.push(block(at as u64, side(vec![label(&format!("Step {} of {}", at + 1, card.steps.len())), typst(step)]), false));
+        }
+        match &sheet.marking {
+            Marking::Marking => {
+                let marking = div().row().gap(8).center().child(text("●").color(Color::Accent)).child(text("Marking your work…").color(Color::Muted));
+                blocks.push(block(100, side(vec![marking.into()]), false));
+            }
+            Marking::Marked(verdict) => {
+                let grade = verdict.grade.map(grade_name).unwrap_or("Good");
+                let mut said = vec![
+                    div().row().gap(8).center().child(text(&verdict.verdict).bold().grow()).child(div().pad(8, 2).round(10).border(Color::Danger).child(text(grade).color(Color::Danger))).into(),
+                ];
+                if !verdict.feedback.is_empty() {
+                    said.push(typst(&verdict.feedback));
+                }
+                for pen in &sheet.pens {
+                    let quote: String = self.text.get(pen.from..pen.to).unwrap_or_default().chars().take(40).collect();
+                    let color = if pen.ok { Color::Success } else { Color::Danger };
+                    let line = div().row().gap(8).child(text(if pen.ok { "✓" } else { "✗" }).color(color).bold()).child(
+                        div().grow().gap(2).child(text(quote).size(12).color(Color::Dim)).child(typst(&pen.note)),
+                    );
+                    said.push(line.into());
+                }
+                blocks.push(block(100, side(said), false));
+            }
+            Marking::Failed(why) => blocks.push(block(100, side(vec![text(format!("It couldn't be marked: {why}")).color(Color::Danger).into()]), false)),
+            Marking::Not => {}
+        }
+        if sheet.turned {
+            blocks.push(block(200, side(solution(course, card)), false));
+        }
+        blocks
+    }
+
+    /// What can be done now, under the sheet.
+    fn bar(&self) -> Node {
+        let Some(sheet) = &self.sheet else { return div().into() };
+        let mut bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border);
+        bar = match &self.failed {
+            Some(failed) => bar.child(text(failed).color(Color::Danger).grow()),
+            None => bar.child(div().grow()),
+        };
+        bar = bar.child(button("Ask", "⌘/", "ask", false));
+        if self.grading() {
+            let suggested = self.suggested();
+            for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
+                let keys = if grade == suggested { format!("{} ⌘↵", grade as u8) } else { (grade as u8).to_string() };
+                bar = bar.child(button(grade_name(grade), &keys, format!("grade:{}", grade as u8), grade == suggested));
+            }
+            return bar.into();
+        }
+        match self.kind() {
+            Some(Kind::Recall) => bar.child(button("Turn over", "⌘↵", "turn", true)).into(),
+            _ => {
+                let steps = self.card().map_or(0, |(.., card)| card.steps.len());
+                if sheet.peeked < steps {
+                    bar = bar.child(button(&format!("Peek at a step ({}/{steps})", sheet.peeked), "⌘.", "peek", false));
+                }
+                let marking = sheet.marking == Marking::Marking;
+                bar.child(button(if marking { "Marking…" } else { "Hand in" }, "⌘↵", "hand-in", !marking)).into()
+            }
+        }
+    }
+
+    fn presence(&self) -> Presence {
+        let action = |id: &str, name: &str, about: &str| Action { id: id.into(), name: name.into(), about: about.into() };
+        let mut actions = vec![];
+        match &self.sheet {
+            None if self.due() > 0 => actions.push(action("review", "Review what's due", "↵")),
+            None => {}
+            Some(_) => actions.extend([action("ask", "Ask about this in chat", "⌘/"), action("desk", "Back to the desk", "Esc")]),
+        }
+        let due = self.due();
+        let status = (due > 0).then(|| text(format!("{due} to review")).size(12).color(Color::Accent).into());
+        Presence { actions, status, ..Presence::default() }
+    }
+}
+
+/// A course on the desk: how far it's got, and what's next in it.
+fn course_row(course: &Course, new_today: usize, today: i64) -> Div {
+    let (seen, all) = (course.concepts_seen(), course.concepts.len());
+    let filled = (160 * seen).checked_div(all).unwrap_or(0) as u16;
+    let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
+    let mut about = div().grow().gap(4).child(text(&course.outline.title).size(16).bold());
+    if !course.outline.about.is_empty() {
+        about = about.child(text(&course.outline.about).size(12).color(Color::Muted));
+    }
+    about = about.child(div().row().gap(10).center().child(progress).child(text(format!("{seen} of {all} concepts")).size(12).color(Color::Dim)));
+    let learning = course.learning(today).len() + course.added().len();
+    let next = course.next_new().map(|at| &course.concepts[at]);
+    let action = match (learning, next) {
+        (1.., _) => Some(button("Go on", "", format!("study:{}", course.folder), true)),
+        (0, Some(concept)) if new_today < NEW_PER_DAY => Some(button(&format!("Learn {}", concept.title), "", format!("study:{}", course.folder), false)),
+        (0, Some(_)) => Some(button("One more today", "", format!("more:{}", course.folder), false)),
+        (0, None) => None,
+    };
+    let mut row = div().row().gap(16).center().pad(20, 14).round(10).border(Color::Border).child(about);
+    if let Some(action) = action {
+        row = row.child(action);
+    }
+    let mut column = div().gap(6).child(row);
+    if !course.problems.is_empty() {
+        let shown: Vec<&str> = course.problems.iter().take(3).map(String::as_str).collect();
+        let more = course.problems.len().saturating_sub(3);
+        let said = if more > 0 { format!("{} (and {more} more)", shown.join(" · ")) } else { shown.join(" · ") };
+        column = column.child(div().pad(20, 0).child(text(said).size(12).color(Color::Warning)));
+    }
+    column
+}
+
+/// The solution: its steps, the model answer, what a full one makes, and where it's from.
+fn solution(course: &Course, card: &Card) -> Vec<Node> {
+    let mut said = vec![label(if card.kind == Kind::Recall { "Answer" } else { "Solution" })];
+    if card.kind != Kind::Recall && !card.steps.is_empty() {
+        let steps: Vec<String> = card.steps.iter().map(|step| format!("+ {}", step.trim())).collect();
+        said.push(typst(&steps.join("\n")));
+    }
+    if !card.a.trim().is_empty() {
+        said.push(typst(&card.a));
+    }
+    if !card.points.is_empty() {
+        said.push(label("A full answer"));
+        let points: Vec<String> = card.points.iter().map(|point| format!("- {}", point.trim())).collect();
+        said.push(typst(&points.join("\n")));
+    }
+    if let Some(cite) = &card.cite {
+        said.push(text(course.reference(cite)).size(12).color(Color::Dim).into());
+    }
+    said
+}

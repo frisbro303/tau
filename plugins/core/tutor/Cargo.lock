@@ -361,6 +361,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tau-protocol",
+]
+
+[[package]]
 name = "thin-vec"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -415,6 +424,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tau-protocol",
+ "tau-sdk",
  "typst-syntax",
  "wit-bindgen",
 ]

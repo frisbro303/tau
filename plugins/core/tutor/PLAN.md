@@ -1,16 +1,17 @@
 # tutor
 
-A session plugin (`wit/session.wit`), opened from ⌘P: courses that introduce one concept at a
+A plugin tau ships, opened with ⌘L or from ⌘⇧P: courses that introduce one concept at a
 time, as slides with recall cards between them, reviewed with FSRS. It replaces Sheaf, simpler.
 
 ## Principles
 
 - A course is fixed once written: plain files, editable by hand.
 - One concept at a time: its slide, then its cards, then the next.
-- Practice is mostly exercises: deriving and explaining, written out and checked by an AI
-  grader. Deriving and explaining is retrieval too, the effortful kind, and it builds the
-  ability to use an idea, which recalling its words doesn't. Each review of an exercise is a new
-  version of it, so the idea is practised, not one answer memorized.
+- Studying is as tactile as working on paper: a sheet with the question at the top and room to
+  write under it, the answer key beside it, face down. Few keys, everything also a click.
+- Practice is mostly exercises: deriving and explaining, written out and marked by an AI
+  grader, in red pen. Deriving and explaining is retrieval too, the effortful kind, and it
+  builds the ability to use an idea, which recalling its words doesn't.
 - Recall cards are scaffolding: the definitions, notation and key equations that derivations
   rest on, kept cheaply. One ask, nothing to compute, no reference to the slide or a source.
 - Cards are worded by SuperMemo's twenty rules of formulating knowledge: understanding first (the
@@ -25,7 +26,7 @@ time, as slides with recall cards between them, reviewed with FSRS. It replaces 
 
 ## Format
 
-Courses are kept in `~/.tau/tutor`, or another folder picked (iCloud Drive, say, for the iPad later), remembered.
+Courses are kept in `~/.tau/tutor`.
 
 ```
 <folder>/<course>/
@@ -35,13 +36,13 @@ Courses are kept in `~/.tau/tutor`, or another folder picked (iCloud Drive, say,
   <id>.typ        the concept's slide, Typst
   <id>.json       { "title", "cites": [cite], "cards": [{ "id", "kind"?, "q", "steps"?, "a", "points"?, "cite" }] }
   reviews.jsonl   one line per review: { "card": "<concept>/<card>", "at": unix ms, "grade": 1..4 }
-  answers.jsonl   one line per answer checked: { "card", "at", "answer", "feedback", "grade" (the grader's) }
+  answers.jsonl   one line per answer marked: { "card", "at", "answer", "feedback", "grade" (the grader's) }
 ```
 
 A card's `kind` is `recall` (left out), `problem` (a derivation, with `steps` that can be shown
 one at a time as hints) or `write` (an explanation). Both kinds of exercise are graded against
-`a`, a model answer, and `points`, what a full answer makes. `answers.jsonl` keeps, with each
-answer, the question as asked when it was a new version (`q`).
+`a`, a model answer, and `points`, what a full answer makes. (`answers.jsonl` may have, from an
+older tutor, the question as asked when it was a new version: `q`.)
 
 q and a are Typst. A cite is `{ "source": "<key>", "at": "p. 42" | "§3.2" | "Thm 4.1", "quote" }`:
 where in the source, and the passage it rests on, short, so it can be checked without the source
@@ -54,7 +55,7 @@ Card ids are stable: editing a card's text keeps its history, a new card gets a 
 
 FSRS-6, written in the plugin (about 80 lines; the `fsrs` crate brings in `burn`, too heavy for
 a plugin with nothing linked in). The 21 default weights, desired retention 0.9. Same-day reviews
-use FSRS-6's short-term stability formula. The time of day comes from tau (`Event::Clock`, told as it opens and asked again as it rereads: UTC and the time zone), and a day
+use FSRS-6's short-term stability formula. The time of day comes from tau (`Cmd::Clock`, asked as it opens and every few seconds: UTC and the time zone), and a day
 begins at 4 in the morning. Each card's state (stability, difficulty, last review, due) is replayed from the log on open and updated as reviews are added. Fitting the weights to
 the log comes later, outside the plugin.
 
@@ -71,40 +72,30 @@ Courses introduce; review retains. The two are kept apart.
 
 ## Surfaces
 
-- From anywhere in tau: ⌘L shows tutor (a key it asks the manager for), and tau's status bar says
-  how many cards are due while another session is shown.
-- Home: Review first, with what's due across every course; then the courses, each with concepts
-  seen / total. `r` reviews; Space opens the one picked. Tau watches the course folder and tutor
-  rereads it when it changes, so what chat writes shows up, and what's wrong with a course is shown on its row (a quote not
-  found in its source's saved text, say).
-- Study: one thing at a time, a slide or a card. ← goes back through what's been seen this session
-  (cards shown with their answers and grades), → forward; ↑↓ scroll. On a card, Space or Enter
-  shows the answer, then `1` again, `2` hard, `3` good (also Space), `4` easy, as Anki (also
-  buttons). On a slide, Space or → goes on. A slide ends with its references; a card's shows under
-  its answer, small, never in the question. `s` shows the cited passage, and opens the source at
-  its place if it's kept.
-- An exercise, a problem or an explanation: an editor under the question, Typst as everywhere
-  (math in `$…$`), its draft kept till it's graded. A problem's steps are hints, ⌘. one more;
-  the grader is told how many were seen. ⌘↵ sends it to the grader, an agent of tutor's own (Opus, no tools),
-  with the slide, the model answer, the points and the cited passage. Its verdict and feedback
-  stream in, and it suggests a grade: Space takes it, 1–4 another, `t` revises the answer and
-  checks it again (the grader remembers the first). Without models it says so, and the answer
-  is shown to grade by hand.
-- New versions: the first time an exercise is met, it's as written. After that, tutor's second
-  agent (Opus, no tools) writes a new version for each review, from the slide, the exercise, its
-  source and the versions asked before: another setting, the same idea and difficulty, with its
-  own model answer, steps and points. It's written ahead, for the next two exercises in the
-  queue, one at a time; one not ready yet can be done as written (`o`). A version is used once.
-- Asking: `?` (or "Ask about this in chat") opens a chat that tutor owns, shown next to it, and
-  tells its agent what's in front of the user (the slide, or the card, its answer, what they
-  wrote and the grader's feedback; the answer not to be given away before it's shown), as it
-  changes. Asked to fix a slide or a card, the agent changes the course's files, which tutor
-  rereads.
-- Sources: a course's references, each with what cites it.
-- Editing: clicking a slide, a question or an answer opens it in place, the cursor there, in
-  sezai's editor: its page, its highlighting and Typst problems marked. A card is its question
-  and answer, Tab between them. It's saved half a second after typing stops, and on ⌘S or Esc,
-  which also closes it. The id is kept, so the history stays.
+- From anywhere in tau, ⌘L goes to the tutor, and the manager's status says how many are due.
+- The desk, where it opens: what's due across every course, Review (↵); then each course, with
+  how far it's got and what's next in it (Learn …, Go on, or One more today past the day's
+  three). What's wrong with a course is under it. The tutor lists its folder every three
+  seconds and reads again what's changed, so what chat writes shows up.
+- A slide is a page of the book, its references at its foot: ↵, → or ⌘↵ goes on to its cards.
+- A card is a sheet. The question's typeset at the top, and under it is room to write, in
+  Typst, the math typeset in place as it's written, as in the editor, and completed with Tab
+  (`alp` → `alpha`). What's written is kept till the card's graded. Beside the sheet is the answer
+  key, blank till it's turned to.
+  - A recall card: write the answer, or only think it; ⌘↵ turns it over, and the answer's on
+    the key. Then 1–4 grade it (again, hard, good, easy), and ⌘↵ is good.
+  - An exercise: work it out on the sheet. ⌘. peeks at the next of the solution's steps, on the
+    key. ⌘↵ hands it in to the grader, an agent of the tutor's own (Opus, no tools), with the
+    slide, the model answer, the points, the cited passage and how many steps were peeked at.
+    It marks the sheet in red pen: a tick or a cross on passages of what's written, its note
+    shown under the question when the cursor's in one and listed on the key; then a verdict,
+    a few lines of feedback, and the grade it suggests, circled. 1–4 grade it, ⌘↵ takes the
+    suggestion; written on, ⌘↵ hands it in again. Without models, ⌘↵ shows the solution, to
+    mark by hand.
+- Asking: ⌘/ (or Ask) opens a chat beside it, told what's on the sheet (the slide, the card,
+  what's written, and the answer, not to be given away before it's been turned to), with the
+  first question. Asked to fix a card or a slide, it changes the course's files.
+- Esc goes back to the desk.
 
 ## Writing a course
 
@@ -124,8 +115,8 @@ which every agent's system prompt lists; the model reads it when asked for a cou
 
 1. Done: the format, sources and cites included, and reading a course written by hand.
 2. Done: FSRS-6 and replaying the log.
-3. Done: the study loop and home.
-4. Done: writing and changing courses in chat, through tutor's skill; tutor rereads the files.
-5. Done: editing in place, as sezai does.
-6. Done: exercises (worked problems; written answers checked by an AI grader) and asking in chat.
-7. Later: weights fitted to the log; sync and the iPad app on the same files.
+3. Done: the desk and studying.
+4. Done: writing and changing courses in chat, through the tutor's skill; the tutor rereads the files.
+5. Done: exercises, worked on the sheet and marked in red pen by the grader; asking in chat.
+6. Later: new versions of an exercise for each review; weights fitted to the log; sync and the
+   iPad app on the same files.

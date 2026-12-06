@@ -1,0 +1,372 @@
+//! The tutor: courses (`course`), each a concept at a time, a slide and then cards on it,
+//! reviewed for years after with FSRS (`fsrs`). It opens on the desk: what's due across every
+//! course, and each course with what's next in it.
+//!
+//! Studying is a sheet of paper (`sheet`): the question at the top, typeset, and under it room
+//! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`). Beside it
+//! is the other side, the answer key, blank till it's turned:
+//! - A recall card: write the answer, or only think it; ⌘↵ turns the card over. Then 1–4 grade
+//!   it (again, hard, good, easy), ⌘↵ good.
+//! - An exercise: work it out on the sheet. ⌘. peeks at the solution's next step. ⌘↵ hands it in:
+//!   the grader (`grader`) marks it in red pen, ticks and crosses on what's written, each with a
+//!   note in the margin, and suggests a grade, ⌘↵ taking it. Write on and ⌘↵ hands it in again.
+//! - A slide is a page of the book: ⌘↵, ↵ or → goes on.
+//!
+//! Courses are written in chat (the skill `tutor-courses`, `guide`): the tutor looks at its
+//! folder every few seconds and reads again what's changed. What's written on a sheet is kept
+//! till it's graded.
+
+pub mod complete;
+pub mod course;
+pub mod fsrs;
+mod grader;
+mod guide;
+pub mod look;
+pub mod page;
+mod sheet;
+mod view;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use course::{Concept, Course, Outline, Source, card_key, normalized, parse_attempts, parse_reviews};
+use serde_json::{Value, json};
+use tau_protocol::{Cmd, Entry, File, Flags, Grant, Key, Manifest, Mark, Message, Msg, Problem, Skill, View};
+use tau_sdk::App;
+
+pub use sheet::{Item, Marking, Sheet};
+
+/// Where the courses are: a folder each.
+pub const HOME: &str = "~/.tau/tutor";
+/// New concepts a day, across every course, unless more are asked for.
+pub const NEW_PER_DAY: usize = 3;
+/// How often the folder's looked at.
+const LOOK_EVERY: u64 = 3000;
+/// The sheet's field.
+pub const SHEET: &str = "sheet";
+
+#[derive(Default)]
+pub struct Tutor {
+    /// It's been given the user's models: there's a grader.
+    able: bool,
+    /// The time as last told (seconds, UTC), when (`now`), and the zone's minutes ahead of UTC.
+    clock: Option<(i64, u64, i32)>,
+    now: u64,
+    courses: Vec<Course>,
+    /// Each course folder's files as last listed, and what's been read of them.
+    listed: BTreeMap<String, Vec<(String, u64)>>,
+    files: BTreeMap<String, Result<String, String>>,
+    /// The sources' saved texts, normalized, for finding the passages cited.
+    texts: BTreeMap<String, String>,
+    pending: BTreeSet<String>,
+    /// Every course has been read once.
+    loaded: bool,
+    /// None: the desk.
+    sheet: Option<Sheet>,
+    /// What's been written on each card's sheet and not yet graded.
+    drafts: BTreeMap<String, String>,
+    /// The sheet's text, as the field has it; where the cursor is, and what Typst found wrong.
+    text: String,
+    selected: (usize, usize),
+    version: u64,
+    problems: Vec<Problem>,
+    marked: Vec<Mark>,
+    completion: Option<complete::Completion>,
+    grader: grader::Grader,
+    failed: Option<String>,
+}
+
+impl App for Tutor {
+    fn manifest() -> Manifest {
+        let tutor = Entry {
+            id: "tutor".into(),
+            name: "Tutor".into(),
+            about: "your courses: what's due, and what's next".into(),
+            keys: Some("cmd-l".into()),
+            one: true,
+            ..Entry::default()
+        };
+        let skill = Skill { name: guide::NAME.into(), description: guide::DESCRIPTION.into(), text: guide::GUIDE.into() };
+        Manifest { commands: vec![tutor], skills: vec![skill], ..tau_sdk::manifest("tutor") }
+    }
+
+    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
+        let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
+        let drafts = serde_json::from_value(saved["drafts"].clone()).unwrap_or_default();
+        let tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, ..Tutor::default() };
+        (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
+    }
+
+    fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
+        self.now = now;
+        let mut out = vec![];
+        match msg {
+            Msg::Clock { utc, offset } => {
+                let moved = self.clock.is_some_and(|(.., had)| had != offset);
+                self.clock = Some((utc, now, offset));
+                if moved {
+                    self.courses.iter_mut().for_each(|course| course.replay(offset));
+                }
+            }
+            Msg::Listed { path, files } => self.listed(path, files, &mut out),
+            Msg::Read { path, text } if self.pending.remove(&path) => self.read(path, text, &mut out),
+            Msg::Wrote { path, done: Err(why) } => self.failed = Some(format!("Couldn't write {path}: {why}")),
+            Msg::Woke(tag) if tag == "look" => {
+                out.extend([Cmd::List(HOME.into()), Cmd::Clock, Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }]);
+            }
+            Msg::Woke(tag) if tag == format!("draft:{}", self.version) => out.push(Cmd::Save),
+            Msg::Edited { field, from, to, text } if field == SHEET => self.typed(from, to.min(self.text.len()), &text, &mut out),
+            Msg::Selected { field, from, to } if field == SHEET => self.select(from, to),
+            Msg::Checked { tag, problems } if tag == self.version => self.problems = problems,
+            Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if field == SHEET => self.shortcut(&keys, &mut out),
+            Msg::Key { field: None, key } => self.key(key, &mut out),
+            Msg::Pressed(what) | Msg::Owner(Message::Do(what)) => self.pressed(&what, &mut out),
+            Msg::Agent(grader::GRADER, heard) => {
+                if let Some(reply) = self.grader.heard(heard, &mut out) {
+                    self.marked_by_grader(reply, &mut out);
+                }
+            }
+            Msg::Grants(grants) => self.able = grants.contains(&Grant::Models),
+            Msg::Failed(why) => self.failed = Some(why),
+            Msg::Closing => {
+                self.grader.stop(&mut out);
+                out.push(Cmd::Save);
+            }
+            _ => {}
+        }
+        self.mark(&mut out);
+        out
+    }
+
+    fn view(&self) -> View {
+        view::view(self)
+    }
+
+    /// What's written on sheets not yet graded.
+    fn save(&self) -> Option<String> {
+        Some(json!({ "drafts": self.drafts }).to_string())
+    }
+}
+
+impl Tutor {
+    /// The time now, in milliseconds since 1970, and the zone's minutes ahead of UTC.
+    fn wall(&self) -> (i64, i32) {
+        match self.clock {
+            Some((utc, at, offset)) => (utc * 1000 + self.now.saturating_sub(at) as i64, offset),
+            None => (0, 0),
+        }
+    }
+
+    /// Today, as the tutor counts days: from four in the morning.
+    fn today(&self) -> i64 {
+        let (at, offset) = self.wall();
+        course::day(at, offset)
+    }
+
+    fn course(&self, folder: &str) -> Option<&Course> {
+        self.courses.iter().find(|course| course.folder == folder)
+    }
+
+    fn due(&self) -> usize {
+        let today = self.today();
+        self.courses.iter().map(|course| course.due(today).len()).sum()
+    }
+
+    fn new_today(&self) -> usize {
+        let today = self.today();
+        self.courses.iter().map(|course| course.new_today(today)).sum()
+    }
+
+    /// The folder listed: the courses in it, or a course's files, read again where they've
+    /// changed.
+    fn listed(&mut self, path: String, files: Result<Vec<File>, String>, out: &mut Vec<Cmd>) {
+        if path == HOME {
+            let folders: Vec<String> = files
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|file| file.folder && !file.name.starts_with('.'))
+                .map(|file| format!("{HOME}/{}", file.name))
+                .collect();
+            let gone: Vec<String> = self.listed.keys().filter(|folder| !folders.contains(folder)).cloned().collect();
+            for folder in &gone {
+                self.listed.remove(folder);
+                self.files.retain(|path, _| !path.starts_with(&format!("{folder}/")));
+            }
+            out.extend(folders.into_iter().map(Cmd::List));
+            if !gone.is_empty() || (self.listed.is_empty() && self.pending.is_empty()) {
+                self.assemble();
+            }
+            return;
+        }
+        let Ok(files) = files else { return };
+        let stamp: Vec<(String, u64)> = files.iter().filter(|file| !file.folder).map(|file| (file.name.clone(), file.modified)).collect();
+        if self.listed.get(&path) == Some(&stamp) {
+            return;
+        }
+        let read = |name: &str| name.ends_with(".json") || name.ends_with(".jsonl") || name.ends_with(".typ");
+        self.files.retain(|file, _| !file.starts_with(&format!("{path}/")));
+        for (name, _) in stamp.iter().filter(|(name, _)| read(name)) {
+            let file = format!("{path}/{name}");
+            if self.pending.insert(file.clone()) {
+                out.push(Cmd::Read(file));
+            }
+        }
+        self.listed.insert(path, stamp);
+        if self.pending.is_empty() {
+            self.assemble();
+        }
+    }
+
+    fn read(&mut self, path: String, text: Result<String, String>, out: &mut Vec<Cmd>) {
+        if let (Some(folder), Ok(text)) = (path.strip_suffix("/sources.json"), &text)
+            && let Ok(sources) = serde_json::from_str::<BTreeMap<String, Source>>(text)
+        {
+            for file in sources.values().filter_map(|source| source.file.as_ref()).filter(|file| !file.contains("..")) {
+                let path = format!("{folder}/{file}");
+                if !self.texts.contains_key(&path) && self.pending.insert(path.clone()) {
+                    out.push(Cmd::Read(path));
+                }
+            }
+        }
+        if path.contains("/sources/") {
+            self.texts.insert(path, text.map(|text| normalized(&text)).unwrap_or_default());
+        } else {
+            self.files.insert(path, text);
+        }
+        if self.pending.is_empty() {
+            self.assemble();
+        }
+    }
+
+    /// The courses, from their files: reviews made meanwhile and not yet read back are kept.
+    fn assemble(&mut self) {
+        let offset = self.clock.map_or(0, |(.., offset)| offset);
+        let mut courses = vec![];
+        for folder in self.listed.keys() {
+            let text = |name: &str| self.files.get(&format!("{folder}/{name}")).and_then(|read| read.as_ref().ok()).cloned();
+            let mut course = Course { folder: folder.clone(), ..Course::default() };
+            let mut problems = vec![];
+            match text("course.json").map(|text| serde_json::from_str::<Outline>(&text)) {
+                Some(Ok(outline)) if outline.removed => continue,
+                Some(Ok(outline)) => course.outline = outline,
+                Some(Err(why)) => problems.push(format!("course.json: {why}")),
+                None => continue,
+            }
+            match text("sources.json").map(|text| serde_json::from_str::<BTreeMap<String, Source>>(&text)) {
+                Some(Ok(sources)) => course.sources = sources,
+                Some(Err(why)) => problems.push(format!("sources.json: {why}")),
+                None => problems.push("there's no sources.json".into()),
+            }
+            for id in course.outline.concepts.clone() {
+                match text(&format!("{id}.json")).map(|text| serde_json::from_str::<Concept>(&text)) {
+                    Some(Ok(mut concept)) => {
+                        concept.id = id.clone();
+                        concept.slide = text(&format!("{id}.typ")).unwrap_or_default();
+                        if concept.slide.trim().is_empty() {
+                            problems.push(format!("{id} has no slide ({id}.typ)"));
+                        }
+                        course.concepts.push(concept);
+                    }
+                    Some(Err(why)) => problems.push(format!("{id}.json: {why}")),
+                    None => problems.push(format!("there's no {id}.json")),
+                }
+            }
+            course.reviews = text("reviews.jsonl").map(|text| parse_reviews(&text)).unwrap_or_default();
+            course.attempts = text("answers.jsonl").map(|text| parse_attempts(&text)).unwrap_or_default();
+            if let Some(had) = self.courses.iter().find(|had| had.folder == *folder) {
+                for review in &had.reviews {
+                    if !course.reviews.iter().any(|kept| kept.card == review.card && kept.at == review.at) {
+                        course.reviews.push(review.clone());
+                    }
+                }
+                course.reviews.sort_by_key(|review| review.at);
+            }
+            course.replay(offset);
+            course.check();
+            problems.append(&mut course.problems);
+            problems.extend(self.unquoted(&course));
+            course.problems = problems;
+            if course.outline.title.is_empty() {
+                course.outline.title = folder.rsplit('/').next().unwrap_or_default().to_string();
+            }
+            courses.push(course);
+        }
+        courses.sort_by(|a, b| a.outline.title.cmp(&b.outline.title));
+        self.courses = courses;
+        self.loaded = true;
+    }
+
+    /// Cites whose passages aren't in their source's saved text.
+    fn unquoted(&self, course: &Course) -> Vec<String> {
+        let mut problems = vec![];
+        for (key, source) in &course.sources {
+            let Some(text) = source.file.as_ref().and_then(|file| self.texts.get(&format!("{}/{file}", course.folder))) else { continue };
+            if text.is_empty() {
+                problems.push(format!("{key}'s text ({}) is missing", source.file.as_deref().unwrap_or_default()));
+                continue;
+            }
+            for concept in &course.concepts {
+                let cites = concept.cites.iter().map(|cite| (format!("{}'s slide", concept.id), cite));
+                let cards = concept.cards.iter().filter_map(|card| Some((format!("card {}", card_key(&concept.id, &card.id)), card.cite.as_ref()?)));
+                for (whose, cite) in cites.chain(cards) {
+                    if cite.source == *key && !cite.quote.trim().is_empty() && !text.contains(&normalized(&cite.quote)) {
+                        problems.push(format!("{whose} quotes what isn't in {key}"));
+                    }
+                }
+            }
+        }
+        problems
+    }
+
+    fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
+        let (what, arg) = what.split_once(':').unwrap_or((what, ""));
+        match what {
+            "review" => self.begin(None, false, out),
+            "study" => self.begin(Some(arg.to_string()), false, out),
+            "more" if arg.is_empty() => self.more(out),
+            "more" => self.begin(Some(arg.to_string()), true, out),
+            "desk" => self.desk(out),
+            "on" => self.on(out),
+            "turn" => self.turn(),
+            "peek" => self.peek(),
+            "hand-in" => self.hand_in(out),
+            "grade" => {
+                if let Some(grade) = arg.parse().ok().and_then(fsrs::Grade::from_number) {
+                    self.grade(grade, out);
+                }
+            }
+            "ask" => self.ask(out),
+            _ => {}
+        }
+    }
+
+    /// A key, with no field taking it: on the desk, or on a slide.
+    fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
+        match (&self.sheet, key) {
+            (None, Key::Enter) if self.due() > 0 => self.begin(None, false, out),
+            (None, Key::Enter) => {
+                if let Some(folder) = self.courses.iter().find(|course| course.next_new().is_some()).map(|course| course.folder.clone()) {
+                    self.begin(Some(folder), false, out);
+                }
+            }
+            (Some(_), Key::Escape) => self.desk(out),
+            (Some(_), Key::Enter | Key::Right | Key::Char(' ')) => self.on(out),
+            (Some(_), Key::Shortcut(keys)) if keys == "cmd-enter" => self.on(out),
+            (Some(_), Key::Char('?')) => self.ask(out),
+            (Some(_), Key::Up) => out.push(Cmd::Scroll(tau_protocol::Scroll::Up)),
+            (Some(_), Key::Down) => out.push(Cmd::Scroll(tau_protocol::Scroll::Down)),
+            _ => {}
+        }
+    }
+
+    /// A chat beside it, told what's on the sheet, to ask about it in.
+    fn ask(&mut self, out: &mut Vec<Cmd>) {
+        let Some(context) = self.context() else { return };
+        let title = self.concept().map_or("Tutor".to_string(), |(_, concept)| format!("Tutor: {}", concept.title));
+        out.push(Cmd::Start { plugin: "chat".into(), props: json!({ "title": title, "context": context }) });
+    }
+}
+
+tau_sdk::app!(Tutor);
+
+#[cfg(test)]
+mod tests;

@@ -63,13 +63,22 @@ impl Tree {
                 let root = root.filter(|_| self.has(at, &Grant::Files));
                 screen(self, Cmd::Check { tag, source, root })
             }
-            Cmd::Read(_) | Cmd::Write { .. } if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
+            Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
             Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(home(&path)).map_err(|e| e.to_string()), path }),
             Cmd::Write { path, text } => {
                 let file = home(&path);
                 let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &text));
                 Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
             }
+            Cmd::Append { path, text } => {
+                let file = home(&path);
+                let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+                    use std::io::Write;
+                    std::fs::OpenOptions::new().create(true).append(true).open(&file)?.write_all(text.as_bytes())
+                });
+                Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
+            }
+            Cmd::List(path) => Some(Msg::Listed { files: listed(&home(&path)).map_err(|e| e.to_string()), path }),
             Cmd::Clock => Some(clock()),
             Cmd::Wake { after, tag } => {
                 let inbox = self.inbox.clone();
@@ -144,6 +153,19 @@ fn home(path: &str) -> std::path::PathBuf {
         (Some(rest), Some(home)) => home.join(rest),
         _ => path.into(),
     }
+}
+
+/// What's in `folder`, by name.
+fn listed(folder: &std::path::Path) -> std::io::Result<Vec<tau_protocol::File>> {
+    let mut files = vec![];
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as u64);
+        files.push(tau_protocol::File { name: entry.file_name().to_string_lossy().into_owned(), folder: meta.is_dir(), modified });
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
 }
 
 /// The time now, and how far ahead of UTC the local zone is.

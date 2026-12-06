@@ -231,6 +231,24 @@ impl Course {
         self.concepts.iter().enumerate().find(|(_, concept)| concept.id == id)
     }
 
+    /// Where `cite` points: the source, by its authors, title and year, and the place in it.
+    pub fn reference(&self, cite: &Cite) -> String {
+        let Some(source) = self.sources.get(&cite.source) else { return format!("{}, {} (unknown source)", cite.source, cite.at) };
+        let mut said = String::new();
+        if !source.authors.is_empty() {
+            said.push_str(&source.authors.join(", "));
+            said.push_str(", ");
+        }
+        said.push_str(&source.title);
+        if let Some(year) = source.year {
+            said.push_str(&format!(" ({year})"));
+        }
+        if !cite.at.is_empty() {
+            said.push_str(&format!(", {}", cite.at));
+        }
+        said
+    }
+
     pub fn check(&mut self) {
         let mut problems = vec![];
         for concept in &self.concepts {

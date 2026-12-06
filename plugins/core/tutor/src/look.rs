@@ -1,4 +1,4 @@
-//! How a Typst document looks as it's written, as in Sezai: markup fades away when the cursor
+//! How a Typst document looks as it's written, as in the Sezai app: markup fades away when the cursor
 //! isn't at it, so the prose reads clean while staying plain text. Headings are set large, strong
 //! and emphasis as they'll be, list markers as Typst draws them, math typeset (its source shown
 //! while the cursor's in it), and the code that sets the document up (`#set`, `#show`, `#let`,
@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use tau_protocol::{Look, Mark, Problem, Style, Tone};
+use tau_protocol::{Color, Look, Mark, Problem, Style};
 use typst_syntax::{LinkedNode, SyntaxKind, SyntaxNode};
 
 use crate::page::Page;
@@ -72,7 +72,7 @@ impl Marking<'_> {
             }
             SyntaxKind::Raw => {
                 let block = self.text[range.clone()].contains('\n');
-                self.style(range.clone(), Style { mono: true, tone: block.then_some(Tone::Muted), fill: (!block).then_some(Tone::Border), ..Style::default() });
+                self.style(range.clone(), Style { mono: true, color: block.then_some(Color::Muted), fill: (!block).then_some(Color::Border), ..Style::default() });
                 if !block && !self.touches(&range) {
                     for delimiter in node.children().filter(|child| child.kind() == SyntaxKind::RawDelim) {
                         self.hide(delimiter.range());
@@ -98,10 +98,10 @@ impl Marking<'_> {
                 }
                 return;
             }
-            SyntaxKind::Label => self.style(range, Style { mono: true, tone: Some(Tone::Dim), ..Style::default() }),
-            SyntaxKind::Ref => self.style(range, Style { tone: Some(Tone::Accent), ..Style::default() }),
-            SyntaxKind::Link => self.style(range, Style { tone: Some(Tone::Accent), underline: Some(Tone::Accent), ..Style::default() }),
-            SyntaxKind::LineComment | SyntaxKind::BlockComment => self.style(range, Style { tone: Some(Tone::Dim), ..Style::default() }),
+            SyntaxKind::Label => self.style(range, Style { mono: true, color: Some(Color::Dim), ..Style::default() }),
+            SyntaxKind::Ref => self.style(range, Style { color: Some(Color::Accent), ..Style::default() }),
+            SyntaxKind::Link => self.style(range, Style { color: Some(Color::Accent), underline: Some(Color::Accent), ..Style::default() }),
+            SyntaxKind::LineComment | SyntaxKind::BlockComment => self.style(range, Style { color: Some(Color::Dim), ..Style::default() }),
             SyntaxKind::ListMarker | SyntaxKind::EnumMarker => {
                 let depth = std::iter::successors(node.parent(), |node| node.parent())
                     .filter(|node| matches!(node.kind(), SyntaxKind::ListItem | SyntaxKind::EnumItem))
@@ -121,7 +121,7 @@ impl Marking<'_> {
                 self.out.push(Mark {
                     from: range.start,
                     to: range.end,
-                    look: Look::Show { text: shown, style: Style { tone: Some(Tone::Muted), ..Style::default() } },
+                    look: Look::Show { text: shown, style: Style { color: Some(Color::Muted), ..Style::default() } },
                 });
             }
             SyntaxKind::TermItem => {
@@ -139,7 +139,7 @@ impl Marking<'_> {
                 });
                 if let Some(next) = next.filter(|_| setting) {
                     let lines = range.start..self.line_of(next.range().end).end;
-                    self.style(lines, Style { mono: true, tone: Some(Tone::Dim), size: self.sized(0.72), ..Style::default() });
+                    self.style(lines, Style { mono: true, color: Some(Color::Dim), size: self.sized(0.72), ..Style::default() });
                 }
                 return;
             }
@@ -165,8 +165,8 @@ pub fn marks(text: &str, root: &SyntaxNode, selected: Range<usize>, page: &Page,
                 None => from = text[..from].char_indices().next_back().map_or(from, |(i, _)| i),
             }
         }
-        let tone = if problem.error { Tone::Danger } else { Tone::Warning };
-        marking.style(from..to, Style { underline: Some(tone), wavy: true, ..Style::default() });
+        let color = if problem.error { Color::Danger } else { Color::Warning };
+        marking.style(from..to, Style { underline: Some(color), wavy: true, ..Style::default() });
     }
     marking.out
 }
@@ -213,8 +213,8 @@ mod tests {
     fn setting_up_recedes_and_problems_are_underlined() {
         let text = "#set page(margin: 1cm)\nHi";
         let all = marks(text, &typst_syntax::parse(text), 25..25, &crate::page::read(text), &[Problem { from: 23, to: 23, message: "x".into(), error: true }]);
-        assert!(matches!(&all[0], Mark { from: 0, to: 22, look: Look::Style(Style { mono: true, tone: Some(Tone::Dim), .. }) }));
-        assert!(all.iter().any(|m| matches!(m, Mark { from: 23, to: 24, look: Look::Style(Style { underline: Some(Tone::Danger), wavy: true, .. }) })));
+        assert!(matches!(&all[0], Mark { from: 0, to: 22, look: Look::Style(Style { mono: true, color: Some(Color::Dim), .. }) }));
+        assert!(all.iter().any(|m| matches!(m, Mark { from: 23, to: 24, look: Look::Style(Style { underline: Some(Color::Danger), wavy: true, .. }) })));
         assert_eq!(words(&typst_syntax::parse("= Two words\n#set text(size: 2pt)\nand `raw` three $x$ more")), 5);
     }
 }
