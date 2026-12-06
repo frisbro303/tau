@@ -2,7 +2,7 @@ pub const NAME: &str = "tutor-courses";
 
 pub const DESCRIPTION: &str = "Write a course for Tutor, tau's spaced-repetition session, or change one (its concepts, slides, cards or sources): the files, citing sources, and wording cards by SuperMemo's rules. For whenever the user asks for a course, or to change or fix one.";
 
-pub const GUIDE: &str = r#"Tutor is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the cards for years after, scheduled by FSRS. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Tutor rereads the files within a few seconds of a change, and shows what's wrong with a course on its desk, the page it opens on.
+pub const GUIDE: &str = r#"Tutor is tau's spaced-repetition session: the user studies courses in it, one concept at a time (a slide, then exercises and a few recall cards on it), and reviews the concepts for years after, scheduled by FSRS. Every answer is written and marked by an AI grader, which scores it out of 100. It has no writer of its own: courses are written and changed by you, in chat, when the user asks ("a course on …", "add a card on …", "split that concept", "this card is confusing"). Tutor rereads the files within a few seconds of a change, and shows what's wrong with a course on its desk, the page it opens on.
 
 Where: each folder in ~/.tau/tutor/ with a course.json is a course.
 
@@ -37,6 +37,8 @@ Teach with whatever makes the idea plain, not only prose: a figure where a pictu
 - The page may be dark or light: draw in the text's color, so wrap a drawing in context and stroke with text.fill: #context canvas({ import draw: *; set-style(stroke: text.fill); line((0, 0), (2, 1)) }). For fills and highlights use colors with transparency (blue.transparentize(60%)), never black or white.
 - Pictures that can't be drawn so (a photograph, a scan of a figure from a source) are saved in the course folder's figures/ (SVG or PNG, under 20 MB) and shown with #image("figures/<name>.svg", width: 70%): paths are from the course folder. Cite where a picture comes from.
 - Keep a figure small and labelled: what it shows is said in the text next to it. If a package call isn't right, the slide shows its source and Typst's error in Tutor, so write what you're sure of.
+
+A concept is what's scheduled: FSRS remembers the concept, not a card, so a concept must be atomic, one idea that each of its cards probes from another side. At the first meeting all its cards are asked, in order; after that each review asks one, chosen by how the last answer on the concept went: a weak one gets a card near the start of the list, a strong one near the end. So order the cards from easiest to hardest, recall first.
 
 Practice is mostly exercises: deriving and explaining, which builds understanding and the ability to use an idea, where recall alone builds memory of words. Each concept gets 2 to 4 exercises and 1 to 3 recall cards. Exercises are cards too, scheduled with the others; recall cards come first in the list, then the exercises. Aim for the user getting about 4 in 5 right on first meeting: practice that mostly fails teaches little, and practice that's trivial teaches nothing. So the exercises climb:
 - First, close to the worked example: the same moves on a new case, so the slide's method is used at once.

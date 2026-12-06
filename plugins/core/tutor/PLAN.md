@@ -17,7 +17,11 @@ time, as slides with recall cards between them, reviewed with FSRS. It replaces 
 - Cards are worded by SuperMemo's twenty rules of formulating knowledge: understanding first (the
   slide), minimum information, cloze, no sets or enumerations, interference avoided, wording
   optimized, planned redundancy, sources, date stamps, priorities.
-- Rate with all four of FSRS's grades: again, hard, good, easy.
+- Every answer is written and scored out of 100 by the grader, in the background, while the
+  user goes on; the score feeds FSRS as a continuous rating (under 50 again, then hard at 50
+  through good at 75 to easy at 100). By hand, without a model: the four grades.
+- FSRS schedules concepts, not cards: a concept is atomic, and each review asks one of its
+  cards, low in the list after a weak answer, high after a strong one.
 - The review log is the truth. FSRS state is derived from it, never stored as the only copy.
 - The format is the contract for other clients (an iPad app later): nothing tau-specific in it.
 - Everything taught is tied to a source. The agent finds the sources it wants for a course, but
@@ -35,8 +39,8 @@ Courses are kept in `~/.tau/tutor`.
   sources/        what was fetched of them, kept: PDFs, pages as text
   <id>.typ        the concept's slide, Typst
   <id>.json       { "title", "cites": [cite], "cards": [{ "id", "kind"?, "q", "steps"?, "a", "points"?, "cite" }] }
-  reviews.jsonl   one line per review: { "card": "<concept>/<card>", "at": unix ms, "grade": 1..4 }
-  answers.jsonl   one line per answer marked: { "card", "at", "answer", "feedback", "grade" (the grader's) }
+  reviews.jsonl   one line per review: { "card": "<concept>/<card>", "at": unix ms, "grade": 1..4, "score"?: 0..100 }
+  answers.jsonl   one line per answer marked: { "card", "at", "answer", "feedback", "grade", "score" (the grader's) }
 ```
 
 A card's `kind` is `recall` (left out), `problem` (a derivation, with `steps` that can be shown

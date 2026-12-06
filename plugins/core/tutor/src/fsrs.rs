@@ -25,9 +25,23 @@ impl Grade {
         })
     }
 
-    fn value(self) -> f64 {
-        self as u8 as f64
+}
+
+impl From<Grade> for f64 {
+    fn from(grade: Grade) -> f64 {
+        grade as u8 as f64
     }
+}
+
+/// A grader's score out of 100 as a rating, 1 to 4: under half is forgotten (again); from there
+/// it runs smoothly from hard (50) through good (75) to easy (100).
+pub fn rating(score: f64) -> f64 {
+    if score < 50.0 { 1.0 } else { (2.0 + 2.0 * (score - 50.0) / 50.0).clamp(2.0, 4.0) }
+}
+
+/// Forgotten: rated again.
+fn lapsed(rating: f64) -> bool {
+    rating < 1.5
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,24 +78,33 @@ impl Fsrs {
         (days.round() as u32).clamp(1, MAX_INTERVAL)
     }
 
-    fn initial_stability(&self, grade: Grade) -> f64 {
-        self.w[grade as usize - 1].max(0.001)
+    /// The first stability, between the weights of the grades either side of `rating`
+    /// (geometrically).
+    fn initial_stability(&self, rating: f64) -> f64 {
+        if lapsed(rating) {
+            return self.w[0].max(0.001);
+        }
+        let rating = rating.clamp(2.0, 4.0);
+        let (low, high) = (rating.floor(), rating.ceil());
+        let (a, b) = (self.w[low as usize - 1].max(0.001), self.w[high as usize - 1].max(0.001));
+        (a.ln() + (b.ln() - a.ln()) * (rating - low)).exp()
     }
 
-    fn initial_difficulty(&self, grade: Grade) -> f64 {
-        self.w[4] - (self.w[5] * (grade.value() - 1.0)).exp() + 1.0
+    fn initial_difficulty(&self, rating: f64) -> f64 {
+        self.w[4] - (self.w[5] * (rating - 1.0)).exp() + 1.0
     }
 
-    fn next_difficulty(&self, difficulty: f64, grade: Grade) -> f64 {
-        let delta = -self.w[6] * (grade.value() - 3.0);
+    fn next_difficulty(&self, difficulty: f64, rating: f64) -> f64 {
+        let delta = -self.w[6] * (rating - 3.0);
         let damped = difficulty + delta * (10.0 - difficulty) / 9.0;
-        let reverted = self.w[7] * self.initial_difficulty(Grade::Easy) + (1.0 - self.w[7]) * damped;
+        let reverted = self.w[7] * self.initial_difficulty(4.0) + (1.0 - self.w[7]) * damped;
         reverted.clamp(1.0, 10.0)
     }
 
-    fn recalled(&self, memory: Memory, r: f64, grade: Grade) -> f64 {
-        let hard = if grade == Grade::Hard { self.w[15] } else { 1.0 };
-        let easy = if grade == Grade::Easy { self.w[16] } else { 1.0 };
+    /// Recalled: the hard penalty and the easy bonus fade in between the grades.
+    fn recalled(&self, memory: Memory, r: f64, rating: f64) -> f64 {
+        let hard = if rating < 3.0 { self.w[15].powf(3.0 - rating.max(2.0)) } else { 1.0 };
+        let easy = if rating > 3.0 { self.w[16].powf(rating.min(4.0) - 3.0) } else { 1.0 };
         let grows = self.w[8].exp() * (11.0 - memory.difficulty) * memory.stability.powf(-self.w[9]) * ((self.w[10] * (1.0 - r)).exp() - 1.0);
         memory.stability * (1.0 + grows * hard * easy)
     }
@@ -95,28 +118,28 @@ impl Fsrs {
         long.min(short)
     }
 
-    fn same_day(&self, memory: Memory, grade: Grade) -> f64 {
-        let mut grows = (self.w[17] * (grade.value() - 3.0 + self.w[18])).exp() * memory.stability.powf(-self.w[19]);
-        if grade >= Grade::Good {
+    fn same_day(&self, memory: Memory, rating: f64) -> f64 {
+        let mut grows = (self.w[17] * (rating - 3.0 + self.w[18])).exp() * memory.stability.powf(-self.w[19]);
+        if rating >= 3.0 {
             grows = grows.max(1.0);
         }
         memory.stability * grows
     }
 
-    pub fn first(&self, grade: Grade) -> Memory {
-        Memory { stability: self.initial_stability(grade), difficulty: self.initial_difficulty(grade).clamp(1.0, 10.0) }
+    /// A first review, rated 1 to 4 (a grade, or a score's rating).
+    pub fn first(&self, rating: impl Into<f64>) -> Memory {
+        let rating = rating.into();
+        Memory { stability: self.initial_stability(rating), difficulty: self.initial_difficulty(rating).clamp(1.0, 10.0) }
     }
 
-    pub fn next(&self, memory: Memory, days: u32, grade: Grade) -> Memory {
-        let difficulty = self.next_difficulty(memory.difficulty, grade);
+    pub fn next(&self, memory: Memory, days: u32, rating: impl Into<f64>) -> Memory {
+        let rating = rating.into();
+        let difficulty = self.next_difficulty(memory.difficulty, rating);
         let stability = if days == 0 {
-            self.same_day(memory, grade)
+            self.same_day(memory, rating)
         } else {
             let r = self.retrievability(days as f64, memory.stability);
-            match grade {
-                Grade::Again => self.forgot(memory, r),
-                _ => self.recalled(memory, r, grade),
-            }
+            if lapsed(rating) { self.forgot(memory, r) } else { self.recalled(memory, r, rating) }
         };
         Memory { stability: stability.clamp(0.001, 36500.0), difficulty }
     }
@@ -155,6 +178,18 @@ mod tests {
         assert!(good.stability > memory.stability && again.stability < memory.stability);
         assert!(hard.stability < good.stability && good.stability < easy.stability);
         assert!(again.difficulty > memory.difficulty && easy.difficulty < memory.difficulty);
+    }
+
+    #[test]
+    fn a_score_rates_smoothly_between_the_grades() {
+        let fsrs = Fsrs::default();
+        assert_eq!((rating(30.0), rating(50.0), rating(75.0), rating(100.0)), (1.0, 2.0, 3.0, 4.0));
+        let memory = fsrs.first(Grade::Good);
+        let at = |score: f64| fsrs.next(memory, 3, rating(score)).stability;
+        assert!(at(60.0) < at(70.0) && at(70.0) < at(80.0) && at(80.0) < at(95.0));
+        assert!((at(75.0) - fsrs.next(memory, 3, Grade::Good).stability).abs() < 1e-9);
+        assert!((fsrs.first(rating(75.0)).stability - fsrs.first(Grade::Good).stability).abs() < 1e-9);
+        assert!(fsrs.first(rating(85.0)).stability > fsrs.first(Grade::Good).stability);
     }
 
     #[test]

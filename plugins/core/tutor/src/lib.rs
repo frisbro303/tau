@@ -1,22 +1,22 @@
-//! The tutor: courses (`course`), each a concept at a time, a slide and then cards on it,
-//! reviewed for years after with FSRS (`fsrs`). It opens on the desk: what's due across every
+//! The tutor: courses (`course`), each a concept at a time, a slide and then cards on it, the
+//! concepts reviewed for years after with FSRS (`fsrs`), each review asking one of a concept's
+//! cards, chosen by how its last answer went. It opens on the desk: what's due across every
 //! course, and each course with what's next in it.
 //!
 //! Studying is a sheet of paper (`sheet`): the question at the top, typeset, and under it room
-//! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`). Beside it
-//! is the other side, the answer key, blank till it's turned:
-//! - A recall card: write the answer; ⌘↵ hands it in to the grader, as an exercise. With no
-//!   model, only think it if you like: ⌘↵ turns it over, 1–4 grade it, ⌘↵ good.
-//! - An exercise: work it out on the sheet. ⌘. peeks at the solution's next step. ⌘↵ hands it in:
-//!   the grader (`grader`) marks it in red pen, ticks and crosses on what's written, each with a
-//!   note in the margin, and suggests a grade, ⌘↵ taking it. Write on and ⌘↵ hands it in again.
+//! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`).
+//! - Write the answer, worked out or recalled; ⌘. peeks at an exercise's next step. ⌘↵ hands it
+//!   in and the next card comes at once: the grader (`grader`) marks it in the background, ticks
+//!   and crosses with notes and a score out of 100, which is the review. What it said is handed
+//!   back when the pile's done.
+//! - With no model, a card is turned over to show its answer, and graded 1–4 by hand.
 //! - A slide is a page of the book: ⌘↵, ↵ or → goes on. ⌃H or ← (⌃H from a card) goes back
 //!   through the slides read in the course, ⌃L or → forward again, ↵ or Esc back to what's in
 //!   front.
 //!
 //! Courses are written in chat (the skill `tutor-courses`, `guide`): the tutor looks at its
 //! folder every few seconds and reads again what's changed. What's written on a sheet is kept
-//! till it's graded.
+//! till it's handed in, and what's handed in till it's marked.
 
 pub mod complete;
 pub mod course;
@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use tau_protocol::{Cmd, Entry, File, Flags, Grant, Key, Manifest, Mark, Message, Msg, Problem, Skill, View};
 use tau_sdk::App;
 
-pub use sheet::{Item, Marking, Sheet};
+pub use sheet::{Item, Returned, Sheet};
 
 /// Where the courses are: a folder each.
 pub const HOME: &str = "~/.tau/tutor";
@@ -76,6 +76,8 @@ pub struct Tutor {
     marked: Vec<Mark>,
     completion: Option<complete::Completion>,
     grader: grader::Grader,
+    /// What the grader's marked since studying began, to hand back.
+    returned: Vec<Returned>,
     failed: Option<String>,
     /// The minutes a day set aside for studying, and the slides read today (they aren't logged).
     budget: u32,
@@ -104,7 +106,8 @@ impl App for Tutor {
         let budget = saved["minutes"].as_u64().map_or(BUDGET, |minutes| (minutes as u32).clamp(*BUDGETS.start(), *BUDGETS.end()));
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
-        let tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, ..Tutor::default() };
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, ..Tutor::default() };
+        tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
     }
 
@@ -133,16 +136,18 @@ impl App for Tutor {
             Msg::Key { field: None, key } => self.key(key, &mut out),
             Msg::Pressed(what) | Msg::Owner(Message::Do(what)) => self.pressed(&what, &mut out),
             Msg::Agent(grader::GRADER, heard) => {
-                if let Some(reply) = self.grader.heard(heard, &mut out) {
-                    self.marked_by_grader(reply, &mut out);
+                if let Some((job, reply)) = self.grader.heard(heard, &mut out) {
+                    self.marked_by_grader(job, reply, &mut out);
                 }
             }
-            Msg::Grants(grants) => self.able = grants.contains(&Grant::Models),
-            Msg::Failed(why) => self.failed = Some(why),
-            Msg::Closing => {
-                self.grader.stop(&mut out);
-                out.push(Cmd::Save);
+            Msg::Grants(grants) => {
+                self.able = grants.contains(&Grant::Models);
+                if self.able && self.loaded {
+                    self.grader.resume(&mut out);
+                }
             }
+            Msg::Failed(why) => self.failed = Some(why),
+            Msg::Closing => out.push(Cmd::Save),
             _ => {}
         }
         self.mark(&mut out);
@@ -153,9 +158,10 @@ impl App for Tutor {
         view::view(self)
     }
 
-    /// What's written on sheets not yet graded.
+    /// What's written on sheets not yet handed in, and what's handed in and not yet marked.
     fn save(&self) -> Option<String> {
-        Some(json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned }).to_string())
+        let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
+        Some(json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking }).to_string())
     }
 }
 
@@ -191,7 +197,9 @@ impl Tutor {
 
     /// What's due, likeliest forgotten first, with how long each takes; and how many fit today.
     fn reviews(&self) -> (Vec<(String, String, f64)>, usize) {
-        let due = pace::due(&self.courses, &self.pace(), self.today());
+        let marking = self.marking();
+        let mut due = pace::due(&self.courses, &self.pace(), self.today());
+        due.retain(|(folder, key, _)| !marking.contains(&(folder.clone(), key.split_once('/').map_or(key.as_str(), |(concept, _)| concept).to_string())));
         let fit = pace::fitting(&due, self.left());
         (due, fit)
     }
@@ -201,9 +209,15 @@ impl Tutor {
         self.reviews().1
     }
 
+    /// The course's next new concept, unless an answer on it is still being marked.
+    pub(crate) fn next_new(&self, course: &Course) -> Option<usize> {
+        let at = course.next_new()?;
+        (!self.marking().contains(&(course.folder.clone(), course.concepts[at].id.clone()))).then_some(at)
+    }
+
     /// Whether `course`'s next concept fits in today's time, after the reviews that do.
     fn room_for(&self, course: &Course) -> bool {
-        let Some(at) = course.next_new() else { return false };
+        let Some(at) = self.next_new(course) else { return false };
         let pace = self.pace();
         let (due, fit) = self.reviews();
         let reviewing: f64 = due.iter().take(fit).map(|(.., seconds)| seconds).sum();
@@ -219,7 +233,7 @@ impl Tutor {
             return;
         }
         let (due, fit) = self.reviews();
-        let new = self.courses.iter().find(|course| self.room_for(course)).and_then(|course| Some(course.concepts.get(course.next_new()?)?.title.clone()));
+        let new = self.courses.iter().find(|course| self.room_for(course)).and_then(|course| Some(course.concepts.get(self.next_new(course)?)?.title.clone()));
         let mut parts = vec![];
         if fit > 0 {
             parts.push(format!("{fit} {}", if fit == 1 { "review" } else { "reviews" }));
@@ -359,6 +373,9 @@ impl Tutor {
         courses.sort_by(|a, b| a.outline.title.cmp(&b.outline.title));
         self.courses = courses;
         self.loaded = true;
+        if self.able {
+            self.grader.resume(out);
+        }
         self.plan(out);
     }
 
@@ -401,7 +418,7 @@ impl Tutor {
             "turn" => self.turn(),
             "peek" => self.peek(),
             "hand-in" => self.hand_in(out),
-            "grade" => {
+            "grade" if self.grading() => {
                 if let Some(grade) = arg.parse().ok().and_then(fsrs::Grade::from_number) {
                     self.grade(grade, out);
                 }

@@ -4,10 +4,10 @@
 use tau_protocol::{Action, Color, Div, Editor, Node, Presence, Shown, View, div, text};
 use tau_sdk::block;
 
-use crate::course::{Card, Course, Kind};
+use crate::course::{Card, Concept, Course, Kind, grade_of};
 use crate::fsrs::Grade;
 use crate::grader::Grader;
-use crate::sheet::{Item, Marking};
+use crate::sheet::{Item, Returned};
 use crate::{SHEET, Tutor, page};
 
 /// How wide a page is, and the answer key beside the sheet.
@@ -128,7 +128,8 @@ impl Tutor {
         };
         blocks.push(block(1, page_of(vec![div().pad(20, 16).round(10).border(Color::Border).child(review).into()], 0), false));
         for (at, course) in self.courses.iter().enumerate() {
-            blocks.push(block(2 + at as u64, page_of(vec![course_row(course, self.room_for(course), self.today()).into()], 0), false));
+            let next = self.next_new(course).map(|at| &course.concepts[at]);
+            blocks.push(block(2 + at as u64, page_of(vec![course_row(course, next, self.room_for(course), self.today()).into()], 0), false));
         }
         blocks
     }
@@ -164,12 +165,50 @@ impl Tutor {
         let title = if used { "That's today's time ✓" } else { "All done ✓" };
         let mut buttons = div().row().gap(8).child(button("Back to the desk", "↵", "desk", true));
         match sheet.course.as_deref().and_then(|folder| self.course(folder)) {
-            Some(course) if course.next_new().is_some() => buttons = buttons.child(button("One more concept", "", "more", false)),
+            Some(course) if self.next_new(course).is_some() => buttons = buttons.child(button("One more concept", "", "more", false)),
             None if due.len() > fit => buttons = buttons.child(button(&format!("Keep going ({} more due)", due.len() - fit), "", "more", false)),
             _ => {}
         }
-        let page = vec![text(title).size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
-        vec![block(0, page_of(page, 12), false)]
+        let mut page = vec![text(title).size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
+        let waiting = self.grader.jobs().len();
+        if waiting > 0 {
+            page.push(text(format!("Marking {waiting} more…")).color(Color::Dim).into());
+        }
+        let mut blocks = vec![block(0, page_of(page, 12), false)];
+        for (at, returned) in self.returned.iter().enumerate().rev() {
+            blocks.push(block(1 + at as u64, page_of(vec![self.handed_back(returned)], 0), false));
+        }
+        blocks
+    }
+
+    /// An answer handed back: the question, what was written, the grader's marks and what it
+    /// said, and the score.
+    fn handed_back(&self, returned: &Returned) -> Node {
+        let Some((concept, card)) = self.course(&returned.folder).and_then(|course| course.card(&returned.key)) else { return div().into() };
+        let course = self.course(&returned.folder).expect("found above");
+        let mut column = div().gap(8).pad(20, 14).round(10).border(Color::Border).child(label(&concept.title)).child(taught(course, &card.q));
+        column = column.child(div().pad(12, 8).round(6).fill(Color::Surface).child(taught(course, &returned.answer)));
+        match &returned.marked {
+            Ok(verdict) => {
+                let score = verdict.score.unwrap_or(75.0);
+                let grade = grade_name(grade_of(score));
+                let badge = div().pad(8, 2).round(10).border(Color::Danger).child(text(format!("{score:.0} · {grade}")).color(Color::Danger));
+                column = column.child(div().row().gap(8).center().child(text(&verdict.verdict).bold().grow()).child(badge));
+                if !verdict.feedback.is_empty() {
+                    column = column.child(typst(&verdict.feedback));
+                }
+                for (quote, ok, note) in &verdict.marks {
+                    let quote: String = quote.chars().take(60).collect();
+                    let color = if *ok { Color::Success } else { Color::Danger };
+                    let line = div().row().gap(8).child(text(if *ok { "✓" } else { "✗" }).color(color).bold()).child(
+                        div().grow().gap(2).child(text(quote).size(12).color(Color::Dim)).child(typst(note)),
+                    );
+                    column = column.child(line);
+                }
+            }
+            Err(why) => column = column.child(text(format!("It couldn't be marked ({why}), so it'll be asked again.")).color(Color::Danger)),
+        }
+        column.into()
     }
 
     fn header(&self) -> Node {
@@ -254,7 +293,7 @@ impl Tutor {
         let hint = div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim));
         let paper = div().grow().child(question).child(hint).child(editor);
         let mut desk = div().row().grow().child(paper);
-        if self.sheet.as_ref().is_some_and(|sheet| sheet.turned || sheet.peeked > 0 || sheet.marking != Marking::Not) {
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.turned || sheet.peeked > 0) {
             desk = desk.child(div().grow().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: None }));
         }
         div().grow().child(self.header()).child(desk).child(self.bar()).into()
@@ -262,9 +301,6 @@ impl Tutor {
 
     /// What's said under the question: how to go on, or what the cursor's in.
     fn hint(&self) -> String {
-        if let Some(pen) = self.pen() {
-            return format!("{} {}", if pen.ok { "✓" } else { "✗" }, pen.note);
-        }
         let at = self.selected.0;
         if let Some(problem) = self.problems.iter().find(|problem| problem.error && problem.from <= at && at <= problem.to.max(problem.from + 1)) {
             return problem.message.clone();
@@ -274,11 +310,10 @@ impl Tutor {
             return format!("Tab: {} {}", choice.glyph, choice.name);
         }
         match (self.kind(), self.grading()) {
-            (Some(Kind::Recall), true) if !self.able => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
-            (_, true) => "1–4 grades it · ⌘↵ takes the grade suggested · write on and ⌘↵ hands it in again".into(),
-            (Some(Kind::Recall), _) if self.able => "Write the answer from memory: ⌘↵ hands it in to be marked".into(),
+            (_, true) => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
+            (Some(Kind::Recall), _) if self.able => "Write the answer from memory: ⌘↵ hands it in, and it's marked while you go on".into(),
             (Some(Kind::Recall), _) => "Write it down, or only think it: ⌘↵ turns the card".into(),
-            _ if self.able => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in to be marked".into(),
+            _ if self.able => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in, and it's marked while you go on".into(),
             _ => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
         }
     }
@@ -292,32 +327,6 @@ impl Tutor {
         let shown_steps = if sheet.turned { 0 } else { sheet.peeked };
         for (at, step) in card.steps.iter().take(shown_steps).enumerate() {
             blocks.push(block(at as u64, side(vec![label(&format!("Step {} of {}", at + 1, card.steps.len())), taught(course, step)]), false));
-        }
-        match &sheet.marking {
-            Marking::Marking => {
-                let marking = div().row().gap(8).center().child(text("●").color(Color::Accent)).child(text("Marking your work…").color(Color::Muted));
-                blocks.push(block(100, side(vec![marking.into()]), false));
-            }
-            Marking::Marked(verdict) => {
-                let grade = verdict.grade.map(grade_name).unwrap_or("Good");
-                let mut said = vec![
-                    div().row().gap(8).center().child(text(&verdict.verdict).bold().grow()).child(div().pad(8, 2).round(10).border(Color::Danger).child(text(grade).color(Color::Danger))).into(),
-                ];
-                if !verdict.feedback.is_empty() {
-                    said.push(typst(&verdict.feedback));
-                }
-                for pen in &sheet.pens {
-                    let quote: String = self.text.get(pen.from..pen.to).unwrap_or_default().chars().take(40).collect();
-                    let color = if pen.ok { Color::Success } else { Color::Danger };
-                    let line = div().row().gap(8).child(text(if pen.ok { "✓" } else { "✗" }).color(color).bold()).child(
-                        div().grow().gap(2).child(text(quote).size(12).color(Color::Dim)).child(typst(&pen.note)),
-                    );
-                    said.push(line.into());
-                }
-                blocks.push(block(100, side(said), false));
-            }
-            Marking::Failed(why) => blocks.push(block(100, side(vec![text(format!("It couldn't be marked: {why}")).color(Color::Danger).into()]), false)),
-            Marking::Not => {}
         }
         if sheet.turned {
             blocks.push(block(200, side(solution(course, card)), false));
@@ -335,26 +344,28 @@ impl Tutor {
             None if errors > 0 => bar.child(text(format!("{errors} Typst {}", if errors == 1 { "error" } else { "errors" })).size(12).color(Color::Danger).grow()),
             None => bar.child(div().grow()),
         };
+        let waiting = self.grader.jobs().len();
+        if waiting > 0 {
+            bar = bar.child(text(format!("Marking {waiting}…")).size(12).color(Color::Dim));
+        }
         bar = bar.child(button("Slide", "⌃H", "back", false)).child(button("Ask", "⌘/", "ask", false));
         if self.grading() {
-            let suggested = self.suggested();
             for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
-                let keys = if grade == suggested { format!("{} ⌘↵", grade as u8) } else { (grade as u8).to_string() };
-                bar = bar.child(button(grade_name(grade), &keys, format!("grade:{}", grade as u8), grade == suggested));
+                let keys = if grade == Grade::Good { "3 ⌘↵".to_string() } else { (grade as u8).to_string() };
+                bar = bar.child(button(grade_name(grade), &keys, format!("grade:{}", grade as u8), grade == Grade::Good));
             }
             return bar.into();
         }
-        match self.kind() {
-            Some(Kind::Recall) if !self.able => bar.child(button("Turn over", "⌘↵", "turn", true)).into(),
-            _ => {
-                let steps = self.card().map_or(0, |(.., card)| card.steps.len());
-                if sheet.peeked < steps {
-                    bar = bar.child(button(&format!("Peek at a step ({}/{steps})", sheet.peeked), "⌘.", "peek", false));
-                }
-                let marking = sheet.marking == Marking::Marking;
-                bar.child(button(if marking { "Marking…" } else { "Hand in" }, "⌘↵", "hand-in", !marking)).into()
-            }
+        let steps = self.card().map_or(0, |(.., card)| card.steps.len());
+        if self.kind() != Some(Kind::Recall) && sheet.peeked < steps {
+            bar = bar.child(button(&format!("Peek at a step ({}/{steps})", sheet.peeked), "⌘.", "peek", false));
         }
+        let (said, press) = match (self.able, self.kind()) {
+            (true, _) => ("Hand in", "hand-in"),
+            (false, Some(Kind::Recall)) => ("Turn over", "turn"),
+            (false, _) => ("Show the solution", "hand-in"),
+        };
+        bar.child(button(said, "⌘↵", press, true)).into()
     }
 
     fn presence(&self) -> Presence {
@@ -372,7 +383,7 @@ impl Tutor {
 }
 
 /// A course on the desk: how far it's got, and what's next in it.
-fn course_row(course: &Course, room: bool, today: i64) -> Div {
+fn course_row(course: &Course, next: Option<&Concept>, room: bool, today: i64) -> Div {
     let (seen, all) = (course.concepts_seen(), course.concepts.len());
     let filled = (160 * seen).checked_div(all).unwrap_or(0) as u16;
     let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
@@ -381,8 +392,7 @@ fn course_row(course: &Course, room: bool, today: i64) -> Div {
         about = about.child(text(&course.outline.about).size(12).color(Color::Muted));
     }
     about = about.child(div().row().gap(10).center().child(progress).child(text(format!("{seen} of {all} concepts")).size(12).color(Color::Dim)));
-    let learning = course.learning(today).len() + course.added().len();
-    let next = course.next_new().map(|at| &course.concepts[at]);
+    let learning = course.learning(today).len();
     let action = match (learning, next) {
         (1.., _) => Some(button("Go on", "", format!("study:{}", course.folder), true)),
         (0, Some(concept)) if room => Some(button(&format!("Learn {}", concept.title), "", format!("study:{}", course.folder), false)),

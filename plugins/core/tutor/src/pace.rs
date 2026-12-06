@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::course::{Course, Kind, card_key, day};
+use crate::course::{Course, Kind, day};
 use crate::fsrs::Fsrs;
 
 /// A gap between two reviews longer than this is a break, not time on the second card.
@@ -116,21 +116,20 @@ pub fn fitting(due: &[(String, String, f64)], left: f64) -> usize {
 }
 
 /// Seconds a day the reviews ahead take, on average over the next week: what's learned now,
-/// as each card falls due (its later reviews, a good guess at, too).
+/// as each concept falls due (its later reviews, a good guess at, too), a card of it at a time.
 pub fn ahead(courses: &[Course], pace: &Pace, today: i64) -> f64 {
     let fsrs = Fsrs::default();
     let mut seconds = 0.;
     for course in courses {
         for concept in &course.concepts {
-            for card in &concept.cards {
-                let Some(state) = course.states.get(&card_key(&concept.id, &card.id)) else { continue };
-                let mut due = state.due_day.max(today + 1);
-                let mut stability = state.memory.stability;
-                while due <= today + AHEAD {
-                    seconds += pace.of(card.kind);
-                    stability *= 2.5;
-                    due += i64::from(fsrs.interval(stability).max(1));
-                }
+            let Some(state) = course.states.get(&concept.id) else { continue };
+            let each = concept.cards.iter().map(|card| pace.of(card.kind)).sum::<f64>() / concept.cards.len().max(1) as f64;
+            let mut due = state.due_day.max(today + 1);
+            let mut stability = state.memory.stability;
+            while due <= today + AHEAD {
+                seconds += each;
+                stability *= 2.5;
+                due += i64::from(fsrs.interval(stability).max(1));
             }
         }
     }
@@ -152,7 +151,7 @@ mod tests {
         let card = |id: &str, kind: Kind| Card { id: id.into(), kind, q: "q".into(), a: "a".into(), ..Card::default() };
         let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: vec![card("r", Kind::Recall), card("p", Kind::Problem)], slide: String::new() };
         let mut course = Course { folder: "f".into(), concepts: vec![concept], ..Course::default() };
-        course.reviews = reviews.into_iter().map(|(card, at)| Review { card: format!("c/{card}"), at, grade: 3 }).collect();
+        course.reviews = reviews.into_iter().map(|(card, at)| Review { card: format!("c/{card}"), at, grade: 3, score: None }).collect();
         course.replay(0);
         course
     }

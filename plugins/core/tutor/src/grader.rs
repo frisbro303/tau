@@ -2,11 +2,13 @@
 //! as a teacher marks a sheet, in red pen: ticks and crosses on passages of it, each with a
 //! word, then a verdict, a few lines of feedback and the grade it suggests.
 
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tau_protocol::{Agent, AgentId, Cmd, Command, Heard, Model, Setup};
 
-use crate::course::{Card, Concept};
-use crate::fsrs::Grade;
+use crate::course::{Card, Concept, Review};
 
 pub const GRADER: AgentId = 1;
 const FAMILY: &str = "opus";
@@ -17,23 +19,24 @@ You're given what was taught (the concept's slide), the exercise, a reference an
 - A different correct route is as good as the reference's. Don't ask for the reference's wording.
 - Check every step of an argument or computation. Mark the first real error precisely: where it is and why it's wrong.
 - Reward understanding, not length or vocabulary. A correct claim with no reason, where the exercise asks why, is a gap.
-- A recall card (marked <recall/>) asks for one fact from memory: a word, a formula, a short sentence. Mark it right if it says what the reference answer says, in any wording or equivalent notation; partly right if it has the core but misses or garbles part; wrong if it's blank, wrong or a guess around the point. One mark on the answer is enough. Grade it 4 if exact, 3 if right with a trivial slip, 2 if partly right, 1 if wrong.
+- A recall card (marked <recall/>) asks for one fact from memory: a word, a formula, a short sentence. Mark it right if it says what the reference answer says, in any wording or equivalent notation; partly right if it has the core but misses or garbles part; wrong if it's blank, wrong or a guess around the point. One mark on the answer is enough. Score it about 95 if exact, 80 if right with a trivial slip, 55 to 65 if partly right, under 50 if wrong.
 - Judge the question as written. If it can fairly be read more than one way and the work is right under a reasonable reading, mark it right, and say in a line what the intended reading wanted.
 - Expect only what the slide and what came before it teach.
 - Be exact and brief. Never invent facts the materials don't support.
 
-Grades:
-1 (again): wrong, or the central idea is missing.
-2 (hard): the central idea is there, but with a real gap or error.
-3 (good): correct and complete in what matters; small slips at most.
-4 (easy): correct, complete and precise; nothing to add.
+The score, out of 100, is how well the work shows the idea is known; it schedules when the concept comes back, so use the whole range:
+- under 50: not known. Blank, wrong, a guess around the point, or the central idea missing (0 nothing of use, 25 the wrong idea, 40 fragments of the right one).
+- 50 to 74: the central idea is there, with a real gap or error (50 barely, 65 one clear gap).
+- 75 to 89: correct and complete in what matters; small slips at most.
+- 90 to 100: correct, complete and precise; nothing to add.
+Weigh what the learner did themselves: steps they peeked at count less.
 
 Reply with only a JSON object, nothing else:
-{"marks": [{"quote": "…", "ok": true, "note": "…"}], "verdict": "…", "feedback": "…", "grade": 3}
+{"marks": [{"quote": "…", "ok": true, "note": "…"}], "verdict": "…", "feedback": "…", "score": 80}
 - marks: 1 to 5 of them, in the order of the work: a tick (ok true) on a step that's right and matters, a cross (ok false) on each error or gap. quote is copied exactly from the learner's work, a few words up to a line, found once in it, so it can be underlined there; note is a few words to the learner, as a teacher writes in the margin ("sign flipped", "why?", "yes: the constant drops").
 - verdict: one short sentence.
-- feedback: at most 80 words, to the learner as "you": what's missing or wrong and why, and, below a 4, the one thing to fix first. Don't restate the reference answer wholesale. Empty if there's nothing to add.
-- grade: the number.
+- feedback: at most 80 words, to the learner as "you": what's missing or wrong and why, and, below 90, the one thing to fix first. Don't restate the reference answer wholesale. Empty if there's nothing to add.
+- score: the number, 0 to 100.
 
 Write the notes, verdict and feedback in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x); letters side by side are one name, so write $a b$ for a product. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\."#;
 
@@ -43,16 +46,27 @@ pub struct Verdict {
     pub marks: Vec<(String, bool, String)>,
     pub verdict: String,
     pub feedback: String,
-    pub grade: Option<Grade>,
+    pub score: Option<f64>,
 }
 
-/// The grader, asked one thing at a time: what's asked while it answers waits, and what it was
-/// answering is dropped.
+/// An answer handed in, waiting to be marked: whose it is, what was written and when, and
+/// what the grader's asked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub folder: String,
+    pub key: String,
+    pub answer: String,
+    pub at: i64,
+    pub prompt: String,
+}
+
+/// The grader, marking in the background what's handed in, in turn, while the user goes on.
 #[derive(Default)]
 pub struct Grader {
+    jobs: VecDeque<Job>,
     running: bool,
-    waiting: Option<String>,
     said: String,
+    error: Option<String>,
 }
 
 pub enum Reply {
@@ -65,25 +79,31 @@ impl Grader {
         Agent { id: GRADER, setup: Setup { instructions: GRADING.into(), tools: Some(vec![]), approve: false } }
     }
 
-    pub fn ask(&mut self, prompt: String, out: &mut Vec<Cmd>) {
-        if self.running {
-            self.waiting = Some(prompt);
-            out.push(Cmd::Agent(GRADER, Command::Cancel));
-            return;
-        }
-        (self.running, self.said) = (true, String::new());
-        out.extend([Cmd::Agent(GRADER, Command::Clear), Cmd::Agent(GRADER, Command::Run(prompt))]);
+    /// What's waiting to be marked, the one being marked first.
+    pub fn jobs(&self) -> &VecDeque<Job> {
+        &self.jobs
     }
 
-    pub fn stop(&mut self, out: &mut Vec<Cmd>) {
-        self.waiting = None;
-        if self.running {
-            out.push(Cmd::Agent(GRADER, Command::Cancel));
-        }
+    /// Put in line: marked once those before it are.
+    pub fn ask(&mut self, job: Job, out: &mut Vec<Cmd>) {
+        self.jobs.push_back(job);
+        self.resume(out);
     }
 
-    pub fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) -> Option<Reply> {
-        let wanted = self.waiting.is_none() && self.running;
+    /// The jobs left from before, put back in line, not yet started.
+    pub fn restore(&mut self, jobs: Vec<Job>) {
+        self.jobs.extend(jobs);
+    }
+
+    /// The next in line started, if nothing's being marked.
+    pub fn resume(&mut self, out: &mut Vec<Cmd>) {
+        let Some(job) = self.jobs.front().filter(|_| !self.running) else { return };
+        (self.running, self.said, self.error) = (true, String::new(), None);
+        out.extend([Cmd::Agent(GRADER, Command::Clear), Cmd::Agent(GRADER, Command::Run(job.prompt.clone()))]);
+    }
+
+    /// What the grader said: once it's done, the job it was marking and its answer.
+    pub fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) -> Option<(Job, Reply)> {
         match heard {
             Heard::Models { models, current } => {
                 if let Some(model) = model_of(&models, &current) {
@@ -91,21 +111,23 @@ impl Grader {
                 }
                 None
             }
-            Heard::Text(text) if wanted => {
+            Heard::Text(text) if self.running => {
                 self.said.push_str(&text);
                 None
             }
-            Heard::Error(why) if wanted => Some(Reply::Failed(why)),
-            Heard::Done { .. } => {
+            Heard::Error(why) if self.running => {
+                self.error = Some(why);
+                None
+            }
+            Heard::Done { .. } if self.running => {
                 self.running = false;
-                let said = std::mem::take(&mut self.said);
-                match self.waiting.take() {
-                    Some(prompt) => {
-                        self.ask(prompt, out);
-                        None
-                    }
-                    None => Some(Reply::Done(said)),
-                }
+                let job = self.jobs.pop_front()?;
+                let reply = match self.error.take() {
+                    Some(why) => Reply::Failed(why),
+                    None => Reply::Done(std::mem::take(&mut self.said)),
+                };
+                self.resume(out);
+                Some((job, reply))
             }
             _ => None,
         }
@@ -160,9 +182,10 @@ pub fn read(said: &str) -> Option<Verdict> {
                 .collect()
         })
         .unwrap_or_default();
-    let grade = value["grade"].as_u64().or_else(|| value["grade"].as_str()?.trim().parse().ok()).and_then(|grade| Grade::from_number(grade as u8));
+    let number = |key: &str| value[key].as_f64().or_else(|| value[key].as_str()?.trim().parse().ok());
+    let score = number("score").or_else(|| Some(Review { card: String::new(), at: 0, grade: number("grade")? as u8, score: None }.score())).map(|score| score.clamp(0.0, 100.0));
     let text = |key: &str| value[key].as_str().unwrap_or_default().trim().to_string();
-    Some(Verdict { marks, verdict: text("verdict"), feedback: text("feedback"), grade })
+    Some(Verdict { marks, verdict: text("verdict"), feedback: text("feedback"), score })
 }
 
 #[cfg(test)]
@@ -170,29 +193,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marks_and_a_grade_are_read_from_what_it_says() {
-        let said = "Here:\n{\"marks\": [{\"quote\": \"a - y\", \"ok\": true, \"note\": \"yes\"}, {\"quote\": \"W x\", \"ok\": false, \"note\": \"$W^T$\"}], \"verdict\": \"Nearly.\", \"feedback\": \"\", \"grade\": 2}";
+    fn marks_and_a_score_are_read_from_what_it_says() {
+        let said = "Here:\n{\"marks\": [{\"quote\": \"a - y\", \"ok\": true, \"note\": \"yes\"}, {\"quote\": \"W x\", \"ok\": false, \"note\": \"$W^T$\"}], \"verdict\": \"Nearly.\", \"feedback\": \"\", \"score\": 62}";
         let verdict = read(said).unwrap();
         assert_eq!(verdict.marks, [("a - y".to_string(), true, "yes".to_string()), ("W x".to_string(), false, "$W^T$".to_string())]);
-        assert_eq!((verdict.verdict.as_str(), verdict.grade), ("Nearly.", Some(Grade::Hard)));
-        assert_eq!(read("{\"verdict\": \"Right.\", \"grade\": \"4\"}").unwrap().grade, Some(Grade::Easy));
+        assert_eq!((verdict.verdict.as_str(), verdict.score), ("Nearly.", Some(62.0)));
+        assert_eq!(read("{\"verdict\": \"Right.\", \"score\": \"140\"}").unwrap().score, Some(100.0));
+        assert_eq!(read("{\"verdict\": \"Right.\", \"grade\": 3}").unwrap().score, Some(80.0), "a grade, from an older grader");
         assert!(read("no json").is_none());
     }
 
+    fn job(answer: &str) -> Job {
+        Job { folder: "f".into(), key: "c/k".into(), answer: answer.into(), at: 0, prompt: format!("mark {answer}") }
+    }
+
     #[test]
-    fn what_is_asked_while_it_answers_waits_and_what_it_was_answering_is_dropped() {
+    fn what_is_handed_in_is_marked_in_turn_and_nothing_is_dropped() {
         let mut grader = Grader::default();
         let mut out = vec![];
-        grader.ask("one".into(), &mut out);
-        assert_eq!(out, [Cmd::Agent(GRADER, Command::Clear), Cmd::Agent(GRADER, Command::Run("one".into()))]);
+        grader.ask(job("one"), &mut out);
+        assert_eq!(out, [Cmd::Agent(GRADER, Command::Clear), Cmd::Agent(GRADER, Command::Run("mark one".into()))]);
         out.clear();
-        grader.ask("two".into(), &mut out);
-        assert_eq!(out, [Cmd::Agent(GRADER, Command::Cancel)]);
-        grader.heard(Heard::Text("old".into()), &mut out);
-        out.clear();
-        assert!(grader.heard(Heard::Done { left: vec![] }, &mut out).is_none());
-        assert_eq!(out.last(), Some(&Cmd::Agent(GRADER, Command::Run("two".into()))));
-        grader.heard(Heard::Text("new".into()), &mut out);
-        assert!(matches!(grader.heard(Heard::Done { left: vec![] }, &mut out), Some(Reply::Done(said)) if said == "new"));
+        grader.ask(job("two"), &mut out);
+        assert!(out.is_empty(), "it waits its turn");
+        grader.heard(Heard::Text("first".into()), &mut out);
+        let (done, reply) = grader.heard(Heard::Done { left: vec![] }, &mut out).unwrap();
+        assert!(done.answer == "one" && matches!(reply, Reply::Done(said) if said == "first"));
+        assert_eq!(out.last(), Some(&Cmd::Agent(GRADER, Command::Run("mark two".into()))), "the next one started");
+        grader.heard(Heard::Error("overloaded".into()), &mut out);
+        let (done, reply) = grader.heard(Heard::Done { left: vec![] }, &mut out).unwrap();
+        assert!(done.answer == "two" && matches!(reply, Reply::Failed(why) if why == "overloaded"));
+        assert!(grader.jobs().is_empty());
     }
 }

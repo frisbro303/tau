@@ -1,13 +1,12 @@
 //! The sheet: what's studied, one thing at a time, and what's written on it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
-use serde_json::json;
 use tau_protocol::{Cmd, Color, Look, Mark, Style};
 
-use crate::course::{Attempt, Card, Concept, Kind, card_key};
+use crate::course::{Attempt, Card, Concept, Kind, Review, card_key, grade_of};
 use crate::fsrs::Grade;
-use crate::grader::{self, Reply, Verdict};
+use crate::grader::{self, Job, Reply, Verdict};
 use crate::{SHEET, Tutor, complete, look, page};
 
 /// What's studied: a concept's slide, or a card, in a course's folder.
@@ -17,23 +16,13 @@ pub enum Item {
     Card(String, String),
 }
 
-/// How far the grader's got with what was handed in.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Marking {
-    #[default]
-    Not,
-    Marking,
-    Marked(Verdict),
-    Failed(String),
-}
-
-/// A mark the grader made on what's written: a tick or a cross on `from..to`, and its note.
+/// An answer marked in the background: what the grader made of it, or why it couldn't.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pen {
-    pub from: usize,
-    pub to: usize,
-    pub ok: bool,
-    pub note: String,
+pub struct Returned {
+    pub folder: String,
+    pub key: String,
+    pub answer: String,
+    pub marked: Result<Verdict, String>,
 }
 
 #[derive(Debug, Default)]
@@ -42,14 +31,10 @@ pub struct Sheet {
     pub course: Option<String>,
     pub queue: VecDeque<Item>,
     pub current: Option<Item>,
-    /// The answer side's shown.
+    /// The answer side's shown: with no grader, to grade by hand.
     pub turned: bool,
     /// How many of a problem's steps have been peeked at.
     pub peeked: usize,
-    pub marking: Marking,
-    pub pens: Vec<Pen>,
-    /// What was handed in last.
-    pub handed_in: Option<String>,
     pub done: usize,
     /// Another concept was asked for, past the day's.
     pub more: bool,
@@ -168,29 +153,26 @@ impl Tutor {
         self.card().map(|(.., card)| card.kind)
     }
 
-    /// It can be graded now: the card's turned over, or what was handed in is marked.
+    /// It's graded by hand now: there's no grader, and the card's turned over.
     pub(crate) fn grading(&self) -> bool {
-        let Some(sheet) = &self.sheet else { return false };
-        self.card().is_some() && (sheet.turned || matches!(sheet.marking, Marking::Marked(_) | Marking::Failed(_)))
+        !self.able && self.card().is_some() && self.sheet.as_ref().is_some_and(|sheet| sheet.turned)
     }
 
-    /// The grade suggested: the grader's, or good.
-    pub(crate) fn suggested(&self) -> Grade {
-        match &self.sheet.as_ref().map(|sheet| &sheet.marking) {
-            Some(Marking::Marked(Verdict { grade: Some(grade), .. })) => *grade,
-            _ => Grade::Good,
-        }
+    /// The concepts with an answer still being marked, by course: they aren't asked again till
+    /// it's marked.
+    pub(crate) fn marking(&self) -> BTreeSet<(String, String)> {
+        self.grader.jobs().iter().map(|job| (job.folder.clone(), job.key.split_once('/').map_or(job.key.as_str(), |(concept, _)| concept).to_string())).collect()
     }
 
     /// Studying: what's due in every course, or what's new in one.
     pub(crate) fn begin(&mut self, course: Option<String>, more: bool, out: &mut Vec<Cmd>) {
         self.sheet = Some(Sheet { course, more, ..Sheet::default() });
+        self.returned.clear();
         self.refill();
         self.step(out);
     }
 
     pub(crate) fn desk(&mut self, out: &mut Vec<Cmd>) {
-        self.grader.stop(out);
         self.sheet = None;
         out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
     }
@@ -211,6 +193,8 @@ impl Tutor {
         let today = self.today();
         let (due, fit) = self.reviews();
         let room = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).is_some_and(|course| self.room_for(course));
+        let marking = self.marking();
+        let next = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).and_then(|course| self.next_new(course));
         let Some(sheet) = &mut self.sheet else { return };
         let Some(folder) = sheet.course.clone() else {
             let take = if sheet.more { due.len() } else { fit };
@@ -220,18 +204,14 @@ impl Tutor {
         };
         let Some(course) = self.courses.iter().find(|course| course.folder == folder) else { return };
         let card = |key: String| Item::Card(folder.clone(), key);
-        let learning = course.learning(today);
+        let concept_of = |key: &String| key.split_once('/').map_or(key.clone(), |(concept, _)| concept.to_string());
+        let learning: Vec<String> = course.learning(today).into_iter().filter(|key| !marking.contains(&(folder.clone(), concept_of(key)))).collect();
         if !learning.is_empty() {
             sheet.queue.extend(learning.into_iter().map(card));
             return;
         }
-        let added = course.added();
-        if !added.is_empty() {
-            sheet.queue.extend(added.into_iter().map(card));
-            return;
-        }
         if (room || sheet.more)
-            && let Some(at) = course.next_new()
+            && let Some(at) = next
         {
             sheet.more = false;
             let concept = &course.concepts[at];
@@ -242,12 +222,10 @@ impl Tutor {
 
     /// The next thing on the pile: a fresh sheet, or what was written on it before.
     fn step(&mut self, out: &mut Vec<Cmd>) {
-        self.grader.stop(out);
         let Some(sheet) = &mut self.sheet else { return };
         sheet.current = sheet.queue.pop_front();
         sheet.book = None;
-        (sheet.turned, sheet.peeked, sheet.marking, sheet.handed_in) = (false, 0, Marking::Not, None);
-        sheet.pens.clear();
+        (sheet.turned, sheet.peeked) = (false, 0);
         let key = match &sheet.current {
             Some(Item::Card(_, key)) => Some(key.clone()),
             _ => None,
@@ -272,7 +250,6 @@ impl Tutor {
         if sheet.book.is_some() {
             return self.close(out);
         }
-        let changed = sheet.handed_in.as_ref().is_some_and(|handed_in| *handed_in != self.text);
         match (&sheet.current, self.kind()) {
             (Some(Item::Slide(..)), _) => {
                 let today = self.today();
@@ -280,10 +257,8 @@ impl Tutor {
                 out.push(Cmd::Save);
                 self.step(out);
             }
-            (Some(Item::Card(..)), Some(Kind::Recall)) if !self.able && !sheet.turned => self.turn(),
-            (Some(Item::Card(..)), Some(_)) if matches!(sheet.marking, Marking::Marking) => {}
-            (Some(Item::Card(..)), Some(_)) if !self.grading() || changed => self.hand_in(out),
-            (Some(Item::Card(..)), _) => self.grade(self.suggested(), out),
+            (Some(Item::Card(..)), _) if self.grading() => self.grade(Grade::Good, out),
+            (Some(Item::Card(..)), _) => self.hand_in(out),
             (None, _) => self.desk(out),
         }
     }
@@ -302,72 +277,74 @@ impl Tutor {
         }
     }
 
-    /// What's written, to the grader, a recall card's answer as an exercise's; without one, the
-    /// solution's shown, to grade by hand.
+    /// What's written, to the grader, which marks it in the background while the next card's
+    /// taken; with no grader, the card's turned over, to grade by hand.
     pub(crate) fn hand_in(&mut self, out: &mut Vec<Cmd>) {
         let Some((_, concept, card)) = self.card() else { return };
-        if card.kind == Kind::Recall && !self.able {
+        if !self.able && card.kind == Kind::Recall {
             return self.turn();
         }
         if self.text.trim().is_empty() {
             self.failed = Some("Write your answer on the sheet first.".into());
             return;
         }
-        let Some(sheet) = &self.sheet else { return };
-        let prompt = grader::prompt(concept, card, &self.text, sheet.peeked);
-        let able = self.able;
-        let Some(sheet) = &mut self.sheet else { return };
-        sheet.handed_in = Some(self.text.clone());
-        sheet.pens.clear();
-        if able {
-            sheet.marking = Marking::Marking;
-            self.grader.ask(prompt, out);
-        } else {
-            sheet.turned = true;
+        if !self.able {
+            return self.turn();
         }
+        let Some(Item::Card(folder, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) else { return };
+        let peeked = self.sheet.as_ref().map_or(0, |sheet| sheet.peeked);
+        let prompt = grader::prompt(concept, card, &self.text, peeked);
+        let job = Job { folder, key: key.clone(), answer: self.text.clone(), at: self.wall().0, prompt };
+        self.grader.ask(job, out);
+        self.drafts.remove(&key);
+        self.next(out);
     }
 
-    /// The grader's done: its marks put on what was handed in, if it's still on the sheet.
-    pub(crate) fn marked_by_grader(&mut self, reply: Reply, out: &mut Vec<Cmd>) {
-        let (at, _) = self.wall();
-        let key = match self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) {
-            Some(Item::Card(folder, key)) => Some((folder, key)),
-            _ => None,
-        };
-        let Some(sheet) = &mut self.sheet else { return };
-        if sheet.marking != Marking::Marking {
-            return;
+    /// The card's done with: the next one taken, more put on the pile if it's empty.
+    fn next(&mut self, out: &mut Vec<Cmd>) {
+        out.push(Cmd::Save);
+        if let Some(sheet) = &mut self.sheet {
+            sheet.done += 1;
+            if sheet.queue.is_empty() {
+                self.refill();
+            }
         }
+        self.step(out);
+    }
+
+    /// The grader's done with an answer: its score is the review, kept with the attempt, and
+    /// what it said is returned to the user. One it couldn't mark isn't reviewed, so it comes up
+    /// again.
+    pub(crate) fn marked_by_grader(&mut self, job: Job, reply: Reply, out: &mut Vec<Cmd>) {
+        let offset = self.wall().1;
         let verdict = match reply {
-            Reply::Failed(why) => {
-                (sheet.marking, sheet.turned) = (Marking::Failed(why), true);
-                return;
-            }
-            Reply::Done(said) => grader::read(&said),
+            Reply::Failed(why) => Err(why),
+            Reply::Done(said) => grader::read(&said).ok_or_else(|| "its answer couldn't be read".to_string()),
         };
-        let Some(verdict) = verdict else {
-            (sheet.marking, sheet.turned) = (Marking::Failed("The grader's answer couldn't be read.".into()), true);
-            return;
-        };
-        let handed_in = sheet.handed_in.clone().unwrap_or_default();
-        if handed_in == self.text {
-            for (quote, ok, note) in &verdict.marks {
-                let Some(from) = self.text.find(quote.as_str()).filter(|_| !quote.trim().is_empty()) else { continue };
-                if sheet.pens.iter().any(|pen| pen.from < from + quote.len() && from < pen.to) {
-                    continue;
-                }
-                sheet.pens.push(Pen { from, to: from + quote.len(), ok: *ok, note: note.clone() });
-            }
-            sheet.pens.sort_by_key(|pen| pen.from);
-        }
-        if let Some((folder, card)) = key {
+        out.push(Cmd::Save);
+        if let Ok(verdict) = &verdict {
+            let score = verdict.score.unwrap_or(75.0);
             let feedback = [verdict.verdict.as_str(), verdict.feedback.as_str()].iter().filter(|said| !said.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
-            let attempt = Attempt { card, at, q: None, answer: handed_in, feedback, grade: verdict.grade.map(|grade| grade as u8) };
-            if let Ok(line) = serde_json::to_string(&attempt) {
-                out.push(Cmd::Append { path: format!("{folder}/answers.jsonl"), text: line + "\n" });
+            let grade = grade_of(score) as u8;
+            let attempt = Attempt { card: job.key.clone(), at: job.at, q: None, answer: job.answer.clone(), feedback, grade: Some(grade), score: Some(score) };
+            let review = Review { card: job.key.clone(), at: job.at, grade, score: Some(score) };
+            for (name, line) in [("answers.jsonl", serde_json::to_string(&attempt)), ("reviews.jsonl", serde_json::to_string(&review))] {
+                if let Ok(line) = line {
+                    out.push(Cmd::Append { path: format!("{}/{name}", job.folder), text: line + "\n" });
+                }
+            }
+            if let Some(course) = self.courses.iter_mut().find(|course| course.folder == job.folder) {
+                course.review(review, offset);
             }
         }
-        (sheet.marking, sheet.turned) = (Marking::Marked(verdict), true);
+        self.returned.push(Returned { folder: job.folder, key: job.key, answer: job.answer, marked: verdict });
+        let refill = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && sheet.course.is_some());
+        if refill {
+            self.refill();
+            if self.sheet.as_ref().is_some_and(|sheet| !sheet.queue.is_empty()) {
+                self.step(out);
+            }
+        }
     }
 
     /// Graded: the review's written, the sheet put away, and the next one's taken.
@@ -378,17 +355,13 @@ impl Tutor {
         let (at, offset) = self.wall();
         let Some(Item::Card(folder, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) else { return };
         let Some(course) = self.courses.iter_mut().find(|course| course.folder == folder) else { return };
-        course.review(key.clone(), at, grade, offset);
-        let line = json!({ "card": key, "at": at, "grade": grade as u8 }).to_string();
-        out.extend([Cmd::Append { path: format!("{folder}/reviews.jsonl"), text: line + "\n" }, Cmd::Save]);
-        self.drafts.remove(&key);
-        if let Some(sheet) = &mut self.sheet {
-            sheet.done += 1;
-            if sheet.queue.is_empty() {
-                self.refill();
-            }
+        let review = Review { card: key.clone(), at, grade: grade as u8, score: None };
+        course.review(review.clone(), offset);
+        if let Ok(line) = serde_json::to_string(&review) {
+            out.push(Cmd::Append { path: format!("{folder}/reviews.jsonl"), text: line + "\n" });
         }
-        self.step(out);
+        self.drafts.remove(&key);
+        self.next(out);
     }
 
     /// The user changed `from..to` of the sheet to `text`.
@@ -430,12 +403,6 @@ impl Tutor {
     fn applied(&mut self, from: usize, to: usize, text: &str) {
         self.text.replace_range(from..to, text);
         let len = text.len();
-        if let Some(sheet) = &mut self.sheet {
-            for pen in &mut sheet.pens {
-                (pen.from, pen.to) = (moved(pen.from, from, to, len), moved(pen.to, from, to, len));
-            }
-            sheet.pens.retain(|pen| pen.from < pen.to);
-        }
         let (a, b) = self.selected;
         self.selected = (moved(a, from, to, len), moved(b, from, to, len));
         self.completion = None;
@@ -500,13 +467,7 @@ impl Tutor {
         self.changed(out);
     }
 
-    /// The pen's mark the cursor's in.
-    pub(crate) fn pen(&self) -> Option<&Pen> {
-        let at = self.selected.0;
-        self.sheet.as_ref()?.pens.iter().find(|pen| pen.from <= at && at <= pen.to)
-    }
-
-    /// How the sheet looks: Typst as it's typeset, the pen's marks, and what Tab would complete.
+    /// How the sheet looks: Typst as it's typeset, and what Tab would complete.
     pub(crate) fn mark(&mut self, out: &mut Vec<Cmd>) {
         if self.card().is_none() {
             return;
@@ -514,12 +475,6 @@ impl Tutor {
         let (from, to) = self.selected;
         let tree = typst_syntax::parse(&self.text);
         let mut marks = look::marks(&self.text, &tree, from.min(to)..to.max(from), &page::read(&self.text), &self.problems);
-        for pen in self.sheet.iter().flat_map(|sheet| &sheet.pens) {
-            let color = if pen.ok { Color::Success } else { Color::Danger };
-            marks.push(Mark { from: pen.from, to: pen.to, look: Look::Style(Style { underline: Some(color), wavy: !pen.ok, ..Style::default() }) });
-            let sign = if pen.ok { " ✓" } else { " ✗" };
-            marks.push(Mark { from: pen.to, to: pen.to, look: Look::Show { text: sign.into(), style: Style { color: Some(color), bold: true, ..Style::default() } } });
-        }
         if let Some(completion) = &self.completion {
             let style = Style { color: Some(Color::Dim), ..Style::default() };
             marks.push(Mark { from: completion.to, to: completion.to, look: Look::Show { text: completion.rest().to_string(), style } });
@@ -552,9 +507,6 @@ impl Tutor {
         }
         if sheet.turned {
             said.push_str(&format!("\nThe answer, which they've seen:\n{}\n", card.a.trim()));
-            if let Marking::Marked(verdict) = &sheet.marking {
-                said.push_str(&format!("\nThe grader said: {} {}\n", verdict.verdict, verdict.feedback));
-            }
         } else {
             said.push_str(&format!(
                 "\nThey haven't seen the answer yet: help them think, and don't give it away unless they ask for it. It is:\n{}\n",

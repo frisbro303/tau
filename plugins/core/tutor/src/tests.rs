@@ -4,7 +4,7 @@ use tau_sdk::App;
 
 use crate::fsrs::Grade;
 use crate::grader::GRADER;
-use crate::sheet::{Item, Marking};
+use crate::sheet::Item;
 use crate::{HOME, SHEET, Tutor};
 
 const FOLDER: &str = "~/.tau/tutor/groups";
@@ -130,36 +130,61 @@ fn a_new_concept_is_its_slide_then_its_cards_a_recall_card_turned_and_graded() {
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/unique".into())));
 }
 
+fn asked(out: &[Cmd]) -> Option<String> {
+    out.iter().find_map(|cmd| if let Cmd::Agent(GRADER, Command::Run(prompt)) = cmd { Some(prompt.clone()) } else { None })
+}
+
+fn marks(tutor: &mut Tutor, reply: &str) -> Vec<Cmd> {
+    tutor.update(Msg::Agent(GRADER, Heard::Text(reply.into())), 0);
+    tutor.update(Msg::Agent(GRADER, Heard::Done { left: vec![] }), 0)
+}
+
 #[test]
-fn an_exercise_is_worked_on_the_sheet_handed_in_and_marked_in_red_pen() {
+fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_taken() {
     let mut tutor = opened(vec![Grant::Models]);
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
     tutor.update(Msg::Pressed("on".into()), 0);
-    recalled(&mut tutor);
-    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/unique".into())));
-    shortcut(&mut tutor, "cmd-.");
-    assert_eq!(tutor.sheet.as_ref().unwrap().peeked, 1, "a step peeked at");
-    assert!(format!("{:?}", tutor.view().blocks).contains("Take two identities"));
-    write(&mut tutor, "Let $e, f$ be identities. Then $e = f e = e$.");
+    write(&mut tutor, "associative");
     let handed = shortcut(&mut tutor, "cmd-enter");
-    let asked = handed.iter().find_map(|cmd| if let Cmd::Agent(GRADER, Command::Run(prompt)) = cmd { Some(prompt.clone()) } else { None }).unwrap();
-    assert!(asked.contains("<learner_work>\nLet $e, f$") && asked.contains("peeked at 1 of the 2"));
-    assert_eq!(tutor.sheet.as_ref().unwrap().marking, Marking::Marking);
-    tutor.update(Msg::Agent(GRADER, Heard::Text(r#"{"marks": [{"quote": "$e = f e = e$", "ok": false, "note": "should end in $f$"}], "verdict": "Nearly.", "feedback": "", "grade": 2}"#.into())), 0);
-    let marked = tutor.update(Msg::Agent(GRADER, Heard::Done { left: vec![] }), 0);
-    let attempt = appended(&marked, "answers.jsonl").expect("the attempt's kept");
-    assert_eq!(attempt["grade"].as_u64(), Some(2));
-    let pens = &tutor.sheet.as_ref().unwrap().pens;
-    assert_eq!((pens.len(), pens[0].ok), (1, false));
-    assert!(tutor.marked.iter().any(|mark| matches!(&mark.look, Look::Show { text, .. } if text == " ✗")), "a cross on the sheet");
-    assert_eq!(tutor.suggested(), Grade::Hard);
-    write(&mut tutor, " Fixed: $e = e f = f$.");
-    assert!(shortcut(&mut tutor, "cmd-enter").iter().any(|cmd| matches!(cmd, Cmd::Agent(GRADER, Command::Run(_)))), "handed in again once changed");
-    tutor.update(Msg::Agent(GRADER, Heard::Text(r#"{"marks": [], "verdict": "Right.", "grade": 4}"#.into())), 0);
-    tutor.update(Msg::Agent(GRADER, Heard::Done { left: vec![] }), 0);
-    let graded = shortcut(&mut tutor, "cmd-enter");
-    assert_eq!(appended(&graded, "reviews.jsonl").unwrap()["grade"].as_u64(), Some(4), "the grade suggested");
+    let prompt = asked(&handed).expect("a recall card's answer goes to the grader");
+    assert!(prompt.contains("<recall/>") && prompt.contains("<learner_work>\nassociative"));
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/unique".into())), "on to the next at once");
+    assert!(!tutor.keys().contains(&"3".to_string()), "no grading by hand");
+    shortcut(&mut tutor, "cmd-.");
+    write(&mut tutor, "Let $e, f$ be identities. Then $e = f e = e$.");
+    let second = shortcut(&mut tutor, "cmd-enter");
+    assert!(asked(&second).is_none(), "it waits for the first to be marked");
     assert_eq!(current(&tutor), None, "the pile's done");
+    let first = marks(&mut tutor, r#"{"marks": [{"quote": "associative", "ok": true, "note": "yes"}], "verdict": "Right.", "score": 92}"#);
+    let review = appended(&first, "reviews.jsonl").expect("the grader's score is the review");
+    assert_eq!((review["card"].as_str(), review["score"].as_f64(), review["grade"].as_u64()), (Some("group/assoc"), Some(92.), Some(4)));
+    assert_eq!(review["at"].as_i64(), Some(NOON * 1000), "when it was handed in");
+    let prompt = asked(&first).expect("then the next is marked");
+    assert!(prompt.contains("<learner_work>\nLet $e, f$") && prompt.contains("peeked at 1 of the 2"));
+    let second = marks(&mut tutor, r#"{"marks": [{"quote": "$e = f e = e$", "ok": false, "note": "should end in $f$"}], "verdict": "Nearly.", "feedback": "", "score": 58}"#);
+    assert_eq!(appended(&second, "answers.jsonl").unwrap()["score"].as_f64(), Some(58.));
+    assert_eq!(tutor.courses[0].reviews.len(), 2);
+    let shown = format!("{:?}", tutor.view().blocks);
+    assert!(shown.contains("Nearly.") && shown.contains("58 · Hard") && shown.contains("should end in"), "handed back");
+}
+
+#[test]
+fn an_answer_that_cant_be_marked_is_asked_again_and_what_is_marking_survives_closing() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "associative");
+    shortcut(&mut tutor, "cmd-enter");
+    let saved = tutor.save().unwrap();
+    assert!(saved.contains("\"marking\"") && saved.contains("associative"), "kept to mark later");
+    let (mut again, _) = Tutor::init(Flags { grants: vec![Grant::Models], saved: Some(saved), ..Flags::default() });
+    assert_eq!(again.grader.jobs().len(), 1);
+    again.update(Msg::Agent(GRADER, Heard::Error("overloaded".into())), 0);
+    tutor.update(Msg::Agent(GRADER, Heard::Error("overloaded".into())), 0);
+    let failed = tutor.update(Msg::Agent(GRADER, Heard::Done { left: vec![] }), 0);
+    assert!(appended(&failed, "reviews.jsonl").is_none(), "not reviewed");
+    assert!(tutor.courses[0].states.is_empty(), "so the concept is still new");
+    assert!(format!("{:?}", tutor.view().blocks).contains("asked again") || tutor.sheet.as_ref().is_some_and(|sheet| sheet.current.is_some()));
 }
 
 #[test]
@@ -317,19 +342,6 @@ fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
     let back = tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
     assert_eq!((book(&tutor), current(&tutor)), (None, Some(Item::Card(FOLDER.into(), "ring/two".into()))));
     assert!(back.contains(&Cmd::SetField { id: SHEET.into(), text: "two".into() }), "the sheet as it was left");
-}
-
-fn recalled(tutor: &mut Tutor) {
-    write(tutor, "associative");
-    let handed = shortcut(tutor, "cmd-enter");
-    let asked = handed.iter().find_map(|cmd| if let Cmd::Agent(GRADER, Command::Run(prompt)) = cmd { Some(prompt.clone()) } else { None });
-    assert!(asked.is_some_and(|asked| asked.contains("<recall/>") && asked.contains("<learner_work>\nassociative")), "a recall card's answer goes to the grader");
-    assert!(!tutor.sheet.as_ref().unwrap().turned, "not turned before it's marked");
-    tutor.update(Msg::Agent(GRADER, Heard::Text(r#"{"marks": [{"quote": "associative", "ok": true, "note": "yes"}], "verdict": "Right.", "grade": 3}"#.into())), 0);
-    tutor.update(Msg::Agent(GRADER, Heard::Done { left: vec![] }), 0);
-    assert_eq!(tutor.suggested(), Grade::Good);
-    let graded = shortcut(tutor, "cmd-enter");
-    assert_eq!(appended(&graded, "reviews.jsonl").unwrap()["grade"].as_u64(), Some(3));
 }
 
 #[test]

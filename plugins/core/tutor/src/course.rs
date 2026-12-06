@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fsrs::{Fsrs, Grade, Memory};
+use crate::fsrs::{self, Fsrs, Grade, Memory};
 
 pub const DAY: i64 = 86_400_000;
 pub const ROLLOVER_HOURS: i64 = 4;
@@ -81,11 +81,48 @@ pub struct Concept {
     pub slide: String,
 }
 
+/// A card answered, and how well: graded 1 to 4 by hand, or scored out of 100 by the grader
+/// (the grade then its rounding, for what reads only grades).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Review {
     pub card: String,
     pub at: i64,
     pub grade: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+}
+
+impl Review {
+    pub fn rating(&self) -> Option<f64> {
+        match self.score {
+            Some(score) => Some(fsrs::rating(score)),
+            None => Grade::from_number(self.grade).map(f64::from),
+        }
+    }
+
+    /// How well, out of 100: the score, or what a grade stands for.
+    pub fn score(&self) -> f64 {
+        self.score.unwrap_or(match self.grade {
+            1 => 25.0,
+            2 => 55.0,
+            3 => 80.0,
+            _ => 95.0,
+        })
+    }
+
+    pub fn concept(&self) -> &str {
+        self.card.split_once('/').map_or(self.card.as_str(), |(concept, _)| concept)
+    }
+}
+
+/// The grade a score rounds to.
+pub fn grade_of(score: f64) -> Grade {
+    match fsrs::rating(score) {
+        r if r < 1.5 => Grade::Again,
+        r if r < 2.5 => Grade::Hard,
+        r if r < 3.5 => Grade::Good,
+        _ => Grade::Easy,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,6 +134,8 @@ pub struct Attempt {
     pub answer: String,
     pub feedback: String,
     pub grade: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +154,8 @@ pub struct Course {
     pub concepts: Vec<Concept>,
     pub reviews: Vec<Review>,
     pub attempts: Vec<Attempt>,
+    /// What's remembered of each concept, by its id: a concept is what's scheduled, each review
+    /// asking one of its cards.
     pub states: HashMap<String, State>,
     pub problems: Vec<String>,
 }
@@ -154,25 +195,28 @@ impl Course {
         let fsrs = Fsrs::default();
         self.states.clear();
         for review in &self.reviews {
-            let Some(grade) = Grade::from_number(review.grade) else { continue };
+            let Some(rating) = review.rating() else { continue };
+            let concept = review.concept().to_string();
             let today = day(review.at, offset);
-            let memory = match self.states.get(&review.card) {
-                None => fsrs.first(grade),
-                Some(state) => fsrs.next(state.memory, (today - state.last_day).max(0) as u32, grade),
+            let had = self.states.get(&concept);
+            let memory = match had {
+                None => fsrs.first(rating),
+                Some(state) => fsrs.next(state.memory, (today - state.last_day).max(0) as u32, rating),
             };
-            let first_day = self.states.get(&review.card).map_or(today, |state| state.first_day);
-            let due_day = if grade == Grade::Again { today } else { today + fsrs.interval(memory.stability) as i64 };
-            self.states.insert(review.card.clone(), State { memory, first_day, last_day: today, due_day });
+            let first_day = had.map_or(today, |state| state.first_day);
+            let due_day = if rating < 1.5 { today } else { today + fsrs.interval(memory.stability) as i64 };
+            self.states.insert(concept, State { memory, first_day, last_day: today, due_day });
         }
     }
 
-    pub fn review(&mut self, card: String, at: i64, grade: Grade, offset: i32) {
-        self.reviews.push(Review { card, at, grade: grade as u8 });
+    pub fn review(&mut self, review: Review, offset: i32) {
+        self.reviews.push(review);
+        self.reviews.sort_by_key(|review| review.at);
         self.replay(offset);
     }
 
     pub fn seen(&self, concept: &Concept) -> bool {
-        concept.cards.iter().any(|card| self.states.contains_key(&card_key(&concept.id, &card.id)))
+        self.states.contains_key(&concept.id)
     }
 
     pub fn concepts_seen(&self) -> usize {
@@ -180,41 +224,50 @@ impl Course {
     }
 
     pub fn new_today(&self, today: i64) -> usize {
-        let started = |concept: &&Concept| {
-            let firsts = concept.cards.iter().filter_map(|card| self.states.get(&card_key(&concept.id, &card.id))).map(|state| state.first_day);
-            firsts.min() == Some(today)
-        };
-        self.concepts.iter().filter(started).count()
+        self.states.values().filter(|state| state.first_day == today).count()
     }
 
+    /// The concepts due, likeliest forgotten first, each with the card to ask.
     pub fn due(&self, today: i64) -> Vec<(f64, String)> {
         let fsrs = Fsrs::default();
         let mut due: Vec<(f64, String)> = self
-            .keys()
-            .filter_map(|key| {
-                let state = self.states.get(&key)?;
-                (state.due_day <= today && state.first_day < today).then(|| (fsrs.retrievability((today - state.last_day) as f64, state.memory.stability), key))
+            .concepts
+            .iter()
+            .filter_map(|concept| {
+                let state = self.states.get(&concept.id)?;
+                let odds = fsrs.retrievability((today - state.last_day) as f64, state.memory.stability);
+                (state.due_day <= today && state.first_day < today).then_some((odds, self.pick(concept)?))
             })
             .collect();
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
         due
     }
 
+    /// The concepts begun today and forgotten since, each with the card to ask.
     pub fn learning(&self, today: i64) -> Vec<String> {
-        self.keys().filter(|key| self.states.get(key).is_some_and(|state| state.first_day == today && state.due_day <= today)).collect()
-    }
-
-    fn keys(&self) -> impl Iterator<Item = String> + '_ {
-        self.concepts.iter().flat_map(|concept| concept.cards.iter().map(move |card| card_key(&concept.id, &card.id)))
-    }
-
-    pub fn added(&self) -> Vec<String> {
         self.concepts
             .iter()
-            .filter(|concept| self.seen(concept))
-            .flat_map(|concept| concept.cards.iter().map(move |card| card_key(&concept.id, &card.id)))
-            .filter(|key| !self.states.contains_key(key))
+            .filter(|concept| self.states.get(&concept.id).is_some_and(|state| state.first_day == today && state.due_day <= today))
+            .filter_map(|concept| self.pick(concept))
             .collect()
+    }
+
+    /// Which of a concept's cards to ask, from how its last answer went: its cards run from
+    /// recall to the hardest exercise, so a weak answer (40 or under) starts it over and a strong
+    /// one (95 and up) gets the hardest, in between in proportion; never the card just asked, if there's another, and of two as near, the one asked
+    /// longest ago.
+    pub fn pick(&self, concept: &Concept) -> Option<String> {
+        let keys: Vec<String> = concept.cards.iter().map(|card| card_key(&concept.id, &card.id)).collect();
+        let last = self.reviews.iter().rev().find(|review| review.concept() == concept.id);
+        let level = last.map_or(0.5, |review| ((review.score() - 40.0) / 55.0).clamp(0.0, 1.0));
+        let target = level * keys.len().saturating_sub(1) as f64;
+        let asked = |key: &str| self.reviews.iter().rev().find(|review| review.card == key).map_or(i64::MIN, |review| review.at);
+        let near = |at: usize, key: &str| ((at as f64 - target).abs(), asked(key));
+        keys.iter()
+            .enumerate()
+            .filter(|(_, key)| keys.len() == 1 || last.is_none_or(|review| review.card != **key))
+            .min_by(|(a, x), (b, y)| near(*a, x).partial_cmp(&near(*b, y)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(_, key)| key.clone())
     }
 
     pub fn next_new(&self) -> Option<usize> {
@@ -337,32 +390,40 @@ mod tests {
         assert_eq!(parse_reviews(&reviews_text(&merged)), merged);
     }
 
+    fn graded(card: &str, at: i64, grade: Grade) -> Review {
+        Review { card: card.into(), at, grade: grade as u8, score: None }
+    }
+
     #[test]
-    fn concepts_come_one_at_a_time_and_reviews_fall_due() {
+    fn concepts_come_one_at_a_time_and_fall_due_as_a_whole() {
         let mut course = course();
         let today = day(100 * DAY, 0);
         assert_eq!(course.next_new(), Some(0));
-        course.review("one/a".into(), 100 * DAY, Grade::Good, 0);
+        course.review(graded("one/a", 100 * DAY, Grade::Good), 0);
         assert!(course.seen(&course.concepts[0].clone()));
         assert_eq!(course.next_new(), Some(1));
         assert_eq!(course.new_today(today), 1);
         assert!(course.due(today).is_empty());
-        course.review("one/b".into(), 100 * DAY + 1000, Grade::Again, 0);
+        course.review(graded("one/b", 100 * DAY + 1000, Grade::Again), 0);
         assert!(course.due(today).is_empty(), "the day it's learned, it isn't reviewed");
-        assert_eq!(course.learning(today), ["one/b"], "it's learned again");
-        let keys = |due: Vec<(f64, String)>| due.into_iter().map(|(_, key)| key).collect::<Vec<_>>();
-        assert_eq!(keys(course.due(today + 3)), ["one/b", "one/a"]);
+        assert_eq!(course.learning(today).len(), 1, "the concept is learned again, by one card");
+        assert_eq!(course.due(today + 3).len(), 1, "one concept, one review");
         assert!(course.learning(today + 3).is_empty());
         assert_eq!(course.new_today(today + 1), 0);
     }
 
     #[test]
-    fn a_card_added_to_a_concept_seen_is_new_till_it_is_reviewed() {
-        let mut course = course();
-        course.review("one/a".into(), 100 * DAY, Grade::Good, 0);
-        assert_eq!(course.added(), ["one/b"], "two isn't seen: it comes with its slide");
-        course.review("one/b".into(), 100 * DAY, Grade::Good, 0);
-        assert!(course.added().is_empty());
+    fn the_card_asked_follows_how_the_last_answer_went() {
+        let card = |id: &str| Card { id: id.into(), q: "q".into(), a: "a".into(), ..Card::default() };
+        let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: ["r", "e1", "e2", "e3"].map(card).to_vec(), slide: String::new() };
+        let mut course = Course { concepts: vec![concept.clone()], ..Course::default() };
+        let scored = |card: &str, at: i64, score: f64| Review { card: format!("c/{card}"), at, grade: grade_of(score) as u8, score: Some(score) };
+        course.review(scored("e1", 1, 98.0), 0);
+        assert_eq!(course.pick(&concept).as_deref(), Some("c/e3"), "a strong answer, the hardest next");
+        course.review(scored("e3", 2, 20.0), 0);
+        assert_eq!(course.pick(&concept).as_deref(), Some("c/r"), "a weak one, back to the start");
+        course.review(scored("r", 3, 60.0), 0);
+        assert_eq!(course.pick(&concept).as_deref(), Some("c/e1"), "middling: a step up");
     }
 
     #[test]
