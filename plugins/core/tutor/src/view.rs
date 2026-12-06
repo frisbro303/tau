@@ -22,6 +22,7 @@ pub fn view(tutor: &Tutor) -> View {
         None => (desk_layout(), tutor.desk_blocks()),
         Some(sheet) => match &sheet.current {
             None => (desk_layout(), tutor.finished()),
+            Some(_) if sheet.book.is_some() => (tutor.slide_layout(), tutor.slide()),
             Some(Item::Slide(..)) => (tutor.slide_layout(), tutor.slide()),
             Some(Item::Card(..)) => (tutor.sheet_layout(), tutor.answer_key()),
         },
@@ -194,15 +195,36 @@ impl Tutor {
             .into()
     }
 
+    fn reading(&self) -> bool {
+        self.sheet.as_ref().is_some_and(|sheet| sheet.book.is_some())
+    }
+
     fn slide_layout(&self) -> Node {
-        let bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border).child(div().grow()).child(button("Ask", "?", "ask", false)).child(button("On to the cards", "↵", "on", true));
+        let (at, len) = self.shelved().unwrap_or((0, 1));
+        let mut bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border);
+        if at > 0 {
+            bar = bar.child(button(if self.reading() { "‹ Before" } else { "‹ Slides read" }, "←", "back", false));
+        }
+        if self.reading() && at + 1 < len {
+            bar = bar.child(button("Next ›", "→", "forth", false));
+        }
+        bar = bar.child(div().grow()).child(button("Ask", "?", "ask", false));
+        bar = match self.reading() {
+            true if self.card().is_some() => bar.child(button("Back to the card", "↵", "close", true)),
+            true => bar.child(button("Back to the new slide", "↵", "close", true)),
+            false => bar.child(button("On to the cards", "↵", "on", true)),
+        };
         div().grow().child(self.header()).child(Node::Blocks { empty: None }).child(bar).into()
     }
 
     /// A slide: a page of the book, its references at the foot.
     fn slide(&self) -> Vec<Shown> {
         let Some((course, concept)) = self.concept() else { return vec![] };
-        let mut page = vec![label("New"), text(&concept.title).size(24).bold().into(), taught(course, &concept.slide)];
+        let said = match self.shelved() {
+            Some((at, len)) if self.reading() => format!("Read · {} of {len}", at + 1),
+            _ => "New".into(),
+        };
+        let mut page = vec![label(&said), text(&concept.title).size(24).bold().into(), taught(course, &concept.slide)];
         if !concept.cites.is_empty() {
             let refs = concept.cites.iter().map(|cite| text(course.reference(cite)).size(12).color(Color::Dim).into());
             page.push(div().gap(2).pad(0, 10).rule(Color::Border).children(refs.collect::<Vec<Node>>()).into());
@@ -312,7 +334,7 @@ impl Tutor {
             None if errors > 0 => bar.child(text(format!("{errors} Typst {}", if errors == 1 { "error" } else { "errors" })).size(12).color(Color::Danger).grow()),
             None => bar.child(div().grow()),
         };
-        bar = bar.child(button("Ask", "⌘/", "ask", false));
+        bar = bar.child(button("Slide", "⌘[", "back", false)).child(button("Ask", "⌘/", "ask", false));
         if self.grading() {
             let suggested = self.suggested();
             for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {

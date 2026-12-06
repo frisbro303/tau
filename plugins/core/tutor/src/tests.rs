@@ -281,3 +281,41 @@ fn the_days_study_time_is_put_in_the_plan_once_a_day() {
     let (later, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
     assert_eq!(later.planned, tutor.today());
 }
+
+#[test]
+fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
+    let mut tutor = opened(vec![]);
+    let mut more = files();
+    more[0].1 = json!({ "title": "Groups", "concepts": ["group", "ring"] }).to_string();
+    more.push(("ring.json", json!({ "title": "Ring", "cards": [{ "id": "two", "q": "A ring has how many operations?", "a": "two" }] }).to_string()));
+    more.push(("ring.typ", "A *ring* has two operations.".into()));
+    read_folder(&mut tutor, 2, &more);
+    let book = |tutor: &Tutor| tutor.sheet.as_ref().and_then(|sheet| sheet.book.clone());
+    let left = |tutor: &mut Tutor| tutor.update(Msg::Key { field: None, key: Key::Left }, 0);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    left(&mut tutor);
+    assert_eq!(book(&tutor), None, "nothing read before the first slide");
+    tutor.update(Msg::Pressed("on".into()), 0);
+    shortcut(&mut tutor, "cmd-enter");
+    shortcut(&mut tutor, "3");
+    write(&mut tutor, "$e$");
+    shortcut(&mut tutor, "cmd-enter");
+    shortcut(&mut tutor, "3");
+    tutor.update(Msg::Pressed("more".into()), 0);
+    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "ring".into())));
+    left(&mut tutor);
+    assert_eq!(book(&tutor).as_deref(), Some("group"));
+    assert!(format!("{:?}", tutor.view().blocks).contains("READ · 1 OF 2"));
+    tutor.update(Msg::Key { field: None, key: Key::Right }, 0);
+    assert_eq!(book(&tutor), None, "forward again to the new slide");
+    tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "ring/two".into())));
+    write(&mut tutor, "two");
+    shortcut(&mut tutor, "cmd-[");
+    assert_eq!(book(&tutor).as_deref(), Some("ring"), "a card's own slide first");
+    left(&mut tutor);
+    assert_eq!(book(&tutor).as_deref(), Some("group"));
+    let back = tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    assert_eq!((book(&tutor), current(&tutor)), (None, Some(Item::Card(FOLDER.into(), "ring/two".into()))));
+    assert!(back.contains(&Cmd::SetField { id: SHEET.into(), text: "two".into() }), "the sheet as it was left");
+}

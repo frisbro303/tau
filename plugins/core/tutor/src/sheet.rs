@@ -53,6 +53,8 @@ pub struct Sheet {
     pub done: usize,
     /// Another concept was asked for, past the day's.
     pub more: bool,
+    /// A slide read before, gone back to: its concept, in the course of what's in front.
+    pub book: Option<String>,
 }
 
 /// Where `at` is once `from..to` is `len` long.
@@ -67,13 +69,89 @@ fn moved(at: usize, from: usize, to: usize, len: usize) -> usize {
 }
 
 impl Tutor {
+    /// What's in front: its course's folder, and its concept.
+    fn place(&self) -> Option<(&str, &str)> {
+        match self.sheet.as_ref()?.current.as_ref()? {
+            Item::Slide(folder, id) => Some((folder, id)),
+            Item::Card(folder, key) => Some((folder, key.split_once('/')?.0)),
+        }
+    }
+
+    /// The concept shown: what's in front's, or the one gone back to.
     pub(crate) fn concept(&self) -> Option<(&crate::course::Course, &Concept)> {
-        let (folder, id) = match self.sheet.as_ref()?.current.as_ref()? {
-            Item::Slide(folder, id) => (folder, id.as_str()),
-            Item::Card(folder, key) => (folder, key.split_once('/')?.0),
-        };
+        let (folder, id) = self.place()?;
+        let id = self.sheet.as_ref()?.book.as_deref().unwrap_or(id);
         let course = self.course(folder)?;
         Some((course, course.concept(id)?.1))
+    }
+
+    /// The slides read in the course of what's in front, in its order: each concept begun, and
+    /// the one being learned.
+    pub(crate) fn shelf(&self) -> Vec<&Concept> {
+        let Some((folder, id)) = self.place() else { return vec![] };
+        let Some(course) = self.course(folder) else { return vec![] };
+        course.concepts.iter().filter(|concept| concept.id == id || course.seen(concept)).collect()
+    }
+
+    /// Where the slide shown is on the shelf, and how many there are.
+    pub(crate) fn shelved(&self) -> Option<(usize, usize)> {
+        let (_, concept) = self.concept()?;
+        let shelf = self.shelf();
+        Some((shelf.iter().position(|c| c.id == concept.id)?, shelf.len()))
+    }
+
+    /// Paging through the slides read, `by` on: from a card, back is its own concept's slide;
+    /// past the last, back to what's in front.
+    pub(crate) fn page(&mut self, by: isize, out: &mut Vec<Cmd>) {
+        let Some((at, len)) = self.shelved() else { return };
+        let Some((_, id)) = self.place() else { return };
+        let id = id.to_string();
+        let on_card = matches!(self.sheet.as_ref().and_then(|sheet| sheet.current.as_ref()), Some(Item::Card(..)));
+        let reading = self.sheet.as_ref().is_some_and(|sheet| sheet.book.is_some());
+        if on_card && !reading && by < 0 {
+            if let Some(sheet) = &mut self.sheet {
+                sheet.book = Some(id);
+            }
+            out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+            return;
+        }
+        let to = at as isize + by;
+        if to < 0 {
+            return;
+        }
+        if to as usize >= len {
+            if reading {
+                self.close(out);
+            }
+            return;
+        }
+        let target = self.shelf()[to as usize].id.clone();
+        if !on_card && target == id {
+            return self.close(out);
+        }
+        if let Some(sheet) = &mut self.sheet {
+            sheet.book = Some(target);
+        }
+        out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+    }
+
+    /// Back from the slides read to what's in front, as it was left.
+    pub(crate) fn close(&mut self, out: &mut Vec<Cmd>) {
+        let Some(sheet) = &mut self.sheet else { return };
+        if sheet.book.take().is_none() {
+            return;
+        }
+        out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+        if matches!(sheet.current, Some(Item::Card(..))) {
+            let (from, to) = self.selected;
+            out.extend([
+                Cmd::SetField { id: SHEET.into(), text: self.text.clone() },
+                Cmd::Select { id: SHEET.into(), from, to },
+                Cmd::FocusField(SHEET.into()),
+            ]);
+            self.marked.clear();
+            self.mark(out);
+        }
     }
 
     pub(crate) fn card(&self) -> Option<(&crate::course::Course, &Concept, &Card)> {
@@ -164,6 +242,7 @@ impl Tutor {
         self.grader.stop(out);
         let Some(sheet) = &mut self.sheet else { return };
         sheet.current = sheet.queue.pop_front();
+        sheet.book = None;
         (sheet.turned, sheet.peeked, sheet.marking, sheet.handed_in) = (false, 0, Marking::Not, None);
         sheet.pens.clear();
         let key = match &sheet.current {
@@ -187,6 +266,9 @@ impl Tutor {
     /// ⌘↵: what's next to do with what's in front.
     pub(crate) fn on(&mut self, out: &mut Vec<Cmd>) {
         let Some(sheet) = &self.sheet else { return };
+        if sheet.book.is_some() {
+            return self.close(out);
+        }
         let changed = sheet.handed_in.as_ref().is_some_and(|handed_in| *handed_in != self.text);
         match (&sheet.current, self.kind()) {
             (Some(Item::Slide(..)), _) => {
@@ -370,6 +452,7 @@ impl Tutor {
             "cmd-enter" => self.on(out),
             "cmd-." => self.peek(),
             "cmd-/" => self.ask(out),
+            "cmd-[" => self.page(-1, out),
             "tab" => self.complete(out),
             "escape" if self.completion.is_some() => self.completion = None,
             "escape" => self.desk(out),
@@ -384,7 +467,7 @@ impl Tutor {
 
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
-        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "escape"];
+        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "cmd-[", "escape"];
         if self.completion.is_some() {
             keys.push("tab");
         }
@@ -455,6 +538,9 @@ impl Tutor {
             concept.title,
             concept.slide.trim()
         );
+        if sheet.book.is_some() {
+            return Some(said + "\nThey've gone back to read this slide again.");
+        }
         let Some((_, _, card)) = self.card() else { return Some(said + "\nThey're reading the slide.") };
         said.push_str(&format!("\nThey're on this card ({}):\n{}\n", card_key(&concept.id, &card.id), card.q.trim()));
         if !self.text.trim().is_empty() {
