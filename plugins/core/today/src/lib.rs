@@ -1,18 +1,19 @@
-//! Today: the day's plan, kept by an agent of its own, the planner, in the background. Its fixed
-//! events (meetings, appointments) and its to-dos (mail to answer, say), found in the user's
-//! mail and calendar (`guide`), as a file a day (`plan`). Tau runs it from the start, out of
-//! sight: it plans each morning from six by itself, and looks again every two hours through the
-//! day, on Sonnet. What the user checks off or adds stays
-//! theirs. Any chat adds to the plan (`today_add`) and tells the planner what the user says
+//! Today: the user's days planned, today and the week ahead, by an agent of its own, the
+//! planner, in the background. Each day's fixed events (meetings, appointments) and to-dos (mail
+//! to answer, say), found in the user's mail and calendar (`guide`), as a file a day (`plan`).
+//! Tau runs it from the start, out of sight: it plans each morning from six by itself, and looks
+//! again every two hours through the day, on Sonnet. The user goes from day to day (‹ ›, ← →).
+//! What they check off or add stays theirs. Any chat adds to the plan (`today_add`) and tells the planner what the user says
 //! (`today_tell`): the session's told where it is (`Props`).
 
 pub mod guide;
 pub mod plan;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use plan::{Plan, minutes};
-use serde_json::json;
-use serde_json::Value;
-use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, div, text};
+use serde_json::{Value, json};
+use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Key, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, div, text};
 use tau_sdk::{App, block};
 
 const PLANNER: u32 = 1;
@@ -26,6 +27,8 @@ const EVENING: i64 = 21;
 /// How soon an event is a notice.
 const SOON: i64 = 10;
 const DAY: i64 = 86_400;
+/// How many days it plans: today and those after.
+const AHEAD: i64 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Why {
@@ -40,10 +43,16 @@ pub struct Today {
     able: bool,
     /// The time as last told (seconds, UTC), when (`now`), and the zone's minutes ahead of UTC.
     clock: Option<(i64, u64, i32)>,
+    /// Today, and the day shown, if it's another.
     day: Option<i64>,
-    plan: Option<Plan>,
+    shown: Option<i64>,
+    /// The days' plans read, and those being read.
+    plans: BTreeMap<i64, Plan>,
+    reading: BTreeSet<i64>,
+    /// When the planner last ran: the day, and the time (UTC).
+    ran: Option<(i64, i64)>,
     running: Option<Why>,
-    /// A run asked for before the day's plan was read.
+    /// A run asked for before the days it plans were read, or while it ran.
     wanted: Option<Why>,
     /// What the user tells the planner, for its next run.
     told: Vec<String>,
@@ -51,9 +60,8 @@ pub struct Today {
     doing: Option<String>,
     failed: Option<String>,
     now: u64,
-    /// What's been asked for from a chat, not yet in its day's plan; and of other days, being read.
+    /// What's been asked for from a chat, not yet in its day's plan.
     asked: Vec<Value>,
-    elsewhere: Vec<(String, Vec<Value>)>,
 }
 
 impl App for Today {
@@ -104,7 +112,9 @@ impl App for Today {
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let able = flags.grants.contains(&Grant::Models) && flags.grants.contains(&Grant::Tools) && flags.grants.contains(&Grant::Files);
-        let mut today = Today { able, ..Today::default() };
+        let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
+        let ran = saved["ran"].as_array().and_then(|ran| Some((ran.first()?.as_i64()?, ran.get(1)?.as_i64()?)));
+        let mut today = Today { able, ran, ..Today::default() };
         let mut out = vec![Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }];
         today.given(&flags.props, &mut out);
         (today, out)
@@ -121,37 +131,38 @@ impl App for Today {
                     return vec![Cmd::Answer(Err("give it what the user `said`".into()))];
                 }
                 let props = json!({ "tell": said, "asked": now });
-                return vec![Cmd::Start { plugin: "today".into(), props }, Cmd::Answer(Ok("Told the planner: it plans the day again with it.".into()))];
+                return vec![Cmd::Start { plugin: "today".into(), props }, Cmd::Answer(Ok("Told the planner: it plans again with it.".into()))];
             }
             Msg::Props(props) => self.given(&props, &mut out),
-            Msg::Read { path, text } if self.elsewhere.iter().any(|(date, _)| path == dated(date)) => {
-                let Some(at) = self.elsewhere.iter().position(|(date, _)| path == dated(date)) else { return out };
-                let (date, asked) = self.elsewhere.remove(at);
-                let mut plan: Plan = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date: date.clone(), ..Plan::default() });
-                for asked in &asked {
-                    plan.take(asked);
-                }
-                out.push(Cmd::Write { path, text: serde_json::to_string_pretty(&plan).unwrap_or_default() });
-            }
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc, now, offset));
                 self.turn_day(&mut out);
             }
             Msg::Woke(tag) if tag == "tick" => out.extend([Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }]),
             Msg::Grants(grants) => self.able = [Grant::Models, Grant::Tools, Grant::Files].iter().all(|grant| grants.contains(grant)),
-            Msg::Read { path, text } if self.day.is_some_and(|day| path == file(day)) && self.plan.is_none() => {
-                let date = self.day.map(iso).unwrap_or_default();
-                self.plan = Some(text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date, ..Plan::default() }));
-                if let Some(why) = self.wanted.take() {
-                    self.run(why, &mut out);
+            Msg::Read { path, text } => {
+                if let Some(day) = self.reading.iter().copied().find(|day| path == file(*day)) {
+                    self.reading.remove(&day);
+                    let plan = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date: iso(day), ..Plan::default() });
+                    self.plans.insert(day, plan);
                 }
             }
             Msg::Wrote { done: Err(why), .. } => self.failed = Some(format!("Couldn't save the plan: {why}")),
             Msg::Agent(PLANNER, heard) => self.heard(heard, &mut out),
             Msg::Pressed(what) | Msg::Owner(Message::Do(what)) => self.pressed(&what, &mut out),
+            Msg::Key { field: None, key } => match key {
+                Key::Left | Key::Char('h') => self.pressed("earlier", &mut out),
+                Key::Right | Key::Char('l') => self.pressed("later", &mut out),
+                Key::Char('t') => self.pressed("today", &mut out),
+                _ => {}
+            },
             _ => {}
         }
         self.settle(&mut out);
+        if let Some(why) = self.wanted.filter(|_| self.running.is_none() && self.ready()) {
+            self.wanted = None;
+            self.run(why, &mut out);
+        }
         self.consider(&mut out);
         out
     }
@@ -164,17 +175,13 @@ impl App for Today {
     }
 
     fn save(&self) -> Option<String> {
-        Some("{}".into())
+        Some(json!({ "ran": self.ran.map(|(day, at)| vec![day, at]) }).to_string())
     }
 }
 
 /// Where day `day`'s plan is kept.
 fn file(day: i64) -> String {
-    dated(&iso(day))
-}
-
-fn dated(date: &str) -> String {
-    format!("{FOLDER}/{date}.json")
+    format!("{FOLDER}/{}.json", iso(day))
 }
 
 /// A model asked for something in the plan: it's given to the session, where it is.
@@ -210,12 +217,37 @@ impl Today {
         Some(self.wall()? - offset as i64 * 60)
     }
 
-    /// A new day: its plan read.
+    /// The day shown: today, unless the user's gone to another.
+    fn showing(&self) -> Option<i64> {
+        self.shown.or(self.day)
+    }
+
+    /// Day `day`'s plan, read if it isn't.
+    fn load(&mut self, day: i64, out: &mut Vec<Cmd>) {
+        if !self.plans.contains_key(&day) && self.reading.insert(day) {
+            out.push(Cmd::Read(file(day)));
+        }
+    }
+
+    /// The days the planner plans: today and those ahead.
+    fn window(&self) -> std::ops::Range<i64> {
+        let today = self.day.unwrap_or_default();
+        today..today + AHEAD
+    }
+
+    fn ready(&self) -> bool {
+        self.day.is_some() && self.window().all(|day| self.plans.contains_key(&day))
+    }
+
+    /// A new day: its plan, and those ahead, read.
     fn turn_day(&mut self, out: &mut Vec<Cmd>) {
         let Some(day) = self.wall().map(|wall| wall.div_euclid(DAY)) else { return };
         if self.day != Some(day) {
-            (self.day, self.plan) = (Some(day), None);
-            out.push(Cmd::Read(file(day)));
+            self.day = Some(day);
+            self.plans.retain(|had, _| (day - 7..day + AHEAD).contains(had) || Some(*had) == self.shown);
+            for day in self.window() {
+                self.load(day, out);
+            }
         }
     }
 
@@ -228,88 +260,78 @@ impl Today {
         }
     }
 
-    /// What's been asked for from a chat, put in its day's plan: today's once it's read, another
-    /// day's read for it.
+    /// What's been asked for from a chat, put in its day's plan, once that's read.
     fn settle(&mut self, out: &mut Vec<Cmd>) {
-        let Some(day) = self.day else { return };
-        let today = iso(day);
-        let mut wrote = false;
+        let Some(today) = self.day else { return };
         for asked in std::mem::take(&mut self.asked) {
-            let date = asked["date"].as_str().unwrap_or(&today).to_string();
-            if date != today {
-                match self.elsewhere.iter_mut().find(|(had, _)| *had == date) {
-                    Some((_, waiting)) => waiting.push(asked),
-                    None => {
-                        out.push(Cmd::Read(dated(&date)));
-                        self.elsewhere.push((date, vec![asked]));
-                    }
-                }
-                continue;
-            }
-            match &mut self.plan {
+            let day = asked["date"].as_str().and_then(day_of).unwrap_or(today);
+            match self.plans.get_mut(&day) {
                 Some(plan) => {
                     plan.take(&asked);
-                    wrote = true;
+                    self.write(day, out);
                 }
-                None => self.asked.push(asked),
+                None => {
+                    self.load(day, out);
+                    self.asked.push(asked);
+                }
             }
-        }
-        if wrote {
-            self.write(out);
         }
     }
 
     /// Whether it's time for the planner: the morning's plan, or a look later in the day.
     fn consider(&mut self, out: &mut Vec<Cmd>) {
-        let (Some(wall), Some(utc), Some(plan)) = (self.wall(), self.utc(), &self.plan) else { return };
-        if !self.able || self.running.is_some() {
+        let (Some(wall), Some(utc), Some(today)) = (self.wall(), self.utc(), self.day) else { return };
+        if !self.able || self.running.is_some() || self.wanted.is_some() {
             return;
         }
         let hour = wall.rem_euclid(DAY) / 3600;
-        match plan.checked {
-            None if hour >= MORNING => self.run(Why::Morning, out),
-            Some(checked) if utc - checked >= EVERY && (MORNING + 1..EVENING).contains(&hour) => self.run(Why::Check, out),
+        match self.ran {
+            Some((day, _)) if day != today && hour >= MORNING => self.ask(Why::Morning, out),
+            None if hour >= MORNING => self.ask(Why::Morning, out),
+            Some((_, at)) if utc - at >= EVERY && (MORNING + 1..EVENING).contains(&hour) => self.ask(Why::Check, out),
             _ => {}
         }
     }
 
-    /// The planner asked to run now, or once the day's plan is read.
+    /// The planner asked to run, now or once the days it plans are read.
     fn ask(&mut self, why: Why, out: &mut Vec<Cmd>) {
         if !self.able {
             self.failed = Some("Today needs your models, tau's tools and your files.".into());
-        } else if self.running.is_some() {
+        } else if self.running.is_some() || !self.ready() {
             self.wanted = Some(why);
-        } else if self.plan.is_some() {
-            self.run(why, out);
+            for day in self.window() {
+                self.load(day, out);
+            }
         } else {
-            self.wanted = Some(why);
+            self.run(why, out);
         }
     }
 
     fn run(&mut self, why: Why, out: &mut Vec<Cmd>) {
-        let (Some(wall), Some((_, _, offset)), Some(plan)) = (self.wall(), self.clock, &self.plan) else { return };
-        let why = if plan.checked.is_none() && why == Why::Check { Why::Morning } else { why };
-        let day = wall.div_euclid(DAY);
+        let (Some(wall), Some(utc), Some((_, _, offset)), Some(today)) = (self.wall(), self.utc(), self.clock, self.day) else { return };
+        let why = if why == Why::Check && self.ran.is_none_or(|(day, _)| day != today) { Why::Morning } else { why };
         let kind = match why {
             Why::Morning => "morning",
             Why::Check => "check",
             Why::Asked => "asked",
         };
         let zone = format!("UTC{}{:02}:{:02}", if offset < 0 { '-' } else { '+' }, offset.abs() / 60, offset.abs() % 60);
+        let plans: Vec<&Plan> = self.window().filter_map(|day| self.plans.get(&day)).collect();
         let mut prompt = format!(
-            "Run: {kind}. Now: {} {} {}, {zone}.\nYesterday's plan: {}\nThe plan as it is:\n```json\n{}\n```\n",
-            WEEKDAYS[weekday(day)],
-            iso(day),
+            "Run: {kind}. Now: {} {} {}, {zone}.\nYesterday's plan: {}\nThe plans for today and the {} days after, as they are:\n```json\n{}\n```\n",
+            WEEKDAYS[weekday(today)],
+            iso(today),
             clock(wall),
-            file(day - 1),
-            serde_json::to_string_pretty(plan).unwrap_or_default()
+            file(today - 1),
+            AHEAD - 1,
+            serde_json::to_string_pretty(&plans).unwrap_or_default()
         );
         if !self.told.is_empty() {
             prompt.push_str(&format!("The user says:\n{}\n", self.told.drain(..).collect::<Vec<_>>().join("\n")));
         }
-        self.running = Some(why);
+        (self.running, self.ran) = (Some(why), Some((today, utc)));
         (self.said, self.doing, self.failed) = (String::new(), None, None);
-        out.extend([Cmd::Agent(PLANNER, Command::Clear), Cmd::Agent(PLANNER, Command::Run(prompt))]);
+        out.extend([Cmd::Save, Cmd::Agent(PLANNER, Command::Clear), Cmd::Agent(PLANNER, Command::Run(prompt))]);
     }
 
     fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) {
@@ -327,44 +349,67 @@ impl Today {
             Heard::Error(why) => self.failed = Some(why),
             Heard::Done { .. } if self.running.take().is_some() => {
                 self.doing = None;
-                let utc = self.utc().unwrap_or_default();
-                match (plan::answer(&self.said), &mut self.plan) {
-                    (Some(answer), Some(plan)) => {
-                        plan.merge(answer, utc);
-                        self.write(out);
-                    }
-                    _ if self.failed.is_some() => {}
-                    _ => self.failed = Some("The planner answered without a plan.".into()),
-                }
-                if let Some(why) = self.wanted.take() {
-                    self.run(why, out);
+                match plan::answer(&self.said) {
+                    Some(answer) => self.planned(answer, out),
+                    None if self.failed.is_some() => {}
+                    None => self.failed = Some("The planner answered without a plan.".into()),
                 }
             }
             _ => {}
+        }
+    }
+
+    /// What the planner answered: each day it planned, merged into its plan and written.
+    fn planned(&mut self, mut answer: plan::Answer, out: &mut Vec<Cmd>) {
+        let (Some(today), Some(utc)) = (self.day, self.utc()) else { return };
+        let mut changed = BTreeSet::from([today]);
+        for planned in answer.days(&iso(today)) {
+            let Some(day) = day_of(&planned.date).filter(|day| self.window().contains(day)) else { continue };
+            if let Some(plan) = self.plans.get_mut(&day) {
+                plan.merge(planned, utc);
+                changed.insert(day);
+            }
+        }
+        if let Some(plan) = self.plans.get_mut(&today) {
+            (plan.summary, plan.question, plan.checked) = (answer.summary, answer.question.filter(|q| !q.trim().is_empty()), Some(utc));
+        }
+        for day in changed {
+            self.write(day, out);
         }
     }
 
     fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
+        let Some(shown) = self.showing() else { return };
         if let Some(id) = what.strip_prefix("toggle:") {
-            if let Some(plan) = &mut self.plan {
+            if let Some(plan) = self.plans.get_mut(&shown) {
                 plan.toggle(id);
             }
-            return self.write(out);
+            return self.write(shown, out);
+        }
+        let go = match what {
+            "earlier" => Some(shown - 1),
+            "later" => Some(shown + 1),
+            "today" => self.day,
+            _ => None,
+        };
+        if let Some(day) = go {
+            self.shown = Some(day).filter(|day| Some(*day) != self.day);
+            return self.load(day, out);
         }
         match what {
             "plan" => self.ask(Why::Asked, out),
             "clear-done" => {
-                if let Some(plan) = &mut self.plan {
+                if let Some(plan) = self.plans.get_mut(&shown) {
                     plan.todos.retain(|todo| !todo.done);
                 }
-                self.write(out);
+                self.write(shown, out);
             }
             _ => {}
         }
     }
 
-    fn write(&self, out: &mut Vec<Cmd>) {
-        if let (Some(day), Some(plan)) = (self.day, &self.plan) {
+    fn write(&self, day: i64, out: &mut Vec<Cmd>) {
+        if let Some(plan) = self.plans.get(&day) {
             out.push(Cmd::Write { path: file(day), text: serde_json::to_string_pretty(plan).unwrap_or_default() });
         }
     }
@@ -376,12 +421,31 @@ impl Today {
 
     fn head(&self) -> Node {
         let mut head = div().pad(16, 10).gap(6);
-        let title = self.day.map_or("Today".into(), |day| {
-            let (_, month, date) = civil(day);
-            format!("{} {date} {}", WEEKDAY_NAMES[weekday(day)], MONTHS[month as usize - 1])
-        });
-        head = head.child(text(title).bold().size(18));
-        let plan = self.plan.as_ref();
+        let (Some(today), Some(shown)) = (self.day, self.showing()) else { return head.child(text("Today").bold().size(18)).into() };
+        let (_, month, date) = civil(shown);
+        let title = format!("{} {date} {}", WEEKDAY_NAMES[weekday(shown)], MONTHS[month as usize - 1]);
+        let near = match shown - today {
+            0 => "Today",
+            1 => "Tomorrow",
+            -1 => "Yesterday",
+            _ => "",
+        };
+        let arrow = |said: &str, press: &str| div().pad(8, 0).round(4).hover(Color::Surface).press(press).child(text(said).size(18).color(Color::Muted));
+        let mut line = div().row().gap(8).center().child(arrow("‹", "earlier")).child(text(title).bold().size(18)).child(arrow("›", "later"));
+        if shown != today {
+            line = line.child(text(near).color(Color::Muted).grow());
+            line = line.child(div().pad(10, 3).round(4).border(Color::Border).hover(Color::Surface).press("today").child(text("Back to today")));
+        } else {
+            line = line.child(text(near).color(Color::Accent));
+        }
+        head = head.child(line);
+        if let Some(failed) = &self.failed {
+            head = head.child(text(failed.clone()).color(Color::Danger));
+        }
+        if shown != today {
+            return head.into();
+        }
+        let plan = self.plans.get(&today);
         match (&self.running, plan) {
             (Some(_), _) => {
                 let doing = self.doing.as_deref().map_or("Planning…".to_string(), |doing| format!("Planning… {doing}"));
@@ -390,27 +454,29 @@ impl Today {
             (None, Some(plan)) if !plan.summary.is_empty() => head = head.child(text(plan.summary.clone()).color(Color::Muted)),
             _ => {}
         }
-        if let Some(checked) = plan.and_then(|plan| plan.checked).filter(|_| self.running.is_none()) {
+        if let Some((_, at)) = self.ran.filter(|(day, _)| *day == today && self.running.is_none()) {
             let offset = self.clock.map_or(0, |(_, _, offset)| offset as i64 * 60);
-            let said = format!("Planned at {} · it looks again around {}", clock(checked + offset), clock(checked + offset + EVERY));
+            let said = format!("Planned at {} · it looks again around {}", clock(at + offset), clock(at + offset + EVERY));
             head = head.child(text(said).size(12).color(Color::Dim));
         }
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
             head = head.child(text(format!("The planner asks: {question} (answer in any chat)")).color(Color::Warning));
-        }
-        if let Some(failed) = &self.failed {
-            head = head.child(text(failed.clone()).color(Color::Danger));
         }
         head.into()
     }
 
     fn fixed(&self) -> Node {
         let mut section = div().pad(16, 6).gap(2).child(text("At set times").bold().color(Color::Muted));
-        let fixed = self.plan.as_ref().map(|plan| plan.fixed.as_slice()).unwrap_or_default();
+        let (Some(today), Some(shown)) = (self.day, self.showing()) else { return section.into() };
+        let fixed = self.plans.get(&shown).map(|plan| plan.fixed.as_slice()).unwrap_or_default();
         if fixed.is_empty() {
-            return section.child(text("Nothing today.").color(Color::Dim)).into();
+            return section.child(text("Nothing at a set time.").color(Color::Dim)).into();
         }
-        let now = self.minute();
+        let now = match shown.cmp(&today) {
+            std::cmp::Ordering::Less => 24 * 60,
+            std::cmp::Ordering::Equal => self.minute(),
+            std::cmp::Ordering::Greater => -1,
+        };
         for event in fixed {
             let (start, end) = (event.start.as_deref().and_then(minutes), event.end.as_deref().and_then(minutes));
             let past = end.or(start).is_some_and(|end| end <= now);
@@ -436,12 +502,12 @@ impl Today {
     }
 
     fn todos(&self) -> Node {
-        let Some(plan) = &self.plan else { return div().into() };
+        let Some(plan) = self.showing().and_then(|shown| self.plans.get(&shown)) else { return div().into() };
         let left = plan.left();
         let heading = if plan.todos.is_empty() { "To do".to_string() } else { format!("To do · {left} left") };
         let mut section = div().pad(16, 6).gap(2).child(text(heading).bold().color(Color::Muted));
         if plan.todos.is_empty() {
-            return section.child(text("Nothing to do yet.").color(Color::Dim)).into();
+            return section.child(text("Nothing to do.").color(Color::Dim)).into();
         }
         for todo in &plan.todos {
             let about: Vec<&str> = [todo.why.as_str(), todo.from.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
@@ -466,15 +532,19 @@ impl Today {
         section.into()
     }
 
-    /// For the status bar: what's on or next, and a notice when something's about to start or
-    /// the planner asks something.
+    /// For the status bar: what's on or next today, and a notice when something's about to
+    /// start or the planner asks something.
     fn presence(&self) -> Presence {
         let action = |id: &str, name: &str| Action { id: id.into(), name: name.into(), about: String::new() };
-        let mut actions = vec![action("plan", "Plan the day again")];
-        if self.plan.as_ref().is_some_and(|plan| plan.todos.iter().any(|todo| todo.done)) {
+        let mut actions = vec![action("later", "Next day"), action("earlier", "Day before")];
+        if self.shown.is_some() {
+            actions.push(action("today", "Back to today"));
+        }
+        actions.push(action("plan", "Plan again"));
+        if self.showing().and_then(|shown| self.plans.get(&shown)).is_some_and(|plan| plan.todos.iter().any(|todo| todo.done)) {
             actions.push(action("clear-done", "Remove the done to-dos"));
         }
-        let Some(plan) = &self.plan else { return Presence { actions, ..Presence::default() } };
+        let Some(plan) = self.day.and_then(|today| self.plans.get(&today)) else { return Presence { actions, ..Presence::default() } };
         let now = self.minute();
         let timed = plan.fixed.iter().filter_map(|event| Some((event, event.start.as_deref().and_then(minutes)?)));
         let on = timed.clone().find(|(event, start)| *start <= now && event.end.as_deref().and_then(minutes).is_some_and(|end| now < end));
@@ -493,6 +563,20 @@ impl Today {
         };
         Presence { actions, status: Some(text(status).color(color).into()), notice }
     }
+}
+
+/// `YYYY-MM-DD` as days since 1970.
+fn day_of(date: &str) -> Option<i64> {
+    let mut parts = date.trim().splitn(3, '-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
 }
 
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

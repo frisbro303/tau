@@ -63,9 +63,12 @@ pub struct Todo {
     pub mine: bool,
 }
 
-/// What the planner answered: the JSON object it ends with.
+/// What the planner answered: the JSON object it ends with, a plan for each day it planned
+/// (or, of an older answer, today's alone, at its top).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Answer {
+    #[serde(default)]
+    pub days: Vec<Day>,
     #[serde(default)]
     pub fixed: Vec<Fixed>,
     #[serde(default)]
@@ -74,6 +77,26 @@ pub struct Answer {
     pub question: Option<String>,
     #[serde(default)]
     pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Day {
+    pub date: String,
+    #[serde(default)]
+    pub fixed: Vec<Fixed>,
+    #[serde(default)]
+    pub todos: Vec<Todo>,
+}
+
+impl Answer {
+    /// Each day's plan, `today`'s from the top if it isn't among them.
+    pub fn days(&mut self, today: &str) -> Vec<Day> {
+        let mut days = std::mem::take(&mut self.days);
+        if !days.iter().any(|day| day.date == today) && (!self.fixed.is_empty() || !self.todos.is_empty()) {
+            days.push(Day { date: today.into(), fixed: std::mem::take(&mut self.fixed), todos: std::mem::take(&mut self.todos) });
+        }
+        days
+    }
 }
 
 /// The plan in what the planner said: in a ```json fence, or the outermost braces.
@@ -96,10 +119,10 @@ fn named(id: &str, title: &str) -> String {
 }
 
 impl Plan {
-    /// What the planner answered, at `now`: its events, and its to-dos with what the user
-    /// checked kept; what they did or added that it left out stays too, after.
-    pub fn merge(&mut self, answer: Answer, now: i64) {
-        let mut fixed = answer.fixed;
+    /// What the planner planned for the day, at `now`: its events, and its to-dos with what the
+    /// user checked kept; what they did or added that it left out stays too, after.
+    pub fn merge(&mut self, day: Day, now: i64) {
+        let mut fixed = day.fixed;
         for event in &mut fixed {
             event.id = named(&event.id, &event.title);
             event.mine = self.fixed.iter().any(|had| had.id == event.id && had.mine);
@@ -108,7 +131,7 @@ impl Plan {
         fixed.extend(mine);
         fixed.sort_by(|a, b| a.start.cmp(&b.start));
         let mut todos: Vec<Todo> = vec![];
-        for mut todo in answer.todos {
+        for mut todo in day.todos {
             todo.id = named(&todo.id, &todo.title);
             if todos.iter().any(|had| had.id == todo.id) {
                 continue;
@@ -120,7 +143,7 @@ impl Plan {
         }
         let kept: Vec<Todo> = self.todos.iter().filter(|had| (had.done || had.mine) && !todos.iter().any(|todo| todo.id == had.id)).cloned().collect();
         todos.extend(kept);
-        (self.fixed, self.todos, self.question, self.summary, self.checked) = (fixed, todos, answer.question.filter(|q| !q.trim().is_empty()), answer.summary, Some(now));
+        (self.fixed, self.todos, self.checked) = (fixed, todos, Some(now));
     }
 
     /// One of the user's own.
@@ -186,9 +209,11 @@ mod tests {
 
     #[test]
     fn the_plan_is_found_in_what_the_planner_said() {
-        let said = "I went through 14 messages.\n```json\n{\"fixed\": [{\"start\": \"10:00\", \"title\": \"Standup\"}], \"todos\": [{\"title\": \"Reply to Anna\"}], \"summary\": \"A light day\"}\n```";
-        let found = answer(said).unwrap();
-        assert_eq!((found.fixed[0].title.as_str(), found.todos[0].title.as_str(), found.summary.as_str()), ("Standup", "Reply to Anna", "A light day"));
+        let said = "I went through 14 messages.\n```json\n{\"days\": [{\"date\": \"2026-12-08\", \"fixed\": [{\"start\": \"10:00\", \"title\": \"Standup\"}]}], \"todos\": [{\"title\": \"Reply to Anna\"}], \"summary\": \"A light day\"}\n```";
+        let mut found = answer(said).unwrap();
+        let days = found.days("2026-12-07");
+        assert_eq!((days[0].fixed[0].title.as_str(), days[1].date.as_str(), days[1].todos[0].title.as_str()), ("Standup", "2026-12-07", "Reply to Anna"));
+        assert_eq!(found.summary, "A light day");
         assert_eq!(answer("Here: {\"todos\": []} done").unwrap().todos, []);
         assert!(answer("no plan").is_none());
     }
@@ -198,12 +223,12 @@ mod tests {
         let mut plan = Plan { todos: vec![todo("anna", "Reply to Anna"), todo("bank", "Call the bank"), todo("old", "Answer Bo")], ..Plan::default() };
         plan.toggle("bank");
         plan.add("Buy milk");
-        let answer = Answer { todos: vec![todo("anna", "Reply to Anna about Friday"), todo("", "Send the form")], question: Some(" ".into()), ..Answer::default() };
-        plan.merge(answer, 100);
+        let day = Day { todos: vec![todo("anna", "Reply to Anna about Friday"), todo("", "Send the form")], ..Day::default() };
+        plan.merge(day, 100);
         let titles: Vec<&str> = plan.todos.iter().map(|todo| todo.title.as_str()).collect();
         assert_eq!(titles, ["Reply to Anna about Friday", "Send the form", "Call the bank", "Buy milk"], "Answer Bo was dealt with: it's gone");
         assert_eq!(plan.todos[1].id, "send-the-form");
-        assert!(plan.todos[2].done && plan.todos[3].mine && plan.question.is_none() && plan.checked == Some(100));
+        assert!(plan.todos[2].done && plan.todos[3].mine && plan.checked == Some(100));
         assert_eq!(plan.left(), 3);
         assert_eq!(minutes("09:30"), Some(570));
     }

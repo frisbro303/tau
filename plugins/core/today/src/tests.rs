@@ -1,21 +1,33 @@
 use serde_json::json;
-use tau_protocol::{Cmd, Command, Flags, Grant, Heard, Msg};
+use tau_protocol::{Cmd, Command, Flags, Grant, Heard, Key, Msg};
 use tau_sdk::App;
 
 use super::*;
 
-/// 2026-12-07, a Monday, at `hour` in UTC+01:00.
+/// 2026-12-07, a Monday.
+const MONDAY: i64 = 20_794;
+
+/// That Monday at `hour`, in UTC+01:00.
 fn at(hour: i64) -> Msg {
-    Msg::Clock { utc: 20_794 * DAY + hour * 3600 - 3600, offset: 60 }
+    Msg::Clock { utc: MONDAY * DAY + hour * 3600 - 3600, offset: 60 }
 }
 
 fn started() -> Today {
-    let flags = Flags { grants: Grant::all(), ..Flags::default() };
-    Today::init(flags).0
+    Today::init(Flags { grants: Grant::all(), ..Flags::default() }).0
 }
 
-fn read(today: &mut Today, text: Result<&str, &str>) -> Vec<Cmd> {
-    today.update(Msg::Read { path: "~/.tau/today/2026-12-07.json".into(), text: text.map(Into::into).map_err(Into::into) }, 0)
+fn path(day: i64) -> String {
+    format!("~/.tau/today/{}.json", iso(day))
+}
+
+/// Day `day`'s plan read: `text`, or none.
+fn read(today: &mut Today, day: i64, text: Option<&str>) -> Vec<Cmd> {
+    today.update(Msg::Read { path: path(day), text: text.map(Into::into).ok_or_else(|| "No such file".to_string()) }, 0)
+}
+
+/// The week's plans read, none there: what comes of the last.
+fn read_week(today: &mut Today) -> Vec<Cmd> {
+    (MONDAY..MONDAY + AHEAD).map(|day| read(today, day, None)).last().unwrap()
 }
 
 fn asked(cmds: &[Cmd]) -> Option<String> {
@@ -27,33 +39,64 @@ fn answer(today: &mut Today, said: &str) -> Vec<Cmd> {
     today.update(Msg::Agent(PLANNER, Heard::Done { left: vec![] }), 0)
 }
 
-#[test]
-fn it_plans_by_itself_from_six_in_the_morning() {
-    let mut early = started();
-    assert!(early.update(at(5), 0).contains(&Cmd::Read("~/.tau/today/2026-12-07.json".into())));
-    assert!(asked(&read(&mut early, Err("No such file"))).is_none(), "before six");
-    assert!(asked(&early.update(at(6), 0)).unwrap().contains("Run: morning. Now: Mon 2026-12-07 06:00, UTC+01:00."), "the morning's plan, by itself");
-    let mut late = started();
-    late.update(at(14), 0);
-    assert!(asked(&read(&mut late, Err("No such file"))).unwrap().contains("Run: morning."), "started later in the day, at once");
+fn written(cmds: &[Cmd], day: i64) -> Option<String> {
+    cmds.iter().find_map(|cmd| if let Cmd::Write { path: to, text } = cmd { (*to == path(day)).then(|| text.clone()) } else { None })
 }
 
 #[test]
-fn the_planners_answer_is_the_plan_and_it_looks_again_later() {
+fn it_plans_the_week_by_itself_from_six_in_the_morning() {
+    let mut early = started();
+    let reading = early.update(at(5), 0);
+    assert!((MONDAY..MONDAY + AHEAD).all(|day| reading.contains(&Cmd::Read(path(day)))), "today and the six days after");
+    assert!(asked(&read_week(&mut early)).is_none(), "before six");
+    let morning = asked(&early.update(at(6), 0)).unwrap();
+    assert!(morning.contains("Run: morning. Now: Mon 2026-12-07 06:00, UTC+01:00.") && morning.contains("\"date\": \"2026-12-13\""));
+    let mut late = started();
+    late.update(at(14), 0);
+    assert!(asked(&read_week(&mut late)).unwrap().contains("Run: morning."), "started later in the day, at once");
+}
+
+#[test]
+fn the_planners_answer_is_each_days_plan_and_it_looks_again_later() {
     let mut today = started();
     today.update(at(8), 0);
-    read(&mut today, Err("No such file"));
+    read_week(&mut today);
     today.update(Msg::Agent(PLANNER, Heard::ToolCall { id: "1".into(), name: "bash".into(), summary: "reading Mail".into() }), 0);
     assert_eq!(today.doing.as_deref(), Some("reading Mail"));
-    let said = "```json\n{\"summary\": \"Busy\", \"fixed\": [{\"start\": \"10:00\", \"end\": \"10:30\", \"title\": \"Standup\"}], \"todos\": [{\"id\": \"anna\", \"title\": \"Reply to Anna\"}]}\n```";
-    let written = answer(&mut today, said);
-    assert!(written.iter().any(|cmd| matches!(cmd, Cmd::Write { path, text } if path == "~/.tau/today/2026-12-07.json" && text.contains("Reply to Anna"))));
+    let said = r#"```json
+{"summary": "Busy", "days": [
+  {"date": "2026-12-07", "fixed": [{"start": "10:00", "end": "10:30", "title": "Standup"}], "todos": [{"id": "anna", "title": "Reply to Anna"}]},
+  {"date": "2026-12-09", "fixed": [{"start": "15:00", "title": "Dentist"}]},
+  {"date": "2027-01-01", "todos": [{"title": "Too far ahead"}]}
+]}
+```"#;
+    let wrote = answer(&mut today, said);
+    assert!(written(&wrote, MONDAY).unwrap().contains("Reply to Anna") && written(&wrote, MONDAY).unwrap().contains("\"summary\": \"Busy\""));
+    assert!(written(&wrote, MONDAY + 2).unwrap().contains("Dentist"));
+    assert!(!wrote.iter().any(|cmd| matches!(cmd, Cmd::Write { text, .. } if text.contains("Too far"))), "only the week it plans");
     today.update(Msg::Pressed("toggle:anna".into()), 0);
-    assert_eq!(today.plan.as_ref().unwrap().left(), 0);
+    assert_eq!(today.plans[&MONDAY].left(), 0);
     assert!(asked(&today.update(at(9), 0)).is_none(), "an hour on: not yet");
-    let again = today.update(at(10), 0);
-    assert!(asked(&again).unwrap().contains("Run: check.") && asked(&again).unwrap().contains("\"done\": true"));
-    assert!(asked(&today.update(at(22), 0)).is_none(), "nor at night, still checking");
+    let again = asked(&today.update(at(10), 0)).unwrap();
+    assert!(again.contains("Run: check.") && again.contains("\"done\": true"));
+    assert!(asked(&today.update(at(22), 0)).is_none(), "nor at night");
+}
+
+#[test]
+fn the_user_goes_from_day_to_day() {
+    let mut today = started();
+    today.update(at(22), 0);
+    read_week(&mut today);
+    today.update(Msg::Key { field: None, key: Key::Right }, 0);
+    assert_eq!(today.showing(), Some(MONDAY + 1));
+    assert!(format!("{:?}", today.head()).contains("Tomorrow"));
+    today.update(Msg::Pressed("earlier".into()), 0);
+    let back = today.update(Msg::Pressed("earlier".into()), 0);
+    assert!(back.contains(&Cmd::Read(path(MONDAY - 1))), "a day before the week, read");
+    read(&mut today, MONDAY - 1, Some(r#"{"date": "2026-12-06", "fixed": [{"start": "09:00", "title": "Brunch"}]}"#));
+    assert!(format!("{:?}", today.fixed()).contains("Brunch"));
+    today.update(Msg::Key { field: None, key: Key::Char('t') }, 0);
+    assert_eq!((today.shown, today.showing()), (None, Some(MONDAY)));
 }
 
 #[test]
@@ -62,7 +105,8 @@ fn what_a_chat_tells_the_planner_has_it_plan_again() {
     let Cmd::Start { props, .. } = &called[0] else { panic!("{called:?}") };
     let mut today = started();
     today.update(at(22), 0);
-    read(&mut today, Ok(r#"{"date": "2026-12-07", "checked": 1, "todos": []}"#));
+    assert!(asked(&read_week(&mut today)).is_some(), "the day's first plan");
+    answer(&mut today, "```json\n{}\n```");
     let told = today.update(Msg::Props(props.clone()), 0);
     assert!(asked(&told).unwrap().ends_with("The user says:\nI read mail in Gmail\n"));
 }
@@ -71,8 +115,7 @@ fn what_a_chat_tells_the_planner_has_it_plan_again() {
 fn whats_next_is_in_the_status_and_about_to_start_is_a_notice() {
     let mut today = started();
     today.update(at(22), 0);
-    let plan = r#"{"date": "2026-12-07", "checked": 1, "fixed": [{"start": "22:05", "end": "22:30", "title": "Call Mum"}]}"#;
-    read(&mut today, Ok(plan));
+    read(&mut today, MONDAY, Some(r#"{"date": "2026-12-07", "fixed": [{"start": "22:05", "end": "22:30", "title": "Call Mum"}]}"#));
     assert_eq!(today.presence().notice.as_deref(), Some("Call Mum in 5 min"));
 }
 
@@ -85,15 +128,16 @@ fn a_chat_adds_to_the_plan_of_today_or_another_day() {
     let mut today = started();
     today.update(Msg::Props(props.clone()), 0);
     today.update(at(22), 0);
-    let written = read(&mut today, Ok(r#"{"date": "2026-12-07", "checked": 1}"#));
-    assert!(written.iter().any(|cmd| matches!(cmd, Cmd::Write { text, .. } if text.contains("Dentist"))), "once today's plan is read");
-    assert!(today.plan.as_ref().unwrap().fixed[0].mine);
-    let later = today.update(Msg::Props(json!({ "add": { "title": "Pay rent", "date": "2026-12-09" } })), 0);
-    assert!(later.contains(&Cmd::Read("~/.tau/today/2026-12-09.json".into())));
-    let wrote = today.update(Msg::Read { path: "~/.tau/today/2026-12-09.json".into(), text: Err("No such file".into()) }, 0);
-    assert!(wrote.iter().any(|cmd| matches!(cmd, Cmd::Write { path, text } if path.ends_with("2026-12-09.json") && text.contains("Pay rent") && text.contains("\"mine\": true"))));
-    let answer = plan::Answer { fixed: vec![plan::Fixed { title: "Standup".into(), start: Some("09:00".into()), ..plan::Fixed::default() }], ..plan::Answer::default() };
-    today.plan.as_mut().unwrap().merge(answer, 2);
-    let titles: Vec<&str> = today.plan.as_ref().unwrap().fixed.iter().map(|event| event.title.as_str()).collect();
+    let wrote = read(&mut today, MONDAY, None);
+    assert!(written(&wrote, MONDAY).unwrap().contains("Dentist"), "once today's plan is read");
+    assert!(today.plans[&MONDAY].fixed[0].mine);
+    let later = today.update(Msg::Props(json!({ "add": { "title": "Pay rent", "date": "2027-01-20" } })), 0);
+    assert!(later.contains(&Cmd::Read("~/.tau/today/2027-01-20.json".into())));
+    let wrote = today.update(Msg::Read { path: "~/.tau/today/2027-01-20.json".into(), text: Err("No such file".into()) }, 0);
+    assert!(wrote.iter().any(|cmd| matches!(cmd, Cmd::Write { path, text } if path.ends_with("2027-01-20.json") && text.contains("Pay rent") && text.contains("\"mine\": true"))));
+    let planned = plan::Day { fixed: vec![plan::Fixed { title: "Standup".into(), start: Some("09:00".into()), ..plan::Fixed::default() }], ..plan::Day::default() };
+    today.plans.get_mut(&MONDAY).unwrap().merge(planned, 2);
+    let titles: Vec<&str> = today.plans[&MONDAY].fixed.iter().map(|event| event.title.as_str()).collect();
     assert_eq!(titles, ["Standup", "Dentist"], "the user's own stays when the planner plans again");
+    assert_eq!(day_of("2026-12-07"), Some(MONDAY));
 }
