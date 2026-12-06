@@ -1,5 +1,5 @@
-//! Sezai: an editor for a Typst document, as in the Sezai app. An agent opens a file in it with
-//! its tool (`sezai_open`), which opens a session of it beside the agent's. What's typed is saved
+//! The editor, for a Typst document, as in the Sezai app. An agent opens a file in it with
+//! its tool (`editor_open`), which opens a session of it beside the agent's. What's typed is saved
 //! as it's typed; what changes the file meanwhile (the agent, say) comes into the editor, merged
 //! with what's typed. The text's styled as it'll be typeset (`look`), in a column like the page
 //! (`page`), and what Typst finds wrong is underlined.
@@ -77,7 +77,7 @@ struct Note {
 }
 
 #[derive(Default)]
-pub struct Sezai {
+pub struct Editor {
     path: Option<String>,
     text: String,
     /// The text as the file has it, as far as is known; and what's being written.
@@ -110,11 +110,11 @@ pub struct Sezai {
     said: Option<String>,
 }
 
-impl App for Sezai {
+impl App for Editor {
     fn manifest() -> Manifest {
         let open = Tool {
             name: "open".into(),
-            description: "Open a file in Sezai, an editor of its own beside this session that the user goes to with ⌥Tab: a Typst \
+            description: "Open a file in tau's editor, a session of its own beside this one that the user goes to with ⌥Tab: a Typst \
                           document, say. What they type is saved to the file as they go, so read it again before you change it. Your own \
                           edits to it show up in the editor."
                 .into(),
@@ -124,17 +124,17 @@ impl App for Sezai {
                 "required": ["path"],
             }),
         };
-        Manifest { tools: vec![open], ..tau_sdk::manifest("sezai") }
+        Manifest { tools: vec![open], ..tau_sdk::manifest("editor") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let mut sezai = Sezai { ai: flags.grants.contains(&Grant::Models), ..Sezai::default() };
+        let mut editor = Editor { ai: flags.grants.contains(&Grant::Models), ..Editor::default() };
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let mut out = vec![];
         if let Some(path) = saved["path"].as_str().or(flags.props["path"].as_str()) {
-            sezai.open(path.to_string(), &mut out);
+            editor.open(path.to_string(), &mut out);
         }
-        (sezai, out)
+        (editor, out)
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
@@ -174,7 +174,7 @@ impl App for Sezai {
     }
 
     fn view(&self) -> View {
-        let title = self.path.as_deref().map_or("Sezai", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
+        let title = self.path.as_deref().map_or("Editor", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
         let agents = if self.ai { ai::Agents::declared() } else { vec![] };
         View { title, listed: self.path.is_some(), ui: Some(self.layout()), agents, ..View::default() }
     }
@@ -189,8 +189,8 @@ impl App for Sezai {
 fn called(input: &Value) -> Vec<Cmd> {
     match input["path"].as_str() {
         Some(path) if path.starts_with('/') => vec![
-            Cmd::Start { plugin: "sezai".into(), props: json!({ "path": path }) },
-            Cmd::Answer(Ok(format!("{path} is open in Sezai, beside this session."))),
+            Cmd::Start { plugin: "editor".into(), props: json!({ "path": path }) },
+            Cmd::Answer(Ok(format!("{path} is open in the editor, beside this session."))),
         ],
         Some(_) => vec![Cmd::Answer(Err("give the file's full path".into()))],
         None => vec![Cmd::Answer(Err("missing `path`".into()))],
@@ -208,7 +208,7 @@ fn moved(at: usize, from: usize, to: usize, len: usize) -> usize {
     }
 }
 
-impl Sezai {
+impl Editor {
     fn open(&mut self, path: String, out: &mut Vec<Cmd>) {
         (self.path, self.on_disk, self.writing, self.loading, self.failed) = (Some(path.clone()), None, None, true, None);
         out.extend([Cmd::Read(path), Cmd::Save]);
@@ -264,7 +264,7 @@ impl Sezai {
         self.changed(out);
     }
 
-    /// `from..to` changed to `text` by Sezai: the editor's told, and it's as if typed.
+    /// `from..to` changed to `text` by the editor: the field's told, and it's as if typed.
     fn change(&mut self, from: usize, to: usize, text: &str, out: &mut Vec<Cmd>) {
         out.push(Cmd::Edit { id: TEXT.into(), from, to, text: text.into() });
         self.applied(from, to, text);
@@ -776,158 +776,158 @@ fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
     }
 }
 
-tau_sdk::app!(Sezai);
+tau_sdk::app!(Editor);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn given(path: &str, text: &str) -> (Sezai, Vec<Cmd>) {
-        let (mut sezai, mut out) = Sezai::init(Flags { props: json!({ "path": path }), ..Flags::default() });
-        out.extend(sezai.update(Msg::Read { path: path.into(), text: Ok(text.into()) }, 0));
-        (sezai, out)
+    fn given(path: &str, text: &str) -> (Editor, Vec<Cmd>) {
+        let (mut editor, mut out) = Editor::init(Flags { props: json!({ "path": path }), ..Flags::default() });
+        out.extend(editor.update(Msg::Read { path: path.into(), text: Ok(text.into()) }, 0));
+        (editor, out)
     }
 
-    fn typed(sezai: &mut Sezai, from: usize, to: usize, text: &str) -> Vec<Cmd> {
-        let mut out = sezai.update(Msg::Edited { field: TEXT.into(), from, to, text: text.into() }, 0);
+    fn typed(editor: &mut Editor, from: usize, to: usize, text: &str) -> Vec<Cmd> {
+        let mut out = editor.update(Msg::Edited { field: TEXT.into(), from, to, text: text.into() }, 0);
         let at = from + text.len();
-        out.extend(sezai.update(Msg::Selected { field: TEXT.into(), from: at, to: at }, 0));
+        out.extend(editor.update(Msg::Selected { field: TEXT.into(), from: at, to: at }, 0));
         out
     }
 
     #[test]
     fn a_call_opens_a_session_beside_the_models() {
-        let opened = Sezai::default().update(Msg::Call { tool: "open".into(), input: json!({ "path": "/d/a.typ" }) }, 0);
-        assert_eq!(opened[0], Cmd::Start { plugin: "sezai".into(), props: json!({ "path": "/d/a.typ" }) });
+        let opened = Editor::default().update(Msg::Call { tool: "open".into(), input: json!({ "path": "/d/a.typ" }) }, 0);
+        assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.typ" }) });
         assert!(matches!(&opened[1], Cmd::Answer(Ok(_))));
         assert!(matches!(&called(&json!({ "path": "a.typ" }))[..], [Cmd::Answer(Err(_))]));
     }
 
     #[test]
     fn what_is_given_is_shown_styled_and_saved_as_it_is_typed() {
-        let (mut sezai, opened) = given("/d/a.typ", "= Hi\n");
+        let (mut editor, opened) = given("/d/a.typ", "= Hi\n");
         assert!(opened.contains(&Cmd::Read("/d/a.typ".into())) && opened.contains(&Cmd::SetField { id: TEXT.into(), text: "= Hi\n".into() }));
         assert!(opened.iter().any(|cmd| matches!(cmd, Cmd::Mark { .. })));
-        let after = typed(&mut sezai, 5, 5, "x");
-        assert!(after.contains(&Cmd::Wake { after: SAVE_AFTER, tag: format!("save:{}", sezai.version) }));
-        assert!(sezai.update(Msg::Woke("save:1".into()), 0).iter().all(|cmd| !matches!(cmd, Cmd::Write { .. })), "an older change's wait");
-        let saved = sezai.update(Msg::Woke(format!("save:{}", sezai.version)), 0);
+        let after = typed(&mut editor, 5, 5, "x");
+        assert!(after.contains(&Cmd::Wake { after: SAVE_AFTER, tag: format!("save:{}", editor.version) }));
+        assert!(editor.update(Msg::Woke("save:1".into()), 0).iter().all(|cmd| !matches!(cmd, Cmd::Write { .. })), "an older change's wait");
+        let saved = editor.update(Msg::Woke(format!("save:{}", editor.version)), 0);
         assert!(saved.contains(&Cmd::Write { path: "/d/a.typ".into(), text: "= Hi\nx".into() }));
-        sezai.update(Msg::Wrote { path: "/d/a.typ".into(), done: Ok(()) }, 0);
-        assert!(!sezai.edited());
+        editor.update(Msg::Wrote { path: "/d/a.typ".into(), done: Ok(()) }, 0);
+        assert!(!editor.edited());
     }
 
     #[test]
     fn what_changes_on_disk_comes_in() {
-        let (mut sezai, _) = given("/d/a.typ", "one\ntwo\n");
-        typed(&mut sezai, 0, 0, "1 ");
-        let read = sezai.update(Msg::Read { path: "/d/a.typ".into(), text: Ok("one\ntwo\nthree\n".into()) }, 0);
+        let (mut editor, _) = given("/d/a.typ", "one\ntwo\n");
+        typed(&mut editor, 0, 0, "1 ");
+        let read = editor.update(Msg::Read { path: "/d/a.typ".into(), text: Ok("one\ntwo\nthree\n".into()) }, 0);
         assert!(read.contains(&Cmd::Edit { id: TEXT.into(), from: 10, to: 10, text: "three\n".into() }));
-        assert_eq!(sezai.text, "1 one\ntwo\nthree\n");
-        assert!(sezai.edited(), "what was typed is still to be saved");
+        assert_eq!(editor.text, "1 one\ntwo\nthree\n");
+        assert!(editor.edited(), "what was typed is still to be saved");
     }
 
     #[test]
     fn it_opens_what_it_had_again_and_makes_what_is_not_there() {
-        let (sezai, _) = given("/d/a.typ", "x");
-        let (_, again) = Sezai::init(Flags { saved: sezai.save(), ..Flags::default() });
+        let (editor, _) = given("/d/a.typ", "x");
+        let (_, again) = Editor::init(Flags { saved: editor.save(), ..Flags::default() });
         assert!(again.contains(&Cmd::Read("/d/a.typ".into())));
-        let (mut new, _) = Sezai::init(Flags { props: json!({ "path": "/d/new.typ" }), ..Flags::default() });
+        let (mut new, _) = Editor::init(Flags { props: json!({ "path": "/d/new.typ" }), ..Flags::default() });
         let read = new.update(Msg::Read { path: "/d/new.typ".into(), text: Err("No such file or directory (os error 2)".into()) }, 0);
         assert!(read.contains(&Cmd::Write { path: "/d/new.typ".into(), text: String::new() }));
     }
 
-    fn thinking(path: &str, text: &str) -> Sezai {
-        let (mut sezai, _) = Sezai::init(Flags { props: json!({ "path": path }), grants: vec![Grant::Models], ..Flags::default() });
-        sezai.update(Msg::Read { path: path.into(), text: Ok(text.into()) }, 0);
-        sezai
+    fn thinking(path: &str, text: &str) -> Editor {
+        let (mut editor, _) = Editor::init(Flags { props: json!({ "path": path }), grants: vec![Grant::Models], ..Flags::default() });
+        editor.update(Msg::Read { path: path.into(), text: Ok(text.into()) }, 0);
+        editor
     }
 
-    fn hear(sezai: &mut Sezai, agent: tau_protocol::AgentId, said: &str) {
-        sezai.update(Msg::Agent(agent, tau_protocol::Heard::Text(said.into())), 0);
-        sezai.update(Msg::Agent(agent, tau_protocol::Heard::Done { left: vec![] }), 0);
+    fn hear(editor: &mut Editor, agent: tau_protocol::AgentId, said: &str) {
+        editor.update(Msg::Agent(agent, tau_protocol::Heard::Text(said.into())), 0);
+        editor.update(Msg::Agent(agent, tau_protocol::Heard::Done { left: vec![] }), 0);
     }
 
     fn asked(cmds: &[Cmd], agent: tau_protocol::AgentId) -> Option<String> {
         cmds.iter().find_map(|c| if let Cmd::Agent(a, tau_protocol::Command::Run(prompt)) = c { (*a == agent).then(|| prompt.clone()) } else { None })
     }
 
-    fn shown(sezai: &Sezai) -> Vec<String> {
-        sezai.marked.iter().filter_map(|m| if let Look::Show { text, .. } = &m.look { Some(text.clone()) } else { None }).collect()
+    fn shown(editor: &Editor) -> Vec<String> {
+        editor.marked.iter().filter_map(|m| if let Look::Show { text, .. } = &m.look { Some(text.clone()) } else { None }).collect()
     }
 
-    fn key(sezai: &mut Sezai, keys: &str) -> Vec<Cmd> {
-        sezai.update(Msg::Key { field: Some(TEXT.into()), key: Key::Shortcut(keys.into()) }, 0)
+    fn key(editor: &mut Editor, keys: &str) -> Vec<Cmd> {
+        editor.update(Msg::Key { field: Some(TEXT.into()), key: Key::Shortcut(keys.into()) }, 0)
     }
 
-    fn select(sezai: &mut Sezai, from: usize, to: usize) {
-        sezai.update(Msg::Selected { field: TEXT.into(), from, to }, 0);
+    fn select(editor: &mut Editor, from: usize, to: usize) {
+        editor.update(Msg::Selected { field: TEXT.into(), from, to }, 0);
     }
 
-    fn takes(sezai: &Sezai, keys: &str) -> bool {
-        sezai.keys().iter().any(|had| had == keys)
+    fn takes(editor: &Editor, keys: &str) -> bool {
+        editor.keys().iter().any(|had| had == keys)
     }
 
-    fn asking(sezai: &Sezai) -> bool {
-        format!("{:?}", sezai.view().ui).contains(INSTRUCTION)
+    fn asking(editor: &Editor) -> bool {
+        format!("{:?}", editor.view().ui).contains(INSTRUCTION)
     }
 
     #[test]
     fn the_ai_is_only_there_with_the_models() {
-        let (sezai, _) = given("/d/a.typ", "x");
-        assert!(sezai.view().agents.is_empty() && !takes(&sezai, "cmd-k"));
-        let sezai = thinking("/d/a.typ", "x");
-        assert_eq!(sezai.view().agents.len(), ai::ALL.len());
-        assert!(takes(&sezai, "cmd-k") && !takes(&sezai, "tab"), "Tab's the editor's while there's nothing to take");
+        let (editor, _) = given("/d/a.typ", "x");
+        assert!(editor.view().agents.is_empty() && !takes(&editor, "cmd-k"));
+        let editor = thinking("/d/a.typ", "x");
+        assert_eq!(editor.view().agents.len(), ai::ALL.len());
+        assert!(takes(&editor, "cmd-k") && !takes(&editor, "tab"), "Tab's the editor's while there's nothing to take");
     }
 
     #[test]
     fn command_k_rewrites_the_selection_as_a_diff() {
-        let mut sezai = thinking("/d/a.typ", "It was very good indeed.");
-        select(&mut sezai, 7, 16);
-        let opened = key(&mut sezai, "cmd-k");
-        assert!(asking(&sezai) && opened.contains(&Cmd::FocusField(INSTRUCTION.into())));
-        let asked_for = sezai.update(Msg::Entered { field: INSTRUCTION.into(), text: "stronger".into(), when: tau_protocol::When::Next }, 0);
+        let mut editor = thinking("/d/a.typ", "It was very good indeed.");
+        select(&mut editor, 7, 16);
+        let opened = key(&mut editor, "cmd-k");
+        assert!(asking(&editor) && opened.contains(&Cmd::FocusField(INSTRUCTION.into())));
+        let asked_for = editor.update(Msg::Entered { field: INSTRUCTION.into(), text: "stronger".into(), when: tau_protocol::When::Next }, 0);
         assert!(asked(&asked_for, ai::EDIT).unwrap().contains("<SELECTION>very good</SELECTION>"));
-        assert!(!asking(&sezai), "↵ closes the box");
+        assert!(!asking(&editor), "↵ closes the box");
         assert!(asked_for.contains(&Cmd::FocusField(TEXT.into())));
-        hear(&mut sezai, ai::EDIT, "excellent");
-        assert_eq!(shown(&sezai), ["excellent"]);
-        assert!(sezai.marked.iter().any(|m| matches!(&m.look, Look::Style(Style { strike: true, .. })) && (m.from, m.to) == (7, 16)));
-        assert!(takes(&sezai, "tab") && takes(&sezai, "escape"), "the editor's Tab and Esc keep it or throw it away");
-        key(&mut sezai, "cmd-k");
-        assert!(asking(&sezai), "⌘K says what else");
-        let kept = sezai.update(Msg::Entered { field: INSTRUCTION.into(), text: String::new(), when: tau_protocol::When::Next }, 0);
+        hear(&mut editor, ai::EDIT, "excellent");
+        assert_eq!(shown(&editor), ["excellent"]);
+        assert!(editor.marked.iter().any(|m| matches!(&m.look, Look::Style(Style { strike: true, .. })) && (m.from, m.to) == (7, 16)));
+        assert!(takes(&editor, "tab") && takes(&editor, "escape"), "the editor's Tab and Esc keep it or throw it away");
+        key(&mut editor, "cmd-k");
+        assert!(asking(&editor), "⌘K says what else");
+        let kept = editor.update(Msg::Entered { field: INSTRUCTION.into(), text: String::new(), when: tau_protocol::When::Next }, 0);
         assert!(kept.contains(&Cmd::Edit { id: TEXT.into(), from: 7, to: 16, text: "excellent".into() }));
-        assert_eq!(sezai.text, "It was excellent indeed.");
+        assert_eq!(editor.text, "It was excellent indeed.");
     }
 
     #[test]
     fn paragraphs_are_checked_and_suggestions_applied_or_dismissed() {
-        let mut sezai = thinking("/d/a.typ", "Their is a cat.\n\nIt are here.");
-        let checking = sezai.update(Msg::Woke(format!("suggest:{}", sezai.version)), 0);
+        let mut editor = thinking("/d/a.typ", "Their is a cat.\n\nIt are here.");
+        let checking = editor.update(Msg::Woke(format!("suggest:{}", editor.version)), 0);
         assert!(asked(&checking, ai::SUGGEST).unwrap().contains("<paragraphs_to_check>\nTheir is a cat.\n\nIt are here."));
         let found = r#"[{"quote": "Their", "replacement": "There", "reason": "wrong word", "kind": "grammar"}, {"quote": "It are", "replacement": "It is", "reason": "agreement", "kind": "grammar"}]"#;
-        hear(&mut sezai, ai::SUGGEST, found);
-        assert_eq!(sezai.suggestions.len(), 2);
-        select(&mut sezai, 2, 2);
-        assert_eq!(shown(&sezai), ["There"], "the change, where the cursor is");
-        let applied = key(&mut sezai, "tab");
+        hear(&mut editor, ai::SUGGEST, found);
+        assert_eq!(editor.suggestions.len(), 2);
+        select(&mut editor, 2, 2);
+        assert_eq!(shown(&editor), ["There"], "the change, where the cursor is");
+        let applied = key(&mut editor, "tab");
         assert!(applied.contains(&Cmd::Edit { id: TEXT.into(), from: 0, to: 5, text: "There".into() }));
-        select(&mut sezai, 18, 18);
-        key(&mut sezai, "escape");
-        assert!(sezai.suggestions.is_empty() && sezai.dismissed.contains("It are"));
+        select(&mut editor, 18, 18);
+        key(&mut editor, "escape");
+        assert!(editor.suggestions.is_empty() && editor.dismissed.contains("It are"));
     }
 
     #[test]
     fn a_review_leaves_notes_on_passages() {
-        let mut sezai = thinking("/d/a.typ", "This essay is about many things, basically.");
-        assert!(asked(&key(&mut sezai, "cmd-r"), ai::REVIEW).is_some());
-        hear(&mut sezai, ai::REVIEW, r#"[{"quote": "basically", "comment": "Filler.", "suggestion": ""}, {"quote": "not there", "comment": "x"}]"#);
-        assert_eq!(sezai.notes.len(), 1);
-        assert!(key(&mut sezai, "cmd-'").contains(&Cmd::Select { id: TEXT.into(), from: 33, to: 33 }));
-        select(&mut sezai, 33, 33);
-        assert!(sezai.card().unwrap().0.starts_with("Filler."));
+        let mut editor = thinking("/d/a.typ", "This essay is about many things, basically.");
+        assert!(asked(&key(&mut editor, "cmd-r"), ai::REVIEW).is_some());
+        hear(&mut editor, ai::REVIEW, r#"[{"quote": "basically", "comment": "Filler.", "suggestion": ""}, {"quote": "not there", "comment": "x"}]"#);
+        assert_eq!(editor.notes.len(), 1);
+        assert!(key(&mut editor, "cmd-'").contains(&Cmd::Select { id: TEXT.into(), from: 33, to: 33 }));
+        select(&mut editor, 33, 33);
+        assert!(editor.card().unwrap().0.starts_with("Filler."));
     }
 
     #[test]

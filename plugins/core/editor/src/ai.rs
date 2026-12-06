@@ -1,4 +1,4 @@
-//! The AI, as Sezai has it: its prompts (with its writing guide), the agents that answer them
+//! The AI, as the editor has it: its prompts (with its writing guide), the agents that answer them
 //! (one for each kind of request, so each has its own instructions), and reading what comes
 //! back.
 
@@ -11,7 +11,7 @@ pub const ALL: [AgentId; 3] = [EDIT, SUGGEST, REVIEW];
 
 const TYPST_HINT: &str = "The document is Typst markup, not Markdown: `= Heading`, `== Subheading`, `*bold*`, `_italic_`, `- bullet`, `+ numbered`, `$math$`, `#func(...)`, `// comment`. Never use Markdown syntax (no #, **, or [text](url)).";
 
-/// Sezai's house style for prose, drawn from Gopen & Swan, Mensh & Kording, Williams' _Style_,
+/// The editor's house style for prose, drawn from Gopen & Swan, Mensh & Kording, Williams' _Style_,
 /// Knuth's _Mathematical Writing_ and gpt_academic's polishing prompt.
 const CLEAR_WRITING: &str = "<writing_guide>
 Write for a smart reader who does not know this work.

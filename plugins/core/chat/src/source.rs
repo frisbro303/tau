@@ -10,6 +10,10 @@ pub fn code(text: &str, lang: Option<&str>, color: &str) -> String {
     }
 }
 
+pub fn headed(name: &str, body: &str) -> String {
+    format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
+}
+
 /// A unified diff: each line on the color of what happened to it, marked.
 pub fn diff(diff: &str, lang: Option<&str>) -> String {
     let (mut marks, mut code) = (String::new(), Vec::new());

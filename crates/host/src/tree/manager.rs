@@ -695,8 +695,8 @@ mod tests {
     #[test]
     fn a_session_asked_for_opens_beside_the_one_shown() {
         let mut m = with(&["a"]);
-        m.update(Msg::Start { plugin: "sezai".into(), props: json!({ "path": "/a.typ" }) }, 0);
-        let started = m.view().children.into_iter().find(|child| child.plugin == "sezai").unwrap();
+        m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.typ" }) }, 0);
+        let started = m.view().children.into_iter().find(|child| child.plugin == "editor").unwrap();
         assert_eq!(started.props, json!({ "path": "/a.typ" }));
         assert_eq!((shown(&m), m.order.clone()), (Some("s1".into()), vec!["s1".to_string(), started.id]));
     }

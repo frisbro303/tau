@@ -76,8 +76,8 @@ impl Tool {
             None => div().color(Color::Dim).child(Node::Clock { since: self.started }).into(),
         };
         let lang = (self.name == "bash").then_some("bash");
-        let command = Node::Typst { source: source::code(&command, lang, "accent"), whole: true };
-        let head = div().row().gap(8).child(said(&self.name).bold().color(Color::Foreground)).child(command).child(clock);
+        let command = Node::Typst { source: source::headed(&self.name, &source::code(&command, lang, "accent")), whole: true };
+        let head = div().row().gap(8).child(command).child(clock);
         let mut tool = div().pad(12, 8).mono().press(format!("toggle:{ix}")).child(head);
         if let Some(diff) = &self.diff {
             let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str());

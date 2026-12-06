@@ -1,4 +1,4 @@
-//! How a Typst document looks as it's written, as in Sezai: markup fades away when the cursor
+//! How a Typst document looks as it's written, as in the Sezai app: markup fades away when the cursor
 //! isn't at it, so the prose reads clean while staying plain text. Headings are set large, strong
 //! and emphasis as they'll be, list markers as Typst draws them, math typeset (its source shown
 //! while the cursor's in it), and the code that sets the document up (`#set`, `#show`, `#let`,

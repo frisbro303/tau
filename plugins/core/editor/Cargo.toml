@@ -1,7 +1,7 @@
-# Sezai: an editor for a Typst document, as in the Sezai app: the file an agent opens in it,
+# The editor, for a Typst document, as in the Sezai app: the file an agent opens in it,
 # styled as it's written, saved as it changes. It ships inside Tau.app (`script/bundle`).
 [package]
-name = "sezai"
+name = "editor"
 version = "0.1.0"
 edition = "2024"
 publish = false
