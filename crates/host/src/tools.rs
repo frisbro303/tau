@@ -128,7 +128,7 @@ pub fn run(name: &str, input: &Value, cwd: &Path, cancel: &AtomicBool) -> Result
             let name = input["name"].as_str().ok_or("missing `name`")?;
             crate::plugins::skill(name).ok_or_else(|| format!("there's no skill `{name}`"))
         }
-        _ => crate::plugins::call(name, input, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
+        _ => Err(format!("there's no tool `{name}`")),
     }
 }
 

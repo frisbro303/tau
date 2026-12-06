@@ -66,10 +66,11 @@ fn always(file: &std::path::Path) -> String {
 /// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
 pub const SHIPPED: [&str; 1] = ["chat"];
 
-/// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
+/// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
 pub fn available() -> Vec<Available> {
-    let mut all: Vec<Available> = crate::plugins::sessions();
+    let home = std::env::home_dir().map(|home| home.join(".tau/plugins"));
+    let mut all: Vec<Available> = home.map(|dir| crate::plugins::found(&dir).0).unwrap_or_default();
     for name in SHIPPED {
         if !all.iter().any(|plugin| plugin.name == name)
             && let Some(file) = shipped(name)
@@ -363,14 +364,13 @@ mod tests {
     }
 
     #[test]
-    fn a_session_plugin_on_disk_is_known_as_one() {
+    fn a_plugin_on_disk_is_known_as_one() {
         let (dir, plugin) = scratch("sessions", &chat());
         std::fs::copy(&plugin.file, dir.join("notes.wasm")).unwrap();
-        let loaded = crate::plugins::load(std::slice::from_ref(&dir));
-        let names: Vec<&str> = loaded.sessions.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["chat", "notes"]);
-        assert!(loaded.plugins.is_empty() && loaded.problems.is_empty(), "{:?}", loaded.problems);
-        assert_eq!(loaded.sessions[0].fingerprint, plugin.fingerprint);
+        let (found, problems) = crate::plugins::found(&dir);
+        assert_eq!(found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["chat", "notes"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found[0].fingerprint, plugin.fingerprint);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

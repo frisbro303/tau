@@ -201,6 +201,8 @@ pub enum Heard {
     Usage { context: u64, written: u64 },
     Error(String),
     Done { left: Vec<String> },
+    /// A tool it called asks for a session of `plugin`: tau's, not told.
+    Start { plugin: String, props: serde_json::Value },
 }
 
 pub type BlockId = u64;
@@ -256,6 +258,16 @@ pub enum Msg {
     Sessions(Vec<Listed>),
     /// The manager's: the plugins' commands.
     Commands(Vec<Offered>),
+    /// The manager's: a session of `plugin` to open, given `props`, as an instance asked.
+    Start {
+        plugin: String,
+        props: serde_json::Value,
+    },
+    /// A model called its plugin's tool `tool`: told a fresh instance, which answers it now.
+    Call {
+        tool: String,
+        input: serde_json::Value,
+    },
 }
 
 /// Who a message goes to: its owner, or one it owns, by name.
@@ -303,6 +315,13 @@ pub enum Cmd {
     ListPlugins,
     /// It's saved, as `save` has it.
     Save,
+    /// What a `Call` says back to the model: what it did, or why it couldn't.
+    Answer(Result<String, String>),
+    /// A session of `plugin` opened, given `props`, beside the one shown.
+    Start {
+        plugin: String,
+        props: serde_json::Value,
+    },
 }
 
 /// How an instance is, whole: tau makes the world match it.
@@ -360,6 +379,29 @@ pub struct Manifest {
     pub name: String,
     pub protocol: String,
     pub commands: Vec<Entry>,
+    /// Tools for every agent: a call is told a fresh instance (`Call`), which answers it (`Answer`).
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+    /// Instructions for a kind of task, which agents read when a task is one.
+    #[serde(default)]
+    pub skills: Vec<Skill>,
+}
+
+/// A tool, as the model's told of it: it knows it as `<plugin>_<name>`, or as the plugin's name
+/// if the two are the same.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    /// The JSON Schema of its input: an object.
+    pub input: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub text: String,
 }
 
 /// A command a plugin puts in ⌘⇧P, on `keys` if it says: run, a new instance is opened with

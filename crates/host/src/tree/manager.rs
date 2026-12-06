@@ -210,6 +210,12 @@ impl Manager {
                 }
             }
             Msg::Commands(offered) => self.offered = offered,
+            Msg::Start { plugin, props } => {
+                self.made += 1;
+                let id = format!("s{}", self.made);
+                self.sessions.push(Session { id: id.clone(), plugin, session: None, props });
+                self.order.insert(self.order.len().min(1), id);
+            }
             Msg::Pressed(what) => {
                 if what == "waiting"
                     && let Some(id) = self.order.iter().skip(1).find(|id| self.waits(id)).cloned()
@@ -643,6 +649,15 @@ mod tests {
 
     fn press(m: &mut Manager, key: Key) -> Vec<Cmd> {
         m.update(Msg::Key { field: None, key }, 0)
+    }
+
+    #[test]
+    fn a_session_asked_for_opens_beside_the_one_shown() {
+        let mut m = with(&["a"]);
+        m.update(Msg::Start { plugin: "sezai".into(), props: json!({ "path": "/a.typ" }) }, 0);
+        let started = m.view().children.into_iter().find(|child| child.plugin == "sezai").unwrap();
+        assert_eq!(started.props, json!({ "path": "/a.typ" }));
+        assert_eq!((shown(&m), m.order.clone()), (Some("s1".into()), vec!["s1".to_string(), started.id]));
     }
 
     #[test]

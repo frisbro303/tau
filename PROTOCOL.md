@@ -1,9 +1,10 @@
 # tau's plugin protocol
 
-`crates/protocol`, `wit/app.wit`. A session plugin is written the Elm way: it
+`crates/protocol`, `wit/app.wit`. There's one kind of plugin. It's written the Elm way: it
 keeps a model, updates it with what happens, and says how it is, whole, as a `View`. Tau makes
 the world match the view, and does the one-off `Cmd`s it asks for. A plugin is refused only when
-its major version differs from tau's.
+its major version differs from tau's. What it shows, if anything, is up to it: its manifest can
+give every agent tools and skills as well, or only those.
 
 ![One instance, across the crates](docs/architecture.png)
 
@@ -124,9 +125,18 @@ What it saved, and its `props` and `grants` from its owner.
 
 ## The manifest
 
-Read once from each build: `name`, `protocol`, and `commands` (in ⌘⇧P, on their `keys`: run, a
-new instance with `{"command": id}` as its props, or with `one`, the session of it open or
-saved last).
+Read once from each build, once it's allowed: `name`, `protocol`, `commands` (in ⌘⇧P, on their
+`keys`: run, a new instance with `{"command": id}` as its props, or with `one`, the session of it
+open or saved last), `tools` and `skills`.
+
+- **Tools** are every agent's, known as `<plugin>_<name>` (or the plugin's name, if the two are
+  the same). A call starts a fresh instance, given nothing, and tells it `Msg::Call { tool, input }`;
+  it answers in that step, `Cmd::Answer(Ok(said))` or `Err(why)`, and is let go of. It may ask
+  for a session too (`Cmd::Start`), of itself, say, to show what was called for.
+- **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool.
+
+Any instance may ask for a session of a plugin with `Cmd::Start { plugin, props }`: the manager
+opens it beside the one shown.
 
 ## The manager
 
@@ -138,8 +148,8 @@ of every session (`Msg::Open`). It asks tau (`Cmd::Ask`) for what only it may: `
 ## Kept small
 
 The protocol has what the shipped plugins use, and grows with the plugins that need more:
-editors, files, watching, presenting a child in the window and offering tools were taken out
-until a plugin ported to it needs them again.
+editors, files, watching and presenting a child in the window were taken out until a plugin
+ported to it needs them again.
 
 ## No migrations
 

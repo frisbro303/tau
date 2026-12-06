@@ -128,7 +128,16 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
             Err(why) => (why, true),
         }
     } else {
-        match tools::run(name, input, cwd, cancel) {
+        let said = match crate::plugins::call(name, input, cancel) {
+            Some((said, starts)) => {
+                for (plugin, props) in starts {
+                    emit(Event::Start { plugin, props });
+                }
+                said
+            }
+            None => tools::run(name, input, cwd, cancel),
+        };
+        match said {
             Ok(out) => (out, false),
             Err(out) => (out, true),
         }

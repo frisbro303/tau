@@ -10,7 +10,7 @@
 resolver = "3"
 members = ["crates/host", "crates/app", "crates/protocol", "crates/sdk"]
 # Plugins build for wasm32-unknown-unknown, on their own.
-exclude = ["plugins", "crates/host/tests/plugin", "vendor"]
+exclude = ["plugins", "crates/host/tests/probe", "vendor"]
 default-members = ["crates/app"]
 
 [workspace.package]

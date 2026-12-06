@@ -81,6 +81,11 @@ impl Tree {
                 Some(loaded) => crate::plugins::report(&loaded),
                 None => "The plugins are still loading.".into(),
             })),
+            Cmd::Start { plugin, props } => {
+                self.queue.push_back((self.root, Msg::Start { plugin, props }));
+                None
+            }
+            Cmd::Answer(_) => None,
             Cmd::Save => self.save_session(at).err().map(|why| Msg::Failed(format!("Couldn't save the conversation: {why}"))),
         }
     }

@@ -221,6 +221,7 @@ impl Chat {
             Heard::Usage { context, written } => self.usage = Some((context, written)),
             Heard::Error(message) => self.push(Item::Error(message)),
             Heard::Done { left } => self.turn_ended(left, out),
+            Heard::Start { .. } => {}
         }
     }
 

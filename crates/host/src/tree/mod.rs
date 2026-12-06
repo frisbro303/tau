@@ -341,7 +341,11 @@ impl Tree {
             Event::Agent(at, incoming) => {
                 let Some(instance) = self.instances.get_mut(&at) else { return };
                 for (id, heard) in instance.agents.receive(incoming) {
-                    self.queue.push_back((at, Msg::Agent(id, heard)));
+                    let msg = match heard {
+                        Heard::Start { plugin, props } => (self.root, Msg::Start { plugin, props }),
+                        heard => (at, Msg::Agent(id, heard)),
+                    };
+                    self.queue.push_back(msg);
                 }
             }
             Event::Job(job) => {

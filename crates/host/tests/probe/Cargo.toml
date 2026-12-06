@@ -1,6 +1,7 @@
-# A session plugin for the tests (`tests/plugins.rs`), with a skill. Built for wasm32-unknown-unknown, outside the workspace.
+# The tests' plugin (`tests/plugins.rs`): a session, with tools and a skill. Built for
+# wasm32-unknown-unknown, outside the workspace.
 [package]
-name = "session"
+name = "probe"
 version = "0.1.0"
 edition = "2024"
 publish = false

@@ -55,11 +55,11 @@ crates/sdk       writing a session plugin the Elm way: an App, and app! to build
 crates/app       the gpui app: the tree drawn in one window, fields, editor, Typst rendering
 plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown)
 plugins/extended optional plugins, built and installed yourself
-wit/             plugin interfaces: plugin.wit (tools), app.wit (sessions)
+wit/             the plugin interface (app.wit)
 agent/           Node sidecar for the Claude Agent SDK
 ```
 
-A session plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, sets up their agents, saves them, and hands what's for the screen (fields, scrolling, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can do only what it's been granted (models, tools, the clipboard). The root is the built-in manager, written the same way, which owns the window.
+A plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, sets up their agents, saves them, and hands what's for the screen (fields, scrolling, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can do only what it's been granted (models, tools, the clipboard). The root is the built-in manager, written the same way, which owns the window.
 
 | Core | |
 | --- | --- |
@@ -77,7 +77,7 @@ The extended plugins are still written for the interface before this one, so tau
 
 ## Writing plugins
 
-Plugins link nothing, not even WASI, so they can only use the host interface. Any `.wasm` file in `~/.tau/plugins/` gets loaded. Tau asks you before running a new or changed plugin.
+There's one kind of plugin: it can show sessions, give every agent tools and skills, or both. Plugins link nothing, not even WASI, so they can only use the host interface. Any `.wasm` file in `~/.tau/plugins/` gets loaded. Tau asks you before running a new or changed plugin.
 
 ```sh
 rustup target add wasm32-unknown-unknown
