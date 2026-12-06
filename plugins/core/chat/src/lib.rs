@@ -18,14 +18,15 @@
 
 mod commands;
 mod items;
+mod source;
 
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tau_protocol::{
-    Agent, Cmd, Command, Entry, Fill, Flags, Frame, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown, Text, Tone,
-    View, When,
+    Agent, Cmd, Command, Color, Div, Entry, Flags, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown,
+    View, When, div, text,
 };
 use tau_sdk::App;
 
@@ -317,22 +318,31 @@ impl Chat {
     /// The conversation; under it what's waiting, and the prompt.
     fn layout(&self) -> Node {
         // The mathematical tau, as on the icon.
-        let empty = Node::Text(Text { text: "\u{1D70F}".into(), tone: Some(Tone::Dim), size: Some(44), ..Text::default() });
+        let empty = text("\u{1D70F}").color(Color::Dim).size(44).into();
         let placeholder = if self.working { WORKING_PLACEHOLDER } else { IDLE_PLACEHOLDER };
-        let mut footer = self.waiting();
-        footer.push(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
-        let rule = Some(if self.working { Tone::Accent } else { Tone::Border });
-        let footer = Node::Frame(Frame { children: footer, fill: Some(Fill::Surface), pad: (16, 12), gap: 8, rule, ..Frame::default() });
-        Node::Column(vec![Node::Blocks { empty: Some(Box::new(empty)) }, footer])
+        let footer = div()
+            .fill(Color::Surface)
+            .pad(16, 12)
+            .gap(8)
+            .rule(if self.working { Color::Accent } else { Color::Border })
+            .children(self.waiting())
+            .child(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
+        div().grow().child(Node::Blocks { empty: Some(Box::new(empty)) }).child(footer).into()
     }
 
     /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
-    fn waiting(&self) -> Vec<Node> {
-        let row = |label: String, text: &str, send: String, withdraw: String| {
-            let said = |text: &str, tone, width, grow| Node::Text(Text { text: text.into(), tone: Some(tone), small: true, width, grow, ..Text::default() });
-            let button = |label: &str, press| Node::Button { label: label.into(), press };
-            let children = vec![said(&label, Tone::Dim, Some(76), false), said(text, Tone::Muted, None, true), button("send now", send), button("×", withdraw)];
-            Node::Row { children, gap: 12, center: true }
+    fn waiting(&self) -> Vec<Div> {
+        let row = |label: String, said: &str, send: String, withdraw: String| {
+            let button = |label: &str, press| div().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
+            div()
+                .row()
+                .gap(12)
+                .center()
+                .size(13)
+                .child(text(label).color(Color::Dim).width(76))
+                .child(text(said).color(Color::Muted).grow())
+                .child(button("send now", send))
+                .child(button("×", withdraw))
         };
         let steers = self.queued.iter().enumerate().map(|(ix, text)| row("next step".into(), text, "send".into(), format!("unsteer:{ix}")));
         let followups = self.followups.iter().enumerate().map(|(ix, text)| row(format!("queued {}", ix + 1), text, format!("send:{ix}"), format!("drop:{ix}")));
@@ -340,16 +350,14 @@ impl Chat {
     }
 
     fn status(&self) -> Node {
-        let said = |text: String, tone: Option<Tone>| Node::Text(Text { text, tone: tone.or(Some(Tone::Dim)), small: true, ..Text::default() });
-        let jobs = (self.jobs > 0).then(|| said(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" }), Some(Tone::Accent)));
-        let status = match (self.working, self.usage) {
-            (true, _) if self.stopping.is_some() => Some(said("stopping…".into(), None)),
-            (true, _) => Some(Node::Since { before: "working… ".into(), at: self.turn_started, tone: Tone::Dim }),
-            (false, Some((context, written))) => Some(said(format!("context {} · written {}", tokens(context), tokens(written)), None)),
+        let jobs = (self.jobs > 0).then(|| text(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" })).color(Color::Accent).into());
+        let status: Option<Node> = match (self.working, self.usage) {
+            (true, _) if self.stopping.is_some() => Some(text("stopping…").into()),
+            (true, _) => Some(div().row().child(text("working… ")).child(Node::Clock { since: self.turn_started }).into()),
+            (false, Some((context, written))) => Some(text(format!("context {} · written {}", tokens(context), tokens(written))).into()),
             (false, None) => None,
         };
-        let children = [jobs, status, Some(said(self.model.clone(), None))].into_iter().flatten().collect();
-        Node::Row { children, gap: 12, center: false }
+        div().row().gap(12).size(13).color(Color::Dim).children([jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
     }
 
     fn submit(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
@@ -607,7 +615,7 @@ mod tests {
         let mut chat = fresh();
         send(&mut chat, "go", When::Next);
         let call = hear(&mut chat, Heard::ToolCall { id: "t".into(), name: "bash".into(), summary: "seq 20".into() }, 1000);
-        assert!(shown(&call).contains("Since"));
+        assert!(shown(&call).contains("Clock { since: 1000 }"));
         let output = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
         let result = hear(&mut chat, Heard::ToolResult { id: "t".into(), output, error: false }, 3500);
         assert!(shown(&result).contains("2.5s") && shown(&result).contains("12 more lines"));

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::Entity;
 use tau_host::tree::Opening;
-use tau_protocol::{Child as Declared, Cmd, Flags, Plugin, Step, View as Shape};
+use tau_protocol::{Child as Declared, Cmd, Flags, Plugin, Step, View as Shape, div};
 
 use super::*;
 
@@ -104,28 +104,22 @@ fn laid(ui: Node) -> Option<Shape> {
 #[gpui::test]
 fn what_a_plugin_shows_is_drawn_and_what_happens_in_it_is_told(cx: &mut gpui::TestAppContext) {
     let script = Script::default();
-    let text = |text: &str| Node::Text(Text { text: text.into(), ..Text::default() });
-    let all = Node::Row {
-        children: vec![
-            text("name"),
-            Node::Code { text: "ls".into(), lang: None, tone: Tone::Accent },
-            Node::Since { before: "for ".into(), at: 0, tone: Tone::Dim },
-            Node::Button { label: "go".into(), press: "go".into() },
-        ],
-        gap: 8,
-        center: true,
-    };
-    let framed = Node::Frame(Frame {
-        children: vec![all.clone(), Node::Typst("*a*".into()), Node::Diff { text: "+a".into(), lang: None }],
-        press: Some("open".into()),
-        ..Default::default()
-    });
-    let ui = Node::Column(vec![
-        Node::Blocks { empty: Some(Box::new(text("τ"))) },
-        Node::Frame(Frame { children: vec![all.clone(), Node::Field { id: "say".into(), placeholder: "Say…".into() }], rule: Some(Tone::Border), ..Default::default() }),
-        Node::Row { children: vec![all], gap: 8, center: true },
-    ]);
-    let blocks = vec![tau_sdk::block(7, framed, true), tau_sdk::block(8, Node::Typst("bc".into()), true)];
+    let all = div()
+        .row()
+        .gap(8)
+        .center()
+        .child(text("name"))
+        .child(Node::Typst { source: "#raw(\"ls\")".into(), whole: true })
+        .child(Node::Clock { since: 0 })
+        .child(div().child(text("go")).press("go").hover(Color::User));
+    let framed = div().child(all.clone()).child(Node::Typst { source: "*a*".into(), whole: false }).press("open").fill(Color::Passed);
+    let ui = div()
+        .grow()
+        .child(Node::Blocks { empty: Some(Box::new(text("τ").size(44).into())) })
+        .child(div().child(all.clone()).child(Node::Field { id: "say".into(), placeholder: "Say…".into() }).rule(Color::Border))
+        .child(div().row().child(all).child(div().child(text("floating")).float(40)))
+        .into();
+    let blocks = vec![tau_sdk::block(7, framed.into(), true), tau_sdk::block(8, Node::Typst { source: "bc".into(), whole: false }, true)];
     *script.shape.lock().unwrap() = Shape { ui: Some(ui), blocks, ..Shape::default() };
     let (tau, at, cx) = scripted(&script, cx);
     cx.run_until_parked();
@@ -143,7 +137,7 @@ fn what_a_plugin_shows_is_drawn_and_what_happens_in_it_is_told(cx: &mut gpui::Te
 fn a_field_floating_over_a_session_has_its_own_enter_and_escape(cx: &mut gpui::TestAppContext) {
     let script = Script::default();
     let field = Node::Field { id: "ask".into(), placeholder: String::new() };
-    *script.shape.lock().unwrap() = laid(Node::Over { under: Box::new(Node::Blocks { empty: None }), over: Box::new(field) }).unwrap();
+    *script.shape.lock().unwrap() = laid(div().grow().child(Node::Blocks { empty: None }).child(div().child(field).float(40)).into()).unwrap();
     let (_, _, cx) = scripted(&script, cx);
     cx.simulate_keystrokes("x enter escape");
     let told = script.told();
@@ -234,7 +228,7 @@ fn a_plugin_answering_late_on_its_thread_leaves_what_was_typed_since(cx: &mut gp
 fn what_is_typed_goes_to_the_field_last_asked_for_or_come_and_back_when_it_goes(cx: &mut gpui::TestAppContext) {
     let script = Script::default();
     let field = |id: &str| Node::Field { id: id.into(), placeholder: String::new() };
-    let column = |ids: &[&str]| laid(Node::Column(ids.iter().map(|id| field(id)).collect()));
+    let column = |ids: &[&str]| laid(div().grow().children(ids.iter().map(|id| field(id))).into());
     *script.shape.lock().unwrap() = column(&["prompt"]).unwrap();
     let (tau, at, cx) = scripted(&script, cx);
     let typing_in = |tau: &Entity<Tau>, cx: &mut gpui::VisualTestContext| {

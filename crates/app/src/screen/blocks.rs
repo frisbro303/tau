@@ -98,12 +98,7 @@ pub(super) fn placed<'a>(node: &'a Node, children: &mut Vec<String>, blocks: &mu
     match node {
         Node::Child { id } => children.push(id.clone()),
         Node::Blocks { empty } => *blocks = Some(empty.as_deref()),
-        Node::Row { children: all, .. } | Node::Column(all) => all.iter().for_each(|child| placed(child, children, blocks)),
-        Node::Frame(frame) => frame.children.iter().for_each(|child| placed(child, children, blocks)),
-        Node::Over { under, over } => {
-            placed(under, children, blocks);
-            placed(over, children, blocks);
-        }
+        Node::Div(div) => div.children.iter().for_each(|child| placed(child, children, blocks)),
         _ => {}
     }
 }

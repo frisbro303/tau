@@ -141,8 +141,13 @@ fn hex(color: Hsla) -> String {
 }
 
 fn look(width: f32, scale: f32, zoom: f32, t: &Theme) -> Look {
-    let colors =
-        [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent].into_iter().chain(t.syntax).map(hex).collect();
+    let theirs = [t.dim, t.danger, t.background, t.surface, t.user_message, t.tool_pending, t.tool_success, t.tool_error];
+    let colors = [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent]
+        .into_iter()
+        .chain(t.syntax)
+        .chain(theirs)
+        .map(hex)
+        .collect();
     Look {
         width: (width / zoom).max(100.).round() as u32,
         zoom_x100: (zoom * 100.).round() as u32,
@@ -177,73 +182,11 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
     shown
 }
 
-/// `text` as code, whole (a tool's command, or what it said): in `lang`'s colors, or
-/// all in `color`; `width` pixels wide in `window`, at its zoom, and kept as `slot`.
-pub fn code(slot: &str, text: &str, lang: Option<&str>, color: Hsla, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
+/// `source`, typeset whole, as one page with no margin (a tool's command, say): `width` pixels
+/// wide in `window`, at its zoom, and kept as `slot`.
+pub fn whole(slot: &str, source: &str, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
     let look = Look { bare: true, ..look(width, window.scale_factor(), crate::zoom::get(), t) };
-    let text = text.trim_end();
-    piece(&mut state(), slot.to_string(), code_source(text, lang, color), text, false, &look)
-}
-
-pub fn diff(slot: &str, diff: &str, lang: Option<&str>, width: f32, window: &gpui::Window, t: &Theme) -> Shown {
-    let look = Look { bare: true, ..look(width, window.scale_factor(), crate::zoom::get(), t) };
-    piece(&mut state(), slot.to_string(), diff_source(diff, lang, t), diff, false, &look)
-}
-
-fn diff_source(diff: &str, lang: Option<&str>, t: &Theme) -> String {
-    let (mut marks, mut code) = (String::new(), Vec::new());
-    for line in diff.lines() {
-        let (mark, text) = match line.chars().next() {
-            Some('@') => ("@", "⋯"),
-            Some(mark @ ('+' | '-')) => (if mark == '+' { "+" } else { "-" }, &line[1..]),
-            Some(' ') => (" ", &line[1..]),
-            _ => (" ", line),
-        };
-        marks.push_str(&format!("\"{mark}\", "));
-        code.push(text);
-    }
-    let lang = lang.map(|lang| format!("lang: {}, ", typst_string(lang))).unwrap_or_default();
-    format!(
-        "#let marks = ({marks})\n\
-         #let band(mark) = if mark == \"+\" {{ rgb(\"#{added}\") }} else if mark == \"-\" {{ rgb(\"#{removed}\") }} else {{ none }}\n\
-         #let sign(mark) = text(fill: rgb(\"#{dim}\"), if mark == \"@\" {{ \" \" }} else {{ mark }})\n\
-         #show raw.where(block: true): it => grid(\n\
-         columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, default: \" \")),\n\
-         ..it.lines.map(line => (sign(marks.at(line.number - 1, default: \" \")), line)).flatten(),\n\
-         )\n\
-         #raw(block: true, {lang}{code})",
-        added = hex(t.tool_success),
-        removed = hex(t.tool_error),
-        dim = hex(t.dim),
-        code = typst_string(&code.join("\n")),
-    )
-}
-
-/// The Typst for [`code`].
-fn code_source(text: &str, lang: Option<&str>, color: Hsla) -> String {
-    let quoted = typst_string(text);
-    match lang {
-        Some(lang) => format!("#raw(block: true, lang: {}, {quoted})", typst_string(lang)),
-        None => format!("#set raw(theme: none)\n#text(fill: rgb(\"#{}\"), raw(block: true, {quoted}))", hex(color)),
-    }
-}
-
-/// `text` as a Typst string literal.
-fn typst_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            '\t' => out.push_str("    "),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    piece(&mut state(), slot.to_string(), source.to_string(), source, false, &look)
 }
 
 /// Piece `name` (`typst`, from `text`; `writing`: still coming), as it's been typeset,
@@ -490,9 +433,22 @@ fn preamble(look: &Look) -> String {
          {code_block}\n\
          #set table(stroke: 0.5pt + {border}, inset: 7pt)\n\
          #set list(marker: text(fill: {accent})[•])\n\
-         #set enum(numbering: n => text(fill: {accent})[#n.])\n",
+         #set enum(numbering: n => text(fill: {accent})[#n.])\n\
+         #let tau = (foreground: {fg}, muted: {muted}, dim: {dim}, accent: {accent}, danger: {danger}, warning: {warning}, \
+         success: {success}, link: {link}, border: {border}, background: {background}, surface: {surface}, user: {user}, \
+         pending: {pending}, passed: {passed}, failed: {failed})\n",
         width = look.width,
         accent = c(7),
+        warning = c(10),
+        success = c(12),
+        dim = c(14),
+        danger = c(15),
+        background = c(16),
+        surface = c(17),
+        user = c(18),
+        pending = c(19),
+        passed = c(20),
+        failed = c(21),
         code_block = if look.bare {
             format!("#set page(margin: (x: 0pt, top: 0pt, bottom: {BELOW}pt))")
         } else {
@@ -504,7 +460,7 @@ fn preamble(look: &Look) -> String {
 /// The code's colors, pi's, as the theme Typst highlights raw blocks with.
 fn tm_theme(look: &Look) -> String {
     let fg = &look.colors[0];
-    let s = &look.colors[8..];
+    let s = &look.colors[8..14];
     let rule = |scope: &str, color: &str| {
         format!("<dict><key>scope</key><string>{scope}</string><key>settings</key><dict><key>foreground</key><string>#{color}</string></dict></dict>")
     };
@@ -789,12 +745,14 @@ mod tests {
         let theme = crate::theme::dark();
         let mut doc = world::Doc::new();
         let look = Look { bare: true, ..look(800., 1., 1., &theme) };
-        let command = "cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more\nls\tx";
-        let page = doc.typeset(&code_source(command, Some("bash"), theme.accent), &look).unwrap();
+        let command = r#"#raw(block: true, lang: "bash", "cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more\nls    x")"#;
+        let page = doc.typeset(command, &look).unwrap();
         let lines: Vec<String> = (1..=2).map(|n| page.glyphs.iter().filter(|g| g.line == n).map(|g| g.text.as_str()).collect()).collect();
         assert_eq!(lines, ["cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more", "ls    x"]);
         assert!(page.height < 40., "two lines, no box around them: {}", page.height);
-        assert!(doc.typeset(&code_source("plain #text $ [", None, theme.dim), &look).is_ok(), "markup in it is only text");
+        let plain = r#"#set raw(theme: none)
+#text(fill: tau.dim, raw(block: true, "plain #text $ ["))"#;
+        assert!(doc.typeset(plain, &look).is_ok(), "markup in it is only text, in the theme's colors");
     }
 
     /// A page ends below its last line's descenders, not at its baseline.
@@ -809,8 +767,8 @@ mod tests {
             ("heading", doc.typeset("= Typography", &reply)),
             ("list", doc.typeset("- jumpy", &reply)),
             ("inline code", doc.typeset("see `typeset.rs`", &reply)),
-            ("tool", doc.typeset(&code_source("grep -rn typography", Some("bash"), theme.accent), &bare)),
-            ("output", doc.typeset(&code_source("a\npygmy_jq", None, theme.dim), &bare)),
+            ("tool", doc.typeset(r#"#raw(block: true, lang: "bash", "grep -rn typography")"#, &bare)),
+            ("output", doc.typeset("#set raw(theme: none)\n#text(fill: tau.dim, raw(block: true, \"a\\npygmy_jq\"))", &bare)),
         ];
         for (what, page) in pages {
             let page = page.unwrap();
@@ -891,8 +849,15 @@ mod tests {
     fn a_diff_is_typeset_with_its_marks_and_nothing_lost() {
         let t = crate::theme::dark();
         let look = Look { bare: true, ..look(500., 1., 1., &t) };
-        let diff = "@@ -1,2 +1,2 @@\n fn a() {}\n-let x = 1;\n+let x = \"two\";\n";
-        let page = world::Doc::new().typeset(&diff_source(diff, Some("rs"), &t), &look).unwrap();
+        let diff = r#"#let marks = ("@", " ", "-", "+", )
+#let band(mark) = if mark == "+" { tau.passed } else if mark == "-" { tau.failed } else { none }
+#let sign(mark) = text(fill: tau.dim, if mark == "@" { " " } else { mark })
+#show raw.where(block: true): it => grid(
+columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, default: " ")),
+..it.lines.map(line => (sign(marks.at(line.number - 1, default: " ")), line)).flatten(),
+)
+#raw(block: true, lang: "rs", "⋯\nfn a() {}\nlet x = 1;\nlet x = \"two\";")"#;
+        let page = world::Doc::new().typeset(diff, &look).unwrap();
         let text: String = page.glyphs.iter().map(|g| g.text.as_str()).collect::<String>().replace([' ', '\u{a0}'], "");
         assert_eq!(text, "⋯fna(){}-letx=1;+letx=\"two\";");
     }

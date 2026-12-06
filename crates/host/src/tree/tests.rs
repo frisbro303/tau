@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use tau_protocol::{Flags, Key, Message, Shown, Step, Text, To, View as Shape};
+use tau_protocol::{Flags, Key, Message, Shown, Step, To, View as Shape, text};
 
 use super::*;
 
@@ -101,14 +101,14 @@ fn names(tree: &Tree, at: Id) -> Vec<String> {
 #[test]
 fn what_a_plugin_shows_is_kept_and_what_the_screen_does_handed_out() {
     let script = Script::default();
-    let text = |text: &str| Node::Text(Text { text: text.into(), ..Text::default() });
-    let ui = Node::Column(vec![Node::Blocks { empty: Some(Box::new(text("τ"))) }, Node::Field { id: "say".into(), placeholder: "Say…".into() }]);
-    let blocks = vec![tau_sdk::block(7, text("a"), true), tau_sdk::block(8, Node::Typst("bc".into()), true)];
+    let typst = |source: &str| Node::Typst { source: source.into(), whole: false };
+    let ui: Node = tau_protocol::div().child(Node::Blocks { empty: Some(Box::new(text("τ").into())) }).child(Node::Field { id: "say".into(), placeholder: "Say…".into() }).into();
+    let blocks = vec![tau_sdk::block(7, text("a").into(), true), tau_sdk::block(8, typst("bc"), true)];
     *script.shape.lock().unwrap() = Shape { ui: Some(ui.clone()), blocks, ..Shape::default() };
     let (mut tree, root) = rooted(&script, vec![]);
     let instance = tree.get(root).unwrap();
     assert_eq!(instance.ui(), Some(&ui));
-    assert!(matches!(&instance.blocks()[1].node, Node::Typst(source) if source == "bc"));
+    assert!(matches!(&instance.blocks()[1].node, Node::Typst { source, .. } if source == "bc"));
     assert!(tree.blank(root), "nothing to save");
     assert!(tree.take_out().contains(&Out::Laid(root)));
     tree.tell(root, Msg::Typed { field: "say".into(), text: "hi".into() });
@@ -122,13 +122,13 @@ fn what_a_plugin_shows_is_kept_and_what_the_screen_does_handed_out() {
 #[test]
 fn a_block_told_as_it_was_stays_as_it_was() {
     let script = Script::default();
-    *script.shape.lock().unwrap() = Shape { blocks: vec![tau_sdk::block(1, Node::Typst("a".into()), false)], ..Shape::default() };
+    *script.shape.lock().unwrap() = Shape { blocks: vec![tau_sdk::block(1, Node::Typst { source: "a".into(), whole: false }, false)], ..Shape::default() };
     let (mut tree, root) = rooted(&script, vec![]);
     tree.take_out();
     let kept = Shown { id: 1, growing: false, node: None };
-    go(&mut tree, root, &script, vec![], Some(Shape { blocks: vec![kept, tau_sdk::block(2, Node::Typst("b".into()), true)], ..Shape::default() }));
+    go(&mut tree, root, &script, vec![], Some(Shape { blocks: vec![kept, tau_sdk::block(2, Node::Typst { source: "b".into(), whole: false }, true)], ..Shape::default() }));
     let blocks = tree.get(root).unwrap().blocks();
-    assert!(matches!(&blocks[0].node, Node::Typst(source) if source == "a"));
+    assert!(matches!(&blocks[0].node, Node::Typst { source, .. } if source == "a"));
     assert_eq!(blocks.len(), 2);
     assert!(!tree.take_out().contains(&Out::Reset(root)), "added to");
     go(&mut tree, root, &script, vec![], Some(Shape::default()));

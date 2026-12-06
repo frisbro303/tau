@@ -119,12 +119,7 @@ pub(super) struct Field {
 pub(super) fn fields_in(node: &Node, out: &mut Vec<(String, String)>) {
     match node {
         Node::Field { id, placeholder } => out.push((id.clone(), placeholder.clone())),
-        Node::Row { children, .. } | Node::Column(children) => children.iter().for_each(|child| fields_in(child, out)),
-        Node::Frame(frame) => frame.children.iter().for_each(|child| fields_in(child, out)),
-        Node::Over { under, over } => {
-            fields_in(under, out);
-            fields_in(over, out);
-        }
+        Node::Div(div) => div.children.iter().for_each(|child| fields_in(child, out)),
         _ => {}
     }
 }

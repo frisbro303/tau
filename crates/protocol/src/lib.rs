@@ -201,119 +201,228 @@ pub enum Heard {
 
 pub type BlockId = u64;
 
+/// A color of tau's theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Tone {
+pub enum Color {
     Foreground,
     Muted,
     Dim,
     Accent,
     Danger,
-    Border,
     Warning,
     Success,
     Link,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Fill {
-    User,
-    Pending,
-    Success,
-    Failure,
+    Border,
     Background,
     Surface,
+    /// What the user said, behind it.
+    User,
+    /// Behind a tool call: running, done, failed.
+    Pending,
+    Passed,
+    Failed,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Round {
-    #[default]
-    None,
-    Small,
-    Medium,
+/// What's drawn: gpui's elements, plain. A [`Div`] lays out what's in it as flexbox does, one
+/// under another or in a row, and sets how the text in it looks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Node {
+    Div(Div),
+    Text(Text),
+    /// Typst, typeset as wide as it's given: a reply, a block at a time (as it grows, while
+    /// its block does); or `whole`, as one page with no margin (code, say). Its source can use
+    /// the theme's colors, as `tau.accent` and so on.
+    Typst { source: String, whole: bool },
+    /// How long since `since` (milliseconds since tau started), going on.
+    Clock { since: u64 },
+    /// Text to type in: told as it changes, and when Enter's pressed.
+    Field { id: String, placeholder: String },
+    /// The child `id`.
+    Child { id: String },
+    /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
+    Blocks { empty: Option<Box<Node>> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Div {
+    pub children: Vec<Node>,
+    /// Side by side; else one under another.
+    pub row: bool,
+    pub gap: u16,
+    /// Room inside it: across, and down.
+    pub pad: (u16, u16),
+    /// It takes the room there is: in a row, shared with the others that do.
+    pub grow: bool,
+    pub width: Option<u16>,
+    /// What's in it lined up on their middles.
+    pub center: bool,
+    /// Over what's before it in the one it's in, `top` down from its top, in the middle.
+    pub float: Option<u16>,
+    pub fill: Option<Color>,
+    pub border: Option<Color>,
+    /// A line along its top.
+    pub rule: Option<Color>,
+    pub round: u8,
+    pub shadow: bool,
+    /// Told as `Pressed` when it's clicked.
+    pub press: Option<String>,
+    pub hover: Option<Color>,
+    /// How the text in it looks, unless the text says.
+    pub color: Option<Color>,
+    pub size: Option<u8>,
+    pub bold: bool,
+    pub mono: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Text {
     pub text: String,
-    pub tone: Option<Tone>,
-    pub bold: bool,
-    pub small: bool,
-    /// In points, if not the usual.
+    pub color: Option<Color>,
     pub size: Option<u8>,
-    pub width: Option<u16>,
+    pub bold: bool,
+    /// In a row, it takes the room there is; or it's this wide.
     pub grow: bool,
-    pub room: u8,
+    pub width: Option<u16>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Frame {
-    pub children: Vec<Node>,
-    pub fill: Option<Fill>,
-    pub pad: (u8, u8),
-    pub top: u8,
-    pub gap: u8,
-    pub round: Round,
-    pub mono: bool,
-    pub press: Option<String>,
-    /// A line along its top.
-    pub rule: Option<Tone>,
+/// A box, to build on as gpui's `div()` is.
+pub fn div() -> Div {
+    Div::default()
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Node {
-    Text(Text),
-    Typst(String),
-    Code {
-        text: String,
-        lang: Option<String>,
-        tone: Tone,
-    },
-    Diff {
-        text: String,
-        lang: Option<String>,
-    },
-    Since {
-        before: String,
-        at: u64,
-        tone: Tone,
-    },
-    Button {
-        label: String,
-        press: String,
-    },
-    /// Side by side, from its start, as wide as it's given. Each is as wide as it needs, but
-    /// those that grow (see [`Node::grows`]) share the room that's left, equally. `center`
-    /// lines them up on their middles, not their tops.
-    Row {
-        children: Vec<Node>,
-        gap: u8,
-        center: bool,
-    },
-    /// In a row, the room that's left: what's after it is at the row's end.
-    Space,
-    /// One under another (with `gap`), in a box. In a row, it's as wide as what's in it.
-    Frame(Frame),
-    /// Takes the height there is, its children one under another: blocks, sessions and what's
-    /// over them in it take what's left.
-    Column(Vec<Node>),
-    /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
-    Blocks {
-        empty: Option<Box<Node>>,
-    },
-    /// The child `id`.
-    Child {
-        id: String,
-    },
-    /// `over` floating on top of `under`.
-    Over {
-        under: Box<Node>,
-        over: Box<Node>,
-    },
-    /// Text to type in: told as it changes, and when Enter's pressed.
-    Field {
-        id: String,
-        placeholder: String,
-    },
+pub fn text(text: impl Into<String>) -> Text {
+    Text { text: text.into(), ..Text::default() }
+}
+
+impl Div {
+    pub fn child(mut self, child: impl Into<Node>) -> Self {
+        self.children.push(child.into());
+        self
+    }
+
+    pub fn children<N: Into<Node>>(mut self, children: impl IntoIterator<Item = N>) -> Self {
+        self.children.extend(children.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn row(self) -> Self {
+        Self { row: true, ..self }
+    }
+
+    pub fn gap(self, gap: u16) -> Self {
+        Self { gap, ..self }
+    }
+
+    pub fn pad(self, across: u16, down: u16) -> Self {
+        Self { pad: (across, down), ..self }
+    }
+
+    pub fn grow(self) -> Self {
+        Self { grow: true, ..self }
+    }
+
+    pub fn width(self, width: u16) -> Self {
+        Self { width: Some(width), ..self }
+    }
+
+    pub fn center(self) -> Self {
+        Self { center: true, ..self }
+    }
+
+    pub fn float(self, top: u16) -> Self {
+        Self { float: Some(top), ..self }
+    }
+
+    pub fn fill(self, fill: impl Into<Option<Color>>) -> Self {
+        Self { fill: fill.into(), ..self }
+    }
+
+    pub fn border(self, border: Color) -> Self {
+        Self { border: Some(border), ..self }
+    }
+
+    pub fn rule(self, rule: Color) -> Self {
+        Self { rule: Some(rule), ..self }
+    }
+
+    pub fn round(self, round: u8) -> Self {
+        Self { round, ..self }
+    }
+
+    pub fn shadow(self) -> Self {
+        Self { shadow: true, ..self }
+    }
+
+    pub fn press(self, press: impl Into<String>) -> Self {
+        Self { press: Some(press.into()), ..self }
+    }
+
+    pub fn hover(self, hover: Color) -> Self {
+        Self { hover: Some(hover), ..self }
+    }
+
+    pub fn color(self, color: Color) -> Self {
+        Self { color: Some(color), ..self }
+    }
+
+    pub fn size(self, size: u8) -> Self {
+        Self { size: Some(size), ..self }
+    }
+
+    pub fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+
+    pub fn mono(self) -> Self {
+        Self { mono: true, ..self }
+    }
+}
+
+impl Text {
+    pub fn color(self, color: Color) -> Self {
+        Self { color: Some(color), ..self }
+    }
+
+    pub fn size(self, size: u8) -> Self {
+        Self { size: Some(size), ..self }
+    }
+
+    pub fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+
+    pub fn grow(self) -> Self {
+        Self { grow: true, ..self }
+    }
+
+    pub fn width(self, width: u16) -> Self {
+        Self { width: Some(width), ..self }
+    }
+}
+
+impl From<Div> for Node {
+    fn from(div: Div) -> Node {
+        Node::Div(div)
+    }
+}
+
+impl From<Text> for Node {
+    fn from(text: Text) -> Node {
+        Node::Text(text)
+    }
+}
+
+impl Node {
+    /// Whether it takes the room a row has: what's marked to, fields, blocks, children and
+    /// what's typeset.
+    pub fn grows(&self) -> bool {
+        match self {
+            Node::Div(div) => div.grow,
+            Node::Text(text) => text.grow,
+            Node::Field { .. } | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } => true,
+            Node::Clock { .. } => false,
+        }
+    }
 }
 
 pub fn elapsed(ms: u64, done: bool) -> String {
@@ -494,28 +603,6 @@ pub struct Entry {
     pub one: bool,
 }
 
-impl Node {
-    /// Whether it takes what room a row has: fields, blocks, sessions,
-    /// what's typeset (replies, code, diffs), text marked to, and space; and whatever has
-    /// one of these in it. The rest are as wide as they need.
-    pub fn grows(&self) -> bool {
-        match self {
-            Node::Text(text) => text.grow,
-            Node::Row { children, .. } | Node::Column(children) => children.iter().any(Node::grows),
-            Node::Frame(frame) => frame.children.iter().any(Node::grows),
-            Node::Over { under, .. } => under.grows(),
-            Node::Field { .. }
-            | Node::Blocks { .. }
-            | Node::Child { .. }
-            | Node::Typst(_)
-            | Node::Code { .. }
-            | Node::Diff { .. }
-            | Node::Space => true,
-            Node::Since { .. } | Node::Button { .. } => false,
-        }
-    }
-}
-
 /// A plugin's instance: started, told what happens, and saved.
 pub trait Plugin {
     fn name(&self) -> &str;
@@ -530,7 +617,7 @@ pub trait Plugin {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, Node, Text};
+    use super::{Node, div, text};
 
     #[test]
     fn a_plugin_is_refused_only_for_another_major() {
@@ -539,11 +626,9 @@ mod tests {
     }
 
     #[test]
-    fn in_a_row_what_grows_is_what_has_room_to_fill_in_it() {
-        let text = |grow| Node::Text(Text { text: "a".into(), grow, ..Text::default() });
-        let framed = |children| Node::Frame(Frame { children, ..Frame::default() });
-        assert!(!framed(vec![text(false)]).grows(), "a frame is as wide as what's in it");
-        assert!(framed(vec![Node::Row { children: vec![text(false), Node::Space], gap: 0, center: false }]).grows());
-        assert!(Node::Field { id: "f".into(), placeholder: String::new() }.grows());
+    fn what_takes_the_room_in_a_row_is_what_says_so_and_what_fills() {
+        assert!(!Node::from(div().child(text("a"))).grows() && Node::from(div().grow()).grows());
+        assert!(Node::from(text("a").grow()).grows() && !Node::from(text("a")).grows());
+        assert!(Node::Field { id: "f".into(), placeholder: String::new() }.grows() && !Node::Clock { since: 0 }.grows());
     }
 }

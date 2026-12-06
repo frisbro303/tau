@@ -13,7 +13,7 @@ impl Tree {
         self.show_blocks(at, blocks);
         self.own(at, children);
         self.set_up(at, agents);
-        let ui = ui.unwrap_or(Node::Column(vec![]));
+        let ui = ui.unwrap_or_else(|| tau_protocol::div().grow().into());
         let Some(instance) = self.instances.get_mut(&at) else { return };
         if instance.ui.as_ref() != Some(&ui) {
             instance.ui = Some(ui);
@@ -77,9 +77,7 @@ impl Tree {
 pub fn shown_child(node: &Node) -> Option<String> {
     match node {
         Node::Child { id, .. } => Some(id.clone()),
-        Node::Row { children, .. } | Node::Column(children) => children.iter().find_map(shown_child),
-        Node::Frame(frame) => frame.children.iter().find_map(shown_child),
-        Node::Over { under, .. } => shown_child(under),
+        Node::Div(div) => div.children.iter().filter(|child| !matches!(child, Node::Div(over) if over.float.is_some())).find_map(shown_child),
         _ => None,
     }
 }

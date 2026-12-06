@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::plugins::Resident;
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Fill, Flags, Frame, Manifest, Msg, Node, Plugin, Step, Text, Tone, View};
+use tau_protocol::{Cmd, Color, Flags, Manifest, Msg, Node, Plugin, Step, View, div, text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Available {
@@ -206,10 +206,9 @@ impl Sandboxed {
             return Step::default();
         }
         let why = self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default();
-        let text = format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name);
-        let said = Node::Text(Text { text, tone: Some(Tone::Danger), ..Text::default() });
-        let node = Node::Frame(Frame { children: vec![said], fill: Some(Fill::Failure), pad: (12, 8), ..Frame::default() });
-        let view = View { ui: Some(Node::Column(vec![Node::Blocks { empty: None }])), blocks: vec![tau_protocol::Shown { id: 0, growing: false, node: Some(node) }], ..View::default() };
+        let said = text(format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name)).color(Color::Danger);
+        let node = div().child(said).fill(Color::Failed).pad(12, 8).into();
+        let view = View { ui: Some(div().grow().child(Node::Blocks { empty: None }).into()), blocks: vec![tau_protocol::Shown { id: 0, growing: false, node: Some(node) }], ..View::default() };
         Step { cmds: vec![], view: Some(view) }
     }
 
@@ -315,7 +314,7 @@ mod tests {
         let (dir, plugin) = scratch("another", b"\0asm\x01\0\0\0");
         let mut inside = plugin.open();
         let first = inside.init(Flags::default(), 0);
-        assert!(matches!(&first.view.as_ref().unwrap().ui, Some(Node::Column(laid)) if laid == &[Node::Blocks { empty: None }]), "{first:?}");
+        assert!(matches!(&first.view.as_ref().unwrap().ui, Some(Node::Div(laid)) if laid.children == [Node::Blocks { empty: None }]), "{first:?}");
         assert!(said(&first).contains("built for another version of tau: relaunch tau"));
         assert_eq!(inside.update(Msg::Closing, 0), Step::default(), "said once");
         assert!(!fits(&plugin.file));

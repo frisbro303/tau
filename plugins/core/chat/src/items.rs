@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use tau_protocol::{Fill, Frame, Node, Round, Text, Tone, elapsed};
+use tau_protocol::{Color, Node, Text, div, elapsed};
+
+use crate::source;
 
 /// A tool's output, folded, shows this many lines.
 const FOLDED_LINES: usize = 8;
@@ -28,15 +30,12 @@ pub struct Tool {
 
 impl Item {
     pub fn node(&self, ix: usize) -> Node {
-        let plain = |text: &str, tone, small| Node::Text(Text { text: text.into(), tone, small, ..Text::default() });
-        let line = |child| Node::Frame(Frame { children: vec![child], pad: (4, 0), ..Frame::default() });
+        let line = |child: Node| div().pad(4, 0).child(child).into();
         match self {
-            Item::User(text) => {
-                Node::Frame(Frame { children: vec![plain(text, None, false)], fill: Some(Fill::User), pad: (12, 8), round: Round::Medium, ..Frame::default() })
-            }
-            Item::Reply(text) => line(Node::Typst(text.clone())),
-            Item::Error(text) => line(plain(text, Some(Tone::Danger), false)),
-            Item::Note(text) => line(plain(text, Some(Tone::Dim), true)),
+            Item::User(text) => div().fill(Color::User).pad(12, 8).round(6).child(said(text)).into(),
+            Item::Reply(text) => line(Node::Typst { source: text.clone(), whole: false }),
+            Item::Error(text) => line(said(text).color(Color::Danger).into()),
+            Item::Note(text) => line(said(text).color(Color::Dim).size(13).into()),
             Item::Tool(tool) => tool.node(ix),
         }
     }
@@ -72,40 +71,44 @@ impl Item {
 impl Tool {
     fn node(&self, ix: usize) -> Node {
         let command = if self.open { self.summary.clone() } else { first_line(&self.summary) };
-        let clock = match self.took {
-            Some(took) => Node::Text(Text { text: elapsed(took, true), tone: Some(Tone::Dim), room: 9, ..Text::default() }),
-            None => Node::Since { before: String::new(), at: self.started, tone: Tone::Dim },
+        let clock: Node = match self.took {
+            Some(took) => said(&elapsed(took, true)).color(Color::Dim).width(66).into(),
+            None => div().color(Color::Dim).child(Node::Clock { since: self.started }).into(),
         };
-        let name = Text { text: self.name.clone(), tone: Some(Tone::Foreground), bold: true, ..Text::default() };
-        let lang = (self.name == "bash").then(|| "bash".to_string());
-        let mut children =
-            vec![Node::Row { children: vec![Node::Text(name), Node::Code { text: command, lang, tone: Tone::Accent }, clock], gap: 8, center: false }];
+        let lang = (self.name == "bash").then_some("bash");
+        let command = Node::Typst { source: source::code(&command, lang, "accent"), whole: true };
+        let head = div().row().gap(8).child(said(&self.name).bold().color(Color::Foreground)).child(command).child(clock);
+        let mut tool = div().pad(12, 8).mono().press(format!("toggle:{ix}")).child(head);
         if let Some(diff) = &self.diff {
-            let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str()).map(str::to_string);
+            let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str());
             let (text, more) = self.folded(diff, FOLDED_DIFF);
-            let inside = [Some(Node::Diff { text, lang }), more].into_iter().flatten().collect();
-            children.push(Node::Frame(Frame { children: inside, fill: Some(Fill::Background), pad: (8, 4), top: 4, round: Round::Small, ..Frame::default() }));
+            let shown = Node::Typst { source: source::diff(&text, lang), whole: true };
+            tool = tool.child(div().fill(Color::Background).pad(8, 4).round(3).child(shown).children(more));
         } else if let Some((output, _)) = self.output.as_ref().filter(|(out, _)| !out.is_empty()) {
             let (text, more) = self.folded(output, FOLDED_LINES);
-            let inside = [Some(Node::Code { text, lang: None, tone: Tone::Muted }), more].into_iter().flatten().collect();
-            children.push(Node::Frame(Frame { children: inside, top: 4, ..Frame::default() }));
+            let shown = Node::Typst { source: source::code(&text, None, "muted"), whole: true };
+            tool = tool.child(div().child(shown).children(more));
         }
         let fill = match self.output {
-            None => Fill::Pending,
-            Some((_, false)) => Fill::Success,
-            Some((_, true)) => Fill::Failure,
+            None => Color::Pending,
+            Some((_, false)) => Color::Passed,
+            Some((_, true)) => Color::Failed,
         };
-        Node::Frame(Frame { children, fill: Some(fill), pad: (12, 8), mono: true, press: Some(format!("toggle:{ix}")), ..Frame::default() })
+        tool.gap(4).fill(fill).into()
     }
 
-    fn folded(&self, text: &str, most: usize) -> (String, Option<Node>) {
+    fn folded(&self, text: &str, most: usize) -> (String, Option<Text>) {
         let lines: Vec<&str> = text.lines().collect();
         if self.open || lines.len() <= most {
             return (text.to_string(), None);
         }
         let more = format!("… {} more lines (click to show)", lines.len() - most);
-        (lines[..most].join("\n"), Some(Node::Text(Text { text: more, tone: Some(Tone::Dim), ..Text::default() })))
+        (lines[..most].join("\n"), Some(said(&more).color(Color::Dim)))
     }
+}
+
+fn said(text: &str) -> Text {
+    tau_protocol::text(text)
 }
 
 fn first_line(text: &str) -> String {

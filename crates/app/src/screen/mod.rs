@@ -26,7 +26,7 @@ use gpui::{
 };
 use tau_host::sandboxed::Available;
 use tau_host::tree::{Id, Out, Tree};
-use tau_protocol::{BlockId, Fill, Frame, Key, Msg, Node, Round, Text, Tone};
+use tau_protocol::{BlockId, Color, Key, Msg, Node, div as boxed, text};
 
 mod blocks;
 mod fields;
@@ -277,9 +277,7 @@ impl Tau {
     fn overlaid(&self, at: Id) -> bool {
         fn over(node: &Node) -> bool {
             match node {
-                Node::Over { .. } => true,
-                Node::Row { children, .. } | Node::Column(children) => children.iter().any(over),
-                Node::Frame(frame) => frame.children.iter().any(over),
+                Node::Div(div) => div.float.is_some() || div.children.iter().any(over),
                 _ => false,
             }
         }
@@ -490,33 +488,27 @@ fn mention(path: &std::path::Path, home: &std::path::Path) -> String {
 
 /// Tau's own question, before a plugin it hasn't been allowed to runs: the plugin has no part in it.
 fn consent(plugin: &Available) -> Node {
-    let text = |text: String, tone: Option<Tone>, bold: bool, small: bool| Node::Text(Text { text, tone, bold, small, ..Text::default() });
     let can = [
         "show what it likes, and read what you type in it",
-        "read and change any of your files",
         "run agents on your models, with tau's tools: they can read and change any of your files and run any command",
-        "see every session, what each has been given, and what they say to each other",
         "start other plugins, and give them any of this",
         "save its sessions",
     ];
-    let button = |label: &str, press: &str| Node::Button { label: label.into(), press: press.into() };
-    let mut children = vec![
-        text(format!("Run the plugin “{}”?", plugin.name), None, true, false),
-        text(format!("From {}. Tau hasn't run it before. Allowed, it can:", plugin.file.display()), Some(Tone::Muted), false, true),
-    ];
-    children.extend(can.map(|can| text(format!("• {can}"), None, false, true)));
-    children.push(text(
-        "Allowed this version, you're asked again if the file changes. Always allowed, its rebuilds run without asking: for plugins you're making.".into(),
-        Some(Tone::Dim),
-        false,
-        true,
-    ));
-    let buttons = vec![
-        Node::Space,
+    let button = |label: &str, press: &str| boxed().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
+    let buttons = boxed().row().gap(8).center().child(boxed().grow()).children([
         button("Close", "refuse"),
         button("Always allow this file", "always"),
         button("Allow this version", "allow"),
-    ];
-    children.push(Node::Row { children: buttons, gap: 8, center: true });
-    Node::Frame(Frame { children, fill: Some(Fill::Background), pad: (20, 20), gap: 12, round: Round::Medium, ..Frame::default() })
+    ]);
+    boxed()
+        .fill(Color::Background)
+        .pad(20, 20)
+        .gap(12)
+        .round(6)
+        .child(text(format!("Run the plugin “{}”?", plugin.name)).bold())
+        .child(text(format!("From {}. Tau hasn't run it before. Allowed, it can:", plugin.file.display())).color(Color::Muted))
+        .children(can.map(|can| text(format!("• {can}"))))
+        .child(text("Allowed this version, you're asked again if the file changes. Always allowed, its rebuilds run without asking: for plugins you're making.").color(Color::Dim))
+        .child(buttons)
+        .into()
 }

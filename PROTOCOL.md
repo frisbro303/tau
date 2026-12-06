@@ -75,6 +75,31 @@ Tau compares each view with the last:
 When it's the user's move is tau's to see: a turn's end (`Heard::Done`) answered without
 another turn started. Closed, an instance is told `Closing`, and its agents are stopped.
 
+## Node: what's drawn
+
+A thin kit over gpui: boxes and text, laid out by flex, colored from the theme.
+
+```rust
+div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
+    .child(text("name").bold())
+    .child(Node::Clock { since })
+```
+
+- `Div`: its children in a column, or a `row`; `gap`, `pad`, `grow`, `width`, `center`;
+  `fill`, `border`, `rule` (a line along its top), `round`, `shadow`; `press` (told as
+  `Pressed`) with a `hover` fill; the `color`, `size`, `bold` and `mono` of the text in it.
+  One with `float` is drawn over the rest of the one it's in, that far from its top.
+- `Text`: one run of it, with its own `color`, `size` and `bold`; in a row it `grow`s or
+  takes a `width`.
+- `Typst { source, whole }`: typeset, in the theme's colors as `tau.accent`, `tau.passed` and
+  so on. A reply (not `whole`) is shown as far as it compiles while it's written; code and
+  diffs are Typst too, written by the plugin.
+- `Clock { since }`: the time since then, ticking. `Field { id, placeholder }`: a line to
+  type in. `Child { id }` and `Blocks { empty }`: where a child and the transcript go.
+
+Colors are the theme's, by name (`Color::Accent`, `Color::Failed`, …), never values: a
+plugin looks right in every theme.
+
 ## Cmd: what it asks for
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a

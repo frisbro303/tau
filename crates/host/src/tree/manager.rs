@@ -18,7 +18,7 @@
 
 use serde_json::{Value, json};
 use tau_protocol::{
-    Child, Cmd, Fill, Flags, Frame, Grant, Key, Listed, Manifest, Message, Msg, Node, Offered, Open, Presence, Request, Round, Target, Text, To, Tone,
+    Child, Cmd, Color, Flags, Grant, Key, Listed, Manifest, Message, Msg, Node, Offered, Open, Presence, Request, Target, To, div, text,
     View,
 };
 use tau_sdk::App;
@@ -176,10 +176,6 @@ impl App for Manager {
         };
         View { title: "Tau".into(), ui: Some(self.layout()), children: self.sessions.iter().map(child).collect(), ..View::default() }
     }
-}
-
-fn text(text: impl Into<String>) -> Text {
-    Text { text: text.into(), ..Text::default() }
 }
 
 impl Manager {
@@ -490,37 +486,28 @@ impl Manager {
         self.forget(id);
     }
 
+    /// The one shown, its bar under it; over them, a list, if one's open.
     fn layout(&self) -> Node {
-        let Some(id) = self.order.first() else { return Node::Text(Text::default()) };
-        let session = Node::Column(vec![tau_sdk::child(id), self.bar(id)]);
-        let Some(list) = &self.list else { return session };
+        let Some(id) = self.order.first() else { return text("").into() };
+        let session = div().grow().child(tau_sdk::child(id)).child(self.bar(id));
+        let Some(list) = &self.list else { return session.into() };
         let rows = self.rows();
         let from = list.picked.saturating_sub(ROWS - 1);
-        let mut children = vec![];
+        let mut over = div().pad(8, 8).gap(2).width(520).fill(Color::Surface).border(Color::Border).round(6).shadow().size(13).float(40);
         if list.finding {
-            children.push(Node::Field { id: "find".into(), placeholder: "Find a session…".into() });
+            over = over.child(Node::Field { id: "find".into(), placeholder: "Find a session…".into() });
         }
         if list.commands {
-            children.push(Node::Field { id: "command".into(), placeholder: "Do…".into() });
+            over = over.child(Node::Field { id: "command".into(), placeholder: "Do…".into() });
         }
-        children.extend(rows.iter().enumerate().skip(from).take(ROWS).map(|(ix, row)| {
-            let line = Node::Row {
-                children: vec![
-                    Node::Text(Text { grow: true, ..text(row.description.clone()) }),
-                    Node::Text(Text { tone: Some(Tone::Dim), ..text(row.about.clone()) }),
-                ],
-                gap: 12,
-                center: true,
-            };
-            let fill = (ix == list.picked).then_some(Fill::User);
-            Node::Frame(Frame { children: vec![line], fill, pad: (8, 3), round: Round::Small, press: Some(format!("pick:{ix}")), ..Frame::default() })
+        over = over.children(rows.iter().enumerate().skip(from).take(ROWS).map(|(ix, row)| {
+            let line = div().row().gap(12).center().child(text(row.description.clone()).grow()).child(text(row.about.clone()).color(Color::Dim));
+            div().child(line).fill((ix == list.picked).then_some(Color::User)).pad(8, 3).round(3).press(format!("pick:{ix}"))
         }));
         if rows.is_empty() {
-            let none = if list.commands { "No command matches." } else { "No session matches." };
-            children.push(Node::Text(Text { tone: Some(Tone::Dim), ..text(none) }));
+            over = over.child(text(if list.commands { "No command matches." } else { "No session matches." }).color(Color::Dim));
         }
-        let over = Node::Frame(Frame { children, pad: (8, 8), gap: 2, ..Frame::default() });
-        Node::Over { under: Box::new(session), over: Box::new(over) }
+        session.child(over).into()
     }
 
     fn notice(&self, id: &str) -> Option<&str> {
@@ -540,11 +527,8 @@ impl Manager {
     }
 
     fn bar(&self, id: &str) -> Node {
-        let mut children = self.status();
-        children.push(Node::Space);
-        children.extend(self.presence(id).and_then(|presence| presence.status.clone()));
-        let row = Node::Row { children, gap: 12, center: true };
-        Node::Frame(Frame { children: vec![row], fill: Some(Fill::Surface), pad: (16, 4), ..Frame::default() })
+        let row = div().row().gap(12).center().children(self.status()).child(div().grow()).children(self.presence(id).and_then(|presence| presence.status.clone()));
+        div().child(row).fill(Color::Surface).pad(16, 4).into()
     }
 
     /// How the others are getting on: how many are open and working, and which are waiting.
@@ -553,14 +537,12 @@ impl Manager {
         if self.open.len() > 1 {
             let working = self.open.iter().filter(|o| o.working).count();
             let said = if working > 0 { format!("{} sessions · {working} working", self.open.len()) } else { format!("{} sessions", self.open.len()) };
-            out.push(Node::Text(Text { tone: Some(Tone::Dim), small: true, ..text(said) }));
+            out.push(text(said).color(Color::Dim).into());
         }
         let waiting: Vec<String> = self.order.iter().skip(1).filter(|id| self.waits(id)).filter_map(|id| self.waiting_for(id)).collect();
         if let Some(said) = waiting_said(&waiting) {
-            let dot = Node::Text(Text { tone: Some(Tone::Accent), small: true, ..text("●".to_string()) });
-            let said = Node::Text(Text { tone: Some(Tone::Muted), small: true, ..text(said) });
-            let line = Node::Row { children: vec![dot, said], gap: 5, center: true };
-            out.push(Node::Frame(Frame { children: vec![line], press: Some("waiting".into()), ..Frame::default() }));
+            let line = div().row().gap(5).center().child(text("●").color(Color::Accent)).child(text(said).color(Color::Muted));
+            out.push(div().child(line).press("waiting").into());
         }
         out
     }
@@ -644,20 +626,11 @@ mod tests {
     }
 
     fn shown(m: &Manager) -> Option<String> {
-        match m.view().ui {
-            Some(Node::Column(shown)) => match &shown[0] {
-                Node::Child { id, .. } => Some(id.clone()),
-                _ => None,
-            },
-            Some(Node::Over { under, .. }) => match *under {
-                Node::Column(shown) => match &shown[0] {
-                    Node::Child { id, .. } => Some(id.clone()),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        }
+        crate::tree::view::shown_child(&m.view().ui?)
+    }
+
+    fn listing(m: &Manager) -> bool {
+        format!("{:?}", m.view().ui).contains("float: Some")
     }
 
     fn declared(m: &Manager) -> Vec<String> {
@@ -754,7 +727,7 @@ mod tests {
     fn a_session_says_what_waits_in_it_and_its_status_for_the_bar() {
         let mut m = with(&["Chat", "Tutor"]);
         m.show("s1");
-        let status = Node::Text(Text { text: "opus".into(), ..Text::default() });
+        let status = text("opus").into();
         let chat = Open { presence: Some(Presence { status: Some(status), ..Presence::default() }), ..open("s1", "Chat") };
         let tutor = Open { presence: Some(Presence { notice: Some("The outline to accept".into()), ..Presence::default() }), ..open("s2", "Tutor") };
         m.update(Msg::Open(vec![chat.clone(), tutor]), 0);
@@ -784,7 +757,7 @@ mod tests {
         m.open[0].blank = true;
         let cmds = key(&mut m, "cmd-p");
         assert_eq!(cmds, [Cmd::Ask(Request::Sessions)]);
-        assert!(matches!(m.view().ui, Some(Node::Over { .. })));
+        assert!(listing(&m));
         let saved = Listed { target: Target::Saved(7), plugin: "chat".into(), description: "Fix the build".into(), about: "1h ago".into() };
         m.update(Msg::Sessions(vec![saved]), 0);
         m.update(Msg::Typed { field: "find".into(), text: "fix".into() }, 0);
