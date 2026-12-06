@@ -3,7 +3,7 @@
 //! registered once ([`registered`]), and their models make one list, each known as
 //! `provider/model`.
 //!
-//! - `claude`: Claude Code under the user's Claude login, through the Agent SDK ([`crate::sdk`])
+//! - `claude`: Claude Code under the user's Claude login, through the Agent SDK ([`crate::claude`])
 //! - `anthropic`: Claude's Messages API, with `ANTHROPIC_API_KEY` ([`crate::anthropic`])
 //! - `ollama`: the local Ollama, if it's running and has models ([`crate::openai`])
 //! - any server that speaks OpenAI's chat completions, from `~/.tau/settings.json`:
@@ -195,7 +195,7 @@ impl Transcript {
 /// The providers there are on this machine: the Claude login always; the API with a key;
 /// Ollama, if it's up with models; and what `~/.tau/settings.json` adds.
 pub fn registered(cwd: &Path) -> Vec<Box<dyn Provider>> {
-    let mut out: Vec<Box<dyn Provider>> = vec![Box::new(crate::sdk::Sdk::new(cwd))];
+    let mut out: Vec<Box<dyn Provider>> = vec![Box::new(crate::claude::Claude::new(cwd))];
     if let Some(key) = crate::api::key() {
         out.push(Box::new(crate::anthropic::Anthropic::new(crate::api::Client::new(&key, ""))));
     }

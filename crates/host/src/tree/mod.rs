@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Grant, Heard, Msg, Node, Open, Plugin, Presence, Target};
 
-use crate::host::{Host as Agents, Incoming};
+use crate::agents::{Agents, Incoming};
 use crate::jobs;
 use crate::sandboxed::Available;
 use crate::session::Store;

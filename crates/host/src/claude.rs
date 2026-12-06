@@ -21,7 +21,7 @@ pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
 const SIDECAR: &str = include_str!("../../../agent/sidecar.mjs");
 const PACKAGE: &str = include_str!("../../../agent/package.json");
 
-pub struct Sdk {
+pub struct Claude {
     model: String,
     cwd: PathBuf,
     process: Option<Sidecar>,
@@ -35,7 +35,7 @@ struct Sidecar {
     lines: std::io::Lines<BufReader<ChildStdout>>,
 }
 
-impl Sdk {
+impl Claude {
     pub fn new(cwd: &Path) -> Self {
         Self { model: String::new(), cwd: cwd.to_path_buf(), process: None, session: None, written: 0 }
     }
@@ -139,7 +139,7 @@ impl Sdk {
     }
 }
 
-impl Provider for Sdk {
+impl Provider for Claude {
     fn name(&self) -> &str {
         "claude"
     }
@@ -285,7 +285,7 @@ mod tests {
     fn claude_calls_taus_tools_and_remembers() {
         let dir = std::env::temp_dir().join(format!("tau-live-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut sdk = Sdk::new(&dir);
+        let mut sdk = Claude::new(&dir);
         let turn = Turn::new(&crate::system("", &dir), &dir);
         let mut events = vec![];
         let ask = "Use bash to run `echo tau-ok`, then tell me in one line what it printed.";
@@ -311,7 +311,7 @@ mod tests {
         std::fs::write(dir.join("a.bmp"), crate::tools::tests::red_bmp(64, 64)).unwrap();
         let made = Command::new("/usr/bin/sips").args(["-s", "format", "png", "a.bmp", "--out", "a.png"]).current_dir(&dir).output().unwrap();
         assert!(made.status.success());
-        let mut agent = crate::Agent::with(vec![Box::new(Sdk::new(&dir))], dir.clone());
+        let mut agent = crate::Agent::with(vec![Box::new(Claude::new(&dir))], dir.clone());
         agent.set_model("haiku").unwrap();
         let (mut said, cancel) = (String::new(), AtomicBool::new(false));
         agent.run("Use the read tool on a.png. What color is it? Answer with one word.", &cancel, &mut |event| match event {
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     #[ignore = "live: under the user's Claude login"]
     fn a_saved_conversation_goes_on_even_if_claude_code_lost_it() {
-        let agent = || crate::Agent::with(vec![Box::new(Sdk::new(&std::env::temp_dir()))], std::env::temp_dir());
+        let agent = || crate::Agent::with(vec![Box::new(Claude::new(&std::env::temp_dir()))], std::env::temp_dir());
         let ask = |agent: &mut crate::Agent, prompt: &str| {
             let (mut said, cancel) = (String::new(), AtomicBool::new(false));
             agent.set_model("haiku").unwrap();

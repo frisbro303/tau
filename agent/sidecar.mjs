@@ -4,7 +4,7 @@
 // servers: the only tools are tau's, and calling one asks tau (in Rust) to run it. Tau
 // sees and decides every side effect.
 //
-// JSON lines (see crates/host/src/sdk.rs). In, on stdin:
+// JSON lines (see crates/host/src/claude.rs). In, on stdin:
 //   { type: "turn", prompt, cwd, model, system, tools: [{ name, description, input_schema }], resume }
 //   { type: "tool_result", id, output, image: { mimeType, data } | null, error }
 //   { type: "interrupt" }

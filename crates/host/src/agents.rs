@@ -1,5 +1,5 @@
 //! A session's agents, run for its plugin: each turn on a thread of its own, what it says
-//! sent back as [`Incoming`], for the host's loop to hand to [`Host::receive`].
+//! sent back as [`Incoming`], for the host's loop to hand to [`Agents::receive`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ struct Hosted {
 
 type Out = Arc<dyn Fn(Incoming) + Send + Sync>;
 
-pub struct Host {
+pub struct Agents {
     agents: BTreeMap<AgentId, Hosted>,
     wanted: Option<String>,
     restoring: Option<Value>,
@@ -44,7 +44,7 @@ fn lock(agent: &Mutex<Agent>) -> std::sync::MutexGuard<'_, Agent> {
     agent.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl Host {
+impl Agents {
     /// Agents whose news goes to `send`; the main one on `wanted`, or restored from `restoring`.
     pub fn new(wanted: Option<String>, restoring: Option<Value>, send: impl Fn(Incoming) + Send + Sync + 'static) -> Self {
         Self { agents: BTreeMap::new(), wanted, restoring, send: Arc::new(send) }
@@ -258,12 +258,12 @@ mod tests {
 
     #[test]
     fn an_agent_asked_for_again_is_the_same_one() {
-        let mut host = Host::new(None, None, |_| {});
+        let mut agents = Agents::new(None, None, |_| {});
         let setup = Setup { tools: Some(vec![]), ..Default::default() };
-        host.create(MAIN, setup.clone());
-        let first = host.agents[&MAIN].agent.clone();
-        host.create(MAIN, setup);
-        assert!(Arc::ptr_eq(&first, &host.agents[&MAIN].agent));
-        assert_eq!(host.agents.len(), 1);
+        agents.create(MAIN, setup.clone());
+        let first = agents.agents[&MAIN].agent.clone();
+        agents.create(MAIN, setup);
+        assert!(Arc::ptr_eq(&first, &agents.agents[&MAIN].agent));
+        assert_eq!(agents.agents.len(), 1);
     }
 }

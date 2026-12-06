@@ -3,11 +3,12 @@
 //! run the tools, ask again), tau's tools and jobs, and the plugins' runtime.
 //!
 //! - [`provider`]: what runs turns, the models they have, and the list they make
-//! - [`sdk`] (`claude`), [`anthropic`], [`openai`]: the providers there are
+//! - [`claude`], [`anthropic`], [`openai`]: the providers there are
 //! - [`api`]: Claude's Messages API, streamed
 //! - [`tools`]: read, write, edit, bash, jobs, and the plugins': the tools, whichever model runs
 //! - [`plugins`]: WebAssembly plugins, with tools of their own
 //! - [`jobs`]: background jobs
+//! - [`agents`]: a session's agents, each turn on a thread of its own
 //! - [`session`]: saved conversations
 //! - [`tree`]: the tree of plugin instances, kept as their plugins say they are
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
@@ -16,14 +17,14 @@
 
 pub mod anthropic;
 pub mod api;
-pub mod host;
+pub mod agents;
 pub mod inbox;
 pub mod jobs;
 pub mod openai;
 pub mod plugins;
 pub mod provider;
 pub mod sandboxed;
-pub mod sdk;
+pub mod claude;
 pub mod session;
 pub mod tools;
 pub mod tree;
@@ -279,7 +280,7 @@ impl Agent {
         let mut hear = |event: Event| {
             match &event {
                 // Claude Code keeps its sessions itself, and not for ever.
-                Event::Error(why) if why.contains(sdk::SESSION_GONE) => return lost.set(true),
+                Event::Error(why) if why.contains(claude::SESSION_GONE) => return lost.set(true),
                 Event::Text(text) => replied.push_str(text),
                 Event::ToolCall { name, summary, .. } => replied.push_str(&format!("\n[{name}: {summary}]\n")),
                 _ => {}
