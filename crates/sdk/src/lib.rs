@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tau_protocol::{AgentId, BlockId, Effect, Event, Grant, Message, Node, Open, Peer, Plugin, Presence, Setup, Target};
+use tau_protocol::{AgentId, BlockId, Command, Effect, Event, Grant, Message, Node, Open, Peer, Plugin, Presence, Setup, Target};
 
 pub use tau_protocol as protocol;
 
@@ -176,7 +176,8 @@ pub struct Runtime<A: App> {
     ui: Option<Node>,
     blocks: Vec<Block>,
     presence: Option<Presence>,
-    agents: BTreeSet<AgentId>,
+    agents: BTreeMap<AgentId, Setup>,
+    early: BTreeMap<AgentId, Vec<Command>>,
     children: BTreeMap<String, u64>,
     granted: BTreeMap<String, Vec<Grant>>,
     presented: BTreeSet<String>,
@@ -202,7 +203,8 @@ impl<A: App> Default for Runtime<A> {
             ui: None,
             blocks: Vec::new(),
             presence: None,
-            agents: BTreeSet::new(),
+            agents: BTreeMap::new(),
+            early: BTreeMap::new(),
             children: BTreeMap::new(),
             granted: BTreeMap::new(),
             presented: BTreeSet::new(),
@@ -343,6 +345,11 @@ impl<A: App> Runtime<A> {
     fn apply(&mut self, cmds: Vec<Cmd>, out: &mut Vec<Effect>) {
         for cmd in cmds {
             match cmd {
+                Cmd::Effect(Effect::Agent(id, Command::Create(setup))) => {
+                    self.agents.insert(id, setup.clone());
+                    out.push(Effect::Agent(id, Command::Create(setup)));
+                }
+                Cmd::Effect(Effect::Agent(id, command)) if !self.agents.contains_key(&id) => self.early.entry(id).or_default().push(command),
                 Cmd::Effect(Effect::Save) => {
                     self.saved = self.snapshot();
                     if self.saved.is_some() {
@@ -404,9 +411,20 @@ impl<A: App> Runtime<A> {
         }
     }
 
-    fn reconcile(&mut self, out: &mut Vec<Effect>) {
+    fn agents(&mut self, agents: &[Agent], out: &mut Vec<Effect>) {
+        for agent in agents {
+            if self.agents.get(&agent.id) != Some(&agent.setup) {
+                out.push(Effect::Agent(agent.id, Command::Create(agent.setup.clone())));
+                self.agents.insert(agent.id, agent.setup.clone());
+            }
+            for command in self.early.remove(&agent.id).unwrap_or_default() {
+                out.push(Effect::Agent(agent.id, command));
+            }
+        }
+    }
+
+    fn reconcile(&mut self, view: View, out: &mut Vec<Effect>) {
         let Some(model) = &self.model else { return };
-        let view = A::view(model);
         let subs = A::subscriptions(model);
 
         if !view.title.is_empty() && view.title != self.title {
@@ -433,12 +451,6 @@ impl<A: App> Runtime<A> {
                 out.push(Effect::Send { to: Peer::Owner, body: Message::Presence(presence.clone()) });
             }
             self.presence = view.presence.clone();
-        }
-
-        for agent in view.agents {
-            if self.agents.insert(agent.id) {
-                out.push(Effect::Agent(agent.id, tau_protocol::Command::Create(agent.setup)));
-            }
         }
 
         self.children(view.children, out);
@@ -579,7 +591,10 @@ impl<A: App> Plugin for Runtime<A> {
             _ if self.model.is_none() => return out,
             event => {
                 let Some(msg) = self.translate(event, &mut out) else {
-                    self.reconcile(&mut out);
+                    if let Some(model) = &self.model {
+                        let view = A::view(model);
+                        self.reconcile(view, &mut out);
+                    }
                     return out;
                 };
                 let Some(model) = self.model.take() else { return out };
@@ -588,8 +603,10 @@ impl<A: App> Plugin for Runtime<A> {
                 cmds
             }
         };
+        let Some(view) = self.model.as_ref().map(A::view) else { return out };
+        self.agents(&view.agents, &mut out);
         self.apply(cmds, &mut out);
-        self.reconcile(&mut out);
+        self.reconcile(view, &mut out);
         self.adopting = false;
         out
     }

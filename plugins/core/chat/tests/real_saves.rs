@@ -26,13 +26,20 @@ fn every_saved_chat_opens_as_it_was() {
         for ours in ["plugin", "description", "agent", "granted", "grants", "owned", "listed", "next", "children"] {
             fields.remove(ours);
         }
+        for item in saved["items"].as_array_mut().into_iter().flatten() {
+            if item.get("tool").is_some() && item["took_ms"].is_null() {
+                item["took_ms"] = 0.into();
+            }
+        }
         let before = saved["items"].as_array().map_or(0, Vec::len);
         let mut chat = tau_sdk::Runtime::<chat::Chat>::default();
         chat.handle(Event::Open(owned.clone()), 0);
         let out = chat.handle(Event::Opened { saved: Some(saved.to_string()) }, 0);
         let shown = out.iter().filter(|e| matches!(e, Effect::Show { .. })).count();
-        let had_agent = owned.iter().any(|o| o.plugin == "agent");
-        assert!(!(had_agent && out.contains(&Effect::Start(Target::New("agent".into())))), "{}: its agent is taken up", path.display());
+        assert!(!out.iter().any(|e| matches!(e, Effect::Start(Target::New(plugin)) if plugin == "agent")), "{}: its agent is its own", path.display());
+        for agent in owned.iter().filter(|o| o.plugin == "agent" && saved["tau-sdk-children"]["agent"] == o.key) {
+            assert!(out.contains(&Effect::CloseSession(agent.key)), "{}: the agent it had is let go", path.display());
+        }
         if let Some(again) = chat.save() {
             let again: Value = serde_json::from_str(&again).unwrap();
             assert_eq!(again["items"].as_array().map_or(0, Vec::len), shown, "{}", path.display());

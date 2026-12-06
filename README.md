@@ -19,14 +19,15 @@
 ## Quick start
 
 ```sh
-(cd agent && npm install)     # Claude Agent SDK sidecar, once
-claude auth login             # or set ANTHROPIC_API_KEY
-cargo run
+ollama pull qwen3:8b                 # a local model: tau finds a running Ollama by itself
+TAU_MODEL=ollama/qwen3:8b cargo run
 ```
+
+To use Claude instead, install the Agent SDK sidecar once with `(cd agent && npm install)`, then sign in with `claude auth login` or set `ANTHROPIC_API_KEY`.
 
 | Variable | Effect |
 | --- | --- |
-| `TAU_MODEL=claude/opus` | Start on a given model (`claude/…`, `anthropic/…`, `ollama/…`) |
+| `TAU_MODEL=ollama/qwen3:8b` | Start on a given model (`ollama/…`, `claude/…`, `anthropic/…`) |
 | `ANTHROPIC_API_KEY=…` | Enable the `anthropic` provider |
 | `TAU_DEBUG=1` | Log sidecar traffic to stderr |
 
@@ -59,8 +60,7 @@ Each plugin describes its UI as a tree of plain-data nodes, and tau draws it. Pl
 
 | Core | |
 | --- | --- |
-| `chat` | The conversation. Owns `agent`, `mistakes` if installed, and the sessions its agent opens |
-| `agent` | Runs the model with tau's tools and any tools other plugins offer |
+| `chat` | The conversation and its agent, with tau's tools and those other plugins offer. Owns `mistakes` if installed, and the sessions its agent opens |
 | `sezai` | A Typst editor with inline AI. The model opens files in it with `open_sezai` |
 
 | Extended | |

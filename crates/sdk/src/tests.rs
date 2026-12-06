@@ -245,6 +245,62 @@ fn text_growing_inside_a_frame_is_appended() {
     assert!(!more.iter().any(|effect| matches!(effect, Effect::Show { .. })));
     runtime.model = Some(Helped { items: vec!["Hello".into()] });
     let mut out = vec![];
-    runtime.reconcile(&mut out);
+    let view = Helpers::view(runtime.model.as_ref().unwrap());
+    runtime.reconcile(view, &mut out);
     assert!(out.contains(&Effect::Append { block: 0, text: "lo".into() }), "{out:?}");
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Asker {
+    ready: bool,
+    setup: String,
+}
+
+struct Asking;
+
+impl App for Asking {
+    type Model = Asker;
+    const NAME: &'static str = "asking";
+
+    fn init(_: Flags, saved: Option<Asker>) -> (Asker, Vec<Cmd>) {
+        (saved.unwrap_or_default(), vec![])
+    }
+
+    fn update(mut model: Asker, msg: Msg, _: u64) -> (Asker, Vec<Cmd>) {
+        let mut cmds = vec![];
+        match msg {
+            Msg::Event(Event::Granted(_)) => model.ready = true,
+            Msg::Event(Event::Entered { text, field, .. }) => {
+                if field == "setup" {
+                    model.setup = text.clone();
+                }
+                cmds.push(Effect::Agent(0, Command::Run(text)).into());
+            }
+            _ => {}
+        }
+        (model, cmds)
+    }
+
+    fn keep(_: &Asker) -> bool {
+        false
+    }
+
+    fn view(model: &Asker) -> View {
+        let setup = Setup { instructions: model.setup.clone(), ..Setup::default() };
+        View { agents: model.ready.then_some(Agent { id: 0, setup }).into_iter().collect(), ..View::default() }
+    }
+}
+
+#[test]
+fn an_agent_is_set_up_before_what_it_is_told_and_anew_when_its_setup_changes() {
+    let mut runtime = Runtime::<Asking>::default();
+    runtime.handle(Event::Opened { saved: None }, 0);
+    let entered = |field: &str, text: &str| Event::Entered { field: field.into(), text: text.into(), when: tau_protocol::When::Next };
+    assert!(runtime.handle(entered("prompt", "early"), 0).is_empty(), "no agent yet: it waits");
+    let created = runtime.handle(Event::Granted(Grant::Models), 0);
+    assert_eq!(created, [Effect::Agent(0, Command::Create(Setup::default())), Effect::Agent(0, Command::Run("early".into()))]);
+    assert_eq!(runtime.handle(entered("prompt", "again"), 0), [Effect::Agent(0, Command::Run("again".into()))], "set up once");
+    let anew = runtime.handle(entered("setup", "be brief"), 0);
+    let setup = Setup { instructions: "be brief".into(), ..Setup::default() };
+    assert_eq!(anew, [Effect::Agent(0, Command::Create(setup)), Effect::Agent(0, Command::Run("be brief".into()))], "set up anew, first");
 }

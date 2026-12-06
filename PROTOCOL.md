@@ -47,8 +47,8 @@ by how it's instanced, by its owner, which places it.
 - **Embedded**, it's placed in its owner's UI (`Place::Inline`, where the owner's `ui` has
   `Node::Child { key }`): a Sezai inside a Tutor slide, a chat under an exercise, a calendar's
   day inside a chat's reply. Its `ui` is drawn there; its title is its owner's to show or not.
-- **Unplaced**, it's not drawn at all (`Place::None`): a chat's agent, `mistakes`, a worker an
-  instance runs beside it.
+- **Unplaced**, it's not drawn at all (`Place::None`): `mistakes`, a worker an instance runs
+  beside it.
 - **Run for a moment**, it's instanced to answer and be dropped: a command from ⌘⇧P, run in a
   throwaway instance whose only output is its commands.
 
@@ -312,7 +312,9 @@ trait App {
 - `Cmd` is today's `Effect`, plus `Send` to the owner or a child by name, and `Go(child)`.
 - `View` is `title`, `listed`, `ui`, `blocks` (keyed: a Typst block that only grew is
   appended), `presence`, `agents` and `children`. A child is named by the plugin, and placed
-  inline with `tau_sdk::child(name)` in its `ui`.
+  inline with `tau_sdk::child(name)` in its `ui`. An agent is set up when it's declared, and
+  anew when its setup changes, before the commands of the update that changed it; commands
+  for an agent not yet declared wait for it.
 - `Sub` is `Timer { tag, at }`, `Watch(path)` and `Clock { every }`.
 - A child may be `optional` (started only if its plugin is there). Children a session had
   before it used the SDK are taken up, when it's opened, by the declared child of the same

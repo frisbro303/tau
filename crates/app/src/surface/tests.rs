@@ -299,8 +299,8 @@ fn the_window_is_the_managers(cx: &mut gpui::TestAppContext) {
         assert!(matches!(&this.layout, Some(Node::Column(shown)) if matches!(shown[0], Node::Session { key: 0, .. })), "{:?}", this.layout);
         let chat = this.children[&0].view.read(cx);
         let owned: Vec<String> = chat.children.values().map(|child| child.view.read(cx).plugin.name().to_string()).collect();
-        assert_eq!(owned, ["agent", "mistakes"], "a chat's helpers are its own");
-        assert!(chat.children[&0].view.read(cx).has(&Grant::Tools) && !chat.children[&1].view.read(cx).has(&Grant::Models), "each given its part");
+        assert_eq!(owned, ["mistakes"], "a chat's helpers are its own");
+        assert!(chat.has(&Grant::Tools) && !chat.children.values().next().unwrap().view.read(cx).has(&Grant::Models), "each given its part");
         this.key(Key::Shortcut("cmd-p".into()), window, cx);
         assert!(this.overlaid() && this.fields.contains_key("find"));
         this.key(Key::Escape, window, cx);
@@ -389,19 +389,21 @@ fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(
 }
 
 #[gpui::test]
-fn a_conversation_saved_before_its_agent_was_its_own_goes_to_the_first_it_starts(cx: &mut gpui::TestAppContext) {
+fn a_conversation_saved_when_its_agent_was_a_session_it_owned_is_its_own_again(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| crate::theme::install(gpui::WindowAppearance::Dark, cx));
-    let (told, asks) = (Told::default(), Asks::default());
-    let plugin = Box::new(Scripted(told.clone(), asks.clone()));
-    let saved = serde_json::json!({ "agent": { "said": "hi" } });
-    let (owner, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![Grant::Models], None, Some((u64::MAX, saved)), window, cx));
-    cx.run_until_parked();
-    ask(&owner, &asks, vec![Effect::Start(Target::New("mistakes".into())), Effect::Start(Target::New("mistakes".into()))], cx);
-    owner.update(cx, |owner, cx| {
-        assert_eq!(owner.agents.save(), Value::Null, "no longer its own");
-        let saved: Vec<Value> = owner.children.values().map(|child| child.view.read(cx).agents.save()).collect();
-        assert_eq!(saved, [serde_json::json!({ "said": "hi" }), Value::Null], "the first's");
-    });
+    let store = store().unwrap();
+    let agent = store.create().unwrap();
+    store.save(agent, &serde_json::json!({ "plugin": "agent", "agent": { "said": "hi" } })).unwrap();
+    let opened = |saved: Value, cx: &mut gpui::TestAppContext| {
+        let plugin = Box::new(Scripted(Told::default(), Asks::default()));
+        let (owner, cx) = cx.add_window_view(|window, cx| Surface::new(plugin, None, vec![Grant::Models], None, Some((u64::MAX, saved)), window, cx));
+        cx.run_until_parked();
+        owner.update(cx, |owner, _| owner.agents.save())
+    };
+    let children = serde_json::json!([{ "key": 0, "session": agent }]);
+    assert_eq!(opened(serde_json::json!({ "agent": null, "children": children }), cx), serde_json::json!({ "said": "hi" }));
+    let own = serde_json::json!({ "agent": { "said": "mine" }, "children": children });
+    assert_eq!(opened(own, cx), serde_json::json!({ "said": "mine" }), "one of its own is kept");
 }
 
 #[gpui::test]

@@ -150,16 +150,7 @@ impl Surface {
                     true => self.focused.and_then(|key| self.children.get(&key)).map(|child| child.view.read(cx).model(cx)),
                     false => Some(self.model(cx)),
                 };
-                // Saved from before its agent was one it owns: the conversation, and the model
-                // it was to have, go to the first it starts.
-                let (wanted, restoring) = self.agents.hand_over();
-                let key = self.create(plugin, wanted.or(model.filter(|m| !m.is_empty())), None, None, window, cx);
-                if let Some(restoring) = restoring
-                    && let Some(child) = self.children.get(&key)
-                {
-                    child.view.update(cx, |child, _| child.agents.restore_later(restoring));
-                }
-                Ok(key)
+                Ok(self.create(plugin, model.filter(|m| !m.is_empty()), None, None, window, cx))
             }
         }
     }

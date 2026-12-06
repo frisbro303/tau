@@ -50,12 +50,12 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships (chat, and what it
-/// owns: its agent, and the sezais its agent opens), and those in
+/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships (chat, and the
+/// sezais its agent opens), and those in
 /// `plugins/extended` it doesn't, found only where they're built.
-pub const SHIPPED: [&str; 5] = ["chat", "agent", "mistakes", "sezai", "inspector"];
+pub const SHIPPED: [&str; 4] = ["chat", "mistakes", "sezai", "inspector"];
 /// Tau's own that other instances start (chat does), not the user.
-pub const GIVEN: [&str; 3] = ["agent", "mistakes", "sezai"];
+pub const GIVEN: [&str; 2] = ["mistakes", "sezai"];
 
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -343,13 +343,12 @@ mod tests {
         let (dir, plugin) = scratch("chat", &chat());
         let mut inside = plugin.open();
         let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
-        let opened = inside.handle(Event::Opened { saved: Some(saved.to_string()) }, 7);
-        assert!(opened.contains(&Effect::Start(tau_protocol::Target::New("agent".into()))));
-        inside.handle(Event::Open(vec![tau_protocol::Open { key: 0, plugin: "agent".into(), ..Default::default() }]), 7);
-        inside.handle(Event::Started(0), 7);
+        inside.handle(Event::Opened { saved: Some(saved.to_string()) }, 7);
+        inside.handle(Event::Granted(tau_protocol::Grant::Models), 7);
+        let created = inside.handle(Event::Granted(tau_protocol::Grant::Tools), 7);
+        assert!(matches!(&created[..], [Effect::Agent(MAIN, Command::Create(_)), ..]), "{created:?}");
         let sent = inside.handle(Event::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
-        let run = tau_protocol::Message::Command(Command::Run("go".into()));
-        assert!(sent.contains(&Effect::Send { to: tau_protocol::Peer::Child(0), body: run }), "{sent:?}");
+        assert!(sent.contains(&Effect::Agent(MAIN, Command::Run("go".into()))), "{sent:?}");
         let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
         assert_eq!(again["items"].as_array().unwrap().len(), 3);
         assert_eq!(inside.name(), "chat");
