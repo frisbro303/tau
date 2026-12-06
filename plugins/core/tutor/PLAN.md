@@ -67,15 +67,21 @@ Courses introduce; review retains. The two are kept apart.
   learned, the least likely to be remembered first. One failed comes back later the same day.
 - A course only brings what's new: the cards of its concepts begun today and not yet learned
   (one failed comes back till it's passed), cards added to concepts already seen, then the next
-  concept, its slide and its cards. New concepts are limited per day across all courses
-  (default 3), so review stays manageable; `n` takes another anyway.
+  concept, its slide and its cards.
+- Time: the user sets aside minutes a day (20 till they say; − and + on the desk). How long each
+  kind of card takes them is learned from the log (the gap since the review before, under ten
+  minutes, drawn toward a default till there are enough). Review takes what's due, likeliest
+  forgotten first, as far as today's time left goes; the rest wait (Keep going takes them too).
+  A new concept comes only if, after those reviews, today's time holds its slide and cards, and
+  the next week's reviews, forecast from the cards' states, take under 80% of a day's time.
+  Learn one anyway takes one regardless.
 
 ## Surfaces
 
 - From anywhere in tau, ⌘L goes to the tutor, and the manager's status says how many are due.
 - The desk, where it opens: what's due across every course, Review (↵); then each course, with
-  how far it's got and what's next in it (Learn …, Go on, or One more today past the day's
-  three). What's wrong with a course is under it. The tutor lists its folder every three
+  how far it's got and what's next in it (Learn …, Go on, or Learn one anyway past what
+  today's time holds), and the time a day, to set. What's wrong with a course is under it. The tutor lists its folder every three
   seconds and reads again what's changed, so what chat writes shows up.
 - A slide is a page of the book, its references at its foot: ↵, → or ⌘↵ goes on to its cards.
 - A card is a sheet. The question's typeset at the top, and under it is room to write, in

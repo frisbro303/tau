@@ -8,11 +8,14 @@ use crate::course::{Card, Course, Kind};
 use crate::fsrs::Grade;
 use crate::grader::Grader;
 use crate::sheet::{Item, Marking};
-use crate::{NEW_PER_DAY, SHEET, Tutor, page};
+use crate::{SHEET, Tutor, page};
 
 /// How wide a page is, and the answer key beside the sheet.
 const PAGE: u16 = 640;
 const KEY: u16 = 340;
+/// The sheet's page, as part of the document's column: the editor scales the page to fit, so a
+/// narrower one is written larger.
+const SHEET_SCALE: f32 = 0.6;
 
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
@@ -76,32 +79,53 @@ impl Tutor {
         if !self.loaded {
             return vec![block(0, page_of(vec![text("Reading your courses…").color(Color::Dim).into()], 8), false)];
         }
-        let due = self.due();
-        let mut blocks = vec![];
-        let review = match due {
+        let (due, fit) = self.reviews();
+        let minutes: f64 = due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.;
+        let waiting = due.len() - fit;
+        let mut blocks = vec![block(0, page_of(vec![self.time_row().into()], 0), false)];
+        let review = match fit {
             0 if self.courses.is_empty() => div().child(text("No courses yet").size(18).bold()).child(
                 text("Ask any chat for a course on something you want to learn: it writes one here, with its sources, slides and exercises.").color(Color::Muted),
             ),
-            0 => div().gap(4).child(text("Nothing to review ✓").size(18).bold()).child(text("Everything learned is fresh. Study something new below.").color(Color::Muted)),
-            due => div()
+            0 if waiting > 0 => div()
                 .row()
                 .gap(16)
                 .center()
-                .child(
-                    div()
-                        .grow()
-                        .gap(4)
-                        .child(text(format!("{due} to review")).size(20).bold())
-                        .child(text("From every course, the likeliest forgotten first.").color(Color::Muted)),
-                )
-                .child(button("Review", "↵", "review", true)),
+                .child(div().grow().gap(4).child(text("Today's time is used ✓").size(18).bold()).child(text(format!("{waiting} more are due; they wait for another day.")).color(Color::Muted)))
+                .child(button("Keep going", "", "review-more", false)),
+            0 => div().gap(4).child(text("Nothing to review ✓").size(18).bold()).child(text("Everything learned is fresh. Study something new below.").color(Color::Muted)),
+            fit => {
+                let mut said = div().grow().gap(4).child(text(format!("{fit} to review · about {} min", minutes.ceil().max(1.))).size(20).bold());
+                said = said.child(text(match waiting {
+                    0 => "From every course, the likeliest forgotten first.".to_string(),
+                    waiting => format!("The likeliest forgotten first; {waiting} more wait for another day."),
+                }).color(Color::Muted));
+                div().row().gap(16).center().child(said).child(button("Review", "↵", "review", true))
+            }
         };
-        blocks.push(block(0, page_of(vec![div().pad(20, 16).round(10).border(Color::Border).child(review).into()], 0), false));
-        let new_today = self.new_today();
+        blocks.push(block(1, page_of(vec![div().pad(20, 16).round(10).border(Color::Border).child(review).into()], 0), false));
         for (at, course) in self.courses.iter().enumerate() {
-            blocks.push(block(1 + at as u64, page_of(vec![course_row(course, new_today, self.today()).into()], 0), false));
+            blocks.push(block(2 + at as u64, page_of(vec![course_row(course, self.room_for(course), self.today()).into()], 0), false));
         }
         blocks
+    }
+
+    /// The time a day, to set, and how much of today's is left.
+    fn time_row(&self) -> Div {
+        let left = (self.left() / 60.).round().max(0.);
+        let step = |said: &str, by: i32| div().pad(8, 1).round(4).border(Color::Border).hover(Color::Surface).press(format!("budget:{by}")).child(text(said));
+        let said = if left > 0. { format!("{left} min left today") } else { "today's time is used".to_string() };
+        div()
+            .row()
+            .gap(8)
+            .center()
+            .pad(4, 0)
+            .size(13)
+            .child(text(said).color(Color::Dim).grow())
+            .child(text("A day:").color(Color::Muted))
+            .child(step("−", -5))
+            .child(text(format!("{} min", self.budget)).bold())
+            .child(step("+", 5))
     }
 
     /// The pile's done.
@@ -112,12 +136,16 @@ impl Tutor {
             1 => "One card done.".to_string(),
             done => format!("{done} cards done."),
         };
+        let (due, fit) = self.reviews();
+        let used = self.left() <= 0.;
+        let title = if used { "That's today's time ✓" } else { "All done ✓" };
         let mut buttons = div().row().gap(8).child(button("Back to the desk", "↵", "desk", true));
-        let more = sheet.course.as_deref().and_then(|folder| self.course(folder)).filter(|course| course.next_new().is_some());
-        if let Some(course) = more {
-            buttons = buttons.child(button("One more concept", "", format!("more:{}", course.folder), false));
+        match sheet.course.as_deref().and_then(|folder| self.course(folder)) {
+            Some(course) if course.next_new().is_some() => buttons = buttons.child(button("One more concept", "", "more", false)),
+            None if due.len() > fit => buttons = buttons.child(button(&format!("Keep going ({} more due)", due.len() - fit), "", "more", false)),
+            _ => {}
         }
-        let page = vec![text("All done ✓").size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
+        let page = vec![text(title).size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
         vec![block(0, page_of(page, 12), false)]
     }
 
@@ -172,8 +200,8 @@ impl Tutor {
         let measure = page::read(&self.text);
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
-            width: Some(measure.text_width.round() as u16),
-            page: Some(measure.width.round() as u16),
+            width: Some((measure.text_width * SHEET_SCALE).round() as u16),
+            page: Some((measure.text_width * SHEET_SCALE).round() as u16),
             font: Some(measure.font.clone()),
             size: Some(measure.size.round() as u8),
             leading: Some((measure.leading * 100.).round() as u16),
@@ -202,7 +230,8 @@ impl Tutor {
             return format!("Tab: {} {}", choice.glyph, choice.name);
         }
         match (self.kind(), self.grading()) {
-            (_, true) => "Write on and ⌘↵ hands it in again".into(),
+            (Some(Kind::Recall), true) => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
+            (_, true) => "1–4 grades it · ⌘↵ takes the grade suggested · write on and ⌘↵ hands it in again".into(),
             (Some(Kind::Recall), _) => "Write it down, or only think it: ⌘↵ turns the card".into(),
             _ if self.able => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in to be marked".into(),
             _ => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
@@ -298,7 +327,7 @@ impl Tutor {
 }
 
 /// A course on the desk: how far it's got, and what's next in it.
-fn course_row(course: &Course, new_today: usize, today: i64) -> Div {
+fn course_row(course: &Course, room: bool, today: i64) -> Div {
     let (seen, all) = (course.concepts_seen(), course.concepts.len());
     let filled = (160 * seen).checked_div(all).unwrap_or(0) as u16;
     let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
@@ -311,8 +340,8 @@ fn course_row(course: &Course, new_today: usize, today: i64) -> Div {
     let next = course.next_new().map(|at| &course.concepts[at]);
     let action = match (learning, next) {
         (1.., _) => Some(button("Go on", "", format!("study:{}", course.folder), true)),
-        (0, Some(concept)) if new_today < NEW_PER_DAY => Some(button(&format!("Learn {}", concept.title), "", format!("study:{}", course.folder), false)),
-        (0, Some(_)) => Some(button("One more today", "", format!("more:{}", course.folder), false)),
+        (0, Some(concept)) if room => Some(button(&format!("Learn {}", concept.title), "", format!("study:{}", course.folder), false)),
+        (0, Some(_)) => Some(button("Learn one anyway", "", format!("more:{}", course.folder), false)),
         (0, None) => None,
     };
     let mut row = div().row().gap(16).center().pad(20, 14).round(10).border(Color::Border).child(about);

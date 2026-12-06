@@ -236,3 +236,19 @@ fn a_dollar_opens_and_closes_math_and_steps_over_its_close() {
     tutor.update(Msg::Edited { field: SHEET.into(), from: 4, to: 5, text: String::new() }, 0);
     assert_eq!(tutor.text, "$x$ ", "an empty pair deleted whole");
 }
+
+#[test]
+fn the_time_set_aside_decides_whether_a_new_concept_comes() {
+    let mut tutor = opened(vec![]);
+    assert!(tutor.room_for(&tutor.courses[0]), "twenty minutes hold a slide and two cards");
+    for _ in 0..3 {
+        tutor.update(Msg::Pressed("budget:-5".into()), 0);
+    }
+    assert_eq!(tutor.budget, 5);
+    assert!(!tutor.room_for(&tutor.courses[0]), "five don't");
+    assert!(format!("{:?}", tutor.view().blocks).contains("Learn one anyway"));
+    tutor.update(Msg::Pressed(format!("more:{FOLDER}")), 0);
+    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "group".into())), "unless asked for");
+    let (again, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
+    assert_eq!(again.budget, 5, "kept");
+}

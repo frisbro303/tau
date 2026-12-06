@@ -8,7 +8,7 @@ use tau_protocol::{Cmd, Color, Look, Mark, Style};
 use crate::course::{Attempt, Card, Concept, Kind, card_key};
 use crate::fsrs::Grade;
 use crate::grader::{self, Reply, Verdict};
-use crate::{NEW_PER_DAY, SHEET, Tutor, complete, look, page};
+use crate::{SHEET, Tutor, complete, look, page};
 
 /// What's studied: a concept's slide, or a card, in a course's folder.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,15 +124,17 @@ impl Tutor {
         }
     }
 
+    /// More on the pile: in review, what's due that fits in today's time (all of it, once asked
+    /// to keep going); in a course, what's being learned, then a new concept, if it fits.
     fn refill(&mut self) {
-        let (today, new_today) = (self.today(), self.new_today());
-        let due: Vec<(f64, Item)> =
-            self.courses.iter().flat_map(|course| course.due(today).into_iter().map(|(r, key)| (r, Item::Card(course.folder.clone(), key)))).collect();
+        let today = self.today();
+        let (due, fit) = self.reviews();
+        let room = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).is_some_and(|course| self.room_for(course));
         let Some(sheet) = &mut self.sheet else { return };
         let Some(folder) = sheet.course.clone() else {
-            let mut due = due;
-            due.sort_by(|a, b| a.0.total_cmp(&b.0));
-            sheet.queue.extend(due.into_iter().map(|(_, item)| item).filter(|item| Some(item) != sheet.current.as_ref()));
+            let take = if sheet.more { due.len() } else { fit };
+            let items = due.into_iter().take(take).map(|(folder, key, _)| Item::Card(folder, key));
+            sheet.queue.extend(items.filter(|item| Some(item) != sheet.current.as_ref()));
             return;
         };
         let Some(course) = self.courses.iter().find(|course| course.folder == folder) else { return };
@@ -147,7 +149,7 @@ impl Tutor {
             sheet.queue.extend(added.into_iter().map(card));
             return;
         }
-        if (new_today < NEW_PER_DAY || sheet.more)
+        if (room || sheet.more)
             && let Some(at) = course.next_new()
         {
             sheet.more = false;
@@ -187,7 +189,12 @@ impl Tutor {
         let Some(sheet) = &self.sheet else { return };
         let changed = sheet.handed_in.as_ref().is_some_and(|handed_in| *handed_in != self.text);
         match (&sheet.current, self.kind()) {
-            (Some(Item::Slide(..)), _) => self.step(out),
+            (Some(Item::Slide(..)), _) => {
+                let today = self.today();
+                self.slides = if self.slides.0 == today { (today, self.slides.1 + 1) } else { (today, 1) };
+                out.push(Cmd::Save);
+                self.step(out);
+            }
             (Some(Item::Card(..)), Some(Kind::Recall)) if !sheet.turned => self.turn(),
             (Some(Item::Card(..)), Some(_)) if matches!(sheet.marking, Marking::Marking) => {}
             (Some(Item::Card(..)), Some(Kind::Problem | Kind::Write)) if !self.grading() || changed => self.hand_in(out),

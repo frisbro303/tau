@@ -23,6 +23,7 @@ mod grader;
 mod guide;
 pub mod look;
 pub mod page;
+mod pace;
 mod sheet;
 mod view;
 
@@ -37,8 +38,9 @@ pub use sheet::{Item, Marking, Sheet};
 
 /// Where the courses are: a folder each.
 pub const HOME: &str = "~/.tau/tutor";
-/// New concepts a day, across every course, unless more are asked for.
-pub const NEW_PER_DAY: usize = 3;
+/// The minutes a day set aside, till the user says, and how far they go.
+const BUDGET: u32 = 20;
+const BUDGETS: std::ops::RangeInclusive<u32> = 5..=180;
 /// How often the folder's looked at.
 const LOOK_EVERY: u64 = 3000;
 /// The sheet's field.
@@ -73,6 +75,9 @@ pub struct Tutor {
     completion: Option<complete::Completion>,
     grader: grader::Grader,
     failed: Option<String>,
+    /// The minutes a day set aside for studying, and the slides read today (they aren't logged).
+    budget: u32,
+    slides: (i64, usize),
 }
 
 impl App for Tutor {
@@ -92,7 +97,9 @@ impl App for Tutor {
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let drafts = serde_json::from_value(saved["drafts"].clone()).unwrap_or_default();
-        let tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, ..Tutor::default() };
+        let budget = saved["minutes"].as_u64().map_or(BUDGET, |minutes| (minutes as u32).clamp(*BUDGETS.start(), *BUDGETS.end()));
+        let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
+        let tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, ..Tutor::default() };
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
     }
 
@@ -143,7 +150,7 @@ impl App for Tutor {
 
     /// What's written on sheets not yet graded.
     fn save(&self) -> Option<String> {
-        Some(json!({ "drafts": self.drafts }).to_string())
+        Some(json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides }).to_string())
     }
 }
 
@@ -166,14 +173,43 @@ impl Tutor {
         self.courses.iter().find(|course| course.folder == folder)
     }
 
-    fn due(&self) -> usize {
-        let today = self.today();
-        self.courses.iter().map(|course| course.due(today).len()).sum()
+    fn pace(&self) -> pace::Pace {
+        pace::Pace::learned(&self.courses)
     }
 
-    fn new_today(&self) -> usize {
-        let today = self.today();
-        self.courses.iter().map(|course| course.new_today(today)).sum()
+    /// The seconds left of today's time.
+    fn left(&self) -> f64 {
+        let (today, offset) = (self.today(), self.wall().1);
+        let slides = if self.slides.0 == today { self.slides.1 } else { 0 };
+        f64::from(self.budget) * 60. - pace::spent(&self.courses, &self.pace(), today, offset, slides)
+    }
+
+    /// What's due, likeliest forgotten first, with how long each takes; and how many fit today.
+    fn reviews(&self) -> (Vec<(String, String, f64)>, usize) {
+        let due = pace::due(&self.courses, &self.pace(), self.today());
+        let fit = pace::fitting(&due, self.left());
+        (due, fit)
+    }
+
+    /// How many of what's due fit in today's time.
+    fn due(&self) -> usize {
+        self.reviews().1
+    }
+
+    /// Whether `course`'s next concept fits in today's time, after the reviews that do.
+    fn room_for(&self, course: &Course) -> bool {
+        let Some(at) = course.next_new() else { return false };
+        let pace = self.pace();
+        let (due, fit) = self.reviews();
+        let reviewing: f64 = due.iter().take(fit).map(|(.., seconds)| seconds).sum();
+        let ahead = pace::ahead(&self.courses, &pace, self.today());
+        pace::room(self.left() - reviewing, pace.concept(course, at), ahead, f64::from(self.budget) * 60.)
+    }
+
+    /// The time a day set aside, `by` minutes more.
+    fn budget(&mut self, by: i32, out: &mut Vec<Cmd>) {
+        self.budget = (self.budget as i32 + by).clamp(*BUDGETS.start() as i32, *BUDGETS.end() as i32) as u32;
+        out.push(Cmd::Save);
     }
 
     /// The folder listed: the courses in it, or a course's files, read again where they've
@@ -321,8 +357,10 @@ impl Tutor {
         let (what, arg) = what.split_once(':').unwrap_or((what, ""));
         match what {
             "review" => self.begin(None, false, out),
+            "review-more" => self.begin(None, true, out),
             "study" => self.begin(Some(arg.to_string()), false, out),
             "more" if arg.is_empty() => self.more(out),
+            "budget" => self.budget(arg.parse().unwrap_or(0), out),
             "more" => self.begin(Some(arg.to_string()), true, out),
             "desk" => self.desk(out),
             "on" => self.on(out),
@@ -344,7 +382,7 @@ impl Tutor {
         match (&self.sheet, key) {
             (None, Key::Enter) if self.due() > 0 => self.begin(None, false, out),
             (None, Key::Enter) => {
-                if let Some(folder) = self.courses.iter().find(|course| course.next_new().is_some()).map(|course| course.folder.clone()) {
+                if let Some(folder) = self.courses.iter().find(|course| self.room_for(course)).map(|course| course.folder.clone()) {
                     self.begin(Some(folder), false, out);
                 }
             }
