@@ -12,6 +12,9 @@
 //!   is now, the sessions open reopened, once nothing's working (asked again, at once); and have
 //!   every instance take up its plugin's newest build.
 //!
+//! A plugin that works in the background has its one session from the start, unseen (not in
+//! the order) till it's gone to; closed, it's only put out of sight again.
+//!
 //! Its status bar, under the one shown, says how the others are getting on and what waits in them
 //! (each one's `Presence`), and has the shown one's own status.
 
@@ -202,7 +205,10 @@ impl Manager {
                     list.more = more;
                 }
             }
-            Msg::Commands(offered) => self.offered = offered,
+            Msg::Commands(offered) => {
+                self.offered = offered;
+                self.start_background();
+            }
             Msg::Start { plugin, props } => {
                 self.made += 1;
                 let id = format!("s{}", self.made);
@@ -211,7 +217,7 @@ impl Manager {
             }
             Msg::Pressed(what) => {
                 if what == "waiting"
-                    && let Some(id) = self.order.iter().skip(1).find(|id| self.waits(id)).cloned()
+                    && let Some(id) = self.others().into_iter().find(|id| self.waits(id))
                 {
                     self.show(&id);
                 } else if let Some(ix) = what.strip_prefix("pick:").and_then(|ix| ix.parse().ok()) {
@@ -232,14 +238,33 @@ impl Manager {
         self.show(&id);
     }
 
-    /// One that's gone: if it was the last, a new chat.
+    /// One that's gone: if it was the last shown, a new chat.
     fn forget(&mut self, id: &str) {
         self.sessions.retain(|session| session.id != id);
         self.order.retain(|had| had != id);
         self.open.retain(|o| o.id != id);
-        if self.sessions.is_empty() {
+        if self.order.is_empty() {
             self.declare("chat", None, Value::Null);
         }
+    }
+
+    /// The plugins that work in the background, each with its session, out of sight.
+    fn start_background(&mut self) {
+        let wanted: Vec<Offered> = self.offered.iter().filter(|offered| offered.background).cloned().collect();
+        for offered in wanted {
+            if self.sessions.iter().any(|session| session.plugin == offered.plugin || self.get(&session.id).is_some_and(|o| o.plugin == offered.plugin)) {
+                continue;
+            }
+            self.made += 1;
+            let id = format!("s{}", self.made);
+            self.sessions.push(Session { id, plugin: offered.plugin.clone(), session: offered.saved, props: Value::Null });
+        }
+    }
+
+    fn background(&self, id: &str) -> bool {
+        let plugin = self.sessions.iter().find(|session| session.id == id).map(|session| session.plugin.clone()).filter(|plugin| !plugin.is_empty());
+        let plugin = plugin.or_else(|| self.get(id).map(|o| o.plugin.clone()));
+        plugin.is_some_and(|plugin| self.offered.iter().any(|offered| offered.background && offered.plugin == plugin))
     }
 
     fn offered_keys(&self) -> Vec<(&str, &Offered)> {
@@ -260,7 +285,9 @@ impl Manager {
     fn run(&mut self, offered: Offered) {
         self.list = None;
         if offered.one {
+            let ours = |session: &&Session| session.plugin == offered.plugin || self.get(&session.id).is_some_and(|o| o.plugin == offered.plugin);
             let open = self.order.iter().find(|id| self.get(id).is_some_and(|o| o.plugin == offered.plugin)).cloned();
+            let open = open.or_else(|| self.sessions.iter().find(ours).map(|session| session.id.clone()));
             if let Some(id) = open {
                 return self.show(&id);
             }
@@ -482,7 +509,13 @@ impl Manager {
 
     fn close(&mut self, id: &str) {
         (self.list, self.confirming) = (None, false);
-        self.forget(id);
+        if !self.background(id) {
+            return self.forget(id);
+        }
+        self.order.retain(|had| had != id);
+        if self.order.is_empty() {
+            self.declare("chat", None, Value::Null);
+        }
     }
 
     /// The one shown, its bar under it; over them, a list, if one's open.
@@ -513,6 +546,12 @@ impl Manager {
         self.presence(id)?.notice.as_deref().filter(|notice| !notice.trim().is_empty())
     }
 
+    /// The sessions not shown: those in sight, the last used first, then those out of it.
+    fn others(&self) -> Vec<String> {
+        let hidden = self.sessions.iter().map(|session| &session.id).filter(|id| !self.order.contains(id));
+        self.order.iter().skip(1).chain(hidden).cloned().collect()
+    }
+
     fn waits(&self, id: &str) -> bool {
         self.get(id).is_some_and(|o| o.waiting) || self.notice(id).is_some()
     }
@@ -533,12 +572,12 @@ impl Manager {
     /// How the others are getting on: how many are open and working, and which are waiting.
     fn status(&self) -> Vec<Node> {
         let mut out = vec![];
-        if self.open.len() > 1 {
-            let working = self.open.iter().filter(|o| o.working).count();
-            let said = if working > 0 { format!("{} sessions · {working} working", self.open.len()) } else { format!("{} sessions", self.open.len()) };
+        if self.order.len() > 1 {
+            let working = self.open.iter().filter(|o| o.working && self.order.contains(&o.id)).count();
+            let said = if working > 0 { format!("{} sessions · {working} working", self.order.len()) } else { format!("{} sessions", self.order.len()) };
             out.push(text(said).color(Color::Dim).into());
         }
-        let waiting: Vec<String> = self.order.iter().skip(1).filter(|id| self.waits(id)).filter_map(|id| self.waiting_for(id)).collect();
+        let waiting: Vec<String> = self.others().iter().filter(|id| self.waits(id)).filter_map(|id| self.waiting_for(id)).collect();
         if let Some(said) = waiting_said(&waiting) {
             let line = div().row().gap(5).center().child(text("●").color(Color::Accent)).child(text(said).color(Color::Muted));
             out.push(div().child(line).press("waiting").into());
@@ -813,7 +852,7 @@ mod tests {
     }
 
     fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {
-        Offered { plugin: plugin.into(), id: id.into(), name: name.into(), about: String::new(), keys: keys.map(Into::into), one: false, saved: None }
+        Offered { plugin: plugin.into(), id: id.into(), name: name.into(), about: String::new(), keys: keys.map(Into::into), one: false, saved: None, background: false }
     }
 
     #[test]
@@ -836,6 +875,23 @@ mod tests {
         press(&mut m, Key::Enter);
         let new = m.view().children.into_iter().last().unwrap();
         assert_eq!((new.plugin.as_str(), new.props), ("chat", json!({ "command": "new" })));
+    }
+
+    #[test]
+    fn a_background_plugin_runs_unseen_till_gone_to_and_closing_hides_it() {
+        let mut m = with(&["a"]);
+        let today = Offered { one: true, background: true, saved: Some(4), ..offered("today", "today", "Today", None) };
+        m.update(Msg::Commands(vec![today.clone()]), 0);
+        let hidden = m.sessions.iter().find(|session| session.plugin == "today").map(|session| session.id.clone()).unwrap();
+        assert_eq!(m.view().children.iter().find(|child| child.id == hidden).unwrap().session, Some(4), "its saved session");
+        assert_eq!(m.order, ["s1"], "out of sight");
+        m.update(Msg::Commands(vec![today.clone()]), 0);
+        assert_eq!(m.sessions.len(), 2, "started once");
+        m.update(Msg::Open(vec![open("s1", "a"), Open { plugin: "today".into(), ..open(&hidden, "Today") }]), 0);
+        m.run(today);
+        assert_eq!(shown(&m), Some(hidden.clone()), "gone to, not started again");
+        m.update(Msg::Child { id: hidden.clone(), body: Message::Close }, 0);
+        assert_eq!((m.order.clone(), m.sessions.len()), (vec!["s1".to_string()], 2), "closed, it's only hidden");
     }
 
     #[test]

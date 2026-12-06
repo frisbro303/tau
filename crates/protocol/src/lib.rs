@@ -177,6 +177,9 @@ pub struct Offered {
     pub one: bool,
     /// The last saved and not open, of a plugin with one session.
     pub saved: Option<u64>,
+    /// Its one session runs from when tau starts, unseen till it's gone to.
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -275,6 +278,12 @@ pub enum Msg {
     },
     /// The `Wake` of this tag.
     Woke(String),
+    /// The time, as `Clock` asked: seconds since 1970 (UTC), and the local zone's minutes
+    /// ahead of UTC.
+    Clock {
+        utc: i64,
+        offset: i32,
+    },
     /// From its owner.
     Owner(Message),
     /// From one it owns, by the name it gave it.
@@ -383,6 +392,8 @@ pub enum Cmd {
         #[serde(default)]
         root: Option<String>,
     },
+    /// The time, told as `Clock`.
+    Clock,
     /// Told `Woke(tag)` after `after` milliseconds.
     Wake {
         after: u64,
@@ -489,6 +500,10 @@ pub struct Entry {
     pub about: String,
     pub keys: Option<String>,
     pub one: bool,
+    /// Its one session runs from when tau starts, unseen till it's gone to; closed, it's only
+    /// put out of sight.
+    #[serde(default)]
+    pub background: bool,
 }
 
 /// A plugin's instance: started, told what happens, and saved.

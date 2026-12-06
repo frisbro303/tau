@@ -1,5 +1,8 @@
+# Today: the day's plan, kept by an agent in the background: the fixed events (meetings,
+# appointments) and the flexible to-dos (mail to answer, say) it finds in the user's mail and
+# calendar. It ships inside Tau.app (`script/bundle`).
 [package]
-name = "calendar"
+name = "today"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -11,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tau-protocol = { path = "../../../crates/protocol" }
+tau-sdk = { path = "../../../crates/sdk" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "0.64"

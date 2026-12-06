@@ -64,7 +64,7 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
-pub const SHIPPED: [&str; 2] = ["chat", "sezai"];
+pub const SHIPPED: [&str; 3] = ["chat", "sezai", "today"];
 
 /// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -119,8 +119,9 @@ pub fn commands() -> Vec<tau_protocol::Offered> {
                 name: entry.name,
                 about: entry.about,
                 keys: entry.keys,
-                one: entry.one,
+                one: entry.one || entry.background,
                 saved: None,
+                background: entry.background,
             })),
             None if !plugin.allowed() => all.push(tau_protocol::Offered {
                 plugin: plugin.name.clone(),
@@ -130,6 +131,7 @@ pub fn commands() -> Vec<tau_protocol::Offered> {
                 keys: None,
                 one: false,
                 saved: None,
+                background: false,
             }),
             None => {}
         }

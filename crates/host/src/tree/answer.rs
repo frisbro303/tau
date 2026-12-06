@@ -64,8 +64,13 @@ impl Tree {
                 screen(self, Cmd::Check { tag, source, root })
             }
             Cmd::Read(_) | Cmd::Write { .. } if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
-            Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(&path).map_err(|e| e.to_string()), path }),
-            Cmd::Write { path, text } => Some(Msg::Wrote { done: std::fs::write(&path, &text).map_err(|e| e.to_string()), path }),
+            Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(home(&path)).map_err(|e| e.to_string()), path }),
+            Cmd::Write { path, text } => {
+                let file = home(&path);
+                let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &text));
+                Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
+            }
+            Cmd::Clock => Some(clock()),
             Cmd::Wake { after, tag } => {
                 let inbox = self.inbox.clone();
                 std::thread::spawn(move || {
@@ -131,4 +136,21 @@ impl Tree {
 
 fn refused(what: &str) -> Msg {
     Msg::Failed(format!("It may not {what}: it hasn't been given that."))
+}
+
+/// `path`, `~/` being the user's home.
+fn home(path: &str) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    }
+}
+
+/// The time now, and how far ahead of UTC the local zone is.
+fn clock() -> Msg {
+    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    let at = utc as libc::time_t;
+    let found = !unsafe { libc::localtime_r(&at, &mut local) }.is_null();
+    Msg::Clock { utc, offset: if found { (local.tm_gmtoff / 60) as i32 } else { 0 } }
 }
