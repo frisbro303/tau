@@ -453,7 +453,20 @@ impl Manager {
             Some(Row { pick: Pick::Go(Target::Open(id.into())), description: o.description.clone(), about: about.into() })
         };
         if !list.finding {
-            return self.order.iter().enumerate().filter_map(|(ix, id)| row(id, if ix == 0 { "this one" } else { state(self.get(id)?) })).collect();
+            let loading = |id: &String| {
+                let plugin = self.sessions.iter().find(|session| session.id == *id).map(|session| session.plugin.as_str()).filter(|plugin| !plugin.is_empty());
+                let description = plugin.map_or("A session".to_string(), |plugin| plugin[..1].to_uppercase() + &plugin[1..]);
+                Row { pick: Pick::Go(Target::Open(id.clone())), description, about: "loading…".into() }
+            };
+            return self
+                .order
+                .iter()
+                .enumerate()
+                .map(|(ix, id)| match self.get(id) {
+                    Some(o) => row(id, if ix == 0 { "this one" } else { state(o) }).unwrap_or_else(|| loading(id)),
+                    None => loading(id),
+                })
+                .collect();
         }
         let others = self.order.iter().skip(1).filter_map(|id| row(id, state(self.get(id)?)));
         let this = self.order.first().and_then(|id| row(id, "this one"));
@@ -805,6 +818,23 @@ mod tests {
         press(&mut m, Key::LetGo);
         assert_eq!(shown(&m).as_deref(), Some("s2"));
         assert_eq!(m.order, ["s2", "s3", "s1"]);
+    }
+
+    #[test]
+    fn switching_can_go_to_a_session_still_loading() {
+        let mut m = with(&["a", "b"]);
+        m.update(Msg::Start { plugin: "tutor".into(), props: Value::Null }, 0);
+        let loading = m.order[1].clone();
+        assert_eq!(m.order.len(), 3);
+        key(&mut m, "ctrl-tab");
+        assert_eq!(m.rows().len(), 3, "the one loading is listed");
+        assert_eq!(m.rows()[1].description, "Tutor");
+        press(&mut m, Key::LetGo);
+        assert_eq!(m.order[0], loading);
+        key(&mut m, "ctrl-tab");
+        key(&mut m, "ctrl-tab");
+        press(&mut m, Key::LetGo);
+        assert_eq!(m.order[0], "s1", "the last of three, picked");
     }
 
     #[test]
