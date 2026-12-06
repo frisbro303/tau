@@ -218,6 +218,11 @@ impl TextField {
         self.replace(range, &text, cx);
     }
 
+    /// `text` where the cursor is, as if typed.
+    pub fn type_in(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selected.clone(), text, cx);
+    }
+
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = placeholder.into();
         cx.notify();

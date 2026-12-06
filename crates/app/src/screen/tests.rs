@@ -156,6 +156,22 @@ fn one_with_no_field_is_told_its_keys_but_not_those_with_cmd(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn what_is_typed_away_from_its_field_goes_into_it(cx: &mut gpui::TestAppContext) {
+    let script = Script::default();
+    *script.shape.lock().unwrap() = laid(div().grow().child(Node::Blocks { empty: None }).child(Node::Field { id: "say".into(), placeholder: String::new() }).into()).unwrap();
+    let (tau, at, cx) = scripted(&script, cx);
+    tau.update_in(cx, |tau, window, _| tau.take_keys(at, window));
+    cx.simulate_keystrokes("h i enter");
+    tau.update_in(cx, |tau, window, cx| {
+        let line = tau.screens[&at].fields["say"].line.read(cx);
+        assert!(gpui::Focusable::focus_handle(line, cx).is_focused(window), "it has the keys now");
+    });
+    let told = script.told();
+    assert!(told.iter().any(|msg| matches!(msg, Msg::Entered { field, text, .. } if field == "say" && text == "hi")), "{told:?}");
+    assert!(!told.iter().any(|msg| matches!(msg, Msg::Key { field: None, .. })), "{told:?}");
+}
+
+#[gpui::test]
 fn a_line_set_by_a_plugin_behind_what_was_typed_keeps_what_was_typed(cx: &mut gpui::TestAppContext) {
     let script = Script::default();
     *script.shape.lock().unwrap() = laid(Node::Field { id: "say".into(), placeholder: String::new() }).unwrap();

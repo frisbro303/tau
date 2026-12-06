@@ -77,7 +77,8 @@ another turn started. Closed, an instance is told `Closing`, and its agents are 
 
 ## Node: what's drawn
 
-A thin kit over gpui: boxes and text, laid out by flex, colored from the theme.
+A thin kit over gpui: boxes and text, laid out by flex, colored from the theme. It's all in
+`crates/protocol/src/ui.rs`, and drawn by `crates/app/src/nodes.rs`.
 
 ```rust
 div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")

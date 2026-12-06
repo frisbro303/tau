@@ -311,6 +311,11 @@ impl Tau {
             },
         };
         cx.stop_propagation();
+        if let Key::Char(typed) = key
+            && self.type_in(at, typed, window, cx)
+        {
+            return;
+        }
         self.key(at, key, window, cx);
     }
 

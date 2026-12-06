@@ -95,6 +95,25 @@ impl Tau {
         Field { line: view, _subscription: subscription }
     }
 
+    /// What's typed with no field focused, in the one that takes what's typed, or its first:
+    /// whether there was one.
+    pub(super) fn type_in(&mut self, at: Id, typed: char, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let screen = self.screens.get(&at);
+        let mut all = vec![];
+        if let Some(laid) = screen.and_then(|screen| screen.laid.as_ref()) {
+            fields_in(laid, &mut all);
+        }
+        let last = screen.and_then(|screen| screen.focus_order.last().filter(|id| screen.fields.contains_key(*id)).cloned());
+        let Some(id) = last.or_else(|| all.into_iter().map(|(id, _)| id).find(|id| screen.is_some_and(|screen| screen.fields.contains_key(id)))) else {
+            return false;
+        };
+        self.focus_field(at, &id, window, cx);
+        let line = self.screens[&at].fields[&id].line.clone();
+        line.update(cx, |field, cx| field.type_in(typed.encode_utf8(&mut [0; 4]), cx));
+        cx.notify();
+        true
+    }
+
     /// The first field it lays out: where what's dropped on it goes.
     pub(super) fn first_field(&self, at: Id) -> Option<&Entity<TextField>> {
         let screen = self.screens.get(&at)?;
