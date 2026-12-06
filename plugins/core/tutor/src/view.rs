@@ -12,7 +12,7 @@ use crate::{NEW_PER_DAY, SHEET, Tutor, page};
 
 /// How wide a page is, and the answer key beside the sheet.
 const PAGE: u16 = 640;
-const KEY: u16 = 380;
+const KEY: u16 = 340;
 
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
@@ -181,8 +181,11 @@ impl Tutor {
         });
         let hint = div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim));
         let paper = div().grow().child(question).child(hint).child(editor);
-        let answer_key = div().grow().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: Some(Box::new(self.blank_side())) });
-        div().grow().child(self.header()).child(div().row().grow().child(paper).child(answer_key)).child(self.bar()).into()
+        let mut desk = div().row().grow().child(paper);
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.turned || sheet.peeked > 0 || sheet.marking != Marking::Not) {
+            desk = desk.child(div().grow().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: None }));
+        }
+        div().grow().child(self.header()).child(desk).child(self.bar()).into()
     }
 
     /// What's said under the question: how to go on, or what the cursor's in.
@@ -200,19 +203,10 @@ impl Tutor {
         }
         match (self.kind(), self.grading()) {
             (_, true) => "Write on and ⌘↵ hands it in again".into(),
-            (Some(Kind::Recall), _) => "Write it down, or only think it, then ⌘↵ turns the card".into(),
-            _ => "Work it out here: math in $…$, typeset as you write".into(),
+            (Some(Kind::Recall), _) => "Write it down, or only think it: ⌘↵ turns the card".into(),
+            _ if self.able => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in to be marked".into(),
+            _ => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
         }
-    }
-
-    /// The answer key, before there's anything on it.
-    fn blank_side(&self) -> Node {
-        let (title, said) = match self.kind() {
-            Some(Kind::Recall) => ("The answer's on the back", "⌘↵ turns the card"),
-            _ if self.able => ("The solution's here", "⌘. peeks at a step · ⌘↵ hands it in to be marked"),
-            _ => ("The solution's here", "⌘. peeks at a step · ⌘↵ shows it, to mark yourself"),
-        };
-        div().center().gap(6).pad(24, 0).child(text(title).color(Color::Dim)).child(text(said).size(12).color(Color::Dim).width(KEY - 64)).into()
     }
 
     /// The other side of the sheet: the steps peeked at, the grader's marks and verdict, the
