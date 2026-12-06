@@ -51,9 +51,9 @@ impl Surface {
             }
             None => {
                 if self.root
-                    && let Some(key) = self.focused
+                    && let Some(id) = self.focused.clone()
                 {
-                    self.focus(key, window, cx);
+                    self.focus(&id, window, cx);
                 }
                 self.take_keys(window);
             }
@@ -77,9 +77,9 @@ impl Surface {
             let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
                 let field = id.clone();
                 let event = match event.clone() {
-                    EditorEvent::Edited { from, to, text } => Event::Edited { field, from, to, text },
-                    EditorEvent::Selected(range) => Event::Selected { field, from: range.start, to: range.end },
-                    EditorEvent::Keystroke(keystroke) => Event::Keystroke { field, keystroke },
+                    EditorEvent::Edited { from, to, text } => Msg::Edited { field, from, to, text },
+                    EditorEvent::Selected(range) => Msg::Selected { field, from: range.start, to: range.end },
+                    EditorEvent::Keystroke(keystroke) => Msg::Keystroke { field, keystroke },
                 };
                 this.tell(event, window, cx);
             });
@@ -88,10 +88,10 @@ impl Surface {
         let view = cx.new(|cx| TextField::new("", "", cx));
         let subscription = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
             let field = id.clone();
-            let key = |key| Event::Key { field: Some(field.clone()), key };
-            let entered = |when| Event::Entered { field: field.clone(), text: view.read(cx).expanded(), when };
+            let key = |key| Msg::Key { field: Some(field.clone()), key };
+            let entered = |when| Msg::Entered { field: field.clone(), text: view.read(cx).expanded(), when };
             let event = match event {
-                TextFieldEvent::Changed => Event::Typed { field: field.clone(), text: view.read(cx).text().to_string() },
+                TextFieldEvent::Changed => Msg::Typed { field: field.clone(), text: view.read(cx).text().to_string() },
                 TextFieldEvent::Submit => entered(When::Next),
                 TextFieldEvent::SubmitNow => entered(When::Now),
                 TextFieldEvent::SubmitLater => entered(When::Later),

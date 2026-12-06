@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 // Rules for changing what's here:
 // - Never rename or remove: add, and deprecate what's replaced.
 // - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
-// - Both sides skip what they can't read: plugins an event, tau an effect.
+// - Both sides skip what they can't read: plugins a message, tau a command.
 pub const PROTOCOL: &str = "1.0";
 
 pub fn compatible(theirs: &str) -> bool {
@@ -30,7 +30,7 @@ impl Model {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
-    Open(u64),
+    Open(String),
     Saved(u64),
     New(String),
 }
@@ -38,14 +38,16 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     pub target: Target,
+    #[serde(default)]
+    pub plugin: String,
     pub description: String,
     pub about: String,
 }
 
-/// An open session, as the sessions plugin sees it.
+/// An open session, as the manager sees it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Open {
-    pub key: u64,
+    pub id: String,
     pub description: String,
     pub plugin: String,
     pub working: bool,
@@ -55,44 +57,32 @@ pub struct Open {
     pub busy: bool,
     /// Nothing said, typed or going on.
     pub blank: bool,
+    /// Owned by another session, which shows it in the window.
+    pub presented: bool,
+    pub presence: Option<Presence>,
+    /// Where it's saved, once it is.
+    pub session: Option<u64>,
 }
 
 /// What instances say to each other, along the tree of owners: to their owner, or to one
-/// they own. Each says what it's for, and who it goes to.
+/// they own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Message {
     /// Words for whoever's told: shown, say.
     Text(String),
-    /// To tau's manager: the finder, opened.
-    Find,
-    /// To tau's manager: that session shown, or started.
-    Go(Target),
-    /// To its owner: close me.
+    /// To its owner: close me (the owner drops it from its view). From the manager, to a session
+    /// another presents in the window: it's closed, and its owner told `Ended`.
     Close,
-    /// To tau's manager: tau relaunched, from its app as it is now (rebuilt, say), with the
-    /// sessions open reopened; once nothing's working, or at once if asked again.
-    Relaunch,
-    /// To tau's manager: every instance takes up its plugin's newest build, once it's idle.
-    ReloadPlugins,
-    /// To a session started by its plugin's opener: the input the model called it with (JSON).
-    Open(String),
-    /// To an agent: what it's to do.
-    Command(Command),
-    /// From an agent: what it heard.
-    Heard(Heard),
-    /// To a session, from one it owns: a tool for its agent, called with `Call` and answered
-    /// with `Answer`, by the one that offered it.
-    Offer(Tool),
+    /// One of the actions in its presence, picked.
+    Do(String),
+    /// A call to a tool a child offers (`View::offers`), and its answer.
     Call { call: String, name: String, input: String },
     Answer { call: String, result: Result<String, String> },
-    /// To a session's agent, by way of the session: what the model's to know with what's sent
-    /// next. What's told under one `tag` goes in one block, after the latest `about`; told
-    /// `alone`, it's all there is under it.
+    /// What the model's to know with what's sent next. What's told under one `tag` goes in one
+    /// block, after the latest `about`; told `alone`, it's all there is under it.
     Context { tag: String, about: String, text: String, alone: bool },
     /// From a session, to those it owns: part of a reply of its didn't typeset, and why.
     Untypeset { text: String, why: String },
-    Presence(Presence),
-    Do(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -100,13 +90,6 @@ pub struct Presence {
     pub actions: Vec<Action>,
     pub status: Option<Node>,
     pub notice: Option<String>,
-    pub shortcut: Option<Shortcut>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Shortcut {
-    pub keys: String,
-    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -138,14 +121,6 @@ pub struct Said {
     pub from: u64,
     pub to: u64,
     pub what: String,
-}
-
-/// Who a message is to, or from: the instance that owns this one (that started it), or one it
-/// owns. Messages go only so, along the tree of owners.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Peer {
-    Owner,
-    Child(u64),
 }
 
 /// What an instance may do beyond itself: given it by its owner, who has it too. The manager
@@ -260,11 +235,14 @@ pub struct Offered {
     pub name: String,
     pub about: String,
     pub keys: Option<String>,
+    /// There's one session of it: run, the one open or saved last is gone to, if there's one.
+    pub one: bool,
+    /// The last saved and not open, of a plugin with one session.
+    pub saved: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
-    Create(Setup),
     Run(String),
     Cancel,
     Steer(String),
@@ -402,9 +380,9 @@ pub enum Node {
     },
     /// What the surface this one's in puts here.
     Beside,
-    /// Session `key`, with `beside` where it has [`Node::Beside`].
-    Session {
-        key: u64,
+    /// The child `id` (placed `Inline`), with `beside` where it has [`Node::Beside`].
+    Child {
+        id: String,
         beside: Vec<Node>,
     },
     /// A whole Typst document, typeset as one: while it doesn't compile, as it last did.
@@ -546,21 +524,26 @@ pub fn elapsed(ms: u64, done: bool) -> String {
     }
 }
 
+/// What an instance starts with: what it saved, what its owner gives it (`props`, `grants`),
+/// what its plugin remembered (`Remember`), and the plugins' openers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Flags {
+    pub saved: Option<String>,
+    #[serde(default)]
+    pub props: serde_json::Value,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub remembered: Option<String>,
+    #[serde(default)]
+    pub openers: Vec<Opener>,
+}
+
+/// What happens, told an instance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Event {
-    Opened {
-        saved: Option<String>,
-    },
+pub enum Msg {
     Agent(AgentId, Heard),
     Pressed(String),
-    Plugins(String),
-    Failed(String),
-    Sessions(Vec<Listed>),
-    Openers(Vec<Opener>),
-    Commands(Vec<Offered>),
-    Commanded(Vec<Message>),
-    Closing,
-    Open(Vec<Open>),
     /// A key, in a field or not.
     Key {
         field: Option<String>,
@@ -576,15 +559,6 @@ pub enum Event {
         text: String,
         when: When,
     },
-    /// A message from its owner or one it owns.
-    Message {
-        from: Peer,
-        body: Message,
-    },
-    /// What `Start` started: it owns it.
-    Started(u64),
-    /// One it owned is closed.
-    Ended(u64),
     /// In an editor, `from..to` of the text as it was is now `text` (byte offsets).
     Edited {
         field: String,
@@ -597,6 +571,28 @@ pub enum Event {
         from: usize,
         to: usize,
     },
+    /// A keystroke an editor's plugin took, as it was named in `keys`.
+    Keystroke {
+        field: String,
+        keystroke: String,
+    },
+    /// From its owner.
+    Owner(Message),
+    /// From one it owns, by the name it gave it.
+    Child {
+        id: String,
+        body: Message,
+    },
+    /// What a child offers its owner's agent (`View::offers`), as it changes.
+    Offered {
+        child: String,
+        tools: Vec<Tool>,
+    },
+    /// A child of its is gone (closed in the window, say): it's to leave its view.
+    Ended(String),
+    /// What its owner gives it, as that changes.
+    Props(serde_json::Value),
+    Grants(Vec<Grant>),
     /// What the user picked (none, if they didn't): it, and all in it, the plugin can read and write.
     Picked(Option<String>),
     Read {
@@ -612,91 +608,86 @@ pub enum Event {
         path: String,
         files: Result<Vec<String>, String>,
     },
-    /// A keystroke an editor's plugin took, as it was named in `keys`.
-    Keystroke {
-        field: String,
-        keystroke: String,
+    Checked {
+        id: String,
+        tag: u64,
+        problems: Vec<Problem>,
     },
-    /// Its owner gave it more it may do, or took it back.
-    Granted(Grant),
-    Revoked(Grant),
-    /// What its plugin last remembered (`Remember`), told after `Opened`: its plugin's, all of
-    /// whose instances share it.
-    Recalled(Option<String>),
+    /// What `Inspect` asked for: the tree, and the last that was said in it, the newest last.
+    Inspected {
+        tree: Vec<Instance>,
+        said: Vec<Said>,
+    },
+    Plugins(String),
+    Woke(String),
+    /// Something under a path it watches (`Sub::Watch`) changed.
+    Changed(String),
+    /// The time, as `Sub::Clock` has it told: milliseconds since 1970, and minutes east of UTC.
+    Clock {
+        utc: u64,
+        offset: i32,
+    },
     /// Part of a block it shows (`text`, of a `Node::Typst`) didn't typeset, and why: told once.
     Untypeset {
         block: BlockId,
         text: String,
         why: String,
     },
-    Woke(String),
-    /// What `Inspect` asked for: the tree, and the last that was said in it, the newest last.
-    Inspected {
-        tree: Vec<Instance>,
-        said: Vec<Said>,
+    Failed(String),
+    Closing,
+    /// The manager's: the sessions in the window.
+    Open(Vec<Open>),
+    /// The manager's: what a session asked of it.
+    Asked {
+        from: String,
+        request: Request,
     },
-    Checked {
-        id: String,
-        tag: u64,
-        problems: Vec<Problem>,
-    },
-    Changed(String),
-    Clock { utc: u64, offset: i32 },
+    /// The manager's: what's saved and not open.
+    Sessions(Vec<Listed>),
+    /// The manager's: the plugins' commands.
+    Commands(Vec<Offered>),
 }
 
+/// Who a message goes to: its owner, or one it owns, by name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Effect {
-    Show {
-        block: BlockId,
-        node: Node,
-        growing: bool,
-    },
-    Append {
-        block: BlockId,
-        text: String,
-    },
-    Clear,
-    Describe(String),
-    Listed,
-    Save,
+pub enum To {
+    Owner,
+    Child(String),
+}
+
+/// What an instance asks of the manager; the manager's own asks are tau's to do.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    /// The finder, opened.
+    Find,
+    /// That session shown, or started.
+    Go(Target),
+    /// Tau relaunched, from its app as it is now, the sessions open reopened; once nothing's
+    /// working, or at once if asked again.
+    Relaunch,
+    /// Every instance takes up its plugin's newest build, once it's idle: told as `Plugins`.
+    ReloadPlugins,
+    /// The manager's: what's saved, told as `Sessions`.
+    Sessions,
+    /// The manager's: the plugins' commands, told as `Commands`.
+    Commands,
+    /// The manager's: relaunched now, the sessions `open` (the one shown first) reopened.
+    Restart(Vec<String>),
+    /// The manager's: a session's plugin taken up anew from its file, now.
+    Reload(String),
+}
+
+/// What an instance asks for: what isn't a part of how it is (its `View`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Cmd {
     Agent(AgentId, Command),
-    Copy(String),
-    ListPlugins,
-    ListOpeners,
-    ListCommands,
-    Run {
-        plugin: String,
-        id: String,
-        open: Vec<Listed>,
-    },
-    /// The manager's: what's saved, and what can be started.
-    ListSessions,
-    YourTurn,
-    Layout(Node),
-    /// An instance of its own, told as `Started`: a new one of a plugin (`Target::New`), or
-    /// for the manager, a saved one or one open already.
-    Start(Target),
-    StartIfThere(String),
-    /// The manager's: the session shown.
-    Focus(u64),
-    /// One it owns, closed, and all that one owns.
-    CloseSession(u64),
-    /// A message to its owner or one it owns.
     Send {
-        to: Peer,
+        to: To,
         body: Message,
     },
-    /// Some of what it may do, given one it owns, or taken back from it and all it owns.
-    Grant {
-        to: u64,
-        grant: Grant,
-    },
-    Revoke {
-        to: u64,
-        grant: Grant,
-    },
-    /// One it owns, shown in the window as a session of its own, next to the one shown.
-    Present(u64),
+    /// A child placed in the window, shown.
+    Go(String),
+    Ask(Request),
     SetField {
         id: String,
         text: String,
@@ -708,6 +699,22 @@ pub enum Effect {
         to: usize,
         text: String,
     },
+    /// An editor's selection (the cursor, if empty), scrolled to.
+    Select {
+        id: String,
+        from: usize,
+        to: usize,
+    },
+    /// How an editor's text looks: all of it, anew.
+    Mark {
+        id: String,
+        marks: Vec<Mark>,
+    },
+    /// What's typed goes to the field `id`. Each surface has one field that takes what's typed:
+    /// the one last asked for so, or else the one that last came into its layout, or else its
+    /// first; when that one leaves the layout, the one that had it before takes it back.
+    FocusField(String),
+    Scroll(Scroll),
     /// The user's asked to pick a file or folder; only what they've picked can be read or written.
     Pick(Pick),
     Read(String),
@@ -716,29 +723,6 @@ pub enum Effect {
         text: String,
     },
     List(String),
-    /// How an editor's text looks: all of it, anew.
-    Mark {
-        id: String,
-        marks: Vec<Mark>,
-    },
-    /// An editor's selection (the cursor, if empty), scrolled to.
-    Select {
-        id: String,
-        from: usize,
-        to: usize,
-    },
-    /// What's typed goes to the field `id`. Each surface has one field that takes what's typed:
-    /// the one last asked for so, or else the one that last came into its layout, or else its
-    /// first; when that one leaves the layout, the one that had it before takes it back.
-    FocusField(String),
-    /// `Woke(tag)` told after `after` milliseconds.
-    Wake {
-        after: u64,
-        tag: String,
-    },
-    /// What its plugin's to remember, for all its instances, now and later: told as `Recalled`
-    /// when one's opened.
-    Remember(String),
     /// What Typst makes of `source`, told as `Checked`; a newer one of the same `id` takes the
     /// place of one not yet begun.
     Check {
@@ -746,20 +730,130 @@ pub enum Effect {
         tag: u64,
         source: String,
     },
-    Watch(String),
-    Unwatch(String),
-    Scroll(Scroll),
+    Copy(String),
+    /// What its plugin's to remember, for all its instances, now and later: given in `Flags`.
+    Remember(String),
+    ListPlugins,
     /// The tree of instances, and what's been said in it, told as `Inspected` (`Grant::Inspect`).
     Inspect,
-    /// The manager's: tau quits, and opens again from its app as it is, the sessions open
-    /// reopened, the one shown first.
-    Relaunch { open: Vec<u64> },
-    Reload(u64),
-    Shortcuts(Vec<String>),
-    /// The manager's: every instance takes up its plugin's newest build once it's idle, told
-    /// as `Plugins` (which).
-    ReloadPlugins,
-    Clock,
+    /// It's saved, as `save` has it.
+    Save,
+    /// `Woke(tag)` told after `after` milliseconds.
+    Wake {
+        after: u64,
+        tag: String,
+    },
+}
+
+/// How an instance is, whole: tau makes the world match it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub title: String,
+    pub listed: bool,
+    pub ui: Option<Node>,
+    pub blocks: Vec<Shown>,
+    pub presence: Option<Presence>,
+    /// Tools for its owner's agent, called with `Message::Call`.
+    pub offers: Vec<Tool>,
+    pub children: Vec<Child>,
+    pub agents: Vec<Agent>,
+    pub subs: Vec<Sub>,
+}
+
+/// A block, in order: its node, unless it's as it was last told.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shown {
+    pub id: BlockId,
+    pub growing: bool,
+    pub node: Option<Node>,
+}
+
+/// An instance it owns, named by it: of `plugin` (or the saved `session`), given `props` and
+/// `grants`, and placed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Child {
+    pub id: String,
+    pub plugin: String,
+    pub session: Option<u64>,
+    pub props: serde_json::Value,
+    pub grants: Vec<Grant>,
+    pub place: Place,
+    /// Started only if its plugin's there.
+    pub optional: bool,
+}
+
+/// Where a child is: nowhere, where its owner's `ui` has `Node::Child`, or in the window as a
+/// session of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Place {
+    #[default]
+    None,
+    Inline,
+    Window,
+}
+
+/// An agent: set up when it's declared, and anew when its setup changes, before what the
+/// update that changed it asks for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: AgentId,
+    pub setup: Setup,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Sub {
+    /// `Changed(path)` told when something under it changes.
+    Watch(String),
+    /// `Clock` told now, and every `every` milliseconds.
+    Clock { every: u64 },
+}
+
+/// What an instance answers: what it asks for, and how it is now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub cmds: Vec<Cmd>,
+    /// None: as it was.
+    pub view: Option<View>,
+}
+
+/// What's a plugin's, not an instance's: read from its build.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub name: String,
+    pub protocol: String,
+    pub commands: Vec<Entry>,
+    pub openers: Vec<OpenerEntry>,
+    pub skills: Vec<Skill>,
+}
+
+/// A command a plugin puts in ⌘⇧P, on `keys` if it says: run, a new instance is opened with
+/// `{"command": id}` as its props, or with `one`, the session of it open or saved last.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub keys: Option<String>,
+    pub one: bool,
+}
+
+/// A tool that opens an instance of the plugin, beside the chat that called it, with the
+/// call's input as its props: given the file named by the input's `file` field, and the models
+/// if it says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenerEntry {
+    pub name: String,
+    pub description: String,
+    pub schema: String,
+    pub file: Option<String>,
+    pub models: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub text: String,
 }
 
 impl Node {
@@ -775,7 +869,7 @@ impl Node {
             Node::Field { .. }
             | Node::Editor(_)
             | Node::Blocks { .. }
-            | Node::Session { .. }
+            | Node::Child { .. }
             | Node::Document(_)
             | Node::Typst(_)
             | Node::Code { .. }
@@ -786,10 +880,13 @@ impl Node {
     }
 }
 
+/// A plugin's instance: started, told what happens, and saved.
 pub trait Plugin {
     fn name(&self) -> &str;
-    fn handle(&mut self, event: Event, now: u64) -> Vec<Effect>;
+    fn init(&mut self, flags: Flags, now: u64) -> Step;
+    fn update(&mut self, msg: Msg, now: u64) -> Step;
     fn save(&self) -> Option<String>;
+    /// What it asked for that tau couldn't read.
     fn skipped(&mut self) -> Vec<String> {
         Vec::new()
     }

@@ -3,40 +3,45 @@
 use super::*;
 
 impl Surface {
+    /// It's saved as its plugin last gave it, with what's tau's of it: what it's called, its
+    /// agents, what the user picked for it, and the sessions of those it owns.
     pub(super) fn save_session(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let (Some(state), Some(store)) = (self.saved.clone(), &self.store) else { return Ok(()) };
-        let mut session: serde_json::Map<String, Value> = serde_json::from_str(&state).map_err(|e| e.to_string())?;
-        session.insert("plugin".into(), self.plugin.name().into());
-        session.insert("description".into(), self.description().into());
-        session.insert("agent".into(), self.agents.save());
-        session.insert("grants".into(), serde_json::to_value(&self.grants).unwrap_or_default());
-        if self.owned {
-            session.insert("owned".into(), true.into());
-        }
-        if self.listed {
-            session.insert("listed".into(), true.into());
-        }
-        session.insert("next".into(), self.next.into());
+        let (Some(model), Some(store)) = (self.saved.clone(), &self.store) else { return Ok(()) };
+        let model = serde_json::from_str(&model).unwrap_or(Value::String(model));
         let children: Vec<Value> = self
             .children
             .iter()
             .filter(|(_, child)| child.presented.is_none())
-            .filter_map(|(&key, child)| Some(serde_json::json!({ "key": key, "session": child.view.read(cx).session?, "present": child.present })))
+            .filter_map(|(id, child)| Some(serde_json::json!({ "id": id, "session": child.view.read(cx).session?, "present": child.present() })))
             .collect();
-        session.insert("children".into(), children.into());
+        let mut session = serde_json::json!({
+            "plugin": self.plugin.name(),
+            "description": self.description(),
+            "agent": self.agents.save(),
+            "picked": self.picked,
+            "model": model,
+            "children": children,
+        });
+        if self.owned {
+            session["owned"] = true.into();
+        }
+        if self.listed {
+            session["listed"] = true.into();
+        }
         let id = match self.session {
             Some(id) => id,
             None => store.create().map_err(|e| e.to_string())?,
         };
-        store.save(id, &Value::Object(session)).map_err(|e| e.to_string())?;
+        store.save(id, &session).map_err(|e| e.to_string())?;
         if self.session.replace(id).is_none() {
             cx.emit(SurfaceEvent::Stored);
         }
         Ok(())
     }
 
-    /// Its plugin, anew, from its file as it is now: what it had is handed to the new one
-    /// (its agents, and what's shown, stay tau's). Not while a turn runs.
+    /// Its plugin, anew, from its file as it is now: what it saved is handed to the new one
+    /// (its agents, and what it owns, stay as they are, unless the new one says otherwise).
+    /// Not while a turn runs.
     pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.from.as_ref().map(|from| from.name.clone()) else { return };
         if self.working(cx) {
@@ -45,12 +50,6 @@ impl Surface {
         let Some(plugin) = tau_host::sandboxed::named(&name) else {
             return self.say(format!("There's no plugin “{name}” to reload."), window, cx);
         };
-        // What the one before owned and never saved was its own, not to be gone on with.
-        let unsaved: Vec<u64> =
-            self.children.iter().filter(|(_, child)| child.presented.is_none() && child.view.read(cx).session.is_none()).map(|(&key, _)| key).collect();
-        for key in unsaved {
-            self.close_child(key, window, cx);
-        }
         self.plugin.swap(Box::new(plugin.open()));
         let saved = match self.asking.take() {
             Some((_, saved)) => saved,
@@ -59,14 +58,11 @@ impl Surface {
         (self.loaded, self.from) = (changed(&plugin), Some(plugin.clone()));
         (self.layout, self.pinned) = (None, true);
         self.blocks.clear();
-        self.told.clear();
         self.transcript.reset();
         crate::pick::forget();
-        if plugin.allowed() {
-            self.opened(saved, window, cx);
-            self.sync(window, cx);
-        } else {
-            self.asking = Some((plugin, saved));
+        match plugin.allowed() {
+            true => self.opened(saved, window, cx),
+            false => self.asking = Some((plugin, saved)),
         }
         cx.notify();
     }
@@ -84,7 +80,7 @@ impl Surface {
         {
             self.reload(window, cx);
         }
-        let children: Vec<Entity<Surface>> = self.children.values().chain(&self.closing).map(|child| child.view.clone()).collect();
+        let children: Vec<Entity<Surface>> = self.children.values().filter(|child| child.presented.is_none()).chain(&self.closing).map(|child| child.view.clone()).collect();
         for child in children {
             child.update(cx, |child, cx| child.check_plugins(window, cx));
         }
@@ -118,15 +114,15 @@ impl Surface {
     }
 
     /// The window's: tau quits and opens again from its app as it is now, the sessions `open`
-    /// (by key, the one shown first) reopened. A moment first, for what's on its way to be saved.
-    pub(super) fn relaunch(&mut self, open: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    /// (by name, the one shown first) reopened. A moment first, for what's on its way to be saved.
+    pub(super) fn relaunch(&mut self, open: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             this.update_in(cx, |this, window, cx| {
                 this.save_all(cx);
                 let saved: Vec<u64> = open
                     .iter()
-                    .filter_map(|key| this.children.get(key))
+                    .filter_map(|id| this.children.get(id))
                     .filter(|child| child.presented.is_none())
                     .filter_map(|child| child.view.read(cx).session)
                     .collect();
@@ -144,31 +140,18 @@ impl Surface {
         .detach();
     }
 
-    /// The window's, opened: the sessions open when tau relaunched, reopened.
-    pub(super) fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = reopen_file() else { return };
-        let Ok(kept) = std::fs::read_to_string(&file) else { return };
-        std::fs::remove_file(&file).ok();
-        let ids: Vec<u64> = serde_json::from_str(&kept).unwrap_or_default();
-        for id in ids {
-            if let Err(why) = self.start(Target::Saved(id), window, cx) {
-                eprintln!("tau: couldn't reopen session {id}: {why}");
-            }
-        }
-    }
-
     /// The window's: every instance takes up its plugin's newest build once it's idle; what
     /// will, said.
-    pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) -> Event {
+    pub(super) fn reload_plugins(&mut self, cx: &mut Context<Self>) -> Msg {
         if rebuilt() {
-            return Event::Plugins("Tau itself has been rebuilt since it started: relaunch it to take up its plugins with it.".into());
+            return Msg::Plugins("Tau itself has been rebuilt since it started: relaunch it to take up its plugins with it.".into());
         }
         tau_host::plugins::reload();
         let mut newer = vec![];
         self.newer_plugins(&mut newer, cx);
         newer.sort();
         newer.dedup();
-        Event::Plugins(match newer.is_empty() {
+        Msg::Plugins(match newer.is_empty() {
             true => "Every session's plugin is as it was built last; tools and skills are read again.".into(),
             false => format!("Reloading {} with their new builds, each once it's idle.", newer.join(", ")),
         })
@@ -187,6 +170,17 @@ impl Surface {
             child.update(cx, |child, cx| child.newer_plugins(newer, cx));
         }
     }
+}
+
+/// The sessions open when tau relaunched, to reopen: read once.
+pub(super) fn reopened() -> Vec<u64> {
+    if cfg!(test) {
+        return vec![];
+    }
+    let Some(file) = reopen_file() else { return vec![] };
+    let Ok(kept) = std::fs::read_to_string(&file) else { return vec![] };
+    std::fs::remove_file(&file).ok();
+    serde_json::from_str(&kept).unwrap_or_default()
 }
 
 /// Whether tau's own program has changed since it started.

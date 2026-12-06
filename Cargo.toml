@@ -22,6 +22,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 tau-host = { path = "crates/host" }
 tau-protocol = { path = "crates/protocol" }
+tau-sdk = { path = "crates/sdk" }
 
 futures = "0.3"
 # Images the model looks at, as the APIs take them.

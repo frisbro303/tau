@@ -1,0 +1,12 @@
+package tau:plugin@0.1.0;
+
+// A plugin with instances (a chat, say): what it is (its manifest, JSON), and each instance
+// started (`init`, given JSON `Flags`), told what happens (`update`, a JSON `Msg`), and
+// saved. `init` and `update` answer a JSON `Step`: what it asks for, and how it is now.
+// The types are `tau-protocol`'s; `tau-sdk` has this world as `app!`.
+world app {
+  export manifest: func() -> string;
+  export init: func(given: string, now: u64) -> string;
+  export update: func(msg: string, now: u64) -> string;
+  export save: func() -> option<string>;
+}

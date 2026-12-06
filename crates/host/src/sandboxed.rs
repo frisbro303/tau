@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::plugins::Resident;
 use serde_json::{Value, json};
-use tau_protocol::{Command, Effect, Event, Fill, Frame, Heard, Key, MAIN, Node, Plugin, Text, Tone};
+use tau_protocol::{Cmd, Fill, Flags, Frame, Manifest, Msg, Node, Plugin, Step, Text, Tone, View};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Available {
@@ -44,18 +44,27 @@ impl Available {
         let check = (!self.trusted()).then(|| self.fingerprint.clone());
         Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false, skipped: vec![] }
     }
+
+    /// What it says it is: read once from each build, and only once it's allowed.
+    pub fn manifest(&self) -> Option<Manifest> {
+        static KNOWN: std::sync::Mutex<Vec<(String, Option<Manifest>)>> = std::sync::Mutex::new(Vec::new());
+        if !self.allowed() {
+            return None;
+        }
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if !known.iter().any(|(fingerprint, _)| *fingerprint == self.fingerprint) {
+            known.push((self.fingerprint.clone(), crate::plugins::manifest(&self.file)));
+        }
+        known.iter().find(|(fingerprint, _)| *fingerprint == self.fingerprint).and_then(|(_, manifest)| manifest.clone())
+    }
 }
 
 fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships (chat, and the
-/// sezais its agent opens), and those in
-/// `plugins/extended` it doesn't, found only where they're built.
-pub const SHIPPED: [&str; 4] = ["chat", "mistakes", "sezai", "inspector"];
-/// Tau's own that other instances start (chat does), not the user.
-pub const GIVEN: [&str; 2] = ["mistakes", "sezai"];
+/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
+pub const SHIPPED: [&str; 1] = ["chat"];
 
 /// The session plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -98,73 +107,50 @@ fn fits(file: &PathBuf) -> bool {
     fits
 }
 
+/// The tools that open an instance of a plugin, of all the plugins allowed.
 pub fn openers() -> Vec<tau_protocol::Opener> {
-    static KNOWN: std::sync::Mutex<Vec<(String, Vec<tau_protocol::Opener>)>> = std::sync::Mutex::new(Vec::new());
     let mut all = vec![];
-    for plugin in available().into_iter().filter(Available::allowed) {
-        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if !known.iter().any(|(fingerprint, _)| *fingerprint == plugin.fingerprint) {
-            let openers = crate::plugins::openers(&plugin.file)
-                .into_iter()
-                .filter(|opener| serde_json::from_str::<Value>(&opener.input_schema).is_ok_and(|schema| schema["type"] == "object"))
-                .map(|opener| tau_protocol::Opener {
-                    plugin: plugin.name.clone(),
-                    tool: tau_protocol::Tool { name: opener.name, description: opener.description, schema: opener.input_schema },
-                    file: opener.file,
-                    models: opener.models,
-                })
-                .collect();
-            known.push((plugin.fingerprint.clone(), openers));
-        }
-        all.extend(known.iter().find(|(fingerprint, _)| *fingerprint == plugin.fingerprint).map(|(_, openers)| openers.clone()).unwrap_or_default());
+    for plugin in available() {
+        let openers = plugin.manifest().map(|manifest| manifest.openers).unwrap_or_default();
+        all.extend(openers.into_iter().filter(|opener| serde_json::from_str::<Value>(&opener.schema).is_ok_and(|schema| schema["type"] == "object")).map(|opener| {
+            tau_protocol::Opener {
+                plugin: plugin.name.clone(),
+                tool: tau_protocol::Tool { name: opener.name, description: opener.description, schema: opener.schema },
+                file: opener.file,
+                models: opener.models,
+            }
+        }));
     }
     all
 }
 
+/// The plugins' commands; one not run before, to start, so it's asked about.
 pub fn commands() -> Vec<tau_protocol::Offered> {
-    static KNOWN: std::sync::Mutex<Vec<(String, Option<Vec<crate::plugins::Command>>)>> = std::sync::Mutex::new(Vec::new());
     let mut all = vec![];
-    for plugin in available().into_iter().filter(|plugin| !GIVEN.contains(&plugin.name.as_str())) {
-        let declared = if plugin.allowed() {
-            let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-            if !known.iter().any(|(fingerprint, _)| *fingerprint == plugin.fingerprint) {
-                known.push((plugin.fingerprint.clone(), crate::plugins::commands(&plugin.file)));
-            }
-            known.iter().find(|(fingerprint, _)| *fingerprint == plugin.fingerprint).and_then(|(_, commands)| commands.clone())
-        } else {
-            None
-        };
-        match declared {
-            Some(commands) => all.extend(commands.into_iter().map(|command| tau_protocol::Offered {
+    for plugin in available() {
+        match plugin.manifest() {
+            Some(manifest) => all.extend(manifest.commands.into_iter().map(|entry| tau_protocol::Offered {
                 plugin: plugin.name.clone(),
-                id: command.id,
-                name: command.name,
-                about: command.about,
-                keys: command.keys,
+                id: entry.id,
+                name: entry.name,
+                about: entry.about,
+                keys: entry.keys,
+                one: entry.one,
+                saved: None,
             })),
-            None => all.push(tau_protocol::Offered {
+            None if !plugin.allowed() => all.push(tau_protocol::Offered {
                 plugin: plugin.name.clone(),
                 id: String::new(),
                 name: format!("New {}", plugin.name),
-                about: if plugin.allowed() { String::new() } else { "not run before".into() },
+                about: "not run before".into(),
                 keys: None,
+                one: false,
+                saved: None,
             }),
+            None => {}
         }
     }
     all
-}
-
-pub fn command(plugin: &str, id: &str, sessions: &[tau_protocol::Listed]) -> Result<Vec<tau_protocol::Message>, String> {
-    let new = || vec![tau_protocol::Message::Go(tau_protocol::Target::New(plugin.into()))];
-    let Some(available) = named(plugin) else { return Err(format!("there's no plugin {plugin}")) };
-    if id.is_empty() || !available.allowed() {
-        return Ok(new());
-    }
-    let sessions = serde_json::to_string(sessions).map_err(|e| e.to_string())?;
-    match crate::plugins::command(&available.file, id, &sessions)? {
-        Some(said) => serde_json::from_str(&said).map_err(|e| format!("{plugin} said what tau can't read: {e}")),
-        None => Ok(new()),
-    }
 }
 
 /// One of tau's own, `name`. If there's none, opening it says so.
@@ -231,24 +217,47 @@ impl Sandboxed {
         }
     }
 
-    fn broken(&mut self, event: &Event) -> Vec<Effect> {
-        let mut out = vec![];
-        if !std::mem::replace(&mut self.told, true) {
-            let why = self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default();
-            let text = format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name);
-            let said = Node::Text(Text { text, tone: Some(Tone::Danger), ..Text::default() });
-            let node = Node::Frame(Frame { children: vec![said], fill: Some(Fill::Failure), pad: (12, 8), ..Frame::default() });
-            out.push(Effect::Layout(Node::Column(vec![Node::Blocks { empty: None }])));
-            out.push(Effect::Show { block: u64::MAX, node, growing: false });
-            out.push(Effect::Agent(MAIN, Command::Cancel));
+    /// What it is while it's failed: why, told once.
+    fn broken(&mut self) -> Step {
+        if std::mem::replace(&mut self.told, true) {
+            return Step::default();
         }
-        match event {
-            Event::Key { key: Key::Escape, .. } => out.push(Effect::Agent(MAIN, Command::Cancel)),
-            Event::Closing => out.extend([Effect::Agent(MAIN, Command::KillJobs), Effect::Agent(MAIN, Command::Cancel)]),
-            Event::Agent(_, Heard::Done { .. }) => out.push(Effect::YourTurn),
-            _ => {}
+        let why = self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default();
+        let text = format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name);
+        let said = Node::Text(Text { text, tone: Some(Tone::Danger), ..Text::default() });
+        let node = Node::Frame(Frame { children: vec![said], fill: Some(Fill::Failure), pad: (12, 8), ..Frame::default() });
+        let view = View { ui: Some(Node::Column(vec![Node::Blocks { empty: None }])), blocks: vec![tau_protocol::Shown { id: 0, growing: false, node: Some(node) }], ..View::default() };
+        Step { cmds: vec![], view: Some(view) }
+    }
+
+    /// What it answered: what of it tau can't read is skipped, and said so.
+    fn read(&mut self, answered: &str) -> Step {
+        let Ok(answer) = serde_json::from_str::<Value>(answered) else {
+            self.skipped.push(format!("skipped, tau can't read it: {}", cut(answered)));
+            return Step::default();
+        };
+        let mut cmds = vec![];
+        for cmd in answer["cmds"].as_array().into_iter().flatten() {
+            match serde_json::from_value::<Cmd>(cmd.clone()) {
+                Ok(cmd) => cmds.push(cmd),
+                Err(why) => self.skipped.push(format!("skipped, tau can't read it ({why}): {}", cut(&cmd.to_string()))),
+            }
         }
-        out
+        let view = match serde_json::from_value::<Option<View>>(answer["view"].clone()) {
+            Ok(view) => view,
+            Err(why) => {
+                self.skipped.push(format!("its view skipped, tau can't read it ({why})"));
+                None
+            }
+        };
+        Step { cmds, view }
+    }
+}
+
+fn cut(what: &str) -> String {
+    match what.char_indices().nth(160) {
+        Some((at, _)) => format!("{}…", &what[..at]),
+        None => what.to_string(),
     }
 }
 
@@ -257,27 +266,20 @@ impl Plugin for Sandboxed {
         &self.name
     }
 
-    fn handle(&mut self, event: Event, now: u64) -> Vec<Effect> {
-        let asked = self.call(|instance| {
-            let sent = serde_json::to_string(&event).map_err(|e| e.to_string())?;
-            serde_json::from_str::<Vec<Value>>(&instance.handle(&sent, now)?).map_err(|e| format!("what it asked for can't be read: {e}"))
-        });
-        let Some(asked) = asked else { return self.broken(&event) };
-        let mut effects = vec![];
-        for effect in asked {
-            match serde_json::from_value::<Effect>(effect.clone()) {
-                Ok(effect) => effects.push(effect),
-                Err(why) => {
-                    let mut what = effect.to_string();
-                    if let Some((cut, _)) = what.char_indices().nth(160) {
-                        what.truncate(cut);
-                        what.push('…');
-                    }
-                    self.skipped.push(format!("skipped, tau can't read it ({why}): {what}"));
-                }
-            }
+    fn init(&mut self, flags: Flags, now: u64) -> Step {
+        let flags = serde_json::to_string(&flags).unwrap_or_default();
+        match self.call(|instance| instance.init(&flags, now)) {
+            Some(answered) => self.read(&answered),
+            None => self.broken(),
         }
-        effects
+    }
+
+    fn update(&mut self, msg: Msg, now: u64) -> Step {
+        let msg = serde_json::to_string(&msg).unwrap_or_default();
+        match self.call(|instance| instance.update(&msg, now)) {
+            Some(answered) => self.read(&answered),
+            None => self.broken(),
+        }
     }
 
     fn skipped(&mut self) -> Vec<String> {
@@ -303,13 +305,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_plugin_registers_its_openers() {
-        let sezai = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/sezai/target/wasm32-unknown-unknown/release/sezai.wasm");
-        assert!(sezai.is_file(), "build sezai first: script/plugin sezai");
-        let openers = crate::plugins::openers(&sezai);
-        assert_eq!(openers.iter().map(|opener| opener.name.as_str()).collect::<Vec<_>>(), ["open_sezai"]);
-        assert_eq!((openers[0].file.as_deref(), openers[0].models), (Some("path"), true));
-        assert!(crate::plugins::openers(&chat_file()).is_empty(), "chat has none");
+    fn a_plugin_says_what_it_is_in_its_manifest() {
+        let manifest = crate::plugins::manifest(&chat_file()).unwrap();
+        assert_eq!((manifest.name.as_str(), manifest.protocol.as_str()), ("chat", tau_protocol::PROTOCOL));
+        assert_eq!(manifest.commands.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["New chat"]);
+        assert!(manifest.openers.is_empty(), "chat has none");
     }
 
     fn chat_file() -> PathBuf {
@@ -324,15 +324,19 @@ mod tests {
         (dir, Available { name: "chat".into(), file, fingerprint: crate::plugins::fingerprint(wasm) })
     }
 
+    fn said(step: &Step) -> String {
+        format!("{:?}", step.view)
+    }
+
     #[test]
     fn a_plugin_built_for_another_tau_says_so_where_it_is_seen() {
         let (dir, plugin) = scratch("another", b"\0asm\x01\0\0\0");
         let mut inside = plugin.open();
-        let out = inside.handle(Event::Opened { saved: None }, 0);
-        assert!(matches!(&out[0], Effect::Layout(Node::Column(laid)) if laid == &[Node::Blocks { empty: None }]), "{out:?}");
-        assert!(format!("{out:?}").contains("built for another version of tau: relaunch tau"));
+        let first = inside.init(Flags::default(), 0);
+        assert!(matches!(&first.view.as_ref().unwrap().ui, Some(Node::Column(laid)) if laid == &[Node::Blocks { empty: None }]), "{first:?}");
+        assert!(said(&first).contains("built for another version of tau: relaunch tau"));
+        assert_eq!(inside.update(Msg::Closing, 0), Step::default(), "said once");
         assert!(!fits(&plugin.file));
-        assert!(fits(&dir.join("chat.wasm")) == fits(&plugin.file));
         std::fs::write(&plugin.file, chat()).unwrap();
         assert!(fits(&plugin.file), "known again once it's changed");
         std::fs::remove_dir_all(dir).ok();
@@ -343,12 +347,14 @@ mod tests {
         let (dir, plugin) = scratch("chat", &chat());
         let mut inside = plugin.open();
         let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
-        inside.handle(Event::Opened { saved: Some(saved.to_string()) }, 7);
-        inside.handle(Event::Granted(tau_protocol::Grant::Models), 7);
-        let created = inside.handle(Event::Granted(tau_protocol::Grant::Tools), 7);
-        assert!(matches!(&created[..], [Effect::Agent(MAIN, Command::Create(_)), ..]), "{created:?}");
-        let sent = inside.handle(Event::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
-        assert!(sent.contains(&Effect::Agent(MAIN, Command::Run("go".into()))), "{sent:?}");
+        let grants = vec![tau_protocol::Grant::Models, tau_protocol::Grant::Tools];
+        let first = inside.init(Flags { saved: Some(saved.to_string()), grants, ..Flags::default() }, 7);
+        let view = first.view.unwrap();
+        assert_eq!((view.blocks.len(), view.agents.len()), (2, 1));
+        let sent = inside.update(Msg::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
+        assert!(sent.cmds.contains(&Cmd::Agent(tau_protocol::MAIN, tau_protocol::Command::Run("go".into()))), "{sent:?}");
+        let blocks = sent.view.unwrap().blocks;
+        assert_eq!(blocks.iter().map(|b| b.node.is_some()).collect::<Vec<_>>(), [false, false, true], "only what's new");
         let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
         assert_eq!(again["items"].as_array().unwrap().len(), 3);
         assert_eq!(inside.name(), "chat");
@@ -359,10 +365,8 @@ mod tests {
     fn a_plugin_that_fails_says_so_and_saves_nothing() {
         let (dir, plugin) = scratch("broken", b"not wasm");
         let mut broken = plugin.open();
-        let first = broken.handle(Event::Opened { saved: None }, 0);
-        assert!(matches!(first[..2], [Effect::Layout(_), Effect::Show { .. }]), "laid out, so it's seen: {first:?}");
+        assert!(said(&broken.init(Flags::default(), 0)).contains("failed"));
         assert_eq!(broken.save(), None);
-        assert_eq!(broken.handle(Event::Key { field: None, key: Key::Escape }, 0), [Effect::Agent(MAIN, Command::Cancel)]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -373,8 +377,7 @@ mod tests {
         let mut opened = plugin.open();
         assert!(opened.instance.borrow().is_none(), "not started by being opened");
         std::fs::write(&plugin.file, b"something else").unwrap();
-        let said = format!("{:?}", opened.handle(Event::Opened { saved: None }, 0));
-        assert!(said.contains("has changed since"), "{said}");
+        assert!(said(&opened.init(Flags::default(), 0)).contains("has changed since"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

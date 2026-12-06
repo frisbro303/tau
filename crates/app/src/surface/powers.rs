@@ -33,9 +33,9 @@ impl Surface {
         if let Some(path) = &picked
             && !self.has(&Grant::Files(path.clone()))
         {
-            self.grants.push(Grant::Files(path.clone()));
+            self.picked.push(Grant::Files(path.clone()));
         }
-        self.tell(Event::Picked(picked), window, cx);
+        self.tell(Msg::Picked(picked), window, cx);
     }
 
     /// Where what its plugin remembers is kept: `~/.tau/memory/<plugin>`.
@@ -44,43 +44,34 @@ impl Surface {
         Some(std::env::home_dir()?.join(".tau/memory").join(name))
     }
 
+    /// What it may do beyond itself: what it's given, and what the user picked for it.
+    pub(super) fn grants(&self) -> Vec<Grant> {
+        self.given.iter().chain(&self.picked).cloned().collect()
+    }
+
     pub(super) fn has(&self, grant: &Grant) -> bool {
-        self.grants.iter().any(|mine| mine.covers(grant))
+        self.given.iter().chain(&self.picked).any(|mine| mine.covers(grant))
     }
 
     /// `path`, as it really is, if its plugin may read and write it.
     pub(super) fn may_use(&self, path: &str) -> Result<PathBuf, String> {
-        usable(&self.grants, path)
+        usable(&self.grants(), path)
     }
 
-    pub(super) fn refused(&self, what: &str) -> Event {
-        Event::Failed(format!("It may not {what}: it hasn't been given that."))
+    pub(super) fn refused(&self, what: &str) -> Msg {
+        Msg::Failed(format!("It may not {what}: it hasn't been given that."))
     }
 
-    /// More its plugin may do, from its owner.
-    pub(super) fn grant(&mut self, grant: Grant, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has(&grant) {
-            self.grants.push(grant.clone());
-            self.tell(Event::Granted(grant), window, cx);
+    /// What its owner gives it now: its plugin's told, and what it gives those it owns is
+    /// only what it still has.
+    pub(super) fn give(&mut self, grants: Vec<Grant>, window: &mut Window, cx: &mut Context<Self>) {
+        self.given = grants;
+        self.tell(Msg::Grants(self.grants()), window, cx);
+        let declared = self.declared.clone();
+        let msgs = self.own(declared, window, cx);
+        for msg in msgs {
+            self.tell(msg, window, cx);
         }
-    }
-
-    /// What `grant` covers, taken back from it and all it owns.
-    pub(super) fn revoke(&mut self, grant: &Grant, window: &mut Window, cx: &mut Context<Self>) {
-        let (gone, kept) = std::mem::take(&mut self.grants).into_iter().partition(|mine| grant.covers(mine));
-        self.grants = kept;
-        for gone in gone {
-            self.tell(Event::Revoked(gone), window, cx);
-        }
-        let owned: Vec<Entity<Surface>> = self.children.values().filter(|child| child.presented.is_none()).map(|child| child.view.clone()).collect();
-        for child in owned {
-            child.update(cx, |child, cx| child.revoke(grant, window, cx));
-        }
-    }
-
-    /// One it owns, by its key.
-    pub(super) fn owned_child(&self, key: u64) -> Option<Entity<Surface>> {
-        self.children.get(&key).filter(|child| child.presented.is_none()).map(|child| child.view.clone())
     }
 }
 

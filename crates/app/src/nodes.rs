@@ -13,7 +13,7 @@ use crate::zoom::px;
 pub trait Host: Sized + 'static {
     fn press(&mut self, what: String, outer: bool, window: &mut Window, cx: &mut Context<Self>);
 
-    fn session(&self, key: u64) -> AnyElement;
+    fn child(&self, id: &str) -> AnyElement;
 
     fn field(&self, id: &str) -> AnyElement;
 
@@ -173,7 +173,7 @@ fn draw_one<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
                 None => framed.into_any_element(),
             }
         }
-        Node::Session { key, .. } => host.session(*key),
+        Node::Child { id, .. } => host.child(id),
         Node::Field { id, .. } | Node::Editor(tau_protocol::Editor { id, .. }) => host.field(id),
         Node::Blocks { .. } => host.blocks(),
         Node::Column(children) => {

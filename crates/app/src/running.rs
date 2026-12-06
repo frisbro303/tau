@@ -1,23 +1,29 @@
 //! A surface's plugin, running on a thread of its own: what happens is sent to it, and what it
-//! asks for comes back ([`Answer`]) to be done on the window's thread, so no plugin holds up
-//! the window or another plugin. What it saves comes with its answer, when it asks to be saved.
-//! Reloaded, it's swapped on its thread too, after what it was told before: what the one
-//! before answered is then dropped.
+//! answers ([`Answer`]: what it asks for, and how it is) comes back to be done on the window's
+//! thread, so no plugin holds up the window or another plugin. What it saves comes with its
+//! answer, when it asks to be saved. Reloaded, it's swapped on its thread too, after what it was
+//! told before: what the one before answered is then dropped.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tau_protocol::{Effect, Event, Plugin};
+use tau_protocol::{Cmd, Flags, Msg, Plugin, Step};
 
 pub type Shared = Arc<Mutex<Box<dyn Plugin + Send>>>;
 
-/// What a plugin asked for, told some events.
+/// What it's told: to start, or what happened.
+pub enum Input {
+    Init(Flags),
+    Update(Msg),
+}
+
+/// What a plugin answered, told some inputs.
 pub struct Answer {
-    /// What it asked for, each with the event it answered.
-    pub effects: Vec<(u64, Effect)>,
+    /// Its steps, each with the input it answered.
+    pub steps: Vec<(u64, Step)>,
     /// What it saves, if it asked to be saved.
     pub saved: Option<Option<String>>,
-    /// The last event it had been told: what it asked for is of the world as it was then.
+    /// The last input it had been told: what it asked for is of the world as it was then.
     pub told: u64,
     /// How many times it had been swapped.
     pub swaps: u64,
@@ -25,16 +31,16 @@ pub struct Answer {
 }
 
 enum Order {
-    Tell(u64, Event),
+    Tell(u64, Input),
     Swap(Box<dyn Plugin + Send>),
 }
 
 pub struct Runner {
     plugin: Shared,
     name: String,
-    /// Its thread; none, and it's told what happens at once, on the caller's (in tests).
+    /// Its thread; none, and it's told at once, on the caller's (the manager's, and in tests).
     thread: Option<Sender<Order>>,
-    /// How many events it's been sent, and how many times it's been swapped.
+    /// How many inputs it's been sent, and how many times it's been swapped.
     sent: u64,
     swaps: u64,
 }
@@ -59,15 +65,15 @@ impl Runner {
         &self.name
     }
 
-    /// Tell it `event`, the `sent`th: answered later on its thread, or now if it has none.
-    pub fn tell(&mut self, event: Event) -> (u64, Option<Answer>) {
+    /// Tell it `input`, the `sent`th: answered later on its thread, or now if it has none.
+    pub fn tell(&mut self, input: Input) -> (u64, Option<Answer>) {
         self.sent += 1;
         let answer = match &self.thread {
             Some(thread) => {
-                thread.send(Order::Tell(self.sent, event)).ok();
+                thread.send(Order::Tell(self.sent, input)).ok();
                 None
             }
-            None => Some(answer(&mut **locked(&self.plugin), vec![(self.sent, event)], self.swaps)),
+            None => Some(answer(&mut **locked(&self.plugin), vec![(self.sent, input)], self.swaps)),
         };
         (self.sent, answer)
     }
@@ -95,12 +101,12 @@ fn locked(plugin: &Shared) -> MutexGuard<'_, Box<dyn Plugin + Send>> {
 fn run(plugin: &Shared, receive: &Receiver<Order>, answered: &impl Fn(Answer) -> bool) {
     let mut swaps = 0;
     while let Ok(first) = receive.recv() {
-        let mut events = vec![];
+        let mut inputs = vec![];
         for order in std::iter::once(first).chain(receive.try_iter()) {
             match order {
-                Order::Tell(n, event) => events.push((n, event)),
+                Order::Tell(n, input) => inputs.push((n, input)),
                 Order::Swap(new) => {
-                    if !events.is_empty() && !answered(answer(&mut **locked(plugin), std::mem::take(&mut events), swaps)) {
+                    if !inputs.is_empty() && !answered(answer(&mut **locked(plugin), std::mem::take(&mut inputs), swaps)) {
                         return;
                     }
                     *locked(plugin) = new;
@@ -108,26 +114,34 @@ fn run(plugin: &Shared, receive: &Receiver<Order>, answered: &impl Fn(Answer) ->
                 }
             }
         }
-        if !events.is_empty() && !answered(answer(&mut **locked(plugin), events, swaps)) {
+        if !inputs.is_empty() && !answered(answer(&mut **locked(plugin), inputs, swaps)) {
             break;
         }
     }
 }
 
-/// What `plugin` asks for, told `events`, each with its number.
-pub fn answer(plugin: &mut (dyn Plugin + Send), events: Vec<(u64, Event)>, swaps: u64) -> Answer {
-    let told = events.last().map_or(0, |(n, _)| *n);
-    let mut effects = vec![];
-    for (n, event) in events {
-        effects.extend(plugin.handle(event, crate::nodes::now()).into_iter().map(|effect| (n, effect)));
-    }
-    let saved = effects.iter().any(|(_, effect)| matches!(effect, Effect::Save)).then(|| plugin.save());
-    Answer { effects, saved, told, swaps, skipped: plugin.skipped() }
+/// What `plugin` answers, told `inputs`, each with its number.
+pub fn answer(plugin: &mut (dyn Plugin + Send), inputs: Vec<(u64, Input)>, swaps: u64) -> Answer {
+    let told = inputs.last().map_or(0, |(n, _)| *n);
+    let now = crate::nodes::now();
+    let steps: Vec<(u64, Step)> = inputs
+        .into_iter()
+        .map(|(n, input)| {
+            let step = match input {
+                Input::Init(flags) => plugin.init(flags, now),
+                Input::Update(msg) => plugin.update(msg, now),
+            };
+            (n, step)
+        })
+        .collect();
+    let saved = steps.iter().any(|(_, step)| step.cmds.contains(&Cmd::Save)).then(|| plugin.save());
+    Answer { steps, saved, told, swaps, skipped: plugin.skipped() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tau_protocol::View;
 
     struct Echo;
 
@@ -136,10 +150,14 @@ mod tests {
             "echo"
         }
 
-        fn handle(&mut self, event: Event, _: u64) -> Vec<Effect> {
-            match event {
-                Event::Pressed(what) => vec![Effect::Describe(what)],
-                _ => vec![],
+        fn init(&mut self, _: Flags, _: u64) -> Step {
+            Step { cmds: vec![], view: Some(View::default()) }
+        }
+
+        fn update(&mut self, msg: Msg, _: u64) -> Step {
+            match msg {
+                Msg::Pressed(what) => Step { cmds: vec![Cmd::Copy(what)], view: None },
+                _ => Step::default(),
             }
         }
 
@@ -149,10 +167,11 @@ mod tests {
     }
 
     #[test]
-    fn what_a_batch_asks_for_is_of_the_event_it_answered() {
-        let pressed = |what: &str| Event::Pressed(what.into());
-        let answer = answer(&mut Echo, vec![(4, pressed("a")), (5, Event::Closing), (6, pressed("b"))], 0);
-        assert_eq!(answer.effects, [(4, Effect::Describe("a".into())), (6, Effect::Describe("b".into()))]);
+    fn what_a_batch_asks_for_is_of_the_input_it_answered() {
+        let pressed = |what: &str| Input::Update(Msg::Pressed(what.into()));
+        let answer = answer(&mut Echo, vec![(4, pressed("a")), (5, Input::Update(Msg::Closing)), (6, pressed("b"))], 0);
+        let asked: Vec<(u64, &Vec<Cmd>)> = answer.steps.iter().map(|(n, step)| (*n, &step.cmds)).collect();
+        assert_eq!(asked, [(4, &vec![Cmd::Copy("a".into())]), (5, &vec![]), (6, &vec![Cmd::Copy("b".into())])]);
         assert_eq!(answer.told, 6);
     }
 }

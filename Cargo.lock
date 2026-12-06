@@ -6692,6 +6692,7 @@ dependencies = [
  "syntect",
  "tau-host",
  "tau-protocol",
+ "tau-sdk",
  "typst",
  "typst-assets",
  "typst-layout",
@@ -6717,6 +6718,7 @@ name = "tau-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

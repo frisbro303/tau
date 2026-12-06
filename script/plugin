@@ -3,7 +3,7 @@
 # up: sessions using it reload it once they're idle (⌘R reloads at once). Chat is the default;
 # yours stands in for the one Tau.app ships.
 #   script/plugin          chat
-#   script/plugin ask
+#   script/plugin tutor
 set -eu
 cd "$(dirname "$0")/.."
 name=${1:-chat}

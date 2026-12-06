@@ -75,14 +75,10 @@ impl Host {
     }
 
     pub fn command(&mut self, id: AgentId, command: Command) -> Option<Heard> {
-        if let Command::Create(setup) = command {
-            return Some(self.create(id, setup));
-        }
         let hosted = self.agents.get_mut(&id)?;
         let idle = hosted.cancel.is_none();
         let busy = || Heard::Error("the agent is working".into());
         match command {
-            Command::Create(_) => {}
             Command::Run(prompt) if idle => self.start_turn(id, prompt),
             Command::Run(_) => return Some(busy()),
             Command::Cancel => {
@@ -118,7 +114,18 @@ impl Host {
         None
     }
 
-    fn create(&mut self, id: AgentId, setup: Setup) -> Heard {
+    /// Every turn stopped, and every background job of theirs: it's closing.
+    pub fn stop(&mut self) {
+        for hosted in self.agents.values_mut() {
+            jobs::kill_of(&hosted.inbox);
+            if let Some(cancel) = &hosted.cancel {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Agent `id`, set up: made, or (declared again, changed) set up anew.
+    pub fn create(&mut self, id: AgentId, setup: Setup) -> Heard {
         // Asked for again, by a plugin reloaded: it's the same agent, set up anew.
         if let Some(hosted) = self.agents.get(&id) {
             let agent = hosted.agent.clone();
@@ -254,9 +261,9 @@ mod tests {
     fn an_agent_asked_for_again_is_the_same_one() {
         let mut host = Host::new(None, None, |_| {});
         let setup = Setup { tools: Some(vec![]), ..Default::default() };
-        host.command(MAIN, Command::Create(setup.clone()));
+        host.create(MAIN, setup.clone());
         let first = host.agents[&MAIN].agent.clone();
-        host.command(MAIN, Command::Create(setup));
+        host.create(MAIN, setup);
         assert!(Arc::ptr_eq(&first, &host.agents[&MAIN].agent));
         assert_eq!(host.agents.len(), 1);
     }

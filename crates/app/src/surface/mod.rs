@@ -1,23 +1,26 @@
-//! A surface: a plugin, on screen. What's on it, and how it's put together, is its plugin's
-//! to say ([`Effect::Layout`]): tau draws that, and hosts what it places: the blocks it
-//! shows (scrolled, typeset, selectable), the fields it's typed in, and other surfaces.
-//! It runs the plugin's agents, saves what it gives, and tells it what happens.
+//! A surface: a plugin, on screen. How it is, its plugin says whole (its `View`): tau makes the
+//! world match that. It draws its `ui`, and hosts what that places: the blocks it shows
+//! (scrolled, typeset, selectable), the fields it's typed in, and other surfaces. It runs the
+//! agents it declares, starts and closes the children it declares, watches what it subscribes
+//! to, saves what it gives, and tells it what happens. What isn't a part of how it is, it asks
+//! for (`Cmd`).
 //!
-//! Each surface's plugin instance is owned by the one that started it, and runs on a thread
+//! Each surface's plugin instance is owned by the one that declared it, and runs on a thread
 //! of its own. It may message only its owner and those it owns, and do beyond itself only
 //! what it's been granted ([`Grant`]): by its owner, who has it too. Closed, all it owns
 //! closes with it; saved, it's saved with what it owns.
 //!
 //! The window is a surface of tau's manager (`manager`), the root, which has every grant: the
-//! surfaces it places are the sessions, those it owns and those their owners present. It has
-//! the window's keys (⌘T, ⌘W, ⌘P, ⌃Tab).
+//! surfaces it places are the sessions, those it declares and those their owners present. It
+//! has the window's keys (⌘T, ⌘W, ⌘P, ⌃Tab), and asks tau for what only it may.
 //!
 //! Files dropped on a surface go into its first field, as paths. Shift held, what's selected
 //! goes there too.
 //!
-//! Its parts: telling its plugin what happens and doing what it asks (`plugin`), what it may do
-//! beyond itself (`powers`), its fields (`fields`), the instances it owns (`tree`), saving and
-//! reloading it (`saving`), its blocks (`blocks`), and what the inspector sees (`inspect`).
+//! Its parts: telling its plugin what happens and doing what it asks (`plugin`), making the
+//! world match its view (`view`), what it may do beyond itself (`powers`), its fields
+//! (`fields`), the instances it owns (`tree`), saving and reloading it (`saving`), its blocks
+//! (`blocks`), and what the inspector sees (`inspect`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -35,7 +38,8 @@ use tau_host::jobs;
 use tau_host::sandboxed::Available;
 use tau_host::session::Store;
 use tau_protocol::{
-    Command, Effect, Event, Fill, Frame, Grant, Heard, Key, Listed, Mark, Message, Node, Open, Peer, Pick, Plugin, Round, Scroll, Target, Text, Tone, When,
+    Child as Declared, Cmd, Fill, Frame, Grant, Heard, Key, Listed, Mark, Message, Msg, Node, Open, Pick, Plugin, Presence, Request, Round, Scroll, Target,
+    Text, To, Tone, Tool, When,
 };
 
 mod blocks;
@@ -47,6 +51,7 @@ mod saving;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod view;
 mod watching;
 
 use blocks::*;
@@ -57,7 +62,7 @@ use saving::*;
 use tree::*;
 
 use crate::nodes::{Host, Place, draw};
-use crate::running::{Answer, Runner};
+use crate::running::{Answer, Input, Runner};
 use crate::theme::theme;
 use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, TextField, TextFieldEvent, Up};
@@ -122,14 +127,22 @@ pub fn intercept(cx: &mut App) {
 
 /// What a surface tells the one that owns it, or the window it's presented in.
 pub enum SurfaceEvent {
-    /// It's the user's move.
+    /// Its turn's ended, and it started no other: it's the user's move.
     Idle,
     /// A message to its owner.
     Message(Message),
     /// What the surface it's in put beside it was pressed.
     Pressed(String),
-    /// One it, or one under it, owns is to be shown in the window: it, its owner, and its key there.
-    Present(Entity<Surface>, WeakEntity<Surface>, u64),
+    /// What it offers its owner's agent, changed.
+    Offered(Vec<Tool>),
+    /// One it, or one under it, owns is to be shown in the window: it, its owner, and its name there.
+    Present(Entity<Surface>, WeakEntity<Surface>, String),
+    /// One it, or one under it, owns isn't to be in the window any more.
+    Withdraw(Entity<Surface>),
+    /// One in the window, to be gone to.
+    Go(Entity<Surface>),
+    /// What's asked of the manager.
+    Ask(Request),
     /// It's being closed: the window drops it.
     Gone,
     /// Closed, its plugin's done what it asked for as it was, and so have those it owned.
@@ -151,21 +164,23 @@ pub struct Surface {
     plugin: Runner,
     /// What its plugin last saved.
     saved: Option<String>,
-    /// The window's, opened: it starts a chat if its plugin doesn't start a session.
-    starting: bool,
     /// Changes typed in its fields that its plugin hasn't answered yet: what it asks for in
-    /// them is moved past these. The event that told it, the field, and what changed in an
-    /// editor (a line's changes are told whole).
+    /// them is moved past these. What told it, the field, and what changed in an editor (a
+    /// line's changes are told whole).
     unanswered: Vec<(u64, String, Option<Changed>)>,
-    /// It's been closed: the event that told its plugin so; and whether that's been answered.
+    /// It's been closed: what told its plugin so; and whether that's been answered.
     closed: Option<u64>,
     ended: bool,
+    /// A turn's end, told its plugin: answered, and no other turn started, it's the user's move.
+    turn_end: Option<u64>,
     /// Where its plugin came from, and when its file last changed, as it was loaded.
     from: Option<Available>,
     loaded: Option<SystemTime>,
     /// Its plugin isn't allowed yet: what it's to be opened with once it is.
     asking: Option<(Available, Option<String>)>,
     agents: Agents,
+    /// The agents its plugin has, as they were set up.
+    set_up: Vec<tau_protocol::Agent>,
     layout: Option<Node>,
     blocks: Vec<Block>,
     scroll: ScrollHandle,
@@ -179,11 +194,17 @@ pub struct Surface {
     fields: BTreeMap<String, Field>,
     /// Its fields in the order they were focused: the last takes what's typed.
     focus_order: Vec<String>,
-    /// What its plugin may do beyond itself.
-    grants: Vec<Grant>,
+    /// What its owner gives it.
+    props: Value,
+    given: Vec<Grant>,
+    /// What the user picked for it: its to use, as what it's given is.
+    picked: Vec<Grant>,
     /// Owned by another than the manager: saved with it, not resumed on its own.
     owned: bool,
     listed: bool,
+    title: String,
+    presence: Option<Presence>,
+    offers: Vec<Tool>,
     /// What the surface it's in puts where it has [`Node::Beside`].
     pub beside: Vec<Node>,
     /// Whether it's shown; and if not, whether a turn's ended unseen.
@@ -191,13 +212,21 @@ pub struct Surface {
     unseen: bool,
     store: Option<Store>,
     session: Option<u64>,
-    description: Option<String>,
-    children: BTreeMap<u64, Child>,
+    /// Those it owns, by the names its plugin gave them; in the window's, those presented too.
+    children: BTreeMap<String, Child>,
+    /// Those its plugin says it owns, as it last said.
+    declared: Vec<Declared>,
+    /// Those it was told are gone, still declared: not started again.
+    gone: Vec<String>,
+    /// Those it owned, saved with it: the sessions they're saved as, by name.
+    restorable: BTreeMap<String, u64>,
+    /// The window's: how many it's presented, for their names.
     next: u64,
     /// Closed while working: kept until the turn's ended.
     closing: Vec<Child>,
-    focused: Option<u64>,
-    /// The surfaces in it, as its plugin was last told them.
+    /// The window's: the one shown.
+    focused: Option<String>,
+    /// The sessions in it, as its plugin was last told them.
     told: Vec<Open>,
     /// The window's: it has the window's keys.
     root: bool,
@@ -211,34 +240,35 @@ pub struct Surface {
     drawn_blocks: RefCell<Option<AnyElement>>,
     keys: FocusHandle,
     watches: Vec<watching::Watch>,
-    presence: Option<tau_protocol::Presence>,
+    /// How often its plugin's told the time, and how many times that's changed.
+    clock: Option<u64>,
+    clocks: u64,
+}
+
+/// What a surface is opened with: its plugin, where it's from, what its owner gives it, the
+/// model for its agents, and what was saved of it.
+pub struct Opening {
+    pub plugin: Box<dyn Plugin + Send>,
+    pub from: Option<Available>,
+    pub props: Value,
+    pub given: Vec<Grant>,
+    pub model: Option<String>,
+    pub saved: Option<(u64, Value)>,
+}
+
+impl Opening {
+    pub fn of(plugin: Box<dyn Plugin + Send>) -> Self {
+        Self { plugin, from: None, props: Value::Null, given: vec![], model: None, saved: None }
+    }
 }
 
 impl Surface {
-    /// A surface of `plugin`, with `grants`, on `model` if one's given; or `saved`, gone on with.
-    pub fn new(
-        plugin: Box<dyn Plugin + Send>,
-        from: Option<Available>,
-        grants: Vec<Grant>,
-        model: Option<String>,
-        saved: Option<(u64, Value)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::made(plugin, from, grants, model, saved, false, window, cx)
+    pub fn new(opening: Opening, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::made(opening, false, window, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn made(
-        plugin: Box<dyn Plugin + Send>,
-        from: Option<Available>,
-        grants: Vec<Grant>,
-        model: Option<String>,
-        saved: Option<(u64, Value)>,
-        root: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn made(opening: Opening, root: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Opening { plugin, from, props, given, model, saved } = opening;
         let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone());
         let wanted = if saved.is_some() { None } else { model.or_else(|| std::env::var("TAU_MODEL").ok()) };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Incoming>();
@@ -258,14 +288,15 @@ impl Surface {
         let mut surface = Self {
             plugin,
             saved: None,
-            starting: false,
             unanswered: vec![],
             closed: None,
             ended: false,
+            turn_end: None,
             loaded: from.as_ref().and_then(changed),
             from: from.clone(),
             asking: None,
             agents: Agents::new(wanted, restoring, move |incoming| drop(tx.unbounded_send(incoming))),
+            set_up: vec![],
             layout: None,
             blocks: vec![],
             scroll: ScrollHandle::new(),
@@ -275,16 +306,23 @@ impl Surface {
             ending: false,
             fields: BTreeMap::new(),
             focus_order: vec![],
-            grants,
+            props,
+            given,
+            picked: vec![],
             owned: false,
             listed: false,
+            title: String::new(),
+            presence: None,
+            offers: vec![],
             beside: vec![],
             shown: false,
             unseen: false,
             store: store(),
             session: None,
-            description: None,
             children: BTreeMap::new(),
+            declared: vec![],
+            gone: vec![],
+            restorable: BTreeMap::new(),
             next: 0,
             closing: vec![],
             focused: None,
@@ -297,29 +335,26 @@ impl Surface {
             drawn_blocks: RefCell::default(),
             keys: cx.focus_handle(),
             watches: vec![],
-            presence: None,
+            clock: None,
+            clocks: 0,
         };
-        let saved = saved.map(|(id, mut saved)| {
+        let saved = saved.and_then(|(id, saved)| {
             surface.session = Some(id);
-            surface.description = saved["description"].as_str().map(str::to_string);
+            surface.title = saved["description"].as_str().unwrap_or_default().to_string();
             surface.pinned = true;
-            let saved_grants: Vec<Grant> = serde_json::from_value(saved["grants"].clone()).unwrap_or_default();
-            for grant in saved_grants {
-                if !surface.has(&grant) {
-                    surface.grants.push(grant);
-                }
-            }
+            surface.picked = serde_json::from_value(saved["picked"].clone()).unwrap_or_default();
             surface.owned = saved["owned"].as_bool().unwrap_or(false);
             surface.listed = saved["listed"].as_bool().unwrap_or(false);
-            surface.next = saved["next"].as_u64().unwrap_or(0);
-            let children: Vec<Value> = saved["children"].as_array().cloned().unwrap_or_default();
-            surface.restore(&children, window, cx);
-            if let Some(fields) = saved.as_object_mut() {
-                for ours in ["plugin", "description", "agent", "grants", "owned", "listed", "next", "children"] {
-                    fields.remove(ours);
+            for child in saved["children"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(session)) = (child["id"].as_str(), child["session"].as_u64()) {
+                    surface.restorable.insert(id.to_string(), session);
                 }
             }
-            saved.to_string()
+            match &saved["model"] {
+                Value::Null => None,
+                Value::String(model) => Some(model.clone()),
+                model => Some(model.to_string()),
+            }
         });
         match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => surface.asking = Some((plugin, saved)),
@@ -342,9 +377,13 @@ impl Surface {
         Runner::thread(plugin, move |answer| answers.unbounded_send(answer).is_ok())
     }
 
-    /// The window: a surface of tau's manager, with every grant and the window's keys.
+    /// The window: a surface of tau's manager, with every grant and the window's keys. The
+    /// sessions open when tau relaunched are its to reopen.
     pub fn window(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::made(Box::new(crate::manager::Manager::default()), None, Grant::all(), None, None, true, window, cx);
+        let manager: Box<dyn Plugin + Send> = Box::new(tau_sdk::Runtime::<crate::manager::Manager>::default());
+        let reopen = Value::from(reopened());
+        let opening = Opening { props: serde_json::json!({ "reopen": reopen }), given: Grant::all(), ..Opening::of(manager) };
+        let mut this = Self::made(opening, true, window, cx);
         this.shown = true;
         let (finished_tx, mut finished_rx) = futures::channel::mpsc::unbounded::<jobs::Job>();
         jobs::on_finished(move |job| drop(finished_tx.unbounded_send(job.clone())));
@@ -366,10 +405,7 @@ impl Surface {
             }
         })
         .detach();
-        this.reopen(window, cx);
-        this.starting = true;
-        let open = this.retold(cx);
-        this.tell(open, window, cx);
+        this.sync(window, cx);
         this
     }
 
@@ -405,9 +441,12 @@ impl Surface {
         self.shown = false;
     }
 
-    /// What it's listed as: as it's been described, or till then "New session".
+    /// What it's listed as: its title, or till it has one "New session".
     pub fn description(&self) -> String {
-        self.description.clone().unwrap_or_else(|| "New session".into())
+        match self.title.trim() {
+            "" => "New session".into(),
+            title => title.into(),
+        }
     }
 
     /// Its agent's model, or that of the first it owns that has one.
@@ -425,7 +464,7 @@ impl Surface {
 
     /// Those it owns, but not those shown in the window as sessions of their own.
     fn owned_views(&self) -> impl Iterator<Item = &Entity<Surface>> {
-        self.children.values().filter(|child| !self.root && !child.present && child.presented.is_none()).map(|child| &child.view)
+        self.children.values().filter(|child| !self.root && !child.present() && child.presented.is_none()).map(|child| &child.view)
     }
 
     /// Its turn's ended while it wasn't shown: it's the user's move.
@@ -446,7 +485,7 @@ impl Surface {
 
     /// Something from tau itself: its plugin's told, as something that failed.
     pub fn say(&mut self, note: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Event::Failed(note), window, cx);
+        self.tell(Msg::Failed(note), window, cx);
     }
 
     /// The clocks (a turn's, and a running tool's) go on while it works: its own, and those
@@ -476,7 +515,7 @@ impl Surface {
 
     fn receive(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         for (id, heard) in self.agents.receive(incoming) {
-            self.tell(Event::Agent(id, heard), window, cx);
+            self.tell(Msg::Agent(id, heard), window, cx);
         }
     }
 
@@ -484,7 +523,7 @@ impl Surface {
     fn job_finished(&mut self, job: &jobs::Job, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.agents.owns(job) {
             for (id, heard) in self.agents.job_finished(job.clone()) {
-                self.tell(Event::Agent(id, heard), window, cx);
+                self.tell(Msg::Agent(id, heard), window, cx);
             }
             return true;
         }
@@ -520,7 +559,7 @@ impl Surface {
     }
 
     fn key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Event::Key { field: None, key }, window, cx);
+        self.tell(Msg::Key { field: None, key }, window, cx);
     }
 
     pub(super) fn take_keys(&self, window: &mut Window) {
@@ -593,11 +632,11 @@ impl Host for Surface {
             return;
         }
         self.transcript.release();
-        self.tell(Event::Pressed(what), window, cx);
+        self.tell(Msg::Pressed(what), window, cx);
     }
 
-    fn session(&self, key: u64) -> AnyElement {
-        match self.children.get(&key) {
+    fn child(&self, id: &str) -> AnyElement {
+        match self.children.get(id) {
             Some(child) => div().flex_1().min_h_0().child(child.view.clone()).into_any_element(),
             None => div().flex_1().into_any_element(),
         }
@@ -645,13 +684,13 @@ impl Render for Surface {
             return base.items_center().justify_center().bg(theme.surface).child(div().w(px(520.)).max_w_full().child(card)).into_any_element();
         }
         crate::zoom::apply(window);
-        let layout = self.layout.clone().or_else(|| self.focused.map(|key| Node::Session { key, beside: vec![] }));
+        let layout = self.layout.clone();
         let (mut sessions, mut blocks) = (vec![], None);
         if let Some(layout) = &layout {
             placed(layout, 1., &mut sessions, &mut blocks);
         }
-        for (key, beside) in sessions {
-            if let Some(child) = self.children.get(&key) {
+        for (id, beside) in sessions {
+            if let Some(child) = self.children.get(&id) {
                 child.view.update(cx, |surface, cx| {
                     if surface.beside != beside {
                         surface.beside = beside;

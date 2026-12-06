@@ -17,16 +17,12 @@ cp agent/sidecar.mjs agent/package.json "$app/Contents/Resources/agent/"
 [ -f agent/package-lock.json ] && cp agent/package-lock.json "$app/Contents/Resources/agent/"
 (cd "$app/Contents/Resources/agent" && npm install --omit=dev --no-audit --no-fund --loglevel=error)
 
-# Tau's own session plugins, each built on its own: the core ones shipped in the app, the
-# extended ones (mistakes, the inspector) only built, so a tau built here finds them.
+# Tau's own session plugins, the core ones, each built on its own and shipped in the app.
 mkdir -p "$app/Contents/Resources/plugins"
 for dir in plugins/core/*/; do
     plugin=$(basename "$dir")
     (cd "$dir" && cargo build --release --target wasm32-unknown-unknown)
     cp "$dir/target/wasm32-unknown-unknown/release/$plugin.wasm" "$app/Contents/Resources/plugins/"
-done
-for plugin in mistakes inspector; do
-    (cd plugins/extended/$plugin && cargo build --release --target wasm32-unknown-unknown)
 done
 
 # The icon: crates/app/assets/icon.png, drawn by script/icon.swift.

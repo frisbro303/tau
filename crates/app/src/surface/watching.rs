@@ -4,24 +4,28 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use gpui::{Context, Window};
 use notify::Watcher as _;
-use tau_protocol::Event;
+use tau_protocol::Msg;
 
 use super::Surface;
 
 const QUIET: Duration = Duration::from_millis(150);
 
+/// A path watched; or that couldn't be, and its plugin's been told so.
 pub(super) struct Watch {
-    path: String,
-    _watcher: notify::RecommendedWatcher,
+    pub(super) path: String,
+    _watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl Surface {
-    pub(super) fn watch(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) -> Option<Event> {
+    pub(super) fn watch(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) -> Option<Msg> {
+        let failed = |this: &mut Self, why: String| {
+            this.watches.push(Watch { path: path.clone(), _watcher: None });
+            Some(Msg::Failed(why))
+        };
         let real = match self.may_use(&path) {
             Ok(real) => real,
-            Err(why) => return Some(Event::Failed(why)),
+            Err(why) => return failed(self, why),
         };
-        self.unwatch(&path);
         let from = there(&real);
         let (send, mut changes) = futures::channel::mpsc::unbounded::<()>();
         let inside = real.clone();
@@ -34,12 +38,12 @@ impl Surface {
         });
         let mut watcher = match watcher {
             Ok(watcher) => watcher,
-            Err(why) => return Some(Event::Failed(format!("Couldn't watch {path}: {why}"))),
+            Err(why) => return failed(self, format!("Couldn't watch {path}: {why}")),
         };
         if let Err(why) = watcher.watch(&from, notify::RecursiveMode::Recursive) {
-            return Some(Event::Failed(format!("Couldn't watch {path}: {why}")));
+            return failed(self, format!("Couldn't watch {path}: {why}"));
         }
-        self.watches.push(Watch { path: path.clone(), _watcher: watcher });
+        self.watches.push(Watch { path: path.clone(), _watcher: Some(watcher) });
         cx.spawn_in(window, async move |this, cx| {
             while changes.next().await.is_some() {
                 loop {
@@ -51,7 +55,7 @@ impl Surface {
                 }
                 let told = this.update_in(cx, |this, window, cx| {
                     if this.watches.iter().any(|watch| watch.path == path) && this.may_use(&path).is_ok() {
-                        this.tell(Event::Changed(path.clone()), window, cx);
+                        this.tell(Msg::Changed(path.clone()), window, cx);
                     }
                 });
                 if told.is_err() {
@@ -61,10 +65,6 @@ impl Surface {
         })
         .detach();
         None
-    }
-
-    pub(super) fn unwatch(&mut self, path: &str) {
-        self.watches.retain(|watch| watch.path != path);
     }
 }
 

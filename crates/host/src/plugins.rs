@@ -29,8 +29,8 @@ mod wit {
     wasmtime::component::bindgen!({ path: "../../wit", world: "plugin" });
 }
 
-mod session_wit {
-    wasmtime::component::bindgen!({ path: "../../wit", world: "session" });
+mod app_wit {
+    wasmtime::component::bindgen!({ path: "../../wit", world: "app" });
 }
 
 /// How long a call may run.
@@ -46,7 +46,7 @@ const ANOTHER_TAU: &str = "it was built for another version of tau: relaunch tau
 
 pub struct Resident {
     store: Store<State>,
-    session: session_wit::Session,
+    app: app_wit::App,
 }
 
 impl Resident {
@@ -54,33 +54,39 @@ impl Resident {
         let component = compiled_bytes(wasm.to_vec())?;
         let mut store = store(Arc::new(AtomicBool::new(false)));
         store.data_mut().deadline = Instant::now() + ANSWER;
-        let session = session_wit::Session::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|_| ANOTHER_TAU.to_string())?;
-        if !tau_protocol::compatible(&session.call_protocol(&mut store).map_err(|e| e.to_string())?) {
+        let app = app_wit::App::instantiate(&mut store, &component, &Linker::new(engine())).map_err(|_| ANOTHER_TAU.to_string())?;
+        let mut resident = Self { store, app };
+        let manifest: tau_protocol::Manifest = serde_json::from_str(&resident.manifest()?).map_err(|_| ANOTHER_TAU.to_string())?;
+        if !tau_protocol::compatible(&manifest.protocol) {
             return Err(ANOTHER_TAU.to_string());
         }
-        Ok(Self { store, session })
+        Ok(resident)
     }
 
     pub fn fits(wasm: &[u8]) -> bool {
         Self::open(wasm).is_ok()
     }
 
-    pub fn name(&mut self) -> Result<String, String> {
-        self.ask(|session, store| session.call_name(store))
+    pub fn manifest(&mut self) -> Result<String, String> {
+        self.ask(|app, store| app.call_manifest(store))
     }
 
-    pub fn handle(&mut self, event: &str, now: u64) -> Result<String, String> {
-        self.ask(|session, store| session.call_handle(store, event, now))
+    pub fn init(&mut self, flags: &str, now: u64) -> Result<String, String> {
+        self.ask(|app, store| app.call_init(store, flags, now))
+    }
+
+    pub fn update(&mut self, msg: &str, now: u64) -> Result<String, String> {
+        self.ask(|app, store| app.call_update(store, msg, now))
     }
 
     pub fn save(&mut self) -> Result<Option<String>, String> {
-        self.ask(|session, store| session.call_save(store))
+        self.ask(|app, store| app.call_save(store))
     }
 
-    fn ask<R>(&mut self, call: impl FnOnce(&session_wit::Session, &mut Store<State>) -> wasmtime::Result<R>) -> Result<R, String> {
+    fn ask<R>(&mut self, call: impl FnOnce(&app_wit::App, &mut Store<State>) -> wasmtime::Result<R>) -> Result<R, String> {
         self.store.data_mut().deadline = Instant::now() + ANSWER;
         self.store.set_epoch_deadline(1);
-        call(&self.session, &mut self.store).map_err(|e| match (self.store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
+        call(&self.app, &mut self.store).map_err(|e| match (self.store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
             (Some(why), _) => why.to_string(),
             (None, Some(trap)) => format!("it crashed: {trap}"),
             (None, None) => e.to_string(),
@@ -124,61 +130,11 @@ pub struct Skill {
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, wasmtime::component::ComponentType, wasmtime::component::Lift)]
-#[component(record)]
-pub struct Opener {
-    pub name: String,
-    pub description: String,
-    #[component(name = "input-schema")]
-    pub input_schema: String,
-    pub file: Option<String>,
-    pub models: bool,
-}
-
-pub fn openers(file: &Path) -> Vec<Opener> {
-    let Ok(component) = compiled(file) else { return vec![] };
-    let mut store = store(Arc::new(AtomicBool::new(false)));
-    let Ok(instance) = Linker::new(engine()).instantiate(&mut store, &component) else { return vec![] };
-    let Ok(openers) = instance.get_typed_func::<(), (Vec<Opener>,)>(&mut store, "openers") else { return vec![] };
-    openers.call(&mut store, ()).map(|(openers,)| openers).unwrap_or_default()
-}
-
-#[derive(Clone, Debug, PartialEq, wasmtime::component::ComponentType, wasmtime::component::Lift)]
-#[component(record)]
-pub struct Command {
-    pub id: String,
-    pub name: String,
-    pub about: String,
-    pub keys: Option<String>,
-}
-
-pub fn commands(file: &Path) -> Option<Vec<Command>> {
-    let component = compiled(file).ok()?;
-    let mut store = store(Arc::new(AtomicBool::new(false)));
-    store.data_mut().deadline = Instant::now() + ANSWER;
-    store.set_epoch_deadline(1);
-    let instance = Linker::new(engine()).instantiate(&mut store, &component).ok()?;
-    let commands = instance.get_typed_func::<(), (Vec<Command>,)>(&mut store, "commands").ok()?;
-    commands.call(&mut store, ()).ok().map(|(commands,)| commands)
-}
-
-pub fn command(file: &Path, id: &str, sessions: &str) -> Result<Option<String>, String> {
-    let component = compiled(file)?;
-    let mut store = store(Arc::new(AtomicBool::new(false)));
-    store.data_mut().deadline = Instant::now() + ANSWER;
-    store.set_epoch_deadline(1);
-    let instance = Linker::new(engine()).instantiate(&mut store, &component).map_err(|_| ANOTHER_TAU.to_string())?;
-    let protocol = instance.get_typed_func::<(), (String,)>(&mut store, "protocol").map_err(|_| ANOTHER_TAU.to_string())?;
-    if !tau_protocol::compatible(&protocol.call(&mut store, ()).map_err(|e| e.to_string())?.0) {
-        return Err(ANOTHER_TAU.to_string());
-    }
-    let Ok(command) = instance.get_typed_func::<(&str, &str), (String,)>(&mut store, "command") else { return Ok(None) };
-    let said = command.call(&mut store, (id, sessions)).map_err(|e| match (store.data().why, e.downcast_ref::<wasmtime::Trap>()) {
-        (Some(why), _) => why.to_string(),
-        (None, Some(trap)) => format!("it crashed: {trap}"),
-        (None, None) => e.to_string(),
-    })?;
-    Ok(Some(said.0))
+/// What a plugin with instances says it is, from its build: none if it isn't one, or isn't of this tau.
+pub fn manifest(file: &Path) -> Option<tau_protocol::Manifest> {
+    let wasm = std::fs::read(file).ok()?;
+    let said = Resident::open(&wasm).and_then(|mut resident| resident.manifest()).ok()?;
+    serde_json::from_str(&said).ok()
 }
 
 pub fn fingerprint(bytes: &[u8]) -> String {
@@ -205,7 +161,7 @@ fn session_plugin(file: &Path) -> Result<Option<String>, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("can't read it: {e}"))?;
     let component = compiled_bytes(bytes.clone())?;
     let exports = component.component_type();
-    let session = exports.exports(engine()).any(|(name, _)| name == "handle");
+    let session = exports.exports(engine()).any(|(name, _)| name == "update");
     Ok(session.then(|| fingerprint(&bytes)))
 }
 
@@ -425,9 +381,8 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             }
             match session_plugin(&file) {
                 Ok(Some(fingerprint)) if valid(&name) => {
-                    if let Ok(component) = compiled(&file) {
-                        add_skills(&mut loaded, &file, &component);
-                    }
+                    let skills = manifest(&file).map(|manifest| manifest.skills).unwrap_or_default();
+                    add_skills(&mut loaded, &file, skills.into_iter().map(|s| Skill { name: s.name, description: s.description, text: s.text }).collect());
                     loaded.sessions.push(Available { name, file, fingerprint });
                     continue;
                 }
@@ -445,7 +400,7 @@ pub fn load(dirs: &[PathBuf]) -> Loaded {
             match opened {
                 Ok(plugin) => {
                     if let Ok(component) = compiled(&file) {
-                        add_skills(&mut loaded, &file, &component);
+                        add_skills(&mut loaded, &file, skills(&component));
                     }
                     loaded.plugins.push(plugin)
                 }
@@ -486,8 +441,8 @@ fn open(file: &Path, name: &str, taken: &[String]) -> Result<Plugin, String> {
     Ok(plugin)
 }
 
-fn add_skills(loaded: &mut Loaded, file: &Path, component: &Component) {
-    for skill in skills(component) {
+fn add_skills(loaded: &mut Loaded, file: &Path, skills: Vec<Skill>) {
+    for skill in skills {
         if !valid(&skill.name) || skill.description.trim().is_empty() {
             loaded.problems.push(format!("{}: skill `{}` needs a name of letters, digits, `_` and `-`, and a description", file.display(), skill.name));
         } else if loaded.skills.iter().any(|had| had.name == skill.name) {

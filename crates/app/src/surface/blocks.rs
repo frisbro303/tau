@@ -30,7 +30,7 @@ impl Surface {
                         let id = self.blocks[ix].id;
                         for (text, why) in crate::typeset::take_failed() {
                             if self.untypeset.insert((id, text.clone(), why.clone())) {
-                                untypeset.push(Event::Untypeset { block: id, text, why });
+                                untypeset.push(Msg::Untypeset { block: id, text, why });
                             }
                         }
                         pending |= waiting;
@@ -41,7 +41,7 @@ impl Surface {
             })
             .collect();
         if !untypeset.is_empty() {
-            cx.defer_in(window, move |this, window, cx| untypeset.into_iter().for_each(|event| this.tell(event, window, cx)));
+            cx.defer_in(window, move |this, window, cx| untypeset.into_iter().for_each(|msg| this.tell(msg, window, cx)));
         }
         let ending = std::mem::take(&mut self.ending);
         self.transcript.hold((!self.pinned && !ending).then_some(from));
@@ -89,9 +89,9 @@ impl Surface {
 
 /// Each surface `node` places, with what goes beside it; and where its blocks are, what's
 /// shown while there are none.
-pub(super) fn placed<'a>(node: &'a Node, share: f32, sessions: &mut Vec<(u64, Vec<Node>)>, blocks: &mut Option<(Option<&'a Node>, f32)>) {
+pub(super) fn placed<'a>(node: &'a Node, share: f32, sessions: &mut Vec<(String, Vec<Node>)>, blocks: &mut Option<(Option<&'a Node>, f32)>) {
     match node {
-        Node::Session { key, beside } => sessions.push((*key, beside.clone())),
+        Node::Child { id, beside } => sessions.push((id.clone(), beside.clone())),
         Node::Blocks { empty } => *blocks = Some((empty.as_deref(), share)),
         Node::Row { children, .. } | Node::Column(children) => children.iter().for_each(|child| placed(child, share, sessions, blocks)),
         Node::Split(children) => children.iter().for_each(|child| placed(child, share / children.len() as f32, sessions, blocks)),
@@ -101,14 +101,5 @@ pub(super) fn placed<'a>(node: &'a Node, share: f32, sessions: &mut Vec<(u64, Ve
             placed(over, share, sessions, blocks);
         }
         _ => {}
-    }
-}
-
-pub(super) fn source_in(node: &mut Node) -> Option<&mut String> {
-    match node {
-        Node::Typst(source) => Some(source),
-        Node::Row { children, .. } => children.iter_mut().find_map(source_in),
-        Node::Frame(frame) => frame.children.iter_mut().find_map(source_in),
-        _ => None,
     }
 }

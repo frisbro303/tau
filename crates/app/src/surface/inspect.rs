@@ -38,14 +38,14 @@ pub(super) fn noted(slot: u64, what: &str) {
 impl Surface {
     /// The tree, from the root, and what's been said in it: `me`, which asked, is being changed,
     /// so it's read as it is, not looked up.
-    pub(super) fn inspected(&self, me: gpui::EntityId, cx: &App) -> Event {
+    pub(super) fn inspected(&self, me: gpui::EntityId, cx: &App) -> Msg {
         let mut tree = vec![];
         match self.root_view(cx) {
             Some(root) => root.read(cx).listed_in(0, me, self, &mut tree, cx),
             None => self.listed_in(0, me, self, &mut tree, cx),
         }
         let said = SAID.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-        Event::Inspected { tree, said }
+        Msg::Inspected { tree, said }
     }
 
     fn root_view(&self, cx: &App) -> Option<Entity<Surface>> {
@@ -62,7 +62,7 @@ impl Surface {
             depth,
             plugin: self.plugin.name().to_string(),
             description: self.description(),
-            grants: self.grants.clone(),
+            grants: self.grants(),
             working: self.agents.working(),
             present: false,
         });
@@ -72,7 +72,7 @@ impl Surface {
                 true => mine.listed_in(depth + 1, me, mine, tree, cx),
                 false => child.view.read(cx).listed_in(depth + 1, me, mine, tree, cx),
             }
-            tree[at].present = child.present || self.root;
+            tree[at].present = child.present() || self.root;
         }
     }
 }

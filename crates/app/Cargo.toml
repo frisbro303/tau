@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 tau-host.workspace = true
 tau-protocol.workspace = true
+tau-sdk.workspace = true
 
 futures.workspace = true
 gpui.workspace = true
