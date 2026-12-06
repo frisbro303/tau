@@ -34,7 +34,7 @@ impl Surface {
 
     /// Those it owns, saved with it, as they were: their keys, and whether they're presented.
     pub(super) fn restore(&mut self, children: &[Value], window: &mut Window, cx: &mut Context<Self>) {
-        let store = Store::new();
+        let store = store();
         for saved in children {
             let (Some(key), Some(id)) = (saved["key"].as_u64(), saved["session"].as_u64()) else { continue };
             let Some(session) = store.as_ref().and_then(|store| store.load(id).ok()) else { continue };
@@ -138,7 +138,7 @@ impl Surface {
                     let child = self.closing.remove(ix);
                     return Ok(self.adopt(child.view, None, None, window, cx));
                 }
-                let saved = Store::new().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?;
+                let saved = store().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?;
                 let name = saved["plugin"].as_str().unwrap_or("chat").to_string();
                 let plugin =
                     tau_host::sandboxed::named(&name).ok_or(format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."))?;
@@ -235,7 +235,7 @@ impl Surface {
     pub(super) fn listed(&self, cx: &App) -> Vec<Listed> {
         let open: Vec<u64> = self.children.values().filter_map(|child| child.view.read(cx).session).collect();
         let mut all = vec![];
-        if let Some(store) = Store::new() {
+        if let Some(store) = store() {
             let now = SystemTime::now();
             all.extend(store.list().into_iter().filter(|s| !open.contains(&s.id) && !s.owned && s.listed).map(|s| {
                 let about = ago(now.duration_since(s.saved).unwrap_or_default());
@@ -247,7 +247,7 @@ impl Surface {
 
     pub(super) fn saved_of(&self, plugin: &str, cx: &App) -> Vec<Listed> {
         let open: Vec<u64> = self.children.values().filter_map(|child| child.view.read(cx).session).collect();
-        let Some(store) = Store::new() else { return vec![] };
+        let Some(store) = store() else { return vec![] };
         let now = SystemTime::now();
         store
             .list()

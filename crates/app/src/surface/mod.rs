@@ -71,6 +71,13 @@ pub struct Shortcut {
     pub keys: String,
 }
 
+pub(crate) fn store() -> Option<Store> {
+    if cfg!(test) {
+        return Some(Store::under(std::env::temp_dir().join(format!("tau-test-sessions-{}", std::process::id()))));
+    }
+    Store::new()
+}
+
 static TAKEN: std::sync::Mutex<Vec<(String, gpui::Keystroke)>> = std::sync::Mutex::new(vec![]);
 
 pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
@@ -274,7 +281,7 @@ impl Surface {
             beside: vec![],
             shown: false,
             unseen: false,
-            store: Store::new(),
+            store: store(),
             session: None,
             description: None,
             children: BTreeMap::new(),
