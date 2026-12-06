@@ -55,6 +55,7 @@ Recall cards are scaffolding: what the exercises rest on and you'd otherwise loo
 - No sets, and avoid enumerations (rules 9 and 10): never ask to list several things; ask for each on its own, or use overlapping clozes for an ordered list.
 - Combat interference (rule 11): when two cards could be confused, word each so it can only mean one thing, with a context cue (rule 16) or a distinguishing example.
 - Optimize wording (rule 12): as few words as are clear; no "What is the definition of".
+- Don't give the answer away: the question must not contain the answer or a word it's built from ("describes a verb, an adjective or another adverb" answered "adverb"; "whose head is a preposition" answered "prepositional"). Cue with an example instead, and let the learner name it.
 - Date stamping (rule 19): what may change says as of when, in the answer.
 - A question makes sense alone: never refer to the slide, the course or a source. The concept's title is shown above each card.
 - Each card cites the passage its answer rests on; the slide cites what it rests on.
@@ -64,7 +65,7 @@ Quotes: copied exactly from the saved text (a sentence or two, math as it is the
 Before you're done, read each concept as the learner will meet it, and fix what fails:
 - Could someone who knows only the earlier concepts do every exercise from this slide alone? Whatever an exercise needs is taught, with an example.
 - Does the slide answer a question, show a worked example, and name a trap?
-- Is each card one task, readable only one way, with one answer the grader can hold it to?
+- Is each card one task, readable only one way, with one answer the grader can hold it to, and none in the question itself?
 - Do the exercises climb from the worked example to something new, and does one reach back to an earlier concept?
 - Does every Typst block compile, every quote grep, every JSON file parse?
 
