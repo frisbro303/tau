@@ -5,13 +5,12 @@
 //! - ⌘T: a new chat session; ⌘W: close the one shown (busy, it asks for ⌘W again).
 //! - ⌃Tab or ⌥Tab: the open sessions, the one before first, while the key's held; let go to
 //!   take the one picked.
-//! - ⌘P: find one, open or saved, by its description.
-//! - ⌘⇧P: the shown session's actions, then the plugins' commands (each on its keys, if its
-//!   plugin gives it some), then tau's own.
-//!
-//! - Tau's own commands, in the finder and ⌘⇧P: relaunch tau from
-//!   its app as it is now, the sessions open reopened, once nothing's working (asked again, at
-//!   once); and have every instance take up its plugin's newest build.
+//! - ⌘P: the sessions, open or saved, the last used first: the ten closest to what's typed.
+//!   Only sessions; never a command.
+//! - ⌘⇧P: the commands: the shown session's actions, then the plugins' (a new chat, say; each
+//!   on its keys, if its plugin gives it some), then tau's own: relaunch tau from its app as it
+//!   is now, the sessions open reopened, once nothing's working (asked again, at once); and have
+//!   every instance take up its plugin's newest build.
 //!
 //! Its status bar, under the one shown, says how the others are getting on and what waits in them
 //! (each one's `Presence`), and has the shown one's own status.
@@ -25,6 +24,9 @@ use tau_sdk::App;
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
 const ROWS: usize = 12;
+
+/// How many sessions the finder lists.
+const FOUND: usize = 10;
 
 /// What a row of a list is for: a session to go to or start, or one of tau's own commands.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,24 +87,15 @@ impl From<Listed> for Row {
     }
 }
 
-/// Tau's own commands, as the finder lists them.
-fn commands() -> [Row; 2] {
-    let row = |pick, description: &str, about: &str| Row { pick, description: description.into(), about: about.into() };
-    [
-        row(Pick::Relaunch, "Relaunch Tau", "from its app as it is now, the sessions open reopened"),
-        row(Pick::ReloadPlugins, "Reload plugins", "from their builds, each instance once it's idle"),
-    ]
-}
-
 fn own_commands() -> Vec<Row> {
     let row = |pick, description: &str, about: &str| Row { pick, description: description.into(), about: about.into() };
-    let mut all = vec![
+    vec![
         row(Pick::Own(Own::Find), "Find a session", &keys_of(Own::Find)),
         row(Pick::Own(Own::Close), "Close this session", &keys_of(Own::Close)),
-    ];
-    all.extend(commands());
-    all.push(row(Pick::ReloadShown, "Reload this session's plugin", "at once, from its file as it is now"));
-    all
+        row(Pick::Relaunch, "Relaunch Tau", "from its app as it is now, the sessions open reopened"),
+        row(Pick::ReloadPlugins, "Reload plugins", "from their builds, each instance once it's idle"),
+        row(Pick::ReloadShown, "Reload this session's plugin", "at once, from its file as it is now"),
+    ]
 }
 
 #[derive(Default)]
@@ -393,7 +386,7 @@ impl Manager {
     }
 
     /// The rows of the list that's open: the open sessions while switching; while finding, the
-    /// others open, then the one shown, then what tau listed, those matching what's typed.
+    /// others open, then the one shown, then what tau listed, the ten matching what's typed best.
     fn rows(&self) -> Vec<Row> {
         let Some(list) = &self.list else { return vec![] };
         if list.commands {
@@ -429,9 +422,9 @@ impl Manager {
         let others = self.order.iter().skip(1).filter_map(|id| row(id, state(self.get(id)?)));
         let this = self.order.first().and_then(|id| row(id, "this one"));
         let saved = list.more.iter().filter(|listed| !matches!(listed.target, Target::New(_))).cloned().map(Row::from);
-        let all: Vec<Row> = others.chain(this).chain(saved).chain(commands()).collect();
+        let all: Vec<Row> = others.chain(this).chain(saved).collect();
         let descriptions: Vec<&str> = all.iter().map(|l| l.description.as_str()).collect();
-        matching(&descriptions, &list.typed).into_iter().map(|ix| all[ix].clone()).collect()
+        matching(&descriptions, &list.typed).into_iter().take(FOUND).map(|ix| all[ix].clone()).collect()
     }
 
     fn take(&mut self, picked: usize, out: &mut Vec<Cmd>) {
@@ -786,6 +779,20 @@ mod tests {
     }
 
     #[test]
+    fn the_finder_lists_only_sessions_the_last_ten_used() {
+        let mut m = with(&["a", "b"]);
+        key(&mut m, "cmd-p");
+        let saved = (1..=20).map(|n| Listed { target: Target::Saved(n), plugin: "chat".into(), description: format!("saved {n}"), about: String::new() });
+        m.update(Msg::Sessions(saved.collect()), 0);
+        let names: Vec<String> = m.rows().into_iter().map(|row| row.description).collect();
+        assert_eq!(names, ["a", "b", "saved 1", "saved 2", "saved 3", "saved 4", "saved 5", "saved 6", "saved 7", "saved 8"]);
+        m.update(Msg::Typed { field: "find".into(), text: "relaunch".into() }, 0);
+        assert!(m.rows().is_empty(), "no commands among the sessions");
+        m.update(Msg::Typed { field: "find".into(), text: "saved 19".into() }, 0);
+        assert_eq!(m.rows().len(), 1, "an older one, found by name");
+    }
+
+    #[test]
     fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
         let mut m = with(&["a", "b"]);
         m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
@@ -832,10 +839,10 @@ mod tests {
     }
 
     #[test]
-    fn taus_commands_are_found_too() {
+    fn taus_commands_are_among_the_commands() {
         let mut m = with(&["a"]);
-        key(&mut m, "cmd-p");
-        m.update(Msg::Typed { field: "find".into(), text: "reload".into() }, 0);
+        key(&mut m, "cmd-shift-p");
+        m.update(Msg::Typed { field: "command".into(), text: "reload plugins".into() }, 0);
         assert_eq!(press(&mut m, Key::Enter), [Cmd::Ask(Request::ReloadPlugins), Cmd::Ask(Request::Commands)]);
     }
 
