@@ -439,7 +439,7 @@ impl Tutor {
     fn ask(&mut self, out: &mut Vec<Cmd>) {
         let Some(context) = self.context() else { return };
         let title = self.concept().map_or("Tutor".to_string(), |(_, concept)| format!("Tutor: {}", concept.title));
-        out.push(Cmd::Start { plugin: "chat".into(), props: json!({ "title": title, "context": context }) });
+        out.push(Cmd::Start { plugin: "chat".into(), props: json!({ "title": title, "context": context, "model": "opus" }) });
     }
 }
 

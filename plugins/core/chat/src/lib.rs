@@ -96,6 +96,9 @@ pub struct Chat {
     /// What its opener told it, for the model with the first thing the user says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<String>,
+    /// The model its opener wants it on (a family, "opus"), till the models are known.
+    #[serde(skip)]
+    wanted: Option<String>,
 }
 
 impl App for Chat {
@@ -174,6 +177,9 @@ impl Chat {
         if let Some(context) = props["context"].as_str().filter(|context| !context.trim().is_empty()) {
             self.context = Some(context.to_string());
         }
+        if let Some(model) = props["model"].as_str().filter(|model| !model.trim().is_empty()) {
+            self.wanted = Some(model.to_lowercase());
+        }
     }
 
     fn agent(&mut self, command: Command, out: &mut Vec<Cmd>) {
@@ -183,8 +189,16 @@ impl Chat {
     fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) {
         match heard {
             Heard::Created { model } => self.model = model,
-            Heard::Models { models, current } => (self.models, self.model) = (models, current),
+            Heard::Models { models, current } => {
+                if let Some(wanted) = self.wanted.take()
+                    && let Some(model) = of_family(&models, &current, &wanted)
+                {
+                    self.agent(Command::SetModel(model), out);
+                }
+                (self.models, self.model) = (models, current);
+            }
             Heard::Withdrawn(text) => self.queued.retain(|q| *q != text),
+            Heard::ModelSet(Ok(model)) if self.items.is_empty() => self.model = model,
             Heard::ModelSet(Ok(model)) => {
                 self.say(format!("Going on with {model}."), out);
                 self.model = model;
@@ -487,6 +501,14 @@ fn tokens(n: u64) -> String {
     }
 }
 
+/// A model of `family` ("opus"), on the provider of `current` if it has one; none if it's on one.
+fn of_family(models: &[Model], current: &str, family: &str) -> Option<String> {
+    let provider = current.split('/').next().unwrap_or_default();
+    let of = |m: &&Model| m.id.to_lowercase().contains(family) || m.name.to_lowercase().contains(family);
+    let model = models.iter().filter(of).find(|m| m.provider == provider).or_else(|| models.iter().find(of))?;
+    Some(model.full()).filter(|full| full != current)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -602,6 +624,18 @@ mod tests {
         let first = send(&mut chat, "why unique?", When::Next);
         assert_eq!(started(&first), Some("<context>\nOn the card: a group's identity.\n</context>\n\nwhy unique?"));
         assert!(format!("{:?}", view(&first).blocks).contains("why unique?") && !format!("{:?}", view(&first).blocks).contains("<context>"));
+    }
+
+    #[test]
+    fn its_opener_can_want_it_on_a_family_of_models() {
+        let mut chat = fresh();
+        chat.update(Msg::Props(json!({ "model": "opus" })), 0);
+        let model = |id: &str, name: &str| Model { provider: "claude".into(), id: id.into(), name: name.into(), about: String::new() };
+        let models = vec![model("sonnet", "Sonnet"), model("opus", "Opus")];
+        let out = chat.update(Msg::Agent(MAIN, Heard::Models { models: models.clone(), current: "claude/sonnet".into() }), 0);
+        assert!(out.cmds.contains(&Cmd::Agent(MAIN, Command::SetModel("claude/opus".into()))));
+        let again = chat.update(Msg::Agent(MAIN, Heard::Models { models, current: "claude/sonnet".into() }), 0);
+        assert!(!again.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::SetModel(_)))), "only at the start");
     }
 
     #[test]

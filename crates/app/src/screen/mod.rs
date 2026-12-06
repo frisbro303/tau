@@ -149,6 +149,8 @@ pub struct Tau {
     /// Since another session was shown: a scroll's momentum from before isn't the new one's, so
     /// the scrolling's dropped till a new scroll starts, or it stops.
     settling: Rc<Cell<Option<Instant>>>,
+    /// A shortcut was pressed with ⌃ or ⌥ held (⌥Tab): letting go of them is what picks.
+    switching: bool,
 }
 
 impl Tau {
@@ -211,7 +213,7 @@ impl Tau {
             }
         })
         .detach();
-        Self { tree, screens: HashMap::new(), settling: Default::default() }
+        Self { tree, screens: HashMap::new(), settling: Default::default(), switching: false }
     }
 
     /// What's on screen of it: made, if it's not yet.
@@ -338,14 +340,16 @@ impl Tau {
         let root = self.tree.root();
         self.key(root, Key::Shortcut(keys), window, cx);
         let held = window.modifiers();
-        if !held.control && !held.alt {
+        self.switching = held.control || held.alt;
+        if !self.switching {
             self.key(root, Key::LetGo, window, cx);
         }
     }
 
     fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.tree.root();
-        if self.overlaid(root) && !event.modifiers.control && !event.modifiers.alt {
+        if (self.switching || self.overlaid(root)) && !event.modifiers.control && !event.modifiers.alt {
+            self.switching = false;
             self.key(root, Key::LetGo, window, cx);
         }
     }
