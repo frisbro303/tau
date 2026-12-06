@@ -203,10 +203,10 @@ impl Tutor {
         let (at, len) = self.shelved().unwrap_or((0, 1));
         let mut bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border);
         if at > 0 {
-            bar = bar.child(button(if self.reading() { "‹ Before" } else { "‹ Slides read" }, "←", "back", false));
+            bar = bar.child(button(if self.reading() { "‹ Before" } else { "‹ Slides read" }, "⌃H", "back", false));
         }
         if self.reading() && at + 1 < len {
-            bar = bar.child(button("Next ›", "→", "forth", false));
+            bar = bar.child(button("Next ›", "⌃L", "forth", false));
         }
         bar = bar.child(div().grow()).child(button("Ask", "?", "ask", false));
         bar = match self.reading() {
@@ -244,7 +244,7 @@ impl Tutor {
         let measure = page::read(&self.text);
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
-            width: Some((measure.text_width * SHEET_SCALE).round() as u16),
+            width: None,
             page: Some((measure.text_width * SHEET_SCALE).round() as u16),
             font: Some(measure.font.clone()),
             size: Some(measure.size.round() as u8),
@@ -334,7 +334,7 @@ impl Tutor {
             None if errors > 0 => bar.child(text(format!("{errors} Typst {}", if errors == 1 { "error" } else { "errors" })).size(12).color(Color::Danger).grow()),
             None => bar.child(div().grow()),
         };
-        bar = bar.child(button("Slide", "⌘[", "back", false)).child(button("Ask", "⌘/", "ask", false));
+        bar = bar.child(button("Slide", "⌃H", "back", false)).child(button("Ask", "⌘/", "ask", false));
         if self.grading() {
             let suggested = self.suggested();
             for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {

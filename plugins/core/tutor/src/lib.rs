@@ -10,8 +10,9 @@
 //! - An exercise: work it out on the sheet. ⌘. peeks at the solution's next step. ⌘↵ hands it in:
 //!   the grader (`grader`) marks it in red pen, ticks and crosses on what's written, each with a
 //!   note in the margin, and suggests a grade, ⌘↵ taking it. Write on and ⌘↵ hands it in again.
-//! - A slide is a page of the book: ⌘↵, ↵ or → goes on. ← (⌘[ from a card) goes back through
-//!   the slides read in the course, → forward again, ↵ or Esc back to what's in front.
+//! - A slide is a page of the book: ⌘↵, ↵ or → goes on. ⌃H or ← (⌃H from a card) goes back
+//!   through the slides read in the course, ⌃L or → forward again, ↵ or Esc back to what's in
+//!   front.
 //!
 //! Courses are written in chat (the skill `tutor-courses`, `guide`): the tutor looks at its
 //! folder every few seconds and reads again what's changed. What's written on a sheet is kept
@@ -422,6 +423,8 @@ impl Tutor {
             (Some(sheet), Key::Escape) if sheet.book.is_some() => self.close(out),
             (Some(_), Key::Escape) => self.desk(out),
             (Some(_), Key::Left) => self.page(-1, out),
+            (Some(_), Key::Shortcut(keys)) if keys == "ctrl-h" => self.page(-1, out),
+            (Some(sheet), Key::Shortcut(keys)) if keys == "ctrl-l" && sheet.book.is_some() => self.page(1, out),
             (Some(sheet), Key::Right) if sheet.book.is_some() => self.page(1, out),
             (Some(_), Key::Enter | Key::Right | Key::Char(' ')) => self.on(out),
             (Some(_), Key::Shortcut(keys)) if keys == "cmd-enter" => self.on(out),

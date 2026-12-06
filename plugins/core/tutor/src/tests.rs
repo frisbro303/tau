@@ -311,9 +311,9 @@ fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
     tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "ring/two".into())));
     write(&mut tutor, "two");
-    shortcut(&mut tutor, "cmd-[");
+    shortcut(&mut tutor, "ctrl-h");
     assert_eq!(book(&tutor).as_deref(), Some("ring"), "a card's own slide first");
-    left(&mut tutor);
+    tutor.update(Msg::Key { field: None, key: Key::Shortcut("ctrl-h".into()) }, 0);
     assert_eq!(book(&tutor).as_deref(), Some("group"));
     let back = tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
     assert_eq!((book(&tutor), current(&tutor)), (None, Some(Item::Card(FOLDER.into(), "ring/two".into()))));

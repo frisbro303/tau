@@ -298,6 +298,11 @@ impl Tau {
         }
         let stroke = &event.keystroke;
         let held = stroke.modifiers;
+        if held.control && !held.platform && !held.alt && !held.shift && !held.function && stroke.key.len() == 1 {
+            cx.stop_propagation();
+            self.key(at, Key::Shortcut(format!("ctrl-{}", stroke.key.to_ascii_lowercase())), window, cx);
+            return;
+        }
         if held.platform || held.control || held.function {
             return;
         }

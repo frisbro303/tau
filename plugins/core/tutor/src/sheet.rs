@@ -108,6 +108,9 @@ impl Tutor {
         let id = id.to_string();
         let on_card = matches!(self.sheet.as_ref().and_then(|sheet| sheet.current.as_ref()), Some(Item::Card(..)));
         let reading = self.sheet.as_ref().is_some_and(|sheet| sheet.book.is_some());
+        if on_card && !reading && by > 0 {
+            return;
+        }
         if on_card && !reading && by < 0 {
             if let Some(sheet) = &mut self.sheet {
                 sheet.book = Some(id);
@@ -452,7 +455,7 @@ impl Tutor {
             "cmd-enter" => self.on(out),
             "cmd-." => self.peek(),
             "cmd-/" => self.ask(out),
-            "cmd-[" => self.page(-1, out),
+            "ctrl-h" => self.page(-1, out),
             "tab" => self.complete(out),
             "escape" if self.completion.is_some() => self.completion = None,
             "escape" => self.desk(out),
@@ -467,7 +470,7 @@ impl Tutor {
 
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
-        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "cmd-[", "escape"];
+        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "ctrl-h", "escape"];
         if self.completion.is_some() {
             keys.push("tab");
         }
