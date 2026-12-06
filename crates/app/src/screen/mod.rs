@@ -151,6 +151,7 @@ pub struct Tau {
     settling: Rc<Cell<Option<Instant>>>,
     /// A shortcut was pressed with ⌃ or ⌥ held (⌥Tab): letting go of them is what picks.
     switching: bool,
+    watching: bool,
 }
 
 impl Tau {
@@ -213,7 +214,7 @@ impl Tau {
             }
         })
         .detach();
-        Self { tree, screens: HashMap::new(), settling: Default::default(), switching: false }
+        Self { tree, screens: HashMap::new(), settling: Default::default(), switching: false, watching: false }
     }
 
     /// What's on screen of it: made, if it's not yet.
@@ -343,6 +344,30 @@ impl Tau {
         self.switching = held.control || held.alt;
         if !self.switching {
             self.key(root, Key::LetGo, window, cx);
+        } else if !self.watching {
+            self.watching = true;
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(40)).await;
+                    let went = this.update_in(cx, |this: &mut Self, window, cx| {
+                        if !this.switching {
+                            this.watching = false;
+                            return true;
+                        }
+                        if held_down(window) {
+                            return false;
+                        }
+                        (this.switching, this.watching) = (false, false);
+                        let root = this.tree.root();
+                        this.key(root, Key::LetGo, window, cx);
+                        true
+                    });
+                    if went.unwrap_or(true) {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
     }
 
@@ -477,6 +502,22 @@ impl Render for Tau {
             })
             .child(settled(self.settling.clone()))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn held_down(_: &Window) -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceFlagsState(state: i32) -> u64;
+    }
+    let flags = unsafe { CGEventSourceFlagsState(0) };
+    flags & (0x40000 | 0x80000) != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn held_down(window: &Window) -> bool {
+    let held = window.modifiers();
+    held.control || held.alt
 }
 
 /// What drops the scrolling a session was shown in the middle of: till a new scroll starts,
