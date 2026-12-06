@@ -11,8 +11,7 @@
 //! - ⌘K asks for a change to the selection (or text at the cursor): ↵ sends it and closes the
 //!   box; the rewrite shows as a diff in place. Tab keeps it, Esc throws it away, and ⌘K again
 //!   says what else.
-//! - ⌘R reviews the document (or the selection): notes on passages, highlighted; with the
-//!   cursor in one, it's in the bar. ⌘' and ⌘⇧' go to the next and the last of all these.
+//! - ⌘' and ⌘⇧' go to the next and the last of all these.
 
 mod ai;
 pub mod look;
@@ -44,7 +43,7 @@ const MOST_STYLE: usize = 1;
 enum Phase {
     Prompt,
     Writing,
-    Review,
+    Proposed,
 }
 
 /// A ⌘K edit of `from..to` (which was `original`): the instructions before this one and what
@@ -67,13 +66,6 @@ struct Suggestion {
     replacement: String,
     reason: String,
     grammar: bool,
-}
-
-struct Note {
-    from: usize,
-    to: usize,
-    comment: String,
-    suggestion: Option<String>,
 }
 
 #[derive(Default)]
@@ -104,8 +96,6 @@ pub struct Editor {
     checked: HashSet<String>,
     touched: Vec<Range<usize>>,
     dismissed: HashSet<String>,
-    notes: Vec<Note>,
-    reviewing: Option<Option<Range<usize>>>,
     /// What the AI's doing, or what went wrong.
     said: Option<String>,
 }
@@ -260,7 +250,7 @@ impl Editor {
             self.touched.push(spot.from..spot.to);
         }
         self.applied(from, to, text);
-        self.said = self.reviewing.is_some().then(|| self.said.clone()).flatten();
+        self.said = None;
         self.changed(out);
     }
 
@@ -280,10 +270,6 @@ impl Editor {
         for s in &mut self.suggestions {
             (s.from, s.to) = (moved(s.from, from, to, len), moved(s.to, from, to, len));
         }
-        for note in &mut self.notes {
-            (note.from, note.to) = (moved(note.from, from, to, len), moved(note.to, from, to, len));
-        }
-        self.notes.retain(|note| note.from < note.to);
         if let Some(editing) = &mut self.editing {
             (editing.from, editing.to) = (moved(editing.from, from, to, len), moved(editing.to, from, to, len));
         }
@@ -291,9 +277,6 @@ impl Editor {
             shift(range);
         }
         for range in &mut self.touched {
-            shift(range);
-        }
-        if let Some(Some(range)) = &mut self.reviewing {
             shift(range);
         }
         let (a, b) = self.selected;
@@ -333,7 +316,6 @@ impl Editor {
             "tab" => self.accept(out),
             "escape" => self.reject(out),
             "cmd-k" if self.ai => self.open_edit(out),
-            "cmd-r" if self.ai => self.review(out),
             "cmd-'" => self.jump(true, out),
             "cmd-shift-'" => self.jump(false, out),
             _ => {}
@@ -344,9 +326,9 @@ impl Editor {
     fn keys(&self) -> Vec<String> {
         let mut keys = vec!["cmd-s", "cmd-'", "cmd-shift-'"];
         if self.ai {
-            keys.extend(["cmd-k", "cmd-r"]);
+            keys.push("cmd-k");
         }
-        if self.editing.is_some() || self.active_suggestion().is_some() || self.active_note().is_some() {
+        if self.editing.is_some() || self.active_suggestion().is_some() {
             keys.extend(["tab", "escape"]);
         }
         keys.into_iter().map(str::to_string).collect()
@@ -369,7 +351,7 @@ impl Editor {
     fn instructed(&mut self, instruction: String, out: &mut Vec<Cmd>) {
         let Some(editing) = &mut self.editing else { return };
         let instruction = instruction.trim().to_string();
-        if editing.phase == Phase::Review && (instruction.is_empty() || instruction == editing.instruction) {
+        if editing.phase == Phase::Proposed && (instruction.is_empty() || instruction == editing.instruction) {
             return self.accept(out);
         }
         if instruction.is_empty() && editing.phase == Phase::Prompt {
@@ -380,7 +362,7 @@ impl Editor {
         if instruction.is_empty() {
             return;
         }
-        if editing.phase == Phase::Review && !editing.proposal.is_empty() {
+        if editing.phase == Phase::Proposed && !editing.proposal.is_empty() {
             editing.earlier.push((editing.instruction.clone(), editing.proposal.clone()));
         }
         let latest = editing.earlier.last().map_or(editing.original.clone(), |(_, result)| result.clone());
@@ -399,7 +381,7 @@ impl Editor {
         }
         editing.proposal = proposal;
         if done {
-            editing.phase = if editing.proposal.is_empty() { Phase::Prompt } else { Phase::Review };
+            editing.phase = if editing.proposal.is_empty() { Phase::Prompt } else { Phase::Proposed };
             if editing.proposal.is_empty() {
                 self.said = Some("Nothing came back.".into());
             }
@@ -408,7 +390,7 @@ impl Editor {
 
     /// Tab: what's proposed or suggested under the cursor, taken.
     fn accept(&mut self, out: &mut Vec<Cmd>) {
-        if let Some(editing) = self.editing.take_if(|editing| editing.phase == Phase::Review) {
+        if let Some(editing) = self.editing.take_if(|editing| editing.phase == Phase::Proposed) {
             let end = editing.from + editing.proposal.len();
             self.change(editing.from, editing.to, &editing.proposal, out);
             out.extend([Cmd::Select { id: TEXT.into(), from: end, to: end }, Cmd::FocusField(TEXT.into())]);
@@ -417,10 +399,6 @@ impl Editor {
             let end = suggestion.from + suggestion.replacement.len();
             self.change(suggestion.from, suggestion.to, &suggestion.replacement, out);
             out.push(Cmd::Select { id: TEXT.into(), from: end, to: end });
-        } else if let Some(ix) = self.active_note().filter(|ix| self.notes[*ix].suggestion.is_some()) {
-            let note = self.notes.remove(ix);
-            let suggestion = note.suggestion.unwrap_or_default();
-            self.change(note.from, note.to, &suggestion, out);
         }
     }
 
@@ -432,8 +410,6 @@ impl Editor {
         } else if let Some(ix) = self.active_suggestion() {
             let suggestion = self.suggestions.remove(ix);
             self.dismissed.insert(self.text[suggestion.from..suggestion.to].to_string());
-        } else if let Some(ix) = self.active_note() {
-            self.notes.remove(ix);
         }
     }
 
@@ -514,47 +490,10 @@ impl Editor {
         (from == to).then(|| self.suggestions.iter().position(|s| s.from <= from && from <= s.to)).flatten()
     }
 
-    fn review(&mut self, out: &mut Vec<Cmd>) {
-        if self.text.trim().len() < 20 {
-            self.said = Some("Write a little more first.".into());
-            return;
-        }
-        let (from, to) = (self.selected.0.min(self.selected.1), self.selected.0.max(self.selected.1));
-        let passage = (from < to).then_some(from..to);
-        let prompt = ai::review(&self.text, passage.clone().map(|range| &self.text[range]));
-        (self.reviewing, self.said) = (Some(passage), Some("Reading…".into()));
-        self.agents.ask(ai::REVIEW, prompt, out);
-    }
-
-    fn reviewed(&mut self, said: &str) {
-        let within = self.reviewing.take().flatten().unwrap_or(0..self.text.len());
-        let mut notes = vec![];
-        for item in ai::items(said) {
-            let (Some(quote), Some(comment)) = (item["quote"].as_str(), item["comment"].as_str()) else { continue };
-            let scope = &self.text[within.clone()];
-            let Some(at) = scope.find(quote).filter(|_| !quote.is_empty() && scope.matches(quote).count() == 1) else { continue };
-            let from = within.start + at;
-            let suggestion = item["suggestion"].as_str().map(str::to_string);
-            notes.push(Note { from, to: from + quote.len(), comment: comment.to_string(), suggestion });
-        }
-        notes.sort_by_key(|note| note.from);
-        self.said = Some(match notes.len() {
-            0 => "No notes.".into(),
-            1 => "1 note: ⌘' goes to it".into(),
-            n => format!("{n} notes: ⌘' goes to the next"),
-        });
-        self.notes = notes;
-    }
-
-    fn active_note(&self) -> Option<usize> {
-        let (from, to) = self.selected;
-        (from == to).then(|| self.notes.iter().position(|note| note.from <= from && from <= note.to)).flatten()
-    }
-
-    /// ⌘' (`forward`) and ⌘⇧': the next or last suggestion, note, problem or ⟨placeholder⟩.
+    /// ⌘' (`forward`) and ⌘⇧': the next or last suggestion, problem or ⟨placeholder⟩.
     fn jump(&mut self, forward: bool, out: &mut Vec<Cmd>) {
         let mut all: Vec<usize> =
-            self.suggestions.iter().map(|s| s.from).chain(self.notes.iter().map(|n| n.from)).chain(self.problems.iter().map(|p| p.from)).collect();
+            self.suggestions.iter().map(|s| s.from).chain(self.problems.iter().map(|p| p.from)).collect();
         all.extend(self.text.match_indices('⟨').map(|(at, _)| at));
         all.sort_unstable();
         all.dedup();
@@ -570,7 +509,6 @@ impl Editor {
             Answer::Said(ai::EDIT, said) => self.rewritten(&said, false),
             Answer::Done(ai::EDIT, said) => self.rewritten(&said, true),
             Answer::Done(ai::SUGGEST, said) => self.suggested(&said, out),
-            Answer::Done(ai::REVIEW, said) => self.reviewed(&said),
             Answer::Failed(agent, why) => {
                 match agent {
                     ai::EDIT => {
@@ -579,7 +517,7 @@ impl Editor {
                         }
                     }
                     ai::SUGGEST => self.checking.clear(),
-                    _ => self.reviewing = None,
+                    _ => {}
                 }
                 self.said = Some(format!("The AI failed: {why}"));
             }
@@ -619,16 +557,7 @@ impl Editor {
 
     fn ai_marks(&self, marks: &mut Vec<Mark>) {
         let style = |from: usize, to: usize, style: Style| Mark { from, to, look: Look::Style(style) };
-        let (active_suggestion, active_note) = (self.active_suggestion(), self.active_note());
-        for (ix, note) in self.notes.iter().enumerate() {
-            marks.push(style(note.from, note.to, Style { fill: Some(Color::Accent), ..Style::default() }));
-            if Some(ix) == active_note
-                && active_suggestion.is_none()
-                && let Some(suggestion) = &note.suggestion
-            {
-                marks.extend(diff(note.from, &self.text[note.from..note.to], suggestion, false));
-            }
-        }
+        let active_suggestion = self.active_suggestion();
         for (ix, s) in self.suggestions.iter().enumerate() {
             if Some(ix) == active_suggestion {
                 marks.extend(diff(s.from, &self.text[s.from..s.to], &s.replacement, false));
@@ -651,19 +580,14 @@ impl Editor {
                 Phase::Prompt if editing.original.is_empty() => ("⌘K writes at the cursor: say what, ↵ · Esc closes".into(), Color::Muted),
                 Phase::Prompt => ("⌘K changes the selection: say how, ↵ · Esc closes".into(), Color::Muted),
                 Phase::Writing => ("Writing… · Esc stops".into(), Color::Accent),
-                Phase::Review if editing.asking => ("Say what else, ↵ · Esc throws it away".into(), Color::Muted),
-                Phase::Review => ("Tab keeps it · Esc throws it away · ⌘K says what else".into(), Color::Muted),
+                Phase::Proposed if editing.asking => ("Say what else, ↵ · Esc throws it away".into(), Color::Muted),
+                Phase::Proposed => ("Tab keeps it · Esc throws it away · ⌘K says what else".into(), Color::Muted),
             });
         }
         if let Some(ix) = self.active_suggestion() {
             let s = &self.suggestions[ix];
             let kind = if s.grammar { "Grammar fix" } else { "Style" };
             return Some((format!("{kind}: {} · Tab applies · Esc dismisses", s.reason), if s.grammar { Color::Danger } else { Color::Warning }));
-        }
-        if let Some(ix) = self.active_note() {
-            let note = &self.notes[ix];
-            let keys = if note.suggestion.is_some() { "Tab applies · Esc dismisses" } else { "Esc dismisses" };
-            return Some((format!("{} · {keys}", note.comment), Color::Accent));
         }
         let at = self.selected.0;
         if let Some(problem) = self.problems.iter().find(|p| p.from <= at && at <= p.to.max(p.from + 1)) {
@@ -708,7 +632,7 @@ impl Editor {
         let writing = div().grow().child(editor).child(bar);
         let Some(editing) = self.editing.as_ref().filter(|editing| editing.asking) else { return writing.into() };
         let placeholder = match editing.phase {
-            Phase::Review => "Say what else, or ↵ to keep it…",
+            Phase::Proposed => "Say what else, or ↵ to keep it…",
             _ if editing.original.is_empty() => "What to write here…",
             _ => "How to change it…",
         };
@@ -917,17 +841,6 @@ mod tests {
         select(&mut editor, 18, 18);
         key(&mut editor, "escape");
         assert!(editor.suggestions.is_empty() && editor.dismissed.contains("It are"));
-    }
-
-    #[test]
-    fn a_review_leaves_notes_on_passages() {
-        let mut editor = thinking("/d/a.typ", "This essay is about many things, basically.");
-        assert!(asked(&key(&mut editor, "cmd-r"), ai::REVIEW).is_some());
-        hear(&mut editor, ai::REVIEW, r#"[{"quote": "basically", "comment": "Filler.", "suggestion": ""}, {"quote": "not there", "comment": "x"}]"#);
-        assert_eq!(editor.notes.len(), 1);
-        assert!(key(&mut editor, "cmd-'").contains(&Cmd::Select { id: TEXT.into(), from: 33, to: 33 }));
-        select(&mut editor, 33, 33);
-        assert!(editor.card().unwrap().0.starts_with("Filler."));
     }
 
     #[test]

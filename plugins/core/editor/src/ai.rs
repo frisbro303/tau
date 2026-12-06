@@ -6,8 +6,7 @@ use tau_protocol::{Agent, AgentId, Cmd, Command, Heard, Model, Setup};
 
 pub const EDIT: AgentId = 1;
 pub const SUGGEST: AgentId = 2;
-pub const REVIEW: AgentId = 3;
-pub const ALL: [AgentId; 3] = [EDIT, SUGGEST, REVIEW];
+pub const ALL: [AgentId; 2] = [EDIT, SUGGEST];
 
 const TYPST_HINT: &str = "The document is Typst markup, not Markdown: `= Heading`, `== Subheading`, `*bold*`, `_italic_`, `- bullet`, `+ numbered`, `$math$`, `#func(...)`, `// comment`. Never use Markdown syntax (no #, **, or [text](url)).";
 
@@ -57,7 +56,7 @@ fn instructions(agent: AgentId) -> String {
             "A follow-up's <SELECTION> holds the result of the writer's earlier instructions (listed in <earlier>). Apply the new instruction to it, keeping what the earlier instructions achieved unless the new one undoes it.",
         ]
         .join("\n"),
-        SUGGEST => [
+        _ => [
             "You are a careful line editor working through prose written in Typst, one paragraph at a time.",
             CLEAR_WRITING,
             TYPST_HINT,
@@ -68,18 +67,6 @@ fn instructions(agent: AgentId) -> String {
             "`kind` is \"grammar\" for spelling, grammar, punctuation, agreement, missing or doubled words and typos; \"style\" for everything else (wordiness, clarity, voice, terms).",
             "`quote` is an exact, verbatim, short substring of one paragraph in <paragraphs_to_check> (a few words up to one sentence) that occurs once. `replacement` is its drop-in replacement. `reason` is 2-6 words, e.g. \"subject-verb agreement\" or \"cut filler\".",
             "If nothing needs changing, return [].",
-        ]
-        .join("\n"),
-        _ => [
-            "You are a sharp, kind editor reviewing prose written in Typst.",
-            "Return inline comments as a JSON array, nothing else: 3-8 on a whole document, 1-4 on a selected passage.",
-            "Each item: {\"quote\": string, \"comment\": string, \"suggestion\"?: string}.",
-            "`quote` MUST be an exact, verbatim, short substring of the document (a phrase or one sentence/line) and unique.",
-            "`comment` is one concise sentence. `suggestion` (optional) is a drop-in replacement for `quote`.",
-            TYPST_HINT,
-            "Judge the writing against the guide below: buried points, vague or inflated wording, passive constructions that hide the actor, filler and hedging, unclear logic, and errors. Point at the passages that matter most; skip nitpicks. Suggestions must follow the guide too.",
-            "If the writer selected a passage (<selection>), comment only on that passage: every `quote` must come from inside it. Read the rest of the document for context.",
-            CLEAR_WRITING,
         ]
         .join("\n"),
     }
@@ -121,10 +108,6 @@ pub fn suggest(document: &str, paragraphs: &[&str]) -> String {
     format!("<document>\n{}\n</document>\n\n<paragraphs_to_check>\n{}\n</paragraphs_to_check>", head(document, 60000), paragraphs.join("\n\n"))
 }
 
-pub fn review(document: &str, selected: Option<&str>) -> String {
-    let selected = selected.map(|s| format!("\n\n<selection>\n{s}\n</selection>")).unwrap_or_default();
-    format!("<document>\n{}\n</document>{selected}", head(document, 60000))
-}
 
 /// The agents, each asked one thing at a time: what's asked while one's answering waits, and
 /// what it was answering is dropped.
@@ -208,7 +191,7 @@ impl Agents {
     }
 }
 
-/// A model of `family`, from the provider in use: Sonnet, for edits, checks and reviews.
+/// A model of `family`, from the provider in use: Sonnet, for edits and checks.
 fn model_of(family: &str, models: &[Model], current: &str) -> Option<String> {
     let provider = current.split('/').next().unwrap_or_default();
     let of = |m: &&Model| m.id.contains(family) || m.name.to_lowercase().contains(family);
