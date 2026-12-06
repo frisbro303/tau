@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds a session plugin from plugins/core/<name> or plugins/extended/<name> and puts it in ~/.tau/plugins/, where tau picks it
-# up: sessions using it reload it once they're idle (⌘R reloads at once). Chat is the default;
+# up: sessions using it reload it once they're idle (⌘⇧P, Reload this session's plugin, at once). Chat is the default;
 # yours stands in for the one Tau.app ships.
 #   script/plugin          chat
 #   script/plugin tutor
