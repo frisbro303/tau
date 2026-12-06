@@ -442,8 +442,8 @@ pub fn math(source: &str, size: f32, color: Hsla, scale: f32, t: &Theme) -> Opti
 
 /// What Typst finds wrong in `source`, in the background: told to `done`, unless a newer one of
 /// the same `key` is asked before it's begun.
-pub fn check(key: u64, source: String, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
-    type Asked = (u64, String, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
+pub fn check(key: u64, source: String, root: Option<std::path::PathBuf>, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
+    type Asked = (u64, String, Option<std::path::PathBuf>, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
     static CHECKER: OnceLock<Mutex<Sender<Asked>>> = OnceLock::new();
     let checker = CHECKER.get_or_init(|| {
         let (send, receive) = channel::<Asked>();
@@ -461,14 +461,14 @@ pub fn check(key: u64, source: String, done: impl FnOnce(Vec<tau_protocol::Probl
                         None => waiting.push_back(newer),
                     }
                 }
-                if let Some((_, source, done)) = waiting.pop_front() {
-                    done(world.check(&source));
+                if let Some((_, source, root, done)) = waiting.pop_front() {
+                    done(world.check(&source, root));
                 }
             }
         });
         Mutex::new(send)
     });
-    checker.lock().unwrap_or_else(|e| e.into_inner()).send((key, source, Box::new(done))).ok();
+    checker.lock().unwrap_or_else(|e| e.into_inner()).send((key, source, root, Box::new(done))).ok();
 }
 
 /// Below a page's last baseline, in points: room for descenders, which Typst's height
@@ -548,7 +548,8 @@ fn tm_theme(look: &Look) -> String {
 }
 
 /// Typst, set up for one reply at a time: its fonts (the system's Helvetica Neue and
-/// Menlo, and Typst's own, for math), and nothing else to read.
+/// Menlo, and Typst's own, for math), Typst's packages, and pictures; a document checked from
+/// its folder reads what's in it too.
 mod world {
     use typst::diag::{FileError, FileResult};
     use typst::foundations::{Bytes, Datetime, Duration};
@@ -570,6 +571,10 @@ mod world {
         fonts: Vec<Font>,
         main: Source,
         theme: (FileId, Bytes),
+        /// The folder what's checked is in, if it's in one.
+        root: Option<std::path::PathBuf>,
+        /// The packages' sources, parsed once: they don't change.
+        parsed: std::sync::Mutex<std::collections::HashMap<FileId, Source>>,
     }
 
     fn id(path: &str) -> FileId {
@@ -587,17 +592,23 @@ mod world {
                 fonts,
                 main: Source::new(id("/main.typ"), String::new()),
                 theme: (id("/pi.tmTheme"), Bytes::new(Vec::new())),
+                root: None,
+                parsed: Default::default(),
             }
         }
 
-        /// What Typst finds wrong in `source`, compiled as it is.
-        pub fn check(&mut self, source: &str) -> Vec<tau_protocol::Problem> {
+        /// What Typst finds wrong in `source`, compiled as it is, in `root` if it's given one.
+        pub fn check(&mut self, source: &str, root: Option<std::path::PathBuf>) -> Vec<tau_protocol::Problem> {
             self.main = Source::new(id("/main.typ"), source.to_string());
+            self.root = root;
             let compiled = typst::compile::<PagedDocument>(&*self);
             let errors = compiled.output.err().unwrap_or_default();
             let all = errors.iter().map(|e| (e, true)).chain(compiled.warnings.iter().map(|w| (w, false)));
+            let main = self.main.id();
             all.filter_map(|(found, error)| {
-                let range = typst::WorldExt::range(&*self, found.span)?;
+                // What's wrong in a file it imports is where that's imported.
+                let span = std::iter::once(found.span).chain(found.trace.iter().map(|point| typst::syntax::DiagSpan::from(point.span))).find(|span| span.id() == Some(main))?;
+                let range = typst::WorldExt::range(&*self, span)?;
                 Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
             })
             .collect()
@@ -792,15 +803,37 @@ mod world {
             self.main.id()
         }
         fn source(&self, id: FileId) -> FileResult<Source> {
-            if id == self.main.id() { Ok(self.main.clone()) } else { Err(FileError::NotFound(id.vpath().get_without_slash().into())) }
+            if id == self.main.id() {
+                return Ok(self.main.clone());
+            }
+            let package = matches!(id.root(), VirtualRoot::Package(_));
+            if package && let Some(parsed) = self.parsed.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+                return Ok(parsed.clone());
+            }
+            let not_found = || FileError::NotFound(id.vpath().get_without_slash().into());
+            if !package && self.root.is_none() {
+                return Err(not_found());
+            }
+            let text = String::from_utf8(self.file(id)?.to_vec()).map_err(|_| FileError::InvalidUtf8)?;
+            let source = Source::new(id, text);
+            if package {
+                self.parsed.lock().unwrap_or_else(|e| e.into_inner()).insert(id, source.clone());
+            }
+            Ok(source)
         }
         fn file(&self, id: FileId) -> FileResult<Bytes> {
+            let path = id.vpath();
             if id == self.theme.0 {
                 Ok(self.theme.1.clone())
             } else if id == self.main.id() {
                 Ok(Bytes::from_string(self.main.text().to_string()))
+            } else if let VirtualRoot::Package(spec) = id.root() {
+                crate::packages::file(spec, path)
+            } else if let Some(root) = &self.root {
+                let file = path.realize(root).map_err(FileError::Realize)?;
+                std::fs::read(&file).map(Bytes::new).map_err(|e| FileError::from_io(e, &file))
             } else {
-                picture(id.vpath().get_without_slash()).map(Bytes::new).ok_or_else(|| FileError::NotFound(id.vpath().get_without_slash().into()))
+                picture(path.get_without_slash()).map(Bytes::new).ok_or_else(|| FileError::NotFound(path.get_without_slash().into()))
             }
         }
         fn font(&self, index: usize) -> Option<Font> {
@@ -961,6 +994,31 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
         let page = world::Doc::new().typeset(diff, &look).unwrap();
         let text: String = page.glyphs.iter().map(|g| g.text.as_str()).collect::<String>().replace([' ', '\u{a0}'], "");
         assert_eq!(text, "⋯fna(){}-letx=1;+letx=\"two\";");
+    }
+
+    #[test]
+    fn a_document_checked_in_its_folder_imports_from_it() {
+        let dir = std::env::temp_dir().join(format!("tau-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("defs.typ"), "#let name = [Sezai]\n#let broken = (").unwrap();
+        let mut doc = world::Doc::new();
+        let source = "#import \"defs.typ\": name\n= #name";
+        assert!(!doc.check(source, None).is_empty(), "no folder, nothing to import");
+        let problems = doc.check(source, Some(dir.clone()));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!((problems[0].from, problems[0].to), (1, source.find("\n").unwrap()), "what's wrong in it is where it's imported");
+        std::fs::write(dir.join("defs.typ"), "#let name = [Sezai]").unwrap();
+        assert!(doc.check(source, Some(dir.clone())).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "it downloads from Typst Universe"]
+    fn a_package_is_fetched_and_typeset() {
+        let look = look(500., 1., 1., &crate::theme::dark());
+        let source = "#import \"@preview/example:0.1.0\": add\n#add(2, 3)";
+        assert!(world::Doc::new().check(source, None).is_empty());
+        assert!(world::Doc::new().typeset(source, &look).is_ok());
     }
 
     #[test]

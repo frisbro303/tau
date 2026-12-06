@@ -6603,6 +6603,7 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 name = "tau"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "futures",
  "gpui",
  "image",
@@ -6616,6 +6617,7 @@ dependencies = [
  "typst-assets",
  "typst-layout",
  "typst-render",
+ "ureq",
 ]
 
 [[package]]

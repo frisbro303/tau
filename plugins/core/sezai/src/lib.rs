@@ -306,7 +306,8 @@ impl Sezai {
         if self.edited() {
             out.push(Cmd::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
         }
-        out.push(Cmd::Check { tag: self.version, source: self.text.clone() });
+        let root = self.path.as_deref().and_then(|path| path.rsplit_once('/')).map(|(dir, _)| if dir.is_empty() { "/" } else { dir }.to_string());
+        out.push(Cmd::Check { tag: self.version, source: self.text.clone(), root });
         if self.ai {
             out.push(Cmd::Wake { after: IDLE, tag: format!("suggest:{}", self.version) });
         }

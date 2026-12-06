@@ -12,7 +12,7 @@
 ## Features
 
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
-- **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline.
+- **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline. Typst packages (`@preview/…`) are downloaded on first use into the cache the `typst` command uses.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
 - **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat and Sezai, a Typst editor, ship with tau; a spaced-repetition tutor and a calendar are others you can build and install.
 
@@ -64,7 +64,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | Core | |
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
-| `sezai` | A Typst editor: the text styled as it'll be typeset, Typst's errors underlined, saved as you type. On your models it suggests grammar and style fixes as you pause, rewrites the selection as you ask (⌘K), and reviews the document (⌘R). The model opens files in it with `sezai_open` |
+| `sezai` | A Typst editor: the text styled as it'll be typeset, Typst's errors underlined, saved as you type; packages and files next to it can be imported. On your models it suggests grammar and style fixes as you pause, rewrites the selection as you ask (⌘K), and reviews the document (⌘R). The model opens files in it with `sezai_open` |
 
 The extended plugins are still written for the interface before this one, so tau refuses them until they're ported; the protocol gets back what they need as they are:
 

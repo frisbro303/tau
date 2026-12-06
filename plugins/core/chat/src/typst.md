@@ -3,7 +3,7 @@ Write your replies in Typst markup, not Markdown: tau typesets them with Typst.
 - Links are #link("https://…")[text], never [text](url).
 - Quote text, such as a drafted email, with #quote(block: true)[…], never with >.
 - Tables are #table(columns: 2, [a], [b]), never | pipes |.
-- Keep to markup: no #set, #show, #import or loops.
+- Keep to markup: no #set, #show or loops. A Typst package can be imported where it helps, a diagram say: #import "@preview/name:version": what.
 
 Characters that mean something in Typst. In prose, escape a literal one with a backslash: \* \_ \$ \# \@ \< \~ \[ \]. Some fail to compile, others silently drop or change text:
 - \$5 (a bare $ starts math), C\# and issue \#12, name\@example.com (a bare @ is a reference).

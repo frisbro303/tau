@@ -115,7 +115,8 @@ plugin looks right in every theme.
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
 child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
 `Scroll`, `Copy` (`Grant::Clipboard`), files (`Read`, `Write`: `Grant::Files`), `Check` (what
-Typst finds wrong in a source), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
+Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
+`root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
 `ListPlugins` and `Save`; and the manager's `Ask(Request)`. What answers, answers as a `Msg`. A
 line set as it was before what's been typed in it since keeps what's typed.
 

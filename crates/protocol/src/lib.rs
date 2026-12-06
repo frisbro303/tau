@@ -375,10 +375,13 @@ pub enum Cmd {
         text: String,
     },
     /// What Typst makes of `source`, told as `Checked`: a newer one takes the place of one not
-    /// yet begun.
+    /// yet begun. Its packages are fetched; what else it imports and reads is from `root`, the
+    /// folder it's in (`Grant::Files`).
     Check {
         tag: u64,
         source: String,
+        #[serde(default)]
+        root: Option<String>,
     },
     /// Told `Woke(tag)` after `after` milliseconds.
     Wake {

@@ -103,9 +103,9 @@ impl Tau {
                     editor.update(cx, |editor, cx| editor.set_marks(marks, cx));
                 }
             }
-            Cmd::Check { tag, source } => {
+            Cmd::Check { tag, source, root } => {
                 let (send, found) = futures::channel::oneshot::channel();
-                crate::typeset::check(screen.slot, source, move |problems| drop(send.send(problems)));
+                crate::typeset::check(screen.slot, source, root.map(Into::into), move |problems| drop(send.send(problems)));
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(problems) = found.await {
                         this.update_in(cx, |this, window, cx| this.tell(at, Msg::Checked { tag, problems }, window, cx)).ok();

@@ -11,6 +11,7 @@
 //! - [`zoom`]: everything bigger or smaller
 
 mod nodes;
+mod packages;
 mod pick;
 mod screen;
 mod theme;
