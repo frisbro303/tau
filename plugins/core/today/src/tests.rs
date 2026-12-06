@@ -61,8 +61,6 @@ fn the_planners_answer_is_each_days_plan_and_it_looks_again_later() {
     let mut today = started();
     today.update(at(8), 0);
     read_week(&mut today);
-    today.update(Msg::Agent(PLANNER, Heard::ToolCall { id: "1".into(), name: "bash".into(), summary: "reading Mail".into() }), 0);
-    assert_eq!(today.doing.as_deref(), Some("reading Mail"));
     let said = r#"```json
 {"summary": "Busy", "days": [
   {"date": "2026-12-07", "fixed": [{"start": "10:00", "end": "10:30", "title": "Standup"}], "todos": [{"id": "anna", "title": "Reply to Anna"}]},

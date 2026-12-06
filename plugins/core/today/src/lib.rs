@@ -57,7 +57,6 @@ pub struct Today {
     /// What the user tells the planner, for its next run.
     told: Vec<String>,
     said: String,
-    doing: Option<String>,
     failed: Option<String>,
     now: u64,
     /// What's been asked for from a chat, not yet in its day's plan.
@@ -330,7 +329,7 @@ impl Today {
             prompt.push_str(&format!("The user says:\n{}\n", self.told.drain(..).collect::<Vec<_>>().join("\n")));
         }
         (self.running, self.ran) = (Some(why), Some((today, utc)));
-        (self.said, self.doing, self.failed) = (String::new(), None, None);
+        (self.said, self.failed) = (String::new(), None);
         out.extend([Cmd::Save, Cmd::Agent(PLANNER, Command::Clear), Cmd::Agent(PLANNER, Command::Run(prompt))]);
     }
 
@@ -345,10 +344,8 @@ impl Today {
                 }
             }
             Heard::Text(said) if self.running.is_some() => self.said.push_str(&said),
-            Heard::ToolCall { summary, .. } => self.doing = Some(summary),
             Heard::Error(why) => self.failed = Some(why),
             Heard::Done { .. } if self.running.take().is_some() => {
-                self.doing = None;
                 match plan::answer(&self.said) {
                     Some(answer) => self.planned(answer, out),
                     None if self.failed.is_some() => {}
@@ -446,19 +443,18 @@ impl Today {
             return head.into();
         }
         let plan = self.plans.get(&today);
-        match (&self.running, plan) {
-            (Some(_), _) => {
-                let doing = self.doing.as_deref().map_or("Planning…".to_string(), |doing| format!("Planning… {doing}"));
-                head = head.child(text(doing).color(Color::Accent));
-            }
-            (None, Some(plan)) if !plan.summary.is_empty() => head = head.child(text(plan.summary.clone()).color(Color::Muted)),
-            _ => {}
+        if let Some(plan) = plan.filter(|plan| !plan.summary.is_empty()) {
+            head = head.child(text(plan.summary.clone()).color(Color::Muted));
         }
-        if let Some((_, at)) = self.ran.filter(|(day, _)| *day == today && self.running.is_none()) {
-            let offset = self.clock.map_or(0, |(_, _, offset)| offset as i64 * 60);
-            let said = format!("Planned at {} · it looks again around {}", clock(at + offset), clock(at + offset + EVERY));
-            head = head.child(text(said).size(12).color(Color::Dim));
+        let offset = self.clock.map_or(0, |(_, _, offset)| offset as i64 * 60);
+        let mut when = div().row().gap(6).center().size(12);
+        match (plan.and_then(|plan| plan.checked), self.running.is_some()) {
+            (Some(at), true) => when = when.child(text(format!("Planned at {}", clock(at + offset))).color(Color::Dim)).child(text("· updating…").color(Color::Accent)),
+            (Some(at), false) => when = when.child(text(format!("Planned at {} · it looks again around {}", clock(at + offset), clock(at + offset + EVERY))).color(Color::Dim)),
+            (None, true) => when = when.child(text("Planning your days…").color(Color::Accent)),
+            (None, false) => {}
         }
+        head = head.child(when);
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
             head = head.child(text(format!("The planner asks: {question} (answer in any chat)")).color(Color::Warning));
         }
