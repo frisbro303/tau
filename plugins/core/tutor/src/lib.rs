@@ -11,9 +11,10 @@
 //!   and crosses with notes and a score out of 100, which is the review. What it said is handed
 //!   back when the pile's done.
 //! - With no model, a card is turned over to show its answer, and graded 1–4 by hand.
-//! - A slide is a page of the book: ⌘↵, ↵ or → goes on. ⌃H or ← (⌃H from a card) goes back
+//! - A slide is a page of the book: ⌘↵, ↵ or → goes on. ⌃H or ← (⌘[ from a card) goes back
 //!   through the slides read in the course, ⌃L or → forward again, ↵ or Esc back to what's in
 //!   front.
+//! - On the sheet, ⌃H and ⌃L move a character, ⌃W, ⌃B and ⌃E a word, as in Helix.
 //!
 //! Courses are written in chat (the skill `tutor-courses`, `guide`): the tutor looks at its
 //! folder every few seconds and reads again what's changed, and checks that its Typst typesets
@@ -525,7 +526,7 @@ impl Tutor {
             (Some(sheet), Key::Escape) if sheet.book.is_some() => self.close(out),
             (Some(_), Key::Escape) => self.desk(out),
             (Some(_), Key::Left) => self.page(-1, out),
-            (Some(_), Key::Shortcut(keys)) if keys == "ctrl-h" => self.page(-1, out),
+            (Some(_), Key::Shortcut(keys)) if keys == "ctrl-h" || keys == "cmd-[" => self.page(-1, out),
             (Some(sheet), Key::Shortcut(keys)) if keys == "ctrl-l" && sheet.book.is_some() => self.page(1, out),
             (Some(sheet), Key::Right) if sheet.book.is_some() => self.page(1, out),
             (Some(_), Key::Enter | Key::Right | Key::Char(' ')) => self.on(out),

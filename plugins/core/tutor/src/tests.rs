@@ -335,7 +335,7 @@ fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
     tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "two/first".into())));
     write(&mut tutor, "two");
-    shortcut(&mut tutor, "ctrl-h");
+    shortcut(&mut tutor, "cmd-[");
     assert_eq!(book(&tutor).as_deref(), Some("two"), "a card's own slide first");
     tutor.update(Msg::Key { field: None, key: Key::Shortcut("ctrl-h".into()) }, 0);
     assert_eq!(book(&tutor).as_deref(), Some("assoc"));
@@ -466,4 +466,10 @@ fn ctrl_w_b_and_e_move_by_words_as_helix_does() {
     assert!(tutor.keys().contains(&"ctrl-w".to_string()));
     let moved = shortcut(&mut tutor, "ctrl-w");
     assert!(moved.contains(&Cmd::Select { id: SHEET.into(), from: 4, to: 4 }));
+    shortcut(&mut tutor, "ctrl-h");
+    assert_eq!(tutor.selected, (3, 3));
+    shortcut(&mut tutor, "ctrl-l");
+    shortcut(&mut tutor, "ctrl-l");
+    assert_eq!(tutor.selected, (5, 5));
+    assert!(tutor.sheet.as_ref().unwrap().book.is_none(), "ctrl-h on the sheet moves, it doesn't page back");
 }

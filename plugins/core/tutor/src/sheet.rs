@@ -523,13 +523,15 @@ impl Tutor {
             "cmd-enter" => self.on(out),
             "cmd-." => self.peek(),
             "cmd-/" => self.ask(out),
-            "ctrl-h" => self.page(-1, out),
-            "ctrl-w" | "ctrl-b" | "ctrl-e" => {
+            "cmd-[" => self.page(-1, out),
+            "ctrl-w" | "ctrl-b" | "ctrl-e" | "ctrl-h" | "ctrl-l" => {
                 let at = self.selected.1;
                 let to = match keys {
                     "ctrl-w" => next_word(&self.text, at),
                     "ctrl-b" => previous_word(&self.text, at),
-                    _ => word_end(&self.text, at),
+                    "ctrl-e" => word_end(&self.text, at),
+                    "ctrl-h" => self.text[..at].chars().next_back().map_or(at, |c| at - c.len_utf8()),
+                    _ => self.text[at..].chars().next().map_or(at, |c| at + c.len_utf8()),
                 };
                 self.selected = (to, to);
                 self.completion = None;
@@ -549,7 +551,7 @@ impl Tutor {
 
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
-        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "ctrl-h", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
+        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "cmd-[", "ctrl-h", "ctrl-l", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
         if self.completion.is_some() {
             keys.push("tab");
         }

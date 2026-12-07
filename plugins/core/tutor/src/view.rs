@@ -351,7 +351,7 @@ impl Tutor {
         if waiting > 0 {
             bar = bar.child(text(format!("Marking {waiting}…")).size(12).color(Color::Dim));
         }
-        bar = bar.child(button("Slide", "⌃H", "back", false)).child(button("Ask", "⌘/", "ask", false));
+        bar = bar.child(button("Slide", "⌘[", "back", false)).child(button("Ask", "⌘/", "ask", false));
         if self.grading() {
             for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
                 let keys = if grade == Grade::Good { "3 ⌘↵".to_string() } else { (grade as u8).to_string() };
