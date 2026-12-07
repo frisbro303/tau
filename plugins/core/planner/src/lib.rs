@@ -18,6 +18,8 @@ use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Hear
 use tau_sdk::{App, block};
 
 const PLANNER: u32 = 1;
+/// The zone the plans' times are in, till the user names another: never the computer's own.
+const ZONE: &str = "Europe/Copenhagen";
 const FOLDER: &str = "~/.tau/planner";
 /// Where the plans were kept when the Planner was called Today: a day not yet moved is read there.
 const BEFORE: &str = "~/.tau/today";
@@ -46,6 +48,10 @@ pub struct Today {
     able: bool,
     /// The time as last told (seconds, UTC), when (`now`), and the zone's minutes ahead of UTC.
     clock: Option<(i64, u64, i32)>,
+    /// The zone the plans are in, by its IANA name, if the user named one; and the computer's
+    /// own zone's minutes ahead of UTC, which what it reads from Mail and Calendar is in.
+    zone: Option<String>,
+    local: Option<i32>,
     /// Today, and the day shown, if it's another.
     day: Option<i64>,
     shown: Option<i64>,
@@ -93,8 +99,8 @@ impl App for Today {
                     "title": { "type": "string", "description": "Short, as they'd write it: \"Reply to Anna about Friday\"" },
                     "kind": { "type": "string", "enum": ["todo", "fixed"], "description": "A to-do (the default), or at a set time" },
                     "date": { "type": "string", "description": "YYYY-MM-DD; today if not given" },
-                    "start": { "type": "string", "description": "HH:MM, local: when it starts, or when to do a to-do" },
-                    "end": { "type": "string", "description": "HH:MM, local" },
+                    "start": { "type": "string", "description": "HH:MM in the plan's time zone (Europe/Copenhagen unless the user named another; never the computer's): when it starts, or when to do a to-do" },
+                    "end": { "type": "string", "description": "HH:MM in the plan's time zone" },
                     "where": { "type": "string" },
                     "why": { "type": "string", "description": "A few words, for a to-do" },
                     "minutes": { "type": "integer", "description": "How long a to-do takes" }
@@ -105,12 +111,16 @@ impl App for Today {
         let tell = Tool {
             name: "tell".into(),
             description: "Tell the planner of the user's day, in tau's Planner session, what the user says for it: an answer to a question \
-                          it asked, how they read their mail, or what they want in their plan or not. It plans the day again with it."
+                          it asked, how they read their mail, or what they want in their plan or not. It plans the day again with it. \
+                          With `zone`, the time zone the plan's times are in from now on, when the user says so (it's \
+                          Europe/Copenhagen till then, whatever the computer's set to)."
                 .into(),
             input: json!({
                 "type": "object",
-                "properties": { "said": { "type": "string", "description": "What the user says, in their words" } },
-                "required": ["said"]
+                "properties": {
+                    "said": { "type": "string", "description": "What the user says, in their words" },
+                    "zone": { "type": "string", "description": "An IANA time zone, \"Europe/Copenhagen\" say" }
+                }
             }),
         };
         let shift = Tool {
@@ -136,8 +146,9 @@ impl App for Today {
         let able = flags.grants.contains(&Grant::Models) && flags.grants.contains(&Grant::Tools) && flags.grants.contains(&Grant::Files);
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let ran = saved["ran"].as_array().and_then(|ran| Some((ran.first()?.as_i64()?, ran.get(1)?.as_i64()?)));
-        let mut today = Today { able, ran, ..Today::default() };
-        let mut out = vec![Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }];
+        let zone = saved["zone"].as_str().map(str::to_string);
+        let mut today = Today { able, ran, zone, ..Today::default() };
+        let mut out = vec![today.time(), Cmd::Wake { after: TICK, tag: "tick".into() }];
         today.given(&flags.props, &mut out);
         (today, out)
     }
@@ -149,19 +160,28 @@ impl App for Today {
             Msg::Call { tool, input } if tool == "add" => return called(input, now),
             Msg::Call { tool, input } if tool == "move" => return moved(input, now),
             Msg::Call { tool, input } if tool == "tell" => {
-                let said = input["said"].as_str().map(str::trim).unwrap_or_default();
-                if said.is_empty() {
-                    return vec![Cmd::Answer(Err("give it what the user `said`".into()))];
-                }
-                let props = json!({ "tell": said, "asked": now });
-                return vec![Cmd::Start { plugin: "planner".into(), props }, Cmd::Answer(Ok("Told the planner: it plans again with it.".into()))];
+                let said = input["said"].as_str().map(str::trim).filter(|said| !said.is_empty());
+                let zone = input["zone"].as_str().map(str::trim).filter(|zone| !zone.is_empty());
+                let answer = match (said, zone) {
+                    (None, None) => return vec![Cmd::Answer(Err("give it what the user `said`, or a `zone`".into()))],
+                    (Some(_), None) => "Told the planner: it plans again with it.".to_string(),
+                    (None, Some(zone)) => format!("The plan's times are in {zone} from now on; if there's no such zone, the Planner says so."),
+                    (Some(_), Some(zone)) => format!("Told the planner, and the plan's times are in {zone} from now on; if there's no such zone, the Planner says so."),
+                };
+                let props = json!({ "tell": said, "zone": zone, "asked": now });
+                return vec![Cmd::Start { plugin: "planner".into(), props }, Cmd::Answer(Ok(answer))];
             }
             Msg::Props(props) => self.given(&props, &mut out),
-            Msg::Clock { utc, offset } => {
+            Msg::Time { zone, utc, offset, local } if zone == self.zone() => {
+                let offset = offset.unwrap_or_else(|| {
+                    self.failed = Some(format!("There's no time zone called {zone}: the times are the computer's till you name another."));
+                    local
+                });
                 self.clock = Some((utc, now, offset));
+                self.local = Some(local);
                 self.turn_day(&mut out);
             }
-            Msg::Woke(tag) if tag == "tick" => out.extend([Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }]),
+            Msg::Woke(tag) if tag == "tick" => out.extend([self.time(), Cmd::Wake { after: TICK, tag: "tick".into() }]),
             Msg::Grants(grants) => self.able = [Grant::Models, Grant::Tools, Grant::Files].iter().all(|grant| grants.contains(grant)),
             Msg::Read { path, text } => {
                 if text.is_err()
@@ -212,7 +232,7 @@ impl App for Today {
     }
 
     fn save(&self) -> Option<String> {
-        Some(json!({ "ran": self.ran.map(|(day, at)| vec![day, at]) }).to_string())
+        Some(json!({ "ran": self.ran.map(|(day, at)| vec![day, at]), "zone": self.zone }).to_string())
     }
 }
 
@@ -267,7 +287,16 @@ fn moved(input: Value, now: u64) -> Vec<Cmd> {
 }
 
 impl Today {
-    /// Local time now, in seconds since 1970.
+    /// The zone the plans' times are in.
+    fn zone(&self) -> &str {
+        self.zone.as_deref().unwrap_or(ZONE)
+    }
+
+    fn time(&self) -> Cmd {
+        Cmd::Time { zone: self.zone().to_string() }
+    }
+
+    /// The time in the plan's zone now, in seconds since 1970.
     fn wall(&self) -> Option<i64> {
         let (utc, at, offset) = self.clock?;
         Some(utc + (self.now.saturating_sub(at) / 1000) as i64 + offset as i64 * 60)
@@ -316,6 +345,11 @@ impl Today {
     fn given(&mut self, props: &Value, out: &mut Vec<Cmd>) {
         self.asked.extend(props.get("add").cloned());
         self.moving.extend(props.get("move").cloned());
+        if let Some(zone) = props["zone"].as_str().filter(|zone| *zone != self.zone()) {
+            self.zone = Some(zone.to_string());
+            self.failed = None;
+            out.extend([self.time(), Cmd::Save]);
+        }
         if let Some(said) = props["tell"].as_str() {
             self.told.push(said.to_string());
             self.ask(Why::Asked, out);
@@ -407,7 +441,13 @@ impl Today {
             Why::Check => "check",
             Why::Asked => "asked",
         };
-        let zone = format!("UTC{}{:02}:{:02}", if offset < 0 { '-' } else { '+' }, offset.abs() / 60, offset.abs() % 60);
+        let mut zone = format!("{} ({})", self.zone(), utc_offset(offset));
+        if let Some(local) = self.local.filter(|local| *local != offset) {
+            zone.push_str(&format!(
+                ". Every time in the plans is in that zone. The computer's clock is set to another, {}: times you read through it (Calendar, Mail, `date`) are in that one, so convert them",
+                utc_offset(local)
+            ));
+        }
         let plans: Vec<&Plan> = self.window().filter_map(|day| self.plans.get(&day)).collect();
         let mut prompt = format!(
             "Run: {kind}. Now: {} {} {}, {zone}.\nYesterday's plan: {}\nThe plans for today and the {} days after, as they are:\n```json\n{}\n```\n",
@@ -565,6 +605,7 @@ impl Today {
         if let Some(at) = plan.and_then(|plan| plan.checked) {
             when = when.child(text(format!("Planned at {}, next look around {}", clock(at + offset), clock(at + offset + EVERY))).color(Color::Dim));
         }
+        when = when.child(text(format!("Times in {}", self.zone())).color(Color::Dim));
         head = head.child(when);
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
             head = head.child(text(format!("The planner asks: {question} (answer in any chat)")).color(Color::Warning));
@@ -712,6 +753,10 @@ fn weekday(days: i64) -> usize {
 fn iso(days: i64) -> String {
     let (year, month, day) = civil(days);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn utc_offset(minutes: i32) -> String {
+    format!("UTC{}{:02}:{:02}", if minutes < 0 { '-' } else { '+' }, minutes.abs() / 60, minutes.abs() % 60)
 }
 
 fn clock(at: i64) -> String {

@@ -45,4 +45,4 @@ End your answer with the plans, exactly so, in a ```json fence, every one of the
   ]
 }
 ```
-Dates are YYYY-MM-DD; times HH:MM, the user's local time; an all-day event has no start. `question` is a short question for the user when you need them (how to read their mail, say), else null. If you couldn't read their mail or calendar, say so in `summary` and ask in `question`, and still give what you have."#;
+Dates are YYYY-MM-DD; times HH:MM in the plan's time zone, the one each run names (not the computer's, when they differ); an all-day event has no start. `question` is a short question for the user when you need them (how to read their mail, say), else null. If you couldn't read their mail or calendar, say so in `summary` and ask in `question`, and still give what you have."#;

@@ -9,7 +9,7 @@ const MONDAY: i64 = 20_794;
 
 /// That Monday at `hour`, in UTC+01:00.
 fn at(hour: i64) -> Msg {
-    Msg::Clock { utc: MONDAY * DAY + hour * 3600 - 3600, offset: 60 }
+    Msg::Time { zone: ZONE.into(), utc: MONDAY * DAY + hour * 3600 - 3600, offset: Some(60), local: 60 }
 }
 
 fn started() -> Today {
@@ -56,7 +56,7 @@ fn it_plans_the_week_by_itself_from_six_in_the_morning() {
     assert!((MONDAY..MONDAY + AHEAD).all(|day| reading.contains(&Cmd::Read(path(day)))), "today and the six days after");
     assert!(asked(&read_week(&mut early)).is_none(), "before six");
     let morning = asked(&early.update(at(6), 0)).unwrap();
-    assert!(morning.contains("Run: morning. Now: Mon 2026-12-07 06:00, UTC+01:00.") && morning.contains("\"date\": \"2026-12-13\""));
+    assert!(morning.contains("Run: morning. Now: Mon 2026-12-07 06:00, Europe/Copenhagen (UTC+01:00).") && morning.contains("\"date\": \"2026-12-13\""));
     let mut late = started();
     late.update(at(14), 0);
     assert!(asked(&read_week(&mut late)).unwrap().contains("Run: morning."), "started later in the day, at once");
@@ -189,4 +189,30 @@ fn a_chat_moves_something_to_another_day_or_takes_it_off() {
     today.update(Msg::Props(json!({ "move": { "title": "Dentist" } })), 0);
     assert!(today.failed.as_deref().is_some_and(|why| why.contains("Dentist")));
     assert!(today.told.iter().any(|said| said.contains("moved \"Send my transcripts to MIT\" from 2026-12-07 to 2026-12-09")));
+}
+
+#[test]
+fn the_plans_are_in_their_own_zone_not_the_computers() {
+    let mut today = started();
+    assert!(Today::init(Flags::default()).1.contains(&Cmd::Time { zone: "Europe/Copenhagen".into() }));
+    today.update(Msg::Time { zone: ZONE.into(), utc: MONDAY * DAY + 7 * 3600, offset: Some(60), local: -300 }, 0);
+    let prompt = asked(&read_week(&mut today)).unwrap();
+    assert!(prompt.contains("Now: Mon 2026-12-07 08:00, Europe/Copenhagen (UTC+01:00). Every time in the plans is in that zone."));
+    assert!(prompt.contains("The computer's clock is set to another, UTC-05:00"));
+}
+
+#[test]
+fn a_chat_names_the_plans_zone() {
+    let called = Today::default().update(Msg::Call { tool: "tell".into(), input: json!({ "zone": "America/New_York" }) }, 0);
+    let Cmd::Start { props, .. } = &called[0] else { panic!() };
+    let mut today = started();
+    today.update(at(8), 0);
+    let out = today.update(Msg::Props(props.clone()), 0);
+    assert!(out.contains(&Cmd::Time { zone: "America/New_York".into() }) && out.contains(&Cmd::Save));
+    assert!(today.save().unwrap().contains("America/New_York"));
+    today.update(Msg::Time { zone: "America/New_York".into(), utc: MONDAY * DAY + 13 * 3600, offset: Some(-300), local: -300 }, 0);
+    assert_eq!(today.minute(), 8 * 60);
+    today.update(Msg::Time { zone: "America/New_York".into(), utc: MONDAY * DAY, offset: None, local: 60 }, 0);
+    assert!(today.failed.as_deref().unwrap().contains("no time zone called America/New_York"));
+    assert!(matches!(&Today::default().update(Msg::Call { tool: "tell".into(), input: json!({}) }, 0)[0], Cmd::Answer(Err(_))));
 }
