@@ -583,4 +583,5 @@ impl Tutor {
             self.marked = marks.clone();
             out.push(Cmd::Mark { id: SHEET.into(), marks });
         }
-    }}
+    }
+}
