@@ -11,6 +11,8 @@ use crate::sheet::{Item, Returned};
 use crate::{SHEET, Tutor, page};
 
 /// How wide a page is, and the answer key beside the sheet.
+/// The sheet's text size, in pixels, for Typst's default 11pt.
+const SHEET_SIZE: f32 = 15.;
 const PAGE: u16 = 640;
 const KEY: u16 = 340;
 /// The sheet's page, as part of the document's column: the editor scales the page to fit, so a
@@ -285,9 +287,9 @@ impl Tutor {
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
             width: None,
-            page: Some(measure.text_width.round() as u16),
+            page: None,
             font: Some(measure.font.clone()),
-            size: Some(measure.size.round() as u8),
+            size: Some((measure.size * SHEET_SIZE / 11.).round() as u8),
             leading: Some((measure.leading * 100.).round() as u16),
             keys: self.keys(),
         });
