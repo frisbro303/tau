@@ -519,7 +519,7 @@ impl Today {
 
     fn head(&self) -> Node {
         let mut head = div().pad(16, 10).gap(6);
-        let (Some(today), Some(shown)) = (self.day, self.showing()) else { return head.child(text("Today").bold().size(18)).into() };
+        let (Some(today), Some(shown)) = (self.day, self.showing()) else { return head.child(text("Planner").bold().size(18)).into() };
         let (_, month, date) = civil(shown);
         let title = format!("{} {date} {}", WEEKDAY_NAMES[weekday(shown)], MONTHS[month as usize - 1]);
         let near = match shown - today {
