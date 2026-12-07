@@ -29,7 +29,6 @@ The score, out of 100, is how well the work shows the idea is known; it schedule
 - 50 to 74: the central idea is there, with a real gap or error (50 barely, 65 one clear gap).
 - 75 to 89: correct and complete in what matters; small slips at most.
 - 90 to 100: correct, complete and precise; nothing to add.
-Weigh what the learner did themselves: steps they peeked at count less.
 
 Reply with only a JSON object, nothing else:
 {"marks": [{"quote": "…", "ok": true, "note": "…"}], "verdict": "…", "feedback": "…", "score": 80}
@@ -155,9 +154,8 @@ fn model_of(models: &[Model], current: &str) -> Option<String> {
     Some(model.full()).filter(|full| full != current)
 }
 
-/// What the grader's asked: the lesson, the exercise and its answer, and the work, with how
-/// many of the steps were peeked at.
-pub fn prompt(concept: &Concept, card: &Card, work: &str, peeked: usize) -> String {
+/// What the grader's asked: the lesson, the exercise and its answer, and the work.
+pub fn prompt(concept: &Concept, card: &Card, work: &str) -> String {
     let mut said = format!("<concept title=\"{}\">\n{}\n</concept>\n\n<exercise>\n{}\n</exercise>\n\n", concept.title, concept.slide.trim(), card.q.trim());
     if card.kind == crate::course::Kind::Recall {
         said.push_str("<recall/>\n\n");
@@ -175,9 +173,6 @@ pub fn prompt(concept: &Concept, card: &Card, work: &str, peeked: usize) -> Stri
     }
     if let Some(cite) = card.cite.as_ref().filter(|cite| !cite.quote.trim().is_empty()) {
         said.push_str(&format!("<source_passage>\n{}\n</source_passage>\n\n", cite.quote.trim()));
-    }
-    if peeked > 0 {
-        said.push_str(&format!("The learner peeked at {peeked} of the {} reference steps while working: weigh the grade by what they did themselves.\n\n", card.steps.len()));
     }
     said.push_str(&format!("<learner_work>\n{}\n</learner_work>", work.trim()));
     said

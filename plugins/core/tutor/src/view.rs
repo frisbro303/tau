@@ -296,7 +296,7 @@ impl Tutor {
         let hint = div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim));
         let paper = div().grow().child(question).child(hint).child(editor);
         let mut desk = div().row().grow().child(paper);
-        if self.sheet.as_ref().is_some_and(|sheet| sheet.turned || sheet.peeked > 0) {
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.turned) {
             desk = desk.child(div().grow().width(KEY).fill(Color::Surface).child(Node::Blocks { empty: None }));
         }
         div().grow().child(self.header()).child(desk).child(self.bar()).into()
@@ -316,23 +316,16 @@ impl Tutor {
             (_, true) => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
             (Some(Kind::Recall), _) if self.able => "Write the answer from memory: ⌘↵ hands it in, and it's marked while you go on".into(),
             (Some(Kind::Recall), _) => "Write it down, or only think it: ⌘↵ turns the card".into(),
-            _ if self.able && crate::HINTS => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in, and it's marked while you go on".into(),
             _ if self.able => "Work it out here, math in $…$: ⌘↵ hands it in, and it's marked while you go on".into(),
-            _ if crate::HINTS => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
             _ => "Work it out here, math in $…$: ⌘↵ shows the solution".into(),
         }
     }
 
-    /// The other side of the sheet: the steps peeked at, the grader's marks and verdict, the
-    /// answer.
+    /// The other side of the sheet, once it's turned: the answer.
     fn answer_key(&self) -> Vec<Shown> {
         let (Some(sheet), Some((course, _, card))) = (&self.sheet, self.card()) else { return vec![] };
         let side = |children: Vec<Node>| div().pad(20, 12).gap(8).children(children).into();
         let mut blocks = vec![];
-        let shown_steps = if sheet.turned { 0 } else { sheet.peeked };
-        for (at, step) in card.steps.iter().take(shown_steps).enumerate() {
-            blocks.push(block(at as u64, side(vec![label(&format!("Step {} of {}", at + 1, card.steps.len())), taught(course, step)]), false));
-        }
         if sheet.turned {
             blocks.push(block(200, side(solution(course, card)), false));
         }
@@ -341,7 +334,9 @@ impl Tutor {
 
     /// What can be done now, under the sheet.
     fn bar(&self) -> Node {
-        let Some(sheet) = &self.sheet else { return div().into() };
+        if self.sheet.is_none() {
+            return div().into();
+        }
         let mut bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border);
         let errors = self.problems.iter().filter(|problem| problem.error).count();
         bar = match &self.failed {
@@ -360,10 +355,6 @@ impl Tutor {
                 bar = bar.child(button(grade_name(grade), &keys, format!("grade:{}", grade as u8), grade == Grade::Good));
             }
             return bar.into();
-        }
-        let steps = self.card().map_or(0, |(.., card)| card.steps.len());
-        if crate::HINTS && self.kind() != Some(Kind::Recall) && sheet.peeked < steps {
-            bar = bar.child(button(&format!("Peek at a step ({}/{steps})", sheet.peeked), "⌘.", "peek", false));
         }
         let (said, press) = match (self.able, self.kind()) {
             (true, _) => ("Hand in", "hand-in"),

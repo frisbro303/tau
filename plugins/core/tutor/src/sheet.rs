@@ -34,8 +34,6 @@ pub struct Sheet {
     pub current: Option<Item>,
     /// The answer side's shown: with no grader, to grade by hand.
     pub turned: bool,
-    /// How many of a problem's steps have been peeked at.
-    pub peeked: usize,
     pub done: usize,
     /// Another concept was asked for, past the day's.
     pub more: bool,
@@ -296,7 +294,7 @@ impl Tutor {
         let Some(sheet) = &mut self.sheet else { return };
         sheet.current = sheet.queue.pop_front();
         sheet.book = None;
-        (sheet.turned, sheet.peeked) = (false, 0);
+        sheet.turned = false;
         let asking = match &sheet.current {
             Some(Item::Card(folder, key)) => {
                 let concept = key.split_once('/').map_or(key.as_str(), |(concept, _)| concept);
@@ -350,17 +348,6 @@ impl Tutor {
         }
     }
 
-    /// ⌘.: the solution's next step.
-    pub(crate) fn peek(&mut self) {
-        if !crate::HINTS {
-            return;
-        }
-        let steps = self.card().map_or(0, |(.., card)| card.steps.len());
-        if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.turned) {
-            sheet.peeked = (sheet.peeked + 1).min(steps);
-        }
-    }
-
     /// What's written, to the grader, which marks it in the background while the next card's
     /// taken; with no grader, the card's turned over, to grade by hand.
     pub(crate) fn hand_in(&mut self, out: &mut Vec<Cmd>) {
@@ -376,8 +363,7 @@ impl Tutor {
             return self.turn();
         }
         let Some(Item::Card(folder, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) else { return };
-        let peeked = self.sheet.as_ref().map_or(0, |sheet| sheet.peeked);
-        let prompt = grader::prompt(concept, card, &self.text, peeked);
+        let prompt = grader::prompt(concept, card, &self.text);
         let concept = concept.id.clone();
         let asked = self.sheet.as_ref().and_then(|sheet| sheet.asking.clone());
         let key = asked.as_ref().map_or(key.clone(), |card| card_key(&concept, &card.id));
@@ -524,7 +510,6 @@ impl Tutor {
     pub(crate) fn shortcut(&mut self, keys: &str, out: &mut Vec<Cmd>) {
         match keys {
             "cmd-enter" => self.on(out),
-            "cmd-." => self.peek(),
             "cmd-/" => self.ask(out),
             "cmd-[" => self.page(-1, out),
             "ctrl-w" | "ctrl-b" | "ctrl-e" | "ctrl-h" | "ctrl-l" => {
@@ -555,9 +540,6 @@ impl Tutor {
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
         let mut keys = vec!["cmd-enter", "cmd-/", "cmd-[", "ctrl-h", "ctrl-l", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
-        if crate::HINTS {
-            keys.push("cmd-.");
-        }
         if self.completion.is_some() {
             keys.push("tab");
         }
