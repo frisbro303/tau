@@ -230,16 +230,6 @@ fn math_is_completed_with_tab() {
     assert_eq!(tutor.text, "$alpha");
 }
 
-#[test]
-fn asking_opens_a_chat_told_what_is_on_the_sheet_but_not_the_answer() {
-    let mut tutor = opened(vec![]);
-    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
-    tutor.update(Msg::Pressed("on".into()), 0);
-    let asked = shortcut(&mut tutor, "cmd-/");
-    let Some(Cmd::Start { plugin, props }) = asked.first() else { panic!("no chat: {asked:?}") };
-    assert_eq!((plugin.as_str(), props["title"].as_str()), ("chat", Some("Tutor: Associativity")));
-    assert!(props["context"].as_str().unwrap().contains("don't give it away"));
-}
 
 #[test]
 fn a_dollar_opens_and_closes_math_and_steps_over_its_close() {

@@ -250,7 +250,7 @@ impl Tutor {
         if self.reading() && at + 1 < len {
             bar = bar.child(button("Next ›", "⌃L", "forth", false));
         }
-        bar = bar.child(div().grow()).child(button("Ask", "?", "ask", false));
+        bar = bar.child(div().grow());
         bar = match self.reading() {
             true if self.card().is_some() => bar.child(button("Back to the card", "↵", "close", true)),
             true => bar.child(button("Back to the new slide", "↵", "close", true)),
@@ -348,7 +348,7 @@ impl Tutor {
         if waiting > 0 {
             bar = bar.child(text(format!("Marking {waiting}…")).size(12).color(Color::Dim));
         }
-        bar = bar.child(button("Slide", "⌘[", "back", false)).child(button("Ask", "⌘/", "ask", false));
+        bar = bar.child(button("Slide", "⌘[", "back", false));
         if self.grading() {
             for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
                 let keys = if grade == Grade::Good { "3 ⌘↵".to_string() } else { (grade as u8).to_string() };

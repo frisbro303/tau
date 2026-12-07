@@ -510,7 +510,6 @@ impl Tutor {
     pub(crate) fn shortcut(&mut self, keys: &str, out: &mut Vec<Cmd>) {
         match keys {
             "cmd-enter" => self.on(out),
-            "cmd-/" => self.ask(out),
             "cmd-[" => self.page(-1, out),
             "ctrl-w" | "ctrl-b" | "ctrl-e" | "ctrl-h" | "ctrl-l" => {
                 let at = self.selected.1;
@@ -539,7 +538,7 @@ impl Tutor {
 
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
-        let mut keys = vec!["cmd-enter", "cmd-/", "cmd-[", "ctrl-h", "ctrl-l", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
+        let mut keys = vec!["cmd-enter", "cmd-[", "ctrl-h", "ctrl-l", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
         if self.completion.is_some() {
             keys.push("tab");
         }
@@ -584,37 +583,4 @@ impl Tutor {
             self.marked = marks.clone();
             out.push(Cmd::Mark { id: SHEET.into(), marks });
         }
-    }
-
-    /// What a chat's told when the user asks about what's on the sheet: the answer not given away
-    /// before it's been turned to.
-    pub(crate) fn context(&self) -> Option<String> {
-        let sheet = self.sheet.as_ref()?;
-        let (course, concept) = self.concept()?;
-        let mut said = format!(
-            "The user is studying in Tutor, tau's spaced-repetition session: the course \"{}\" ({}), the concept \"{}\".\n\nIts slide:\n{}\n",
-            course.outline.title,
-            course.folder,
-            concept.title,
-            concept.slide.trim()
-        );
-        if sheet.book.is_some() {
-            return Some(said + "\nThey've gone back to read this slide again.");
-        }
-        let Some((_, _, card)) = self.card() else { return Some(said + "\nThey're reading the slide.") };
-        said.push_str(&format!("\nThey're on this card ({}):\n{}\n", card_key(&concept.id, &card.id), card.q.trim()));
-        if !self.text.trim().is_empty() {
-            said.push_str(&format!("\nWhat they've written:\n{}\n", self.text.trim()));
-        }
-        if sheet.turned {
-            said.push_str(&format!("\nThe answer, which they've seen:\n{}\n", card.a.trim()));
-        } else {
-            said.push_str(&format!(
-                "\nThey haven't seen the answer yet: help them think, and don't give it away unless they ask for it. It is:\n{}\n",
-                card.a.trim()
-            ));
-        }
-        said.push_str("\nIf they ask to change the card or the slide, change the course's files (the skill tutor-courses says how).");
-        Some(said)
-    }
-}
+    }}

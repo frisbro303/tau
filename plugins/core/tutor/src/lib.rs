@@ -508,7 +508,6 @@ impl Tutor {
                     self.grade(grade, out);
                 }
             }
-            "ask" => self.ask(out),
             _ => {}
         }
     }
@@ -530,18 +529,10 @@ impl Tutor {
             (Some(sheet), Key::Right) if sheet.book.is_some() => self.page(1, out),
             (Some(_), Key::Enter | Key::Right | Key::Char(' ')) => self.on(out),
             (Some(_), Key::Shortcut(keys)) if keys == "cmd-enter" => self.on(out),
-            (Some(_), Key::Char('?')) => self.ask(out),
             (Some(_), Key::Up) => out.push(Cmd::Scroll(tau_protocol::Scroll::Up)),
             (Some(_), Key::Down) => out.push(Cmd::Scroll(tau_protocol::Scroll::Down)),
             _ => {}
         }
-    }
-
-    /// A chat beside it, told what's on the sheet, to ask about it in.
-    fn ask(&mut self, out: &mut Vec<Cmd>) {
-        let Some(context) = self.context() else { return };
-        let title = self.concept().map_or("Tutor".to_string(), |(_, concept)| format!("Tutor: {}", concept.title));
-        out.push(Cmd::Start { plugin: "chat".into(), props: json!({ "title": title, "context": context, "model": "opus" }) });
     }
 }
 
