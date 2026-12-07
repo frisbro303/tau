@@ -160,7 +160,7 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
     assert_eq!((review["card"].as_str(), review["score"].as_f64(), review["grade"].as_u64()), (Some("assoc/first"), Some(92.), Some(4)));
     assert_eq!(review["at"].as_i64(), Some(NOON * 1000), "when it was handed in");
     let prompt = asked(&first).expect("then the next is marked");
-    assert!(prompt.contains("<learner_work>\nLet $e, f$") && prompt.contains("peeked at 1 of the 2"));
+    assert!(prompt.contains("<learner_work>\nLet $e, f$") && prompt.contains("peeked at 1 of the 2") == crate::HINTS);
     let second = marks(&mut tutor, r#"{"marks": [{"quote": "$e = f e = e$", "ok": false, "note": "should end in $f$"}], "verdict": "Nearly.", "feedback": "", "score": 58}"#);
     assert_eq!(appended(&second, "answers.jsonl").unwrap()["score"].as_f64(), Some(58.));
     assert_eq!(tutor.courses[0].reviews.len(), 2);

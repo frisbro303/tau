@@ -316,8 +316,10 @@ impl Tutor {
             (_, true) => "1–4 grades it: again, hard, good, easy · ⌘↵ good".into(),
             (Some(Kind::Recall), _) if self.able => "Write the answer from memory: ⌘↵ hands it in, and it's marked while you go on".into(),
             (Some(Kind::Recall), _) => "Write it down, or only think it: ⌘↵ turns the card".into(),
-            _ if self.able => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in, and it's marked while you go on".into(),
-            _ => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
+            _ if self.able && crate::HINTS => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ hands it in, and it's marked while you go on".into(),
+            _ if self.able => "Work it out here, math in $…$: ⌘↵ hands it in, and it's marked while you go on".into(),
+            _ if crate::HINTS => "Work it out here, math in $…$: ⌘. peeks at a step, ⌘↵ shows the solution".into(),
+            _ => "Work it out here, math in $…$: ⌘↵ shows the solution".into(),
         }
     }
 
@@ -360,7 +362,7 @@ impl Tutor {
             return bar.into();
         }
         let steps = self.card().map_or(0, |(.., card)| card.steps.len());
-        if self.kind() != Some(Kind::Recall) && sheet.peeked < steps {
+        if crate::HINTS && self.kind() != Some(Kind::Recall) && sheet.peeked < steps {
             bar = bar.child(button(&format!("Peek at a step ({}/{steps})", sheet.peeked), "⌘.", "peek", false));
         }
         let (said, press) = match (self.able, self.kind()) {

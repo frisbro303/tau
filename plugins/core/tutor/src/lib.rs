@@ -6,7 +6,7 @@
 //!
 //! Studying is a sheet of paper (`sheet`): the question at the top, typeset, and under it room
 //! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`).
-//! - Write the answer, worked out or recalled; ⌘. peeks at an exercise's next step. ⌘↵ hands it
+//! - Write the answer, worked out or recalled (with `HINTS`, ⌘. peeks at a problem's next step). ⌘↵ hands it
 //!   in and the next card comes at once: the grader (`grader`) marks it in the background, ticks
 //!   and crosses with notes and a score out of 100, which is the review. What it said is handed
 //!   back when the pile's done.
@@ -50,6 +50,8 @@ const BUDGET: u32 = 20;
 const BUDGETS: std::ops::RangeInclusive<u32> = 5..=180;
 /// How often the folder's looked at.
 const LOOK_EVERY: u64 = 3000;
+/// Whether a problem's steps can be peeked at, as hints, while it's worked (⌘.): off for now.
+pub const HINTS: bool = false;
 /// The sheet's field.
 pub const SHEET: &str = "sheet";
 

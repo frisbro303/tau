@@ -352,6 +352,9 @@ impl Tutor {
 
     /// ⌘.: the solution's next step.
     pub(crate) fn peek(&mut self) {
+        if !crate::HINTS {
+            return;
+        }
         let steps = self.card().map_or(0, |(.., card)| card.steps.len());
         if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.turned) {
             sheet.peeked = (sheet.peeked + 1).min(steps);
@@ -551,7 +554,10 @@ impl Tutor {
 
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
-        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "cmd-[", "ctrl-h", "ctrl-l", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
+        let mut keys = vec!["cmd-enter", "cmd-/", "cmd-[", "ctrl-h", "ctrl-l", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
+        if crate::HINTS {
+            keys.push("cmd-.");
+        }
         if self.completion.is_some() {
             keys.push("tab");
         }
