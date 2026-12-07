@@ -38,11 +38,11 @@ End your answer with the plans, exactly so, in a ```json fence, every one of the
   "days": [
     {
       "date": "2026-12-07",
-      "fixed": [{"id": "standup", "start": "09:30", "end": "09:45", "title": "Standup", "where": "Zoom", "from": "Calendar: Work"}],
+      "fixed": [{"id": "standup", "start": "2026-12-07T09:30-05:00", "end": "2026-12-07T09:45-05:00", "title": "Standup", "where": "Zoom", "from": "Calendar: Work"}],
       "todos": [{"id": "reply-anna-dinner", "title": "Reply to Anna about Friday's dinner", "why": "She asks if 19:00 works", "from": "Mail from Anna Berg, 5 Dec", "minutes": 5, "at": "10:00"}]
     },
     {"date": "2026-12-08", "fixed": [], "todos": []}
   ]
 }
 ```
-Dates are YYYY-MM-DD; times HH:MM in the plan's time zone, the one each run names (not the computer's, when they differ); an all-day event has no start. `question` is a short question for the user when you need them (how to read their mail, say), else null. If you couldn't read their mail or calendar, say so in `summary` and ask in `question`, and still give what you have."#;
+Dates are YYYY-MM-DD, the computer's days. An event's start and end are moments: ISO 8601 with the UTC offset of where the time was given, "2026-12-15T19:00+01:00" for a dinner booked at 19:00 in Copenhagen; what Calendar and the computer's clock give is in the computer's zone, named with the time in each run. The plans keep them in UTC (Z) and show them in whatever zone the computer is in. An all-day event has no start. A to-do's `at` is HH:MM in the computer's zone. `question` is a short question for the user when you need them (how to read their mail, say), else null. If you couldn't read their mail or calendar, say so in `summary` and ask in `question`, and still give what you have."#;

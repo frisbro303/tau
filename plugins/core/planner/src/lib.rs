@@ -12,14 +12,14 @@ pub mod plan;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use plan::{Plan, minutes};
+use jiff::Timestamp;
+use jiff::tz::{Offset, TimeZone};
+use plan::{Fixed, Item, Plan, minutes};
 use serde_json::{Value, json};
 use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Key, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, div, text};
 use tau_sdk::{App, block};
 
 const PLANNER: u32 = 1;
-/// The zone the plans' times are in, till the user names another: never the computer's own.
-const ZONE: &str = "Europe/Copenhagen";
 const FOLDER: &str = "~/.tau/planner";
 /// Where the plans were kept when the Planner was called Today: a day not yet moved is read there.
 const BEFORE: &str = "~/.tau/today";
@@ -48,10 +48,8 @@ pub struct Today {
     able: bool,
     /// The time as last told (seconds, UTC), when (`now`), and the zone's minutes ahead of UTC.
     clock: Option<(i64, u64, i32)>,
-    /// The zone the plans are in, by its IANA name, if the user named one; and the computer's
-    /// own zone's minutes ahead of UTC, which what it reads from Mail and Calendar is in.
+    /// The computer's time zone, by name: events are kept in UTC and shown in it.
     zone: Option<String>,
-    local: Option<i32>,
     /// Today, and the day shown, if it's another.
     day: Option<i64>,
     shown: Option<i64>,
@@ -99,8 +97,8 @@ impl App for Today {
                     "title": { "type": "string", "description": "Short, as they'd write it: \"Reply to Anna about Friday\"" },
                     "kind": { "type": "string", "enum": ["todo", "fixed"], "description": "A to-do (the default), or at a set time" },
                     "date": { "type": "string", "description": "YYYY-MM-DD; today if not given" },
-                    "start": { "type": "string", "description": "HH:MM in the plan's time zone (Europe/Copenhagen unless the user named another; never the computer's): when it starts, or when to do a to-do" },
-                    "end": { "type": "string", "description": "HH:MM in the plan's time zone" },
+                    "start": { "type": "string", "description": "When it starts: ISO 8601 with the UTC offset where it happens (\"2026-12-15T19:00+01:00\" for 19:00 in Copenhagen), or HH:MM on `date` in the computer's own time zone. For a to-do, HH:MM: when to do it" },
+                    "end": { "type": "string", "description": "As `start`" },
                     "where": { "type": "string" },
                     "why": { "type": "string", "description": "A few words, for a to-do" },
                     "minutes": { "type": "integer", "description": "How long a to-do takes" }
@@ -111,16 +109,12 @@ impl App for Today {
         let tell = Tool {
             name: "tell".into(),
             description: "Tell the planner of the user's day, in tau's Planner session, what the user says for it: an answer to a question \
-                          it asked, how they read their mail, or what they want in their plan or not. It plans the day again with it. \
-                          With `zone`, the time zone the plan's times are in from now on, when the user says so (it's \
-                          Europe/Copenhagen till then, whatever the computer's set to)."
+                          it asked, how they read their mail, or what they want in their plan or not. It plans the day again with it."
                 .into(),
             input: json!({
                 "type": "object",
-                "properties": {
-                    "said": { "type": "string", "description": "What the user says, in their words" },
-                    "zone": { "type": "string", "description": "An IANA time zone, \"Europe/Copenhagen\" say" }
-                }
+                "properties": { "said": { "type": "string", "description": "What the user says, in their words" } },
+                "required": ["said"]
             }),
         };
         let shift = Tool {
@@ -146,9 +140,8 @@ impl App for Today {
         let able = flags.grants.contains(&Grant::Models) && flags.grants.contains(&Grant::Tools) && flags.grants.contains(&Grant::Files);
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let ran = saved["ran"].as_array().and_then(|ran| Some((ran.first()?.as_i64()?, ran.get(1)?.as_i64()?)));
-        let zone = saved["zone"].as_str().map(str::to_string);
-        let mut today = Today { able, ran, zone, ..Today::default() };
-        let mut out = vec![today.time(), Cmd::Wake { after: TICK, tag: "tick".into() }];
+        let mut today = Today { able, ran, ..Today::default() };
+        let mut out = vec![Cmd::Zone, Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }];
         today.given(&flags.props, &mut out);
         (today, out)
     }
@@ -160,28 +153,20 @@ impl App for Today {
             Msg::Call { tool, input } if tool == "add" => return called(input, now),
             Msg::Call { tool, input } if tool == "move" => return moved(input, now),
             Msg::Call { tool, input } if tool == "tell" => {
-                let said = input["said"].as_str().map(str::trim).filter(|said| !said.is_empty());
-                let zone = input["zone"].as_str().map(str::trim).filter(|zone| !zone.is_empty());
-                let answer = match (said, zone) {
-                    (None, None) => return vec![Cmd::Answer(Err("give it what the user `said`, or a `zone`".into()))],
-                    (Some(_), None) => "Told the planner: it plans again with it.".to_string(),
-                    (None, Some(zone)) => format!("The plan's times are in {zone} from now on; if there's no such zone, the Planner says so."),
-                    (Some(_), Some(zone)) => format!("Told the planner, and the plan's times are in {zone} from now on; if there's no such zone, the Planner says so."),
-                };
-                let props = json!({ "tell": said, "zone": zone, "asked": now });
-                return vec![Cmd::Start { plugin: "planner".into(), props }, Cmd::Answer(Ok(answer))];
+                let said = input["said"].as_str().map(str::trim).unwrap_or_default();
+                if said.is_empty() {
+                    return vec![Cmd::Answer(Err("give it what the user `said`".into()))];
+                }
+                let props = json!({ "tell": said, "asked": now });
+                return vec![Cmd::Start { plugin: "planner".into(), props }, Cmd::Answer(Ok("Told the planner: it plans again with it.".into()))];
             }
             Msg::Props(props) => self.given(&props, &mut out),
-            Msg::Time { zone, utc, offset, local } if zone == self.zone() => {
-                let offset = offset.unwrap_or_else(|| {
-                    self.failed = Some(format!("There's no time zone called {zone}: the times are the computer's till you name another."));
-                    local
-                });
+            Msg::Clock { utc, offset } => {
                 self.clock = Some((utc, now, offset));
-                self.local = Some(local);
                 self.turn_day(&mut out);
             }
-            Msg::Woke(tag) if tag == "tick" => out.extend([self.time(), Cmd::Wake { after: TICK, tag: "tick".into() }]),
+            Msg::Zone(zone) => self.zone = zone,
+            Msg::Woke(tag) if tag == "tick" => out.extend([Cmd::Zone, Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }]),
             Msg::Grants(grants) => self.able = [Grant::Models, Grant::Tools, Grant::Files].iter().all(|grant| grants.contains(grant)),
             Msg::Read { path, text } => {
                 if text.is_err()
@@ -190,8 +175,15 @@ impl App for Today {
                     out.push(Cmd::Read(before(day)));
                 } else if let Some(day) = self.reading.iter().copied().find(|day| path == file(*day) || path == before(*day)) {
                     self.reading.remove(&day);
-                    let plan = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date: iso(day), ..Plan::default() });
+                    let mut plan: Plan = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date: iso(day), ..Plan::default() });
+                    let tz = self.tz();
+                    let before = plan.fixed.clone();
+                    plan.fixed.iter_mut().for_each(|event| pin(event, day, &tz));
+                    let pinned = plan.fixed != before;
                     self.plans.insert(day, plan);
+                    if pinned {
+                        self.write(day, &mut out);
+                    }
                 }
             }
             Msg::Wrote { done: Err(why), .. } => self.failed = Some(format!("Couldn't save the plan: {why}")),
@@ -232,7 +224,7 @@ impl App for Today {
     }
 
     fn save(&self) -> Option<String> {
-        Some(json!({ "ran": self.ran.map(|(day, at)| vec![day, at]), "zone": self.zone }).to_string())
+        Some(json!({ "ran": self.ran.map(|(day, at)| vec![day, at]) }).to_string())
     }
 }
 
@@ -251,9 +243,9 @@ fn called(input: Value, now: u64) -> Vec<Cmd> {
     if title.is_empty() {
         return vec![Cmd::Answer(Err("give it a `title`".into()))];
     }
-    let time = |name: &str| input[name].as_str().is_none_or(|at| minutes(at).is_some_and(|at| (0..24 * 60).contains(&at)));
+    let time = |name: &str| input[name].as_str().is_none_or(|at| at.trim().parse::<Timestamp>().is_ok() || minutes(at).is_some_and(|at| (0..24 * 60).contains(&at)));
     if !time("start") || !time("end") {
-        return vec![Cmd::Answer(Err("times are HH:MM".into()))];
+        return vec![Cmd::Answer(Err("times are ISO 8601 with their UTC offset (2026-12-15T19:00+01:00), or HH:MM".into()))];
     }
     if let Some(date) = input["date"].as_str()
         && !dated(date)
@@ -261,7 +253,8 @@ fn called(input: Value, now: u64) -> Vec<Cmd> {
         return vec![Cmd::Answer(Err("the date is YYYY-MM-DD".into()))];
     }
     let fixed = input["kind"] == "fixed" || input["end"].is_string();
-    let when = input["date"].as_str().map_or("today".to_string(), |date| format!("on {date}"));
+    let dated_start = input["start"].as_str().filter(|at| at.trim().parse::<Timestamp>().is_ok()).map(|at| at.trim()[..10].to_string());
+    let when = input["date"].as_str().map(str::to_string).or(dated_start).map_or("today".to_string(), |date| format!("on {date}"));
     let said = format!("Put {} \"{title}\" in the plan {when}.", if fixed { "the event" } else { "the to-do" });
     vec![Cmd::Start { plugin: "planner".into(), props: json!({ "add": input, "asked": now }) }, Cmd::Answer(Ok(said))]
 }
@@ -286,17 +279,80 @@ fn moved(input: Value, now: u64) -> Vec<Cmd> {
     vec![Cmd::Start { plugin: "planner".into(), props: json!({ "move": input, "asked": now }) }, Cmd::Answer(Ok(said))]
 }
 
+/// A time as said, ISO 8601 with its offset or `HH:MM` on `day` in `tz`, as the moment it is.
+fn moment(said: &str, day: i64, tz: &TimeZone) -> Option<Timestamp> {
+    if let Ok(at) = said.trim().parse::<Timestamp>() {
+        return Some(at);
+    }
+    let minute = minutes(said).filter(|minute| (0..24 * 60).contains(minute))?;
+    let (year, month, date) = civil(day);
+    let at = jiff::civil::date(year as i16, month as i8, date as i8).at((minute / 60) as i8, (minute % 60) as i8, 0, 0);
+    tz.to_ambiguous_zoned(at).compatible().ok().map(|at| at.timestamp())
+}
+
+/// The event's times as moments in UTC, those said as `HH:MM` taken to be on `day` in `tz`; an
+/// end before its start is the next day's.
+fn pin(event: &mut Fixed, day: i64, tz: &TimeZone) {
+    let start = event.start.as_deref().and_then(|at| moment(at, day, tz));
+    let end = event.end.as_deref().and_then(|at| moment(at, day, tz));
+    let end = match (start, end) {
+        (Some(start), Some(end)) if end < start => end.checked_add(jiff::SignedDuration::from_hours(24)).ok(),
+        (_, end) => end,
+    };
+    if let Some(start) = start {
+        event.start = Some(start.to_string());
+    }
+    if let Some(end) = end {
+        event.end = Some(end.to_string());
+    }
+}
+
+/// The event moved `days` days.
+fn shift(event: &mut Fixed, days: i64) {
+    for at in [&mut event.start, &mut event.end].into_iter().flatten() {
+        if let Some(moved) = at.parse::<Timestamp>().ok().and_then(|was| was.checked_add(jiff::SignedDuration::from_secs(days * DAY)).ok()) {
+            *at = moved.to_string();
+        }
+    }
+}
+
 impl Today {
-    /// The zone the plans' times are in.
-    fn zone(&self) -> &str {
-        self.zone.as_deref().unwrap_or(ZONE)
+    /// The computer's time zone: by its name, or as far ahead of UTC as the clock said.
+    fn tz(&self) -> TimeZone {
+        let named = self.zone.as_deref().and_then(|zone| TimeZone::get(zone).ok());
+        named.unwrap_or_else(|| TimeZone::fixed(Offset::from_seconds(self.clock.map_or(0, |(_, _, offset)| offset * 60)).unwrap_or(Offset::UTC)))
     }
 
-    fn time(&self) -> Cmd {
-        Cmd::Time { zone: self.zone().to_string() }
+    /// The computer's day (since 1970) and minute into it at `at`.
+    fn local(&self, at: Timestamp) -> (i64, i64) {
+        let seconds = at.as_second() + self.tz().to_offset(at).seconds() as i64;
+        (seconds.div_euclid(DAY), seconds.rem_euclid(DAY) / 60)
     }
 
-    /// The time in the plan's zone now, in seconds since 1970.
+    /// The events on the computer's day `day`, with their start and end as minutes into it: from
+    /// its plan and the days either side, as a time kept in UTC may fall on another day here.
+    fn events(&self, day: i64) -> Vec<(&Fixed, Option<i64>, Option<i64>)> {
+        let mut found = vec![];
+        for had in day - 1..=day + 1 {
+            for event in self.plans.get(&had).map(|plan| plan.fixed.as_slice()).unwrap_or_default() {
+                match event.start.as_deref().and_then(|at| at.parse::<Timestamp>().ok()) {
+                    Some(start) => {
+                        let (on, minute) = self.local(start);
+                        let end = event.end.as_deref().and_then(|at| at.parse::<Timestamp>().ok()).map(|end| minute + (end.as_second() - start.as_second()) / 60);
+                        if on == day {
+                            found.push((event, Some(minute), end));
+                        }
+                    }
+                    None if had == day => found.push((event, None, None)),
+                    None => {}
+                }
+            }
+        }
+        found.sort_by_key(|(_, start, _)| start.unwrap_or(-1));
+        found
+    }
+
+    /// Local time now, in seconds since 1970.
     fn wall(&self) -> Option<i64> {
         let (utc, at, offset) = self.clock?;
         Some(utc + (self.now.saturating_sub(at) / 1000) as i64 + offset as i64 * 60)
@@ -335,7 +391,7 @@ impl Today {
         if self.day != Some(day) {
             self.day = Some(day);
             self.plans.retain(|had, _| (day - 7..day + AHEAD).contains(had) || Some(*had) == self.shown);
-            for day in self.window() {
+            for day in day - 1..day + AHEAD + 1 {
                 self.load(day, out);
             }
         }
@@ -345,11 +401,6 @@ impl Today {
     fn given(&mut self, props: &Value, out: &mut Vec<Cmd>) {
         self.asked.extend(props.get("add").cloned());
         self.moving.extend(props.get("move").cloned());
-        if let Some(zone) = props["zone"].as_str().filter(|zone| *zone != self.zone()) {
-            self.zone = Some(zone.to_string());
-            self.failed = None;
-            out.extend([self.time(), Cmd::Save]);
-        }
         if let Some(said) = props["tell"].as_str() {
             self.told.push(said.to_string());
             self.ask(Why::Asked, out);
@@ -359,10 +410,19 @@ impl Today {
     /// What's been asked for from a chat, put in its day's plan, once that's read.
     fn settle(&mut self, out: &mut Vec<Cmd>) {
         let Some(today) = self.day else { return };
-        for asked in std::mem::take(&mut self.asked) {
-            let day = asked["date"].as_str().and_then(day_of).unwrap_or(today);
+        for mut asked in std::mem::take(&mut self.asked) {
+            let tz = self.tz();
+            let on = asked["date"].as_str().and_then(day_of).unwrap_or(today);
+            let fixed = asked["kind"] == "fixed" || asked["end"].is_string();
+            let start = asked["start"].as_str().and_then(|at| moment(at, on, &tz)).filter(|_| fixed);
+            let day = start.map_or(on, |start| self.local(start).0);
             match self.plans.get_mut(&day) {
                 Some(plan) => {
+                    if fixed {
+                        let mut event = Fixed { start: asked["start"].as_str().map(str::to_string), end: asked["end"].as_str().map(str::to_string), ..Fixed::default() };
+                        pin(&mut event, on, &tz);
+                        (asked["start"], asked["end"]) = (json!(event.start), json!(event.end));
+                    }
                     plan.take(&asked);
                     self.write(day, out);
                 }
@@ -384,7 +444,7 @@ impl Today {
                 continue;
             }
             let title = asked["title"].as_str().unwrap_or_default();
-            let Some(item) = self.plans.get_mut(&from).and_then(|plan| plan.pull(title)) else {
+            let Some(mut item) = self.plans.get_mut(&from).and_then(|plan| plan.pull(title)) else {
                 self.failed = Some(format!("Couldn't find \"{title}\" on {} to move it.", iso(from)));
                 continue;
             };
@@ -392,6 +452,9 @@ impl Today {
                 Some(to) => format!("I moved \"{}\" from {} to {}.", item.title(), iso(from), iso(to)),
                 None => format!("I took \"{}\" off {}'s plan.", item.title(), iso(from)),
             });
+            if let (Some(to), Item::Fixed(event)) = (to, &mut item) {
+                shift(event, to - from);
+            }
             if let Some(to) = to {
                 if let Some(plan) = self.plans.get_mut(&to) {
                     plan.put(item);
@@ -441,12 +504,9 @@ impl Today {
             Why::Check => "check",
             Why::Asked => "asked",
         };
-        let mut zone = format!("{} ({})", self.zone(), utc_offset(offset));
-        if let Some(local) = self.local.filter(|local| *local != offset) {
-            zone.push_str(&format!(
-                ". Every time in the plans is in that zone. The computer's clock is set to another, {}: times you read through it (Calendar, Mail, `date`) are in that one, so convert them",
-                utc_offset(local)
-            ));
+        let mut zone = format!("UTC{}{:02}:{:02}", if offset < 0 { '-' } else { '+' }, offset.abs() / 60, offset.abs() % 60);
+        if let Some(name) = &self.zone {
+            zone.push_str(&format!(" ({name}, the computer's zone)"));
         }
         let plans: Vec<&Plan> = self.window().filter_map(|day| self.plans.get(&day)).collect();
         let mut prompt = format!(
@@ -493,8 +553,10 @@ impl Today {
     fn planned(&mut self, mut answer: plan::Answer, out: &mut Vec<Cmd>) {
         let (Some(today), Some(utc)) = (self.day, self.utc()) else { return };
         let mut changed = BTreeSet::from([today]);
-        for planned in answer.days(&iso(today)) {
+        let tz = self.tz();
+        for mut planned in answer.days(&iso(today)) {
             let Some(day) = day_of(&planned.date).filter(|day| self.window().contains(day)) else { continue };
+            planned.fixed.iter_mut().for_each(|event| pin(event, day, &tz));
             if let Some(plan) = self.plans.get_mut(&day) {
                 plan.merge(planned, utc);
                 changed.insert(day);
@@ -525,7 +587,10 @@ impl Today {
         if let Some(day) = go {
             self.shown = Some(day).filter(|day| Some(*day) != self.day);
             self.picked = None;
-            return self.load(day, out);
+            for day in day - 1..=day + 1 {
+                self.load(day, out);
+            }
+            return;
         }
         match what {
             "plan" => self.ask(Why::Asked, out),
@@ -605,7 +670,6 @@ impl Today {
         if let Some(at) = plan.and_then(|plan| plan.checked) {
             when = when.child(text(format!("Planned at {}, next look around {}", clock(at + offset), clock(at + offset + EVERY))).color(Color::Dim));
         }
-        when = when.child(text(format!("Times in {}", self.zone())).color(Color::Dim));
         head = head.child(when);
         if let Some(question) = plan.and_then(|plan| plan.question.as_ref()) {
             head = head.child(text(format!("The planner asks: {question} (answer in any chat)")).color(Color::Warning));
@@ -616,7 +680,7 @@ impl Today {
     fn fixed(&self) -> Node {
         let mut section = div().pad(16, 6).gap(2).child(text("At set times").bold().color(Color::Muted));
         let (Some(today), Some(shown)) = (self.day, self.showing()) else { return section.into() };
-        let fixed = self.plans.get(&shown).map(|plan| plan.fixed.as_slice()).unwrap_or_default();
+        let fixed = self.events(shown);
         if fixed.is_empty() {
             return section.child(text("Nothing at a set time.").color(Color::Dim)).into();
         }
@@ -625,14 +689,13 @@ impl Today {
             std::cmp::Ordering::Equal => self.minute(),
             std::cmp::Ordering::Greater => -1,
         };
-        for event in fixed {
-            let (start, end) = (event.start.as_deref().and_then(minutes), event.end.as_deref().and_then(minutes));
+        for (event, start, end) in fixed {
             let past = end.or(start).is_some_and(|end| end <= now);
             let on = start.is_some_and(|start| start <= now) && end.is_some_and(|end| now < end);
-            let when = match (&event.start, &event.end) {
-                (Some(start), Some(end)) => format!("{start}–{end}"),
-                (Some(start), None) => start.clone(),
-                _ => "all day".into(),
+            let when = match (start, end) {
+                (Some(start), Some(end)) => format!("{}–{}", clock(start * 60), clock(end * 60)),
+                (Some(start), None) => clock(start * 60),
+                _ => event.start.clone().unwrap_or("all day".into()),
             };
             let row = div()
                 .row()
@@ -694,21 +757,23 @@ impl Today {
         if self.showing().and_then(|shown| self.plans.get(&shown)).is_some_and(|plan| plan.todos.iter().any(|todo| todo.done)) {
             actions.push(action("clear-done", "Remove the done to-dos"));
         }
-        let Some(plan) = self.day.and_then(|today| self.plans.get(&today)) else { return Presence { actions, ..Presence::default() } };
+        let Some(today) = self.day else { return Presence { actions, ..Presence::default() } };
+        let Some(plan) = self.plans.get(&today) else { return Presence { actions, ..Presence::default() } };
         let now = self.minute();
-        let timed = plan.fixed.iter().filter_map(|event| Some((event, event.start.as_deref().and_then(minutes)?)));
-        let on = timed.clone().find(|(event, start)| *start <= now && event.end.as_deref().and_then(minutes).is_some_and(|end| now < end));
-        let next = timed.filter(|(_, start)| *start > now).min_by_key(|(_, start)| *start);
+        let events = self.events(today);
+        let timed = events.iter().filter_map(|(event, start, end)| Some((*event, (*start)?, *end)));
+        let on = timed.clone().find(|(_, start, end)| *start <= now && end.is_some_and(|end| now < end));
+        let next = timed.filter(|(_, start, _)| *start > now).min_by_key(|(_, start, _)| *start);
         let left = plan.left();
         let (status, color) = match (on, next) {
-            (_, Some((event, start))) if start - now <= SOON => (format!("{} in {} min", event.title, start - now), Color::Accent),
-            (Some((event, _)), _) => (format!("Now: {}, till {}", event.title, event.end.clone().unwrap_or_default()), Color::Accent),
-            (None, Some((event, _))) => (format!("{} at {}", event.title, event.start.clone().unwrap_or_default()), Color::Muted),
+            (_, Some((event, start, _))) if start - now <= SOON => (format!("{} in {} min", event.title, start - now), Color::Accent),
+            (Some((event, _, end)), _) => (format!("Now: {}, till {}", event.title, end.map_or(String::new(), |end| clock(end * 60))), Color::Accent),
+            (None, Some((event, start, _))) => (format!("{} at {}", event.title, clock(start * 60)), Color::Muted),
             (None, None) if left > 0 => (format!("{left} to do"), Color::Muted),
             (None, None) => ("nothing left today".into(), Color::Dim),
         };
         let notice = match next {
-            Some((event, start)) if start - now <= SOON => Some(format!("{} in {} min", event.title, start - now)),
+            Some((event, start, _)) if start - now <= SOON => Some(format!("{} in {} min", event.title, start - now)),
             _ => plan.question.as_ref().map(|question| format!("asks: {question}")),
         };
         Presence { actions, status: Some(text(status).color(color).into()), notice }
@@ -753,10 +818,6 @@ fn weekday(days: i64) -> usize {
 fn iso(days: i64) -> String {
     let (year, month, day) = civil(days);
     format!("{year:04}-{month:02}-{day:02}")
-}
-
-fn utc_offset(minutes: i32) -> String {
-    format!("UTC{}{:02}:{:02}", if minutes < 0 { '-' } else { '+' }, minutes.abs() / 60, minutes.abs() % 60)
 }
 
 fn clock(at: i64) -> String {

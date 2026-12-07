@@ -26,7 +26,7 @@ pub struct Plan {
 pub struct Fixed {
     #[serde(default)]
     pub id: String,
-    /// `HH:MM`, local; none, all day.
+    /// The moment, in UTC (`2026-12-15T18:00:00Z`), shown in the computer's time zone; none, all day.
     #[serde(default)]
     pub start: Option<String>,
     #[serde(default)]

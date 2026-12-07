@@ -30,7 +30,7 @@ base64 = "0.22"
 # Shaders compile at launch: building them needs the Metal toolchain.
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 libc = "0.2"
-# Time zones by name, for plugins that keep their own: the system's tz database.
+# The computer's time zone, by name.
 jiff = "0.2"
 # Code in replies, highlighted: Sublime Text's grammars, with pure-Rust regexes.
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }

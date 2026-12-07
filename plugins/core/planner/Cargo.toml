@@ -13,6 +13,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Events kept in the zone they happen in, shown in the computer's: the zones bundled, as wasm has none.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 tau-protocol = { path = "../../../crates/protocol" }
 tau-sdk = { path = "../../../crates/sdk" }
 

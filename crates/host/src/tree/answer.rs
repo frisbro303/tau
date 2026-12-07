@@ -80,7 +80,7 @@ impl Tree {
             }
             Cmd::List(path) => Some(Msg::Listed { files: listed(&home(&path)).map_err(|e| e.to_string()), path }),
             Cmd::Clock => Some(clock()),
-            Cmd::Time { zone } => Some(time(zone)),
+            Cmd::Zone => Some(Msg::Zone(jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_string)))),
             Cmd::Wake { after, tag } => {
                 let inbox = self.inbox.clone();
                 std::thread::spawn(move || {
@@ -176,14 +176,4 @@ fn clock() -> Msg {
     let at = utc as libc::time_t;
     let found = !unsafe { libc::localtime_r(&at, &mut local) }.is_null();
     Msg::Clock { utc, offset: if found { (local.tm_gmtoff / 60) as i32 } else { 0 } }
-}
-
-/// The time now, and how far ahead of UTC `zone` is, and the local zone.
-fn time(zone: String) -> Msg {
-    let Msg::Clock { utc, offset: local } = clock() else { unreachable!() };
-    let offset = jiff::tz::TimeZone::get(&zone).ok().and_then(|tz| {
-        let at = jiff::Timestamp::from_second(utc).ok()?;
-        Some(tz.to_offset(at).seconds() / 60)
-    });
-    Msg::Time { zone, utc, offset, local }
 }

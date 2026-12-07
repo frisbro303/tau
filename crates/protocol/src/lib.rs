@@ -289,14 +289,9 @@ pub enum Msg {
         utc: i64,
         offset: i32,
     },
-    /// The time, as `Time` asked: seconds since 1970 (UTC), the minutes `zone` is ahead of UTC
-    /// now (none if there's no such zone), and the computer's own zone's.
-    Time {
-        zone: String,
-        utc: i64,
-        offset: Option<i32>,
-        local: i32,
-    },
+    /// The computer's time zone, by its IANA name ("Europe/Copenhagen"), as `Zone` asked; none
+    /// if it has none.
+    Zone(Option<String>),
     /// From its owner.
     Owner(Message),
     /// From one it owns, by the name it gave it.
@@ -423,10 +418,8 @@ pub enum Cmd {
     },
     /// The time, told as `Clock`.
     Clock,
-    /// The time in a zone, by its IANA name ("Europe/Copenhagen"), not the computer's: told as `Time`.
-    Time {
-        zone: String,
-    },
+    /// The computer's time zone, told as `Zone`.
+    Zone,
     /// Told `Woke(tag)` after `after` milliseconds.
     Wake {
         after: u64,
