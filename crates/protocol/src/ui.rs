@@ -56,6 +56,12 @@ pub struct Graph {
     pub dots: Vec<Dot>,
     pub lines: Vec<Line>,
     pub areas: Vec<Area>,
+    #[serde(default)]
+    pub selected: Option<usize>,
+    #[serde(default)]
+    pub zooms: i32,
+    #[serde(default)]
+    pub fits: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

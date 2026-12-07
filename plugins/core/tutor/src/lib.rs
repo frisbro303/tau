@@ -27,7 +27,7 @@ pub mod course;
 pub mod fsrs;
 mod grader;
 mod guide;
-pub mod map;
+pub mod corpus;
 pub mod look;
 pub mod page;
 mod pace;
@@ -96,8 +96,9 @@ pub struct Tutor {
     /// The day the study time was last put in the user's plan, in Today.
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
-    folded: BTreeSet<String>,
-    list: bool,
+    picked: Option<String>,
+    zooms: i32,
+    fits: u32,
 }
 
 impl App for Tutor {
@@ -121,8 +122,7 @@ impl App for Tutor {
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
-        let folded = serde_json::from_value(saved["folded"].clone()).unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, folded, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -197,7 +197,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "folded": self.folded })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared })
                 .to_string(),
         )
     }
@@ -216,11 +216,6 @@ impl Tutor {
     fn today(&self) -> i64 {
         let (at, offset) = self.wall();
         course::day(at, offset)
-    }
-
-    /// What's wrong with a course: in its files, and in its Typst as far as it's been checked.
-    pub(crate) fn problems_of(&self, course: &Course) -> Vec<String> {
-        course.problems.iter().cloned().chain(self.checks.problems(course).0).collect()
     }
 
     fn course(&self, folder: &str) -> Option<&Course> {
@@ -426,8 +421,8 @@ impl Tutor {
         let maps: BTreeSet<String> = courses.iter().map(|course| if course.outline.group.is_empty() { course.folder.clone() } else { course.outline.group.clone() }).collect();
         let mut missing: Vec<(String, String)> = vec![];
         for map in &maps {
-            let members = map::members(&courses, map);
-            missing.extend(map::unresolved(&members).into_iter().map(|(at, problem)| (members[at].folder.clone(), problem)));
+            let members = corpus::members(&courses, map);
+            missing.extend(corpus::unresolved(&members).into_iter().map(|(at, problem)| (members[at].folder.clone(), problem)));
         }
         for (folder, problem) in missing {
             if let Some(course) = courses.iter_mut().find(|course| course.folder == folder) {
@@ -518,27 +513,15 @@ impl Tutor {
                     self.learn_here(folder, id, out);
                 }
             }
-            "list" => {
-                self.list = true;
-                out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
-            }
             "more" if arg.is_empty() => self.more(out),
             "budget" => self.budget(arg.parse().unwrap_or(0), out),
             "more" => self.study(Some(arg.to_string()), vec![], true, out),
-            "desk" => {
-                self.list = false;
-                self.desk(out)
-            }
+            "desk" => self.desk(out),
             "spot" => {
+                self.picked = Some(format!("spot:{arg}"));
                 if let Some((folder, id)) = arg.split_once('|') {
                     self.browse(folder.to_string(), id.to_string(), out);
                 }
-            }
-            "group" => {
-                if !self.folded.remove(arg) {
-                    self.folded.insert(arg.to_string());
-                }
-                out.push(Cmd::Save);
             }
             "on" => self.on(out),
             "back" => self.page(-1, out),
@@ -558,11 +541,7 @@ impl Tutor {
     /// A key, with no field taking it: on the desk, or on a slide.
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         match (&self.sheet, key) {
-            (None, Key::Escape) if self.list => {
-                self.list = false;
-                out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
-            }
-            (None, Key::Enter) if !self.courses.is_empty() => self.study(None, vec![], false, out),
+            (None, key) if self.home() => self.corpus_key(key, out),
             (Some(sheet), Key::Escape) if sheet.book.is_some() => self.close(out),
             (Some(_), Key::Escape) => self.desk(out),
             (Some(_), Key::Left) => self.page(-1, out),
@@ -575,6 +554,46 @@ impl Tutor {
             (Some(_), Key::Down) => out.push(Cmd::Scroll(tau_protocol::Scroll::Down)),
             _ => {}
         }
+    }
+}
+
+impl Tutor {
+    fn corpus_key(&mut self, key: Key, out: &mut Vec<Cmd>) {
+        let way = match key {
+            Key::Left | Key::Char('h') => Some((-1., 0.)),
+            Key::Right | Key::Char('l') => Some((1., 0.)),
+            Key::Up | Key::Char('k') => Some((0., -1.)),
+            Key::Down | Key::Char('j') => Some((0., 1.)),
+            _ => None,
+        };
+        let graph = self.corpus();
+        if let Some(way) = way {
+            let at = match graph.selected {
+                None => self.next_dot(&graph).or((!graph.dots.is_empty()).then_some(0)),
+                from => corpus::step(&graph, from, way).or(from),
+            };
+            self.picked = at.and_then(|at| graph.dots[at].press.clone());
+            return;
+        }
+        match key {
+            Key::Enter => match graph.selected.and_then(|at| graph.dots[at].press.clone()) {
+                Some(press) => self.pressed(&press, out),
+                None => self.study(None, vec![], false, out),
+            },
+            Key::Char('s') => self.study(None, vec![], false, out),
+            Key::Char('n') => self.picked = self.next_dot(&graph).and_then(|at| graph.dots[at].press.clone()),
+            Key::Escape => self.picked = None,
+            Key::Char('=' | '+') => self.zooms += 1,
+            Key::Char('-') => self.zooms -= 1,
+            Key::Char('0') => self.fits += 1,
+            _ => {}
+        }
+    }
+
+    fn next_dot(&self, graph: &tau_protocol::Graph) -> Option<usize> {
+        let (course, concept) = self.next_course(None).and_then(|course| Some((course, &course.concepts[self.next_new(course)?])))?;
+        let press = corpus::press(course, concept);
+        graph.dots.iter().position(|dot| dot.press.as_ref() == Some(&press))
     }
 }
 

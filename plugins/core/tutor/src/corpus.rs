@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use tau_protocol::{Area, Color, Dot, Graph, Line};
+use tau_protocol::{Area, Color, Dot, Graph};
 
 use crate::course::{Concept, Course};
 use crate::fsrs::Fsrs;
@@ -274,7 +274,6 @@ pub fn graph(id: &str, members: &[&Course], today: i64) -> Graph {
             placed[at] = (centres[u].0 + inner[u][k].0, centres[u].1 + inner[u][k].1);
         }
     }
-    let mut where_: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (at, course) in members.iter().enumerate() {
         let (spots, named, r) = &courses[at];
         let (cx, cy, _) = enclosing(spots);
@@ -288,23 +287,27 @@ pub fn graph(id: &str, members: &[&Course], today: i64) -> Graph {
             let (x, y, _) = spots[spot];
             let (r, color, hollow) = look(&mastery(course, members, at, i, today));
             dots.push(Dot { x: x + ox, y: y + oy, r, color, hollow, name: concept.title.clone(), named: false, press: Some(press(course, concept)) });
-            where_.insert((at, i), dots.len() - 1);
         }
     }
-    let mut lines = vec![];
-    for (at, course) in members.iter().enumerate() {
-        for (i, concept) in course.concepts.iter().enumerate() {
-            for need in &concept.needs {
-                if let (Some(key), Some(&to)) = (resolve(members, at, need), where_.get(&(at, i)))
-                    && let Some(&from) = where_.get(&key)
-                {
-                    let color = if key.0 == at { Color::Muted } else { Color::Border };
-                    lines.push(Line { from, to, color, arrow: true });
-                }
-            }
-        }
-    }
-    Graph { id: id.to_string(), height: None, dots, lines, areas }
+    Graph { id: id.to_string(), dots, areas, ..Graph::default() }
+}
+
+pub fn step(graph: &Graph, from: Option<usize>, way: (f32, f32)) -> Option<usize> {
+    let from = from?;
+    let here = &graph.dots[from];
+    graph
+        .dots
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != from)
+        .filter_map(|(i, dot)| {
+            let (dx, dy) = (dot.x - here.x, dot.y - here.y);
+            let along = dx * way.0 + dy * way.1;
+            let across = (dx * way.1 - dy * way.0).abs();
+            (along > 0. && across < 2.5 * along).then_some((i, along + 2. * across))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 pub fn tally(members: &[&Course], today: i64) -> (usize, usize, usize, usize) {

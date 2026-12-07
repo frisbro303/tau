@@ -29,6 +29,7 @@ struct View {
     zoom: f32,
     pan: (f32, f32),
     hover: Option<usize>,
+    told: Option<(Option<usize>, i32, u32)>,
     down: Option<(f32, f32)>,
     last: (f32, f32),
     dragged: bool,
@@ -36,7 +37,7 @@ struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 1., pan: (0., 0.), hover: None, down: None, last: (0., 0.), dragged: false }
+        Self { zoom: 1., pan: (0., 0.), hover: None, told: None, down: None, last: (0., 0.), dragged: false }
     }
 }
 
@@ -177,14 +178,17 @@ pub fn sized<V: Host>(graph: &Graph, at: u64, theme: &Theme, cx: &mut Context<V>
 fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pixels>, hitbox: gpui::Hitbox, window: &mut Window, cx: &mut gpui::App) {
     let fit = fit(graph, bounds);
     let zoom = crate::zoom::get();
+    let selected = graph.selected.filter(|&i| i < graph.dots.len());
+    with(key, |v| follow(graph, &fit, bounds, selected, v));
     let (view_zoom, pan, hover) = with(key, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
+    let focus = hover.or(selected);
     let view = View { zoom: view_zoom, pan, hover, ..View::default() };
     let s = fit.scale * view.zoom;
-    let near: BTreeSet<usize> = match hover {
+    let near: BTreeSet<usize> = match focus.filter(|_| !graph.lines.is_empty()) {
         Some(h) => graph.lines.iter().filter_map(|l| if l.from == h { Some(l.to) } else if l.to == h { Some(l.from) } else { None }).chain([h]).collect(),
         None => BTreeSet::new(),
     };
-    let lit = |i: usize| hover.is_none() || near.contains(&i);
+    let lit = |i: usize| near.is_empty() || near.contains(&i);
     window.set_cursor_style(
         match hover.and_then(|h| graph.dots[h].press.as_ref()) {
             Some(_) => CursorStyle::PointingHand,
@@ -195,13 +199,13 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
         for (area, c) in graph.areas.iter().zip(&colors.areas) {
             let (x, y) = fit.at(&view, area.x, area.y);
-            let dim = if hover.is_some() { 0.5 } else { 1. };
+            let dim = if near.is_empty() { 1. } else { 0.5 };
             window.paint_quad(circle(x, y, area.r * s, faint(*c, 0.05 * dim), 1., faint(*c, 0.35 * dim)));
         }
         for (line, c) in graph.lines.iter().zip(&colors.lines) {
             let (Some(a), Some(b)) = (graph.dots.get(line.from), graph.dots.get(line.to)) else { continue };
-            let touches = hover.is_some_and(|h| line.from == h || line.to == h);
-            let (c, width) = match (hover, touches) {
+            let touches = focus.is_some_and(|h| line.from == h || line.to == h);
+            let (c, width) = match (focus, touches) {
                 (None, _) => (faint(*c, 0.45), 1.),
                 (Some(_), true) => (colors.accent, 1.6),
                 (Some(_), false) => (faint(*c, 0.12), 1.),
@@ -212,10 +216,13 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
             let by = if lit(i) { 1. } else { 0.2 };
-            let ring = if Some(i) == hover { 2.5 } else { 1.5 };
+            let ring = if Some(i) == focus { 2.5 } else { 1.5 };
             match dot.hollow {
                 true => window.paint_quad(circle(x, y, r, faint(*c, 0.12 * by), ring, faint(*c, by))),
                 false => window.paint_quad(circle(x, y, r, faint(*c, by), if Some(i) == hover { 2. } else { 0. }, colors.text)),
+            }
+            if Some(i) == selected {
+                window.paint_quad(circle(x, y, r + 5., faint(colors.accent, 0.), 2., colors.accent));
             }
         }
         for (area, c) in graph.areas.iter().zip(&colors.areas) {
@@ -226,22 +233,53 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
                 continue;
             }
             let c = if area.level == 0 { colors.text } else { faint(*c, 0.9) };
-            let c = if hover.is_some() { faint(c, 0.5) } else { c };
+            let c = if near.is_empty() { c } else { faint(c, 0.5) };
             label(Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: None }, &colors.ui, window, cx);
         }
         for (i, dot) in graph.dots.iter().enumerate() {
-            let shown = Some(i) == hover || (hover.is_some() && near.contains(&i)) || (hover.is_none() && dot.named);
+            let shown = Some(i) == hover || Some(i) == selected || near.contains(&i) || (focus.is_none() && dot.named);
             if !shown || dot.name.is_empty() {
                 continue;
             }
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
-            let size = if Some(i) == hover { 13. } else { 11.5 } * zoom;
-            let color = if Some(i) == hover { colors.text } else { colors.muted };
+            let size = if Some(i) == focus { 13. } else { 11.5 } * zoom;
+            let color = if Some(i) == focus { colors.text } else { colors.muted };
             label(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color, behind: Some(colors.behind) }, &colors.ui, window, cx);
         }
     });
     listen(graph, key, fit, hitbox, window);
+}
+
+fn follow(graph: &Graph, fit: &Fit, bounds: Bounds<Pixels>, selected: Option<usize>, v: &mut View) {
+    let told = (selected, graph.zooms, graph.fits);
+    let Some((was, zooms, fits)) = v.told.replace(told) else { return };
+    if fits != graph.fits {
+        v.zoom = 1.;
+        v.pan = (0., 0.);
+    }
+    if zooms != graph.zooms {
+        let about = match selected {
+            Some(i) => fit.at(v, graph.dots[i].x, graph.dots[i].y),
+            None => fit.center,
+        };
+        let s = fit.scale * v.zoom;
+        let world = ((about.0 - fit.center.0 - v.pan.0) / s, (about.1 - fit.center.1 - v.pan.1) / s);
+        v.zoom = (v.zoom * 1.5f32.powi(graph.zooms - zooms)).clamp(0.4, 16.);
+        let s = fit.scale * v.zoom;
+        v.pan = (about.0 - fit.center.0 - world.0 * s, about.1 - fit.center.1 - world.1 * s);
+    }
+    if let Some(i) = selected
+        && (was != selected || zooms != graph.zooms)
+    {
+        let (x, y) = fit.at(v, graph.dots[i].x, graph.dots[i].y);
+        let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let margin = 0.15;
+        if x < left + w * margin || x > left + w * (1. - margin) || y < top + h * margin || y > top + h * (1. - margin) {
+            v.pan = (v.pan.0 + fit.center.0 - x, v.pan.1 + fit.center.1 - y);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

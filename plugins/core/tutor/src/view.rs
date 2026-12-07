@@ -21,7 +21,7 @@ const KEY: u16 = 340;
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
         None if tutor.home() => (tutor.home_layout(), vec![]),
-        None => (desk_layout(), tutor.desk_blocks()),
+        None => (desk_layout(), tutor.waiting()),
         Some(sheet) => match &sheet.current {
             None => (desk_layout(), tutor.finished()),
             Some(_) if sheet.book.is_some() => (tutor.slide_layout(), tutor.slide()),
@@ -101,55 +101,15 @@ fn grade_name(grade: Grade) -> &'static str {
 }
 
 impl Tutor {
-    fn desk_blocks(&self) -> Vec<Shown> {
-        if !self.loaded {
-            return vec![block(0, page_of(vec![text("Reading your courses…").color(Color::Dim).into()], 8), false)];
-        }
-        let (due, fit) = self.reviews();
-        let minutes: f64 = due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.;
-        let waiting = due.len() - fit;
-        let mut top = vec![self.time_row().into()];
-        if !self.courses.is_empty() {
-            top.insert(0, div().row().size(13).child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Map").color(Color::Muted))).into());
-        }
-        let mut blocks = vec![block(0, page_of(top, 8), false)];
-        let review = match fit {
-            0 if self.courses.is_empty() => div().child(text("No courses yet").size(18).bold()).child(
-                text("Ask any chat for a course on something you want to learn: it writes one here, with its sources, slides and exercises.").color(Color::Muted),
-            ),
-            0 if waiting > 0 => div()
-                .row()
-                .gap(16)
-                .center()
-                .child(div().grow().gap(4).child(text("Today's time is used ✓").size(18).bold()).child(text(format!("{waiting} more are due; they wait for another day.")).color(Color::Muted)))
-                .child(button("Keep going", "", "review-more", false)),
-            0 => div().gap(4).child(text("Nothing to review ✓").size(18).bold()).child(text("Everything learned is fresh. Study something new below.").color(Color::Muted)),
-            fit => {
-                let mut said = div().grow().gap(4).child(text(format!("{fit} to review · about {} min", minutes.ceil().max(1.))).size(20).bold());
-                said = said.child(text(match waiting {
-                    0 => "From every course, the likeliest forgotten first.".to_string(),
-                    waiting => format!("The likeliest forgotten first; {waiting} more wait for another day."),
-                }).color(Color::Muted));
-                div().row().gap(16).center().child(said).child(button("Review", "↵", "review", true))
-            }
+    fn waiting(&self) -> Vec<Shown> {
+        let page = match self.loaded {
+            false => vec![text("Reading your courses…").color(Color::Dim).into()],
+            true => vec![
+                text("No courses yet").size(18).bold().into(),
+                text("Ask any chat for a course on something you want to learn: it writes one here, with its sources, slides and exercises.").color(Color::Muted).into(),
+            ],
         };
-        blocks.push(block(1, page_of(vec![div().pad(20, 16).round(10).border(Color::Border).child(review).into()], 0), false));
-        let today = self.today();
-        for (at, course) in self.courses.iter().enumerate() {
-            let group = course.outline.group.as_str();
-            let members: Vec<&Course> = self.courses.iter().filter(|other| !group.is_empty() && other.outline.group == group).collect();
-            if !group.is_empty() && self.courses[..at].iter().all(|before| before.outline.group != group) {
-                blocks.push(block(2 + 2 * at as u64, page_of(vec![group_row(group, &members, self.folded.contains(group)).into()], 0), false));
-            }
-            if !group.is_empty() && self.folded.contains(group) {
-                continue;
-            }
-            let next = self.next_new(course).map(|at| (&course.concepts[at], !self.lesson(course, at).1));
-            let row = course_row(course, &self.problems_of(course), next, self.room_for(course), today);
-            let row = if group.is_empty() { row } else { div().pad(24, 0).child(row) };
-            blocks.push(block(3 + 2 * at as u64, page_of(vec![row.into()], 0), false));
-        }
-        blocks
+        vec![block(0, page_of(page, 8), false)]
     }
 
     /// The time a day, to set, and how much of today's is left.
@@ -181,7 +141,7 @@ impl Tutor {
         let (due, fit) = self.reviews();
         let used = self.left() <= 0.;
         let title = if used { "That's today's time ✓" } else { "All done ✓" };
-        let mut buttons = div().row().gap(8).child(button("Back to the map", "↵", "desk", true));
+        let mut buttons = div().row().gap(8).child(button("Back to the corpus", "↵", "desk", true));
         if self.next_course(sheet.course.as_deref()).is_some() {
             buttons = buttons.child(button("One more concept", "", "more", false));
         }
@@ -232,7 +192,7 @@ impl Tutor {
     }
 
     pub(crate) fn home(&self) -> bool {
-        self.loaded && !self.courses.is_empty() && !self.list
+        self.loaded && !self.courses.is_empty()
     }
 
     fn next_up(&self) -> Option<(&Course, &Concept)> {
@@ -245,6 +205,7 @@ impl Tutor {
         let next = self.next_up();
         let room = next.is_some_and(|(course, _)| self.room_for(course));
         let reviews = |n: usize| if n == 1 { "1 review".to_string() } else { format!("{n} reviews") };
+        let keys = if self.picked.is_some() { "s" } else { "↵" };
         let go = match next {
             Some((course, concept)) if course.concept(&concept.id).is_some_and(|(at, _)| !self.lesson(course, at).1) => "Go on",
             _ => "Study",
@@ -257,9 +218,9 @@ impl Tutor {
             ),
             (0, _, _) if due.len() > fit => ("Today's time is used ✓".to_string(), format!("{} more wait for another day.", reviews(due.len() - fit)), Some(button("Keep going", "", "review-more", false))),
             (0, None, _) => ("All learned ✓".to_string(), "Nothing is due, and nothing new is left.".to_string(), None),
-            (0, Some((course, concept)), true) => (format!("Next: {}", concept.heading), course.outline.title.clone(), Some(button(go, "↵", "go", true))),
-            (n, Some((course, concept)), true) => (format!("Next: {}", concept.heading), format!("{}, with {} mixed in", course.outline.title, reviews(n)), Some(button(go, "↵", "go", true))),
-            (n, _, _) => (format!("{} to do", reviews(n)), "The likeliest forgotten first; then something new, if there's time.".to_string(), Some(button("Study", "↵", "go", true))),
+            (0, Some((course, concept)), true) => (format!("Next: {}", concept.heading), course.outline.title.clone(), Some(button(go, keys, "go", true))),
+            (n, Some((course, concept)), true) => (format!("Next: {}", concept.heading), format!("{}, with {} mixed in", course.outline.title, reviews(n)), Some(button(go, keys, "go", true))),
+            (n, _, _) => (format!("{} to do", reviews(n)), "The likeliest forgotten first; then something new, if there's time.".to_string(), Some(button("Study", keys, "go", true))),
         };
         let mut row = div().row().gap(16).center().child(div().grow().gap(2).child(text(said).size(18).bold()).child(text(about).size(12).color(Color::Muted)));
         if let Some(action) = action {
@@ -268,10 +229,25 @@ impl Tutor {
         row
     }
 
+    pub(crate) fn corpus(&self) -> tau_protocol::Graph {
+        let members: Vec<&Course> = self.courses.iter().collect();
+        let mut graph = crate::corpus::graph("all", &members, self.today());
+        graph.selected = self.picked.as_ref().and_then(|picked| graph.dots.iter().position(|dot| dot.press.as_ref() == Some(picked)));
+        graph.zooms = self.zooms;
+        graph.fits = self.fits;
+        graph
+    }
+
+    fn picked_dot(&self) -> Option<(usize, tau_protocol::Dot)> {
+        let graph = self.corpus();
+        let at = graph.selected?;
+        Some((at, graph.dots[at].clone()))
+    }
+
     fn home_layout(&self) -> Node {
         let members: Vec<&Course> = self.courses.iter().collect();
         let today = self.today();
-        let (sure, fading, lost, all) = crate::map::tally(&members, today);
+        let (sure, fading, lost, all) = crate::corpus::tally(&members, today);
         let key = |color: Color, hollow: bool, said: String| div().row().gap(4).center().child(text(if hollow { "○" } else { "●" }).color(color)).child(text(said).color(Color::Muted));
         let legend = div()
             .row()
@@ -282,18 +258,14 @@ impl Tutor {
             .child(key(Color::Warning, false, format!("{fading} fading")))
             .child(key(Color::Danger, false, format!("{lost} slipping")))
             .child(key(Color::Accent, true, "next".into()))
-            .child(key(Color::Dim, true, format!("{} to learn", all - sure - fading - lost)))
-            .child(div().grow());
-        let troubled = self.courses.iter().filter(|course| !self.problems_of(course).is_empty()).count();
-        let mut tools = div().row().gap(10).center().child(legend);
-        if troubled > 0 {
-            let said = if troubled == 1 { "1 course has problems".to_string() } else { format!("{troubled} courses have problems") };
-            tools = tools.child(div().pad(6, 2).round(4).hover(Color::Surface).press("list").child(text(said).size(12).color(Color::Warning)));
-        }
-        tools = tools.child(button("Courses", "", "list", false));
-        let top = div().gap(10).pad(20, 12).rule(Color::Border).child(self.study_row()).child(self.time_row()).child(tools);
-        let hint = div().pad(20, 6).child(text("Drag to move, scroll to zoom; over a concept, what it builds on and leads to light up. Click one to read its slide, and learn or practise it.").size(11).color(Color::Dim));
-        let graph = crate::map::graph("all", &members, today);
+            .child(key(Color::Dim, true, format!("{} to learn", all - sure - fading - lost)));
+        let top = div().gap(10).pad(20, 12).rule(Color::Border).child(self.study_row()).child(self.time_row()).child(legend);
+        let said = match self.picked_dot() {
+            Some((_, dot)) => format!("{} · ↵ opens it · arrows or h j k l move · = − zoom · 0 fits · Esc lets go · s studies", dot.name),
+            None => "Arrows or h j k l pick a concept, ↵ opens it; n picks the next to learn; = − zoom, 0 fits. Or drag, scroll and click.".to_string(),
+        };
+        let hint = div().pad(20, 6).child(text(said).size(11).color(Color::Dim));
+        let graph = self.corpus();
         div().grow().child(top).child(graph).child(hint).into()
     }
 
@@ -314,7 +286,7 @@ impl Tutor {
             .center()
             .pad(16, 6)
             .size(13)
-            .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Map").color(Color::Muted)))
+            .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Corpus").color(Color::Muted)))
             .child(text(place).color(Color::Muted).grow())
             .child(text(count).color(Color::Dim))
             .into()
@@ -343,8 +315,8 @@ impl Tutor {
                 .child(self.header())
                 .child(Node::Blocks { empty: None })
                 .child(match fresh {
-                    true => bar.child(button("Back to the map", "Esc", "close", false)).child(button("Learn this slide", "", learn, true)),
-                    false => bar.child(button("Practise this slide", "", learn, false)).child(button("Back to the map", "↵", "close", true)),
+                    true => bar.child(button("Back to the corpus", "Esc", "close", false)).child(button("Learn this slide", "", learn, true)),
+                    false => bar.child(button("Practise this slide", "", learn, false)).child(button("Back to the corpus", "↵", "close", true)),
                 })
                 .into();
         }
@@ -467,58 +439,12 @@ impl Tutor {
         match &self.sheet {
             None if !self.courses.is_empty() => actions.push(action("go", "Study", "↵")),
             None => {}
-            Some(_) => actions.extend([action("ask", "Ask about this in chat", "⌘/"), action("desk", "Back to the map", "Esc")]),
+            Some(_) => actions.extend([action("ask", "Ask about this in chat", "⌘/"), action("desk", "Back to the corpus", "Esc")]),
         }
         let due = self.due();
         let status = (due > 0).then(|| text(format!("{due} to review")).size(12).color(Color::Accent).into());
         Presence { actions, status, ..Presence::default() }
     }
-}
-
-/// A course on the desk: how far it's got, and what's next in it.
-/// `next` is the next new concept, and whether its slide's been read.
-/// A group's heading: its name, how far through its courses the user is, and whether all of them
-/// are shown or, folded, none.
-fn group_row(group: &str, members: &[&Course], folded: bool) -> Div {
-    let seen: usize = members.iter().map(|course| course.concepts_seen()).sum();
-    let all: usize = members.iter().map(|course| course.concepts.len()).sum();
-    let done = members.iter().filter(|course| !course.concepts.is_empty() && course.concepts_seen() == course.concepts.len()).count();
-    let filled = (160 * seen).checked_div(all).unwrap_or(0) as u16;
-    let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
-    let said = format!("{done} of {} courses · {seen} of {all} concepts", members.len());
-    let about = div().grow().gap(4).child(text(group).size(18).bold()).child(div().row().gap(10).center().child(progress).child(text(said).size(12).color(Color::Dim)));
-    let toggle = if folded { format!("Show its {} courses", members.len()) } else { "Fold".to_string() };
-    div().row().gap(16).center().pad(4, 8).child(about).child(button(&toggle, "", format!("group:{group}"), false))
-}
-
-fn course_row(course: &Course, problems: &[String], next: Option<(&Concept, bool)>, room: bool, today: i64) -> Div {
-    let (seen, all) = (course.concepts_seen(), course.concepts.len());
-    let filled = (160 * seen).checked_div(all).unwrap_or(0) as u16;
-    let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
-    let mut about = div().grow().gap(4).child(text(&course.outline.title).size(16).bold());
-    if !course.outline.about.is_empty() {
-        about = about.child(text(&course.outline.about).size(12).color(Color::Muted));
-    }
-    about = about.child(div().row().gap(10).center().child(progress).child(text(format!("{seen} of {all} concepts")).size(12).color(Color::Dim)));
-    let learning = course.learning(today).len();
-    let action = match (learning, next) {
-        (1.., _) | (0, Some((_, true))) => Some(button("Go on", "", format!("study:{}", course.folder), true)),
-        (0, Some((concept, false))) if room => Some(button(&format!("Learn {}", concept.heading), "", format!("study:{}", course.folder), false)),
-        (0, Some(_)) => Some(button("Learn one anyway", "", format!("more:{}", course.folder), false)),
-        (0, None) => None,
-    };
-    let mut row = div().row().gap(16).center().pad(20, 14).round(10).border(Color::Border).child(about);
-    if let Some(action) = action {
-        row = row.child(action);
-    }
-    let mut column = div().gap(6).child(row);
-    if !problems.is_empty() {
-        let shown: Vec<&str> = problems.iter().take(3).map(String::as_str).collect();
-        let more = problems.len().saturating_sub(3);
-        let said = if more > 0 { format!("{} (and {more} more)", shown.join(" · ")) } else { shown.join(" · ") };
-        column = column.child(div().pad(20, 0).child(text(said).size(12).color(Color::Warning)));
-    }
-    column
 }
 
 /// The solution: its steps, the model answer, what a full one makes, and where it's from.
