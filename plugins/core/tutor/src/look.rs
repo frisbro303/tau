@@ -43,7 +43,7 @@ impl Marking<'_> {
     fn equation(&mut self, range: Range<usize>) {
         let source = self.text[range.clone()].to_string();
         let first = range.start + source.find('\n').unwrap_or(source.len());
-        self.out.push(Mark { from: range.start, to: first, look: Look::Typeset { source } });
+        self.out.push(Mark { from: range.start, to: first, look: Look::Typeset { source, root: None } });
         let mut at = first;
         while at < range.end {
             let start = at + 1;
@@ -224,7 +224,7 @@ mod tests {
     fn math_over_lines_is_typeset_whole_on_its_first_and_the_rest_folded_away() {
         let text = "So\n$ a &= b \\\n  &= c $\nend";
         let all = looks(text, text.len());
-        assert!(all.iter().any(|m| m.from == 3 && m.to == 13 && m.look == Look::Typeset { source: "$ a &= b \\\n  &= c $".into() }));
+        assert!(all.iter().any(|m| m.from == 3 && m.to == 13 && m.look == Look::Typeset { source: "$ a &= b \\\n  &= c $".into(), root: None }));
         assert_eq!(hidden(&all), [(14, 22)]);
         assert!(all.iter().any(|m| (m.from, m.to) == (14, 22) && matches!(m.look, Look::Style(Style { size: Some(1), .. }))));
         assert!(looks(text, 5).iter().all(|m| !matches!(m.look, Look::Typeset { .. })), "written as it is where the cursor is");

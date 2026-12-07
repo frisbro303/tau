@@ -338,7 +338,11 @@ pub enum Look {
     Show { text: String, style: Style },
     /// Typeset by Typst in place of what's there, on its line, in the editor's size and color:
     /// `source` is Typst (`$x^2$`, say). As it is till it's typeset, or if it can't be.
-    Typeset { source: String },
+    Typeset {
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<String>,
+    },
 }
 
 /// `from..to` of an editor's text (byte offsets), as `look` says.

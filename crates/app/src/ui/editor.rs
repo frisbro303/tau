@@ -949,7 +949,7 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
                 runs.push(base.run(instead.len(), style, theme));
                 shown.push_str(&instead);
             }
-            Look::Typeset { source } => match crate::typeset::math(source, f32::from(base.size), base.color, base.dpi, theme) {
+            Look::Typeset { source, root } => match crate::typeset::math(source, root.as_deref(), f32::from(base.size), base.color, base.dpi, theme) {
                 Some(page) if base.space > px(0.) => {
                     let room = px(page.width);
                     let spaces = (room / base.space).ceil().max(1.) as usize;
@@ -1143,9 +1143,10 @@ impl Element for EditorElement {
             for picture in &line.pictures {
                 let Some(place) = line.line.position_for_index(picture.at, line.line_height) else { continue };
                 let (width, height) = (px(picture.page.width), px(picture.page.height));
-                let corner = at + place + point((picture.room - width) / 2., (line.line_height - height) / 2.);
-                if let Some((image, _)) = picture.page.images.first() {
-                    window.paint_image(Bounds::new(corner, size(width, height)), Default::default(), image.clone(), 0, false).ok();
+                let mut corner = at + place + point((picture.room - width) / 2., (line.line_height - height) / 2.);
+                for (image, tall) in picture.page.images.iter() {
+                    window.paint_image(Bounds::new(corner, size(width, px(*tall))), Default::default(), image.clone(), 0, false).ok();
+                    corner.y += px(*tall);
                 }
             }
         }

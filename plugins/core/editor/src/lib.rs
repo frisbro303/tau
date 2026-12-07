@@ -289,8 +289,7 @@ impl Editor {
         if self.edited() {
             out.push(Cmd::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
         }
-        let root = self.path.as_deref().and_then(|path| path.rsplit_once('/')).map(|(dir, _)| if dir.is_empty() { "/" } else { dir }.to_string());
-        out.push(Cmd::Check { tag: self.version, source: self.text.clone(), root });
+        out.push(Cmd::Check { tag: self.version, source: self.text.clone(), root: self.folder() });
         if self.ai {
             out.push(Cmd::Wake { after: IDLE, tag: format!("suggest:{}", self.version) });
         }
@@ -543,11 +542,15 @@ impl Editor {
         &self.parsed.as_ref().expect("just parsed").1
     }
 
+    fn folder(&self) -> Option<String> {
+        self.path.as_deref().and_then(|path| path.rsplit_once('/')).map(|(dir, _)| if dir.is_empty() { "/" } else { dir }.to_string())
+    }
+
     /// How the text looks, told when it's changed.
     fn mark(&mut self, out: &mut Vec<Cmd>) {
         let (from, to) = self.selected;
         let tree = self.tree().clone();
-        let mut marks = look::marks(&self.text, &tree, from.min(to)..to.max(from), &page::read(&self.text), &self.problems);
+        let mut marks = look::marks(&self.text, &tree, from.min(to)..to.max(from), &page::read(&self.text), &self.problems, self.folder().as_deref());
         self.ai_marks(&mut marks);
         if marks != self.marked {
             self.marked = marks.clone();

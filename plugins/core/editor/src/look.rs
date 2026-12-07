@@ -18,6 +18,8 @@ struct Marking<'a> {
     text: &'a str,
     selected: Range<usize>,
     size: f32,
+    width: f32,
+    root: Option<&'a str>,
     out: Vec<Mark>,
 }
 
@@ -42,8 +44,19 @@ impl Marking<'_> {
     /// (those it shares with other text only hidden).
     fn equation(&mut self, range: Range<usize>) {
         let source = self.text[range.clone()].to_string();
-        let first = range.start + source.find('\n').unwrap_or(source.len());
-        self.out.push(Mark { from: range.start, to: first, look: Look::Typeset { source } });
+        self.typeset(range, source, None);
+    }
+
+    fn picture(&mut self, range: Range<usize>) {
+        let ems = self.width / self.size.max(1.) * 0.98;
+        let source = format!("#set page(width: {ems:.3}em)\n#set align(center)\n{}", &self.text[range.clone()]);
+        self.typeset(range, source, self.root.map(str::to_string));
+    }
+
+    fn typeset(&mut self, range: Range<usize>, source: String, root: Option<String>) {
+        let written = &self.text[range.clone()];
+        let first = range.start + written.find('\n').unwrap_or(written.len());
+        self.out.push(Mark { from: range.start, to: first, look: Look::Typeset { source, root } });
         let mut at = first;
         while at < range.end {
             let start = at + 1;
@@ -116,6 +129,13 @@ impl Marking<'_> {
                 }
                 return;
             }
+            SyntaxKind::FuncCall if pictured(node) => {
+                let start = if self.text[..range.start].ends_with('#') { range.start - 1 } else { range.start };
+                if !self.touches(&(start..range.end)) {
+                    self.picture(start..range.end);
+                }
+                return;
+            }
             SyntaxKind::Label => self.style(range, Style { mono: true, color: Some(Color::Dim), ..Style::default() }),
             SyntaxKind::Ref => self.style(range, Style { color: Some(Color::Accent), ..Style::default() }),
             SyntaxKind::Link => self.style(range, Style { color: Some(Color::Accent), underline: Some(Color::Accent), ..Style::default() }),
@@ -169,10 +189,15 @@ impl Marking<'_> {
     }
 }
 
+fn pictured(node: &LinkedNode) -> bool {
+    let callee = node.children().next();
+    node.parent_kind() == Some(SyntaxKind::Markup) && callee.is_some_and(|callee| callee.kind() == SyntaxKind::Ident && matches!(callee.get().leaf_text().as_str(), "image" | "figure"))
+}
+
 /// How `text` looks, parsed as `root`, with the cursor or selection at `selected`, and the
 /// problems Typst found in it underlined.
-pub fn marks(text: &str, root: &SyntaxNode, selected: Range<usize>, page: &Page, problems: &[Problem]) -> Vec<Mark> {
-    let mut marking = Marking { text, selected, size: page.size, out: vec![] };
+pub fn marks(text: &str, root: &SyntaxNode, selected: Range<usize>, page: &Page, problems: &[Problem], folder: Option<&str>) -> Vec<Mark> {
+    let mut marking = Marking { text, selected, size: page.size, width: page.text_width, root: folder, out: vec![] };
     marking.walk(&LinkedNode::new(root));
     for problem in problems.iter().filter(|p| p.from <= p.to && p.to <= text.len()) {
         let (mut from, mut to) = (problem.from, problem.to);
@@ -203,7 +228,7 @@ mod tests {
     use super::*;
 
     fn looks(text: &str, at: usize) -> Vec<Mark> {
-        marks(text, &typst_syntax::parse(text), at..at, &crate::page::read(text), &[])
+        marks(text, &typst_syntax::parse(text), at..at, &crate::page::read(text), &[], None)
     }
 
     fn hidden(marks: &[Mark]) -> Vec<(usize, usize)> {
@@ -224,7 +249,7 @@ mod tests {
     fn math_over_lines_is_typeset_whole_on_its_first_and_the_rest_folded_away() {
         let text = "So\n$ a &= b \\\n  &= c $\nend";
         let all = looks(text, text.len());
-        assert!(all.iter().any(|m| m.from == 3 && m.to == 13 && m.look == Look::Typeset { source: "$ a &= b \\\n  &= c $".into() }));
+        assert!(all.iter().any(|m| m.from == 3 && m.to == 13 && m.look == Look::Typeset { source: "$ a &= b \\\n  &= c $".into(), root: None }));
         assert_eq!(hidden(&all), [(14, 22)]);
         assert!(all.iter().any(|m| (m.from, m.to) == (14, 22) && matches!(m.look, Look::Style(Style { size: Some(1), .. }))));
         assert!(looks(text, 5).iter().all(|m| !matches!(m.look, Look::Typeset { .. })), "written as it is where the cursor is");
@@ -240,7 +265,7 @@ mod tests {
     #[test]
     fn setting_up_recedes_and_problems_are_underlined() {
         let text = "#set page(margin: 1cm)\nHi";
-        let all = marks(text, &typst_syntax::parse(text), 25..25, &crate::page::read(text), &[Problem { from: 23, to: 23, message: "x".into(), error: true }]);
+        let all = marks(text, &typst_syntax::parse(text), 25..25, &crate::page::read(text), &[Problem { from: 23, to: 23, message: "x".into(), error: true }], None);
         assert!(matches!(&all[0], Mark { from: 0, to: 22, look: Look::Style(Style { mono: true, color: Some(Color::Dim), .. }) }));
         assert!(all.iter().any(|m| matches!(m, Mark { from: 23, to: 24, look: Look::Style(Style { underline: Some(Color::Danger), wavy: true, .. }) })));
         assert_eq!(words(&typst_syntax::parse("= Two words\n#set text(size: 2pt)\nand `raw` three $x$ more")), 5);

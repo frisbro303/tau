@@ -98,6 +98,7 @@ struct Job {
     slot: String,
     source: String,
     look: Look,
+    root: Option<std::path::PathBuf>,
 }
 
 #[derive(Default)]
@@ -235,7 +236,7 @@ fn piece(state: &mut State, name: String, typst: String, text: &str, writing: bo
         None => {
             PENDING.set(true);
             if state.asked.insert(key, ()).is_none() {
-                let job = Job { key, slot: name, source: typst, look: look.clone() };
+                let job = Job { key, slot: name, source: typst, look: look.clone(), root: None };
                 state.send.get_or_insert_with(start).send(job).ok();
             }
             last.map_or_else(|| if writing { Shown::Plain(text.to_string()) } else { Shown::Waiting(text.to_string()) }, Shown::Page)
@@ -394,7 +395,7 @@ fn start() -> Sender<Job> {
         while let Some(jobs) = next(&receive) {
             let mut woken = std::time::Instant::now();
             for job in jobs.into_iter().rev() {
-                let done = world.typeset(&job.source, &job.look);
+                let done = world.typeset_in(&job.source, &job.look, job.root.clone());
                 let mut state = state();
                 state.asked.remove(&job.key);
                 if let Some(old) = state.current.insert(job.slot, job.key)
@@ -433,14 +434,14 @@ fn next(receive: &Receiver<Job>) -> Option<Vec<Job>> {
 
 /// `source` (`$x^2$`, say) as it'll look in an editor: `size` pixels in `color`, at `scale`
 /// pixels to a pixel; none till it's typeset, or if it can't be.
-pub fn math(source: &str, size: f32, color: Hsla, scale: f32, t: &Theme) -> Option<Page> {
+pub fn math(source: &str, root: Option<&str>, size: f32, color: Hsla, scale: f32, t: &Theme) -> Option<Page> {
     let mut look = look(100., scale, 1., t);
     look.colors[0] = hex(color);
     look.math = (size * 100.).round() as u32;
     let mut state = state();
     let key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (source, &look).hash(&mut h);
+        (source, root, &look).hash(&mut h);
         h.finish()
     };
     match state.done.get(&key) {
@@ -448,7 +449,7 @@ pub fn math(source: &str, size: f32, color: Hsla, scale: f32, t: &Theme) -> Opti
         Some(Err(_)) => None,
         None => {
             if state.asked.insert(key, ()).is_none() {
-                let job = Job { key, slot: format!("math-{key}"), source: source.to_string(), look };
+                let job = Job { key, slot: format!("math-{key}"), source: source.to_string(), look, root: root.map(Into::into) };
                 state.send.get_or_insert_with(start).send(job).ok();
             }
             None
@@ -628,6 +629,13 @@ mod world {
                 Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
             })
             .collect()
+        }
+
+        pub fn typeset_in(&mut self, source: &str, look: &Look, root: Option<std::path::PathBuf>) -> Result<Page, String> {
+            self.root = root;
+            let page = self.typeset(source, look);
+            self.root = None;
+            page
         }
 
         /// `source`, typeset as `look` says, or why not.
