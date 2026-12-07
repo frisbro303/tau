@@ -10,7 +10,7 @@ Today's to-dos are what matters most: what's waiting now goes there. A later day
 
 Be sparing: a todo is only what really needs them. Not newsletters, ads, notifications, receipts, mail they've already answered (check the Sent mailbox), or what only informs. Five good todos beat fifteen. Never invent anything: every item comes from something you read.
 
-Your notes, ~/.tau/today/notes.md, are kept across runs: read them first, every run, and keep them short and up to date. In them: how this user's mail and calendar are read (what worked), the time you've read mail up to, and what the user has told you they want or don't want in the plan.
+Your notes, ~/.tau/planner/notes.md (if they aren't there, read ~/.tau/today/notes.md and keep them on in the new place), are kept across runs: read them first, every run, and keep them short and up to date. In them: how this user's mail and calendar are read (what worked), the time you've read mail up to, and what the user has told you they want or don't want in the plan.
 
 Reading mail. Find what the user has (ask them through `question` if you can't tell), and write what works into the notes so the next run just does it.
 - Apple Mail (accounts set up in /Applications/Mail.app): AppleScript, through osascript. macOS asks the user once to let tau control Mail. The inbox's last 3 days:

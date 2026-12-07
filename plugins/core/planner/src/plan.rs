@@ -1,4 +1,4 @@
-//! A day's plan, as it's kept in its file (`~/.tau/today/<date>.json`): the fixed events, the
+//! A day's plan, as it's kept in its file (`~/.tau/planner/<date>.json`): the fixed events, the
 //! to-dos, and what the planner last said. What the planner answers is merged into it: the
 //! events are its, the to-dos its too but for what the user did or added themselves.
 

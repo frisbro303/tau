@@ -17,12 +17,18 @@ fn started() -> Today {
 }
 
 fn path(day: i64) -> String {
-    format!("~/.tau/today/{}.json", iso(day))
+    format!("~/.tau/planner/{}.json", iso(day))
 }
 
 /// Day `day`'s plan read: `text`, or none.
 fn read(today: &mut Today, day: i64, text: Option<&str>) -> Vec<Cmd> {
-    today.update(Msg::Read { path: path(day), text: text.map(Into::into).ok_or_else(|| "No such file".to_string()) }, 0)
+    match text {
+        Some(text) => today.update(Msg::Read { path: path(day), text: Ok(text.into()) }, 0),
+        None => {
+            today.update(Msg::Read { path: path(day), text: Err("No such file".into()) }, 0);
+            today.update(Msg::Read { path: format!("~/.tau/today/{}.json", iso(day)), text: Err("No such file".into()) }, 0)
+        }
+    }
 }
 
 /// The week's plans read, none there: what comes of the last.
@@ -153,7 +159,9 @@ fn a_chat_adds_to_the_plan_of_today_or_another_day() {
     assert!(written(&wrote, MONDAY).unwrap().contains("Dentist"), "once today's plan is read");
     assert!(today.plans[&MONDAY].fixed[0].mine);
     let later = today.update(Msg::Props(json!({ "add": { "title": "Pay rent", "date": "2027-01-20" } })), 0);
-    assert!(later.contains(&Cmd::Read("~/.tau/today/2027-01-20.json".into())));
+    assert!(later.contains(&Cmd::Read("~/.tau/planner/2027-01-20.json".into())));
+    let older = today.update(Msg::Read { path: "~/.tau/planner/2027-01-20.json".into(), text: Err("No such file".into()) }, 0);
+    assert!(older.contains(&Cmd::Read("~/.tau/today/2027-01-20.json".into())), "not moved yet: read where it was");
     let wrote = today.update(Msg::Read { path: "~/.tau/today/2027-01-20.json".into(), text: Err("No such file".into()) }, 0);
     assert!(wrote.iter().any(|cmd| matches!(cmd, Cmd::Write { path, text } if path.ends_with("2027-01-20.json") && text.contains("Pay rent") && text.contains("\"mine\": true"))));
     let planned = plan::Day { fixed: vec![plan::Fixed { title: "Standup".into(), start: Some("09:00".into()), ..plan::Fixed::default() }], ..plan::Day::default() };

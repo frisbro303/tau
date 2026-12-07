@@ -18,7 +18,9 @@ use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Hear
 use tau_sdk::{App, block};
 
 const PLANNER: u32 = 1;
-const FOLDER: &str = "~/.tau/today";
+const FOLDER: &str = "~/.tau/planner";
+/// Where the plans were kept when the Planner was called Today: a day not yet moved is read there.
+const BEFORE: &str = "~/.tau/today";
 /// How often it looks at the time, and how long between the planner's looks through the day.
 const TICK: u64 = 5 * 60 * 1000;
 const EVERY: i64 = 2 * 3600;
@@ -82,7 +84,7 @@ impl App for Today {
             name: "add".into(),
             description: "Put something in the user's day plan, in tau's Planner session: a to-do (a reply to write, a call to make), or, \
                           with `kind: fixed` or an `end`, something at a set time (a meeting, an appointment). For when the user asks to \
-                          add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/today/<YYYY-MM-DD>.json, to \
+                          add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/planner/<YYYY-MM-DD>.json, to \
                           read when they ask what's on it, never to edit: move or take things off with `planner_move`."
                 .into(),
             input: json!({
@@ -162,7 +164,11 @@ impl App for Today {
             Msg::Woke(tag) if tag == "tick" => out.extend([Cmd::Clock, Cmd::Wake { after: TICK, tag: "tick".into() }]),
             Msg::Grants(grants) => self.able = [Grant::Models, Grant::Tools, Grant::Files].iter().all(|grant| grants.contains(grant)),
             Msg::Read { path, text } => {
-                if let Some(day) = self.reading.iter().copied().find(|day| path == file(*day)) {
+                if text.is_err()
+                    && let Some(day) = self.reading.iter().copied().find(|day| path == file(*day))
+                {
+                    out.push(Cmd::Read(before(day)));
+                } else if let Some(day) = self.reading.iter().copied().find(|day| path == file(*day) || path == before(*day)) {
                     self.reading.remove(&day);
                     let plan = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Plan { date: iso(day), ..Plan::default() });
                     self.plans.insert(day, plan);
@@ -213,6 +219,10 @@ impl App for Today {
 /// Where day `day`'s plan is kept.
 fn file(day: i64) -> String {
     format!("{FOLDER}/{}.json", iso(day))
+}
+
+fn before(day: i64) -> String {
+    format!("{BEFORE}/{}.json", iso(day))
 }
 
 /// A model asked for something in the plan: it's given to the session, where it is.
