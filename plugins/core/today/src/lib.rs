@@ -2,7 +2,8 @@
 //! planner, in the background. Each day's fixed events (meetings, appointments) and to-dos (mail
 //! to answer, say), found in the user's mail and calendar (`guide`), as a file a day (`plan`).
 //! Tau runs it from the start, out of sight: it plans each morning from six by itself, and looks
-//! again every two hours through the day, on Sonnet. The user goes from day to day (‹ ›, ← →).
+//! again every two hours through the day, on Sonnet. The user goes from day to day (‹ ›, ← →),
+//! and through the to-dos (↑ ↓, j k), checking them off (space, ↵).
 //! What they check off or add stays theirs. Any chat adds to the plan (`today_add`) and tells the planner what the user says
 //! (`today_tell`): the session's told where it is (`Props`).
 
@@ -62,6 +63,8 @@ pub struct Today {
     /// What's been asked for from a chat, not yet in its day's plan.
     asked: Vec<Value>,
     moving: Vec<Value>,
+    /// The to-do picked with the keyboard, by its id.
+    picked: Option<String>,
 }
 
 impl App for Today {
@@ -172,6 +175,16 @@ impl App for Today {
                 Key::Left | Key::Char('h') => self.pressed("earlier", &mut out),
                 Key::Right | Key::Char('l') => self.pressed("later", &mut out),
                 Key::Char('t') => self.pressed("today", &mut out),
+                Key::Down | Key::Char('j') => self.pick(1),
+                Key::Up | Key::Char('k') => self.pick(-1),
+                Key::FastDown | Key::Char('G') => self.pick(isize::MAX),
+                Key::FastUp | Key::Char('g') => self.pick(isize::MIN),
+                Key::Escape => self.picked = None,
+                Key::Enter | Key::Char(' ') | Key::Char('x') => {
+                    if let Some(id) = self.picked.clone() {
+                        self.pressed(&format!("toggle:{id}"), &mut out);
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -461,6 +474,7 @@ impl Today {
         };
         if let Some(day) = go {
             self.shown = Some(day).filter(|day| Some(*day) != self.day);
+            self.picked = None;
             return self.load(day, out);
         }
         match what {
@@ -473,6 +487,23 @@ impl Today {
             }
             _ => {}
         }
+    }
+
+    /// The keyboard's pick moved `by` to-dos, held at the ends; from none, down picks the first
+    /// and up the last.
+    fn pick(&mut self, by: isize) {
+        let Some(plan) = self.showing().and_then(|shown| self.plans.get(&shown)) else { return };
+        let last = plan.todos.len() as isize - 1;
+        if last < 0 {
+            self.picked = None;
+            return;
+        }
+        let at = match self.picked.as_ref().and_then(|id| plan.todos.iter().position(|todo| &todo.id == id)) {
+            Some(at) => (at as isize).saturating_add(by).clamp(0, last),
+            None if by > 0 => 0,
+            None => last,
+        };
+        self.picked = Some(plan.todos[at as usize].id.clone());
     }
 
     fn write(&self, day: i64, out: &mut Vec<Cmd>) {
@@ -582,15 +613,17 @@ impl Today {
                 what = what.child(text(about.join(" · ")).size(12).color(Color::Dim));
             }
             let when: Vec<String> = todo.at.iter().cloned().chain(todo.minutes.map(|minutes| format!("{minutes} min"))).collect();
+            let picked = self.picked.as_ref() == Some(&todo.id);
             let row = div()
                 .row()
                 .gap(10)
                 .center()
                 .pad(10, 4)
                 .round(4)
+                .fill(picked.then_some(Color::Surface))
                 .hover(Color::Surface)
                 .press(format!("toggle:{}", todo.id))
-                .child(text(if todo.done { "✓" } else { "○" }).width(16).color(if todo.done { Color::Success } else { Color::Muted }))
+                .child(text(if todo.done { "✓" } else { "○" }).width(16).color(if picked { Color::Accent } else if todo.done { Color::Success } else { Color::Muted }))
                 .child(what)
                 .child(text(when.join(" · ")).color(Color::Dim));
             section = section.child(row);

@@ -98,6 +98,29 @@ fn the_user_goes_from_day_to_day() {
 }
 
 #[test]
+fn the_keyboard_goes_through_the_todos_and_checks_them_off() {
+    let mut today = started();
+    today.update(at(22), 0);
+    read(&mut today, MONDAY, Some(r#"{"date": "2026-12-07", "todos": [{"id": "a", "title": "A"}, {"id": "b", "title": "B"}, {"id": "c", "title": "C"}]}"#));
+    let key = |today: &mut Today, key| today.update(Msg::Key { field: None, key }, 0);
+    key(&mut today, Key::Up);
+    assert_eq!(today.picked.as_deref(), Some("c"), "from none, up picks the last");
+    key(&mut today, Key::Char('g'));
+    key(&mut today, Key::Char('k'));
+    assert_eq!(today.picked.as_deref(), Some("a"), "held at the top");
+    key(&mut today, Key::Down);
+    let wrote = key(&mut today, Key::Char(' '));
+    assert!(written(&wrote, MONDAY).is_some() && today.plans[&MONDAY].todos[1].done);
+    key(&mut today, Key::Enter);
+    assert!(!today.plans[&MONDAY].todos[1].done, "and back");
+    key(&mut today, Key::Escape);
+    assert!(key(&mut today, Key::Enter).is_empty() && today.picked.is_none());
+    key(&mut today, Key::Char('j'));
+    key(&mut today, Key::Right);
+    assert!(today.picked.is_none(), "another day, nothing picked");
+}
+
+#[test]
 fn what_a_chat_tells_the_planner_has_it_plan_again() {
     let called = Today::default().update(Msg::Call { tool: "tell".into(), input: json!({ "said": "I read mail in Gmail" }) }, 3);
     let Cmd::Start { props, .. } = &called[0] else { panic!("{called:?}") };
