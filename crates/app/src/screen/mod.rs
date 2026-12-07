@@ -468,8 +468,8 @@ impl Render for Tau {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let root = self.tree.root();
-        let view = self.tree.shown().and_then(|shown| self.tree.get(shown)).map_or("", |shown| shown.plugin());
-        crate::zoom::view(view);
+        let shown = self.tree.shown().unwrap_or(root);
+        crate::zoom::show(shown, self.tree.get(shown).and_then(|instance| instance.session()));
         crate::zoom::apply(window);
         let width = f32::from(window.viewport_size().width);
         self.prepare(root, width, window, cx);
