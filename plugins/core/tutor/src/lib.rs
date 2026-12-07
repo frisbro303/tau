@@ -27,6 +27,7 @@ pub mod course;
 pub mod fsrs;
 mod grader;
 mod guide;
+pub mod map;
 pub mod look;
 pub mod page;
 mod pace;
@@ -96,6 +97,7 @@ pub struct Tutor {
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
     folded: BTreeSet<String>,
+    map: Option<String>,
 }
 
 impl App for Tutor {
@@ -421,6 +423,17 @@ impl Tutor {
             courses.push(course);
         }
         courses.sort_by(|a, b| a.shelved().cmp(&b.shelved()));
+        let maps: BTreeSet<String> = courses.iter().map(|course| if course.outline.group.is_empty() { course.folder.clone() } else { course.outline.group.clone() }).collect();
+        let mut missing: Vec<(String, String)> = vec![];
+        for map in &maps {
+            let members = map::members(&courses, map);
+            missing.extend(map::unresolved(&members).into_iter().map(|(at, problem)| (members[at].folder.clone(), problem)));
+        }
+        for (folder, problem) in missing {
+            if let Some(course) = courses.iter_mut().find(|course| course.folder == folder) {
+                course.problems.push(problem);
+            }
+        }
         self.courses = courses;
         self.loaded = true;
         if self.able {
@@ -499,7 +512,20 @@ impl Tutor {
             "more" if arg.is_empty() => self.more(out),
             "budget" => self.budget(arg.parse().unwrap_or(0), out),
             "more" => self.begin(Some(arg.to_string()), true, out),
-            "desk" => self.desk(out),
+            "desk" => {
+                self.map = None;
+                self.desk(out)
+            }
+            "map" => {
+                self.map = Some(arg.to_string());
+                self.sheet = None;
+                out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+            }
+            "spot" => {
+                if let Some((folder, id)) = arg.split_once('|') {
+                    self.browse(folder.to_string(), id.to_string(), out);
+                }
+            }
             "group" => {
                 if !self.folded.remove(arg) {
                     self.folded.insert(arg.to_string());
@@ -524,6 +550,11 @@ impl Tutor {
     /// A key, with no field taking it: on the desk, or on a slide.
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         match (&self.sheet, key) {
+            (None, Key::Escape) if self.map.is_some() => {
+                self.map = None;
+                out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+            }
+            (None, _) if self.map.is_some() => {}
             (None, Key::Enter) if self.due() > 0 => self.begin(None, false, out),
             (None, Key::Enter) => {
                 if let Some(folder) = self.courses.iter().find(|course| self.room_for(course)).map(|course| course.folder.clone()) {

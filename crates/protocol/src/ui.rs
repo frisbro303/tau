@@ -46,6 +46,55 @@ pub enum Node {
     Child { id: String },
     /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
     Blocks { empty: Option<Box<Node>> },
+    Graph(Graph),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Graph {
+    pub id: String,
+    pub height: Option<u16>,
+    pub dots: Vec<Dot>,
+    pub lines: Vec<Line>,
+    pub areas: Vec<Area>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dot {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub color: Color,
+    #[serde(default)]
+    pub hollow: bool,
+    pub name: String,
+    #[serde(default)]
+    pub named: bool,
+    pub press: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub from: usize,
+    pub to: usize,
+    pub color: Color,
+    #[serde(default)]
+    pub arrow: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub name: String,
+    pub level: u8,
+    pub color: Color,
+}
+
+impl Dot {
+    pub fn new(x: f32, y: f32, r: f32, color: Color, name: impl Into<String>) -> Self {
+        Self { x, y, r, color, hollow: false, name: name.into(), named: false, press: None }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -211,6 +260,12 @@ impl From<Div> for Node {
     }
 }
 
+impl From<Graph> for Node {
+    fn from(graph: Graph) -> Node {
+        Node::Graph(graph)
+    }
+}
+
 impl From<Text> for Node {
     fn from(text: Text) -> Node {
         Node::Text(text)
@@ -224,7 +279,7 @@ impl Node {
         match self {
             Node::Div(div) => div.grow,
             Node::Text(text) => text.grow,
-            Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } => true,
+            Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } | Node::Graph(_) => true,
             Node::Clock { .. } => false,
         }
     }

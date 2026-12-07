@@ -1,0 +1,331 @@
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+
+use gpui::{
+    AnyElement, BorderStyle, Bounds, Context, CursorStyle, DispatchPhase, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    Point, ScrollWheelEvent, SharedString, TextRun, Window, canvas, font, point, prelude::*, quad, size,
+};
+use tau_protocol::{Dot, Graph, Line};
+
+use crate::nodes::{Host, color};
+use crate::theme::Theme;
+use crate::zoom::px;
+
+#[derive(Clone, Copy)]
+struct Fit {
+    center: (f32, f32),
+    mid: (f32, f32),
+    scale: f32,
+}
+
+impl Fit {
+    fn at(&self, view: &View, x: f32, y: f32) -> (f32, f32) {
+        let s = self.scale * view.zoom;
+        (self.center.0 + (x - self.mid.0) * s + view.pan.0, self.center.1 + (y - self.mid.1) * s + view.pan.1)
+    }
+}
+
+struct View {
+    zoom: f32,
+    pan: (f32, f32),
+    hover: Option<usize>,
+    down: Option<(f32, f32)>,
+    last: (f32, f32),
+    dragged: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { zoom: 1., pan: (0., 0.), hover: None, down: None, last: (0., 0.), dragged: false }
+    }
+}
+
+thread_local! {
+    static VIEWS: RefCell<HashMap<(u64, String), View>> = RefCell::new(HashMap::new());
+}
+
+fn with<R>(key: &(u64, String), f: impl FnOnce(&mut View) -> R) -> R {
+    VIEWS.with(|v| f(v.borrow_mut().entry(key.clone()).or_default()))
+}
+
+fn xy(p: Point<Pixels>) -> (f32, f32) {
+    (f32::from(p.x), f32::from(p.y))
+}
+
+fn extent(graph: &Graph) -> ((f32, f32), (f32, f32)) {
+    let things = graph.dots.iter().map(|d| (d.x, d.y, d.r)).chain(graph.areas.iter().map(|a| (a.x, a.y, a.r)));
+    let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    for (x, y, r) in things {
+        lo = (lo.0.min(x - r), lo.1.min(y - r));
+        hi = (hi.0.max(x + r), hi.1.max(y + r));
+    }
+    if lo.0 > hi.0 { ((0., 0.), (1., 1.)) } else { (lo, hi) }
+}
+
+fn fit(graph: &Graph, bounds: Bounds<Pixels>) -> Fit {
+    let ((x0, y0), (x1, y1)) = extent(graph);
+    let (w, h) = (f32::from(bounds.size.width).max(1.), f32::from(bounds.size.height).max(1.));
+    let scale = 0.94 * (w / (x1 - x0).max(1e-3)).min(h / (y1 - y0).max(1e-3));
+    let center = (f32::from(bounds.origin.x) + w / 2., f32::from(bounds.origin.y) + h / 2.);
+    Fit { center, mid: ((x0 + x1) / 2., (y0 + y1) / 2.), scale }
+}
+
+fn under(graph: &Graph, fit: &Fit, view: &View, at: (f32, f32)) -> Option<usize> {
+    let s = fit.scale * view.zoom;
+    graph
+        .dots
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (x, y) = fit.at(view, d.x, d.y);
+            (i, ((x - at.0).powi(2) + (y - at.1).powi(2)).sqrt() - (d.r * s).max(3.))
+        })
+        .filter(|(_, away)| *away < 5.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+fn faint(c: Hsla, by: f32) -> Hsla {
+    Hsla { a: c.a * by, ..c }
+}
+
+fn circle(x: f32, y: f32, r: f32, fill: Hsla, border: f32, edge: Hsla) -> gpui::PaintQuad {
+    let bounds = Bounds::new(point(gpui::px(x - r), gpui::px(y - r)), size(gpui::px(2. * r), gpui::px(2. * r)));
+    quad(bounds, gpui::px(r), fill, gpui::px(border), edge, BorderStyle::Solid)
+}
+
+fn segment(window: &mut Window, from: (f32, f32), to: (f32, f32), width: f32, c: Hsla) {
+    let mut path = PathBuilder::stroke(gpui::px(width));
+    path.move_to(point(gpui::px(from.0), gpui::px(from.1)));
+    path.line_to(point(gpui::px(to.0), gpui::px(to.1)));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, c);
+    }
+}
+
+struct Label {
+    text: SharedString,
+    at: (f32, f32),
+    size: f32,
+    color: Hsla,
+    behind: Option<Hsla>,
+}
+
+fn label(label: Label, ui: &SharedString, window: &mut Window, cx: &mut gpui::App) {
+    let run = TextRun { len: label.text.len(), font: font(ui.clone()), color: label.color, background_color: None, underline: None, strikethrough: None };
+    let shaped = window.text_system().shape_line(label.text, gpui::px(label.size), &[run], None);
+    let width = f32::from(shaped.width);
+    let line = label.size * 1.3;
+    let origin = (label.at.0 - width / 2., label.at.1 - line / 2.);
+    if let Some(behind) = label.behind {
+        let bounds = Bounds::new(point(gpui::px(origin.0 - 4.), gpui::px(origin.1)), size(gpui::px(width + 8.), gpui::px(line)));
+        window.paint_quad(quad(bounds, gpui::px(4.), behind, gpui::px(0.), behind, BorderStyle::Solid));
+    }
+    shaped.paint(point(gpui::px(origin.0), gpui::px(origin.1)), gpui::px(line), window, cx).ok();
+}
+
+struct Colors {
+    dots: Vec<Hsla>,
+    lines: Vec<Hsla>,
+    areas: Vec<Hsla>,
+    text: Hsla,
+    muted: Hsla,
+    behind: Hsla,
+    accent: Hsla,
+    ui: SharedString,
+}
+
+pub fn draw<V: Host>(graph: &Graph, at: u64, theme: &Theme, cx: &mut Context<V>) -> AnyElement {
+    let key = (at, graph.id.clone());
+    let presses: Vec<Option<String>> = graph.dots.iter().map(|d| d.press.clone()).collect();
+    let clicked = {
+        let key = key.clone();
+        cx.listener(move |this: &mut V, _: &gpui::ClickEvent, window, cx| {
+            let press = with(&key, |v| if v.dragged { None } else { v.hover });
+            if let Some(press) = press.and_then(|i| presses.get(i).cloned().flatten()) {
+                this.press(at, press, window, cx);
+            }
+        })
+    };
+    let colors = Colors {
+        dots: graph.dots.iter().map(|d| color(d.color, theme)).collect(),
+        lines: graph.lines.iter().map(|l| color(l.color, theme)).collect(),
+        areas: graph.areas.iter().map(|a| color(a.color, theme)).collect(),
+        text: theme.foreground,
+        muted: theme.muted_foreground,
+        behind: faint(theme.background, 0.85),
+        accent: theme.accent,
+        ui: theme.ui_font.clone(),
+    };
+    let graph = graph.clone();
+    let painted = canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| paint(&graph, &key, &colors, bounds, hitbox, window, cx),
+    )
+    .size_full();
+    let base = gpui::div().id(("graph", at)).w_full().overflow_hidden().on_click(clicked).child(painted);
+    base.flex_1().min_h(px(200.)).into_any_element()
+}
+
+pub fn sized<V: Host>(graph: &Graph, at: u64, theme: &Theme, cx: &mut Context<V>) -> AnyElement {
+    match graph.height {
+        Some(height) => gpui::div().w_full().h(px(f32::from(height))).flex().flex_col().child(draw(graph, at, theme, cx)).into_any_element(),
+        None => draw(graph, at, theme, cx),
+    }
+}
+
+fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pixels>, hitbox: gpui::Hitbox, window: &mut Window, cx: &mut gpui::App) {
+    let fit = fit(graph, bounds);
+    let zoom = crate::zoom::get();
+    let (view_zoom, pan, hover) = with(key, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
+    let view = View { zoom: view_zoom, pan, hover, ..View::default() };
+    let s = fit.scale * view.zoom;
+    let near: BTreeSet<usize> = match hover {
+        Some(h) => graph.lines.iter().filter_map(|l| if l.from == h { Some(l.to) } else if l.to == h { Some(l.from) } else { None }).chain([h]).collect(),
+        None => BTreeSet::new(),
+    };
+    let lit = |i: usize| hover.is_none() || near.contains(&i);
+    window.set_cursor_style(
+        match hover.and_then(|h| graph.dots[h].press.as_ref()) {
+            Some(_) => CursorStyle::PointingHand,
+            None => CursorStyle::Arrow,
+        },
+        &hitbox,
+    );
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        for (area, c) in graph.areas.iter().zip(&colors.areas) {
+            let (x, y) = fit.at(&view, area.x, area.y);
+            let dim = if hover.is_some() { 0.5 } else { 1. };
+            window.paint_quad(circle(x, y, area.r * s, faint(*c, 0.05 * dim), 1., faint(*c, 0.35 * dim)));
+        }
+        for (line, c) in graph.lines.iter().zip(&colors.lines) {
+            let (Some(a), Some(b)) = (graph.dots.get(line.from), graph.dots.get(line.to)) else { continue };
+            let touches = hover.is_some_and(|h| line.from == h || line.to == h);
+            let (c, width) = match (hover, touches) {
+                (None, _) => (faint(*c, 0.45), 1.),
+                (Some(_), true) => (colors.accent, 1.6),
+                (Some(_), false) => (faint(*c, 0.12), 1.),
+            };
+            draw_line(window, &fit, &view, a, b, line, s, c, width);
+        }
+        for (i, (dot, c)) in graph.dots.iter().zip(&colors.dots).enumerate() {
+            let (x, y) = fit.at(&view, dot.x, dot.y);
+            let r = (dot.r * s).max(2.5);
+            let by = if lit(i) { 1. } else { 0.2 };
+            let ring = if Some(i) == hover { 2.5 } else { 1.5 };
+            match dot.hollow {
+                true => window.paint_quad(circle(x, y, r, faint(*c, 0.12 * by), ring, faint(*c, by))),
+                false => window.paint_quad(circle(x, y, r, faint(*c, by), if Some(i) == hover { 2. } else { 0. }, colors.text)),
+            }
+        }
+        for (area, c) in graph.areas.iter().zip(&colors.areas) {
+            let (x, y) = fit.at(&view, area.x, area.y);
+            let r = area.r * s;
+            let size = [17., 14., 12., 11.][usize::from(area.level).min(3)] * zoom;
+            if r < size * 2.5 {
+                continue;
+            }
+            let c = if area.level == 0 { colors.text } else { faint(*c, 0.9) };
+            let c = if hover.is_some() { faint(c, 0.5) } else { c };
+            label(Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: None }, &colors.ui, window, cx);
+        }
+        for (i, dot) in graph.dots.iter().enumerate() {
+            let shown = Some(i) == hover || (hover.is_some() && near.contains(&i)) || (hover.is_none() && dot.named);
+            if !shown || dot.name.is_empty() {
+                continue;
+            }
+            let (x, y) = fit.at(&view, dot.x, dot.y);
+            let r = (dot.r * s).max(2.5);
+            let size = if Some(i) == hover { 13. } else { 11.5 } * zoom;
+            let color = if Some(i) == hover { colors.text } else { colors.muted };
+            label(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color, behind: Some(colors.behind) }, &colors.ui, window, cx);
+        }
+    });
+    listen(graph, key, fit, hitbox, window);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line(window: &mut Window, fit: &Fit, view: &View, a: &Dot, b: &Dot, line: &Line, s: f32, c: Hsla, width: f32) {
+    let (from, to) = (fit.at(view, a.x, a.y), fit.at(view, b.x, b.y));
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 1. {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let start = (from.0 + ux * a.r * s, from.1 + uy * a.r * s);
+    let end = (to.0 - ux * (b.r * s).max(2.5), to.1 - uy * (b.r * s).max(2.5));
+    segment(window, start, end, width, c);
+    if line.arrow {
+        let head = 6.;
+        for side in [-1., 1.] {
+            let back = (end.0 - ux * head - side * uy * head * 0.5, end.1 - uy * head + side * ux * head * 0.5);
+            segment(window, end, back, width, c);
+        }
+    }
+}
+
+fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, window: &mut Window) {
+    {
+        let (key, hitbox) = (key.clone(), hitbox.clone());
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
+            if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !hitbox.is_hovered(window) {
+                return;
+            }
+            let at = xy(e.position);
+            with(&key, |v| {
+                v.down = Some(at);
+                v.last = at;
+                v.dragged = false;
+            });
+        });
+    }
+    {
+        let (key, hitbox, graph) = (key.clone(), hitbox.clone(), graph.clone());
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let at = xy(e.position);
+            let changed = with(&key, |v| {
+                if let (Some(down), Some(MouseButton::Left)) = (v.down, e.pressed_button) {
+                    v.pan = (v.pan.0 + at.0 - v.last.0, v.pan.1 + at.1 - v.last.1);
+                    v.last = at;
+                    v.dragged |= (at.0 - down.0).abs() + (at.1 - down.1).abs() > 4.;
+                    return true;
+                }
+                let hover = if hitbox.is_hovered(window) { under(&graph, &fit, v, at) } else { None };
+                std::mem::replace(&mut v.hover, hover) != hover
+            });
+            if changed {
+                window.refresh();
+            }
+        });
+    }
+    {
+        let key = key.clone();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {
+            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                with(&key, |v| v.down = None);
+            }
+        });
+    }
+    {
+        let key = key.clone();
+        window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, _| {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            let dy = f32::from(e.delta.pixel_delta(gpui::px(16.)).y);
+            let at = xy(e.position);
+            with(&key, |v| {
+                let s = fit.scale * v.zoom;
+                let world = ((at.0 - fit.center.0 - v.pan.0) / s, (at.1 - fit.center.1 - v.pan.1) / s);
+                v.zoom = (v.zoom * (dy * 0.004).exp()).clamp(0.4, 16.);
+                let s = fit.scale * v.zoom;
+                v.pan = (at.0 - fit.center.0 - world.0 * s, at.1 - fit.center.1 - world.1 * s);
+            });
+            window.refresh();
+        });
+    }
+}

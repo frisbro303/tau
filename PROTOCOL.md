@@ -96,6 +96,10 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
 - `Typst { source, whole }`: typeset, in the theme's colors as `tau.accent`, `tau.passed` and
   so on. A reply (not `whole`) is shown as far as it compiles while it's written; code and
   diffs are Typst too, written by the plugin.
+- `Graph`: dots, lines between them and areas around them, placed by the plugin and fitted
+  by tau to the room there is; the user pans by dragging and zooms by scrolling. Over a dot,
+  it and the dots joined to it are bright and named, the rest faint; a dot with a `press` is
+  told as `Pressed` when it's clicked.
 - `Clock { since }`: the time since then, ticking. `Field { id, placeholder }`: a line to
   type in. `Child { id }` and `Blocks { empty }`: where a child and the transcript go.
 - `Editor`: text to write, many lines, in a column like a page's (`width`, `page`, `font`,

@@ -96,6 +96,8 @@ pub struct Entry {
     #[serde(default)]
     pub points: Vec<String>,
     pub cite: Option<Cite>,
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 /// The id of a concept's card as written.
@@ -112,6 +114,7 @@ pub struct Concept {
     pub heading: String,
     pub cites: Vec<Cite>,
     pub slide: String,
+    pub needs: Vec<String>,
 }
 
 impl Concept {
@@ -128,6 +131,7 @@ impl Concept {
                 heading: lesson.title.clone(),
                 cites: lesson.cites.clone(),
                 slide: slide.to_string(),
+                needs: entry.needs,
             })
             .collect()
     }

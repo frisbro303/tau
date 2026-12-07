@@ -87,6 +87,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
         Node::Editor(look) => host.field(place.at, &look.id),
         Node::Child { id } => host.child(place.at, id, theme, window, cx),
         Node::Blocks { .. } => host.blocks(place.at),
+        Node::Graph(graph) => crate::graph::sized(graph, place.at, theme, cx),
     }
 }
 

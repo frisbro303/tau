@@ -124,6 +124,52 @@ fn a_group_of_courses_is_shown_together_and_can_be_folded_to_its_heading() {
 }
 
 #[test]
+fn a_groups_map_shows_its_concepts_and_what_they_need_and_opens_their_slides() {
+    let (mut tutor, _) = Tutor::init(Flags::default());
+    tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    let names = ["first", "second"];
+    let folders = Ok(names.iter().map(|name| File { name: (*name).into(), folder: true, modified: 0 }).collect());
+    tutor.update(Msg::Listed { path: HOME.into(), files: folders }, 0);
+    for (name, title) in [("first", "1 · Basics"), ("second", "2 · Further")] {
+        let folder = format!("{HOME}/{name}");
+        let mut course = files();
+        course[0].1 = json!({ "title": title, "group": "A book", "slides": ["group"] }).to_string();
+        if name == "second" {
+            let mut slide: serde_json::Value = serde_json::from_str(&concept()).unwrap();
+            slide["concepts"][1]["needs"] = json!(["assoc", "first/assoc"]);
+            slide["concepts"][0]["needs"] = json!(["nowhere"]);
+            course[2].1 = slide.to_string();
+        }
+        tutor.update(Msg::Listed { path: folder.clone(), files: Ok(course.iter().map(|(name, _)| file(name, 1)).collect()) }, 0);
+        for (name, text) in &course {
+            tutor.update(Msg::Read { path: format!("{folder}/{name}"), text: Ok(text.clone()) }, 0);
+        }
+    }
+    assert!(tutor.courses[1].problems.iter().any(|problem| problem.contains("nowhere")), "a need that isn't a concept is a problem");
+    tutor.update(Msg::Pressed("map:A book".into()), 0);
+    let view = tutor.view();
+    let graph = format!("{:?}", view.ui);
+    assert!(graph.contains("Graph") && view.title.contains("Map"));
+    let Some(tau_protocol::Node::Div(page)) = view.ui else { panic!() };
+    let found = page.children.iter().find_map(|node| match node {
+        tau_protocol::Node::Graph(graph) => Some(graph.clone()),
+        _ => None,
+    });
+    let graph = found.expect("a graph");
+    assert_eq!(graph.dots.len(), 4);
+    assert_eq!(graph.lines.len(), 2, "within the course, and from the one before");
+    assert!(graph.dots.iter().all(|a| graph.dots.iter().filter(|b| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt() < 2. * a.r).count() == 1), "apart");
+    assert_eq!(graph.areas.iter().filter(|area| area.level == 0).count(), 2, "a circle a course");
+    let press = graph.dots.iter().find(|dot| dot.name == "The identity is unique" && dot.press.as_deref().is_some_and(|p| p.contains("second"))).and_then(|dot| dot.press.clone()).unwrap();
+    tutor.update(Msg::Pressed(press), 0);
+    assert!(format!("{:?}", tutor.view().ui).contains("Back to the map"), "its slide, to read");
+    tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    assert!(tutor.sheet.is_none() && tutor.view().title.contains("Map"), "back to the map");
+    tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    assert!(tutor.map.is_none() && format!("{:?}", tutor.view().blocks).contains("A book"), "then the desk");
+}
+
+#[test]
 fn a_course_changed_on_disk_is_read_again_and_reviews_made_meanwhile_are_kept() {
     let mut tutor = opened(vec![]);
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);

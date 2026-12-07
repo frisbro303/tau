@@ -41,6 +41,7 @@ pub struct Sheet {
     pub book: Option<String>,
     /// The question on the card in front: as written, or as written for this review.
     pub asking: Option<Card>,
+    pub browsing: bool,
 }
 
 /// What a character is, for moving by words as Helix does: a word is a run of one kind.
@@ -173,7 +174,8 @@ impl Tutor {
         }
         let target = self.shelf()[to as usize].id.clone();
         let lesson = |id: &str| self.place().and_then(|(folder, _)| self.course(folder)).and_then(|course| Some(course.concept(id)?.1.lesson.clone()));
-        if !on_card && lesson(&target) == lesson(&id) {
+        let browsing = self.sheet.as_ref().is_some_and(|sheet| sheet.browsing);
+        if !on_card && !browsing && lesson(&target) == lesson(&id) {
             return self.close(out);
         }
         if let Some(sheet) = &mut self.sheet {
@@ -183,7 +185,20 @@ impl Tutor {
     }
 
     /// Back from the slides read to what's in front, as it was left.
+    pub(crate) fn browse(&mut self, folder: String, id: String, out: &mut Vec<Cmd>) {
+        if self.course(&folder).and_then(|course| course.concept(&id)).is_none() {
+            return;
+        }
+        self.sheet = Some(Sheet { course: Some(folder.clone()), current: Some(Item::Slide(folder, id.clone())), book: Some(id), browsing: true, ..Sheet::default() });
+        out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+    }
+
     pub(crate) fn close(&mut self, out: &mut Vec<Cmd>) {
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.browsing) {
+            self.sheet = None;
+            out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+            return;
+        }
         let Some(sheet) = &mut self.sheet else { return };
         if sheet.book.take().is_none() {
             return;

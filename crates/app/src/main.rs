@@ -10,6 +10,7 @@
 //! - [`theme`]: colors and fonts
 //! - [`zoom`]: everything bigger or smaller
 
+mod graph;
 mod nodes;
 mod packages;
 mod pick;
