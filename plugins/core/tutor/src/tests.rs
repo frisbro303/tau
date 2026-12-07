@@ -96,7 +96,7 @@ fn courses_are_read_from_their_folders_and_shown_on_the_desk() {
 }
 
 #[test]
-fn a_group_of_courses_is_shown_together_and_can_be_folded_to_the_one_under_way() {
+fn a_group_of_courses_is_shown_together_and_can_be_folded_to_its_heading() {
     let (mut tutor, _) = Tutor::init(Flags::default());
     tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
     let names = ["first", "second", "alone"];
@@ -116,7 +116,8 @@ fn a_group_of_courses_is_shown_together_and_can_be_folded_to_the_one_under_way()
     let shown = format!("{:?}", tutor.view().blocks);
     assert!(shown.contains("A book") && shown.contains("0 of 2 courses") && shown.contains("1 · Basics") && shown.contains("2 · Further") && shown.contains("Zebras"), "all its courses at first");
     tutor.update(Msg::Pressed("group:A book".into()), 0);
-    assert!(!format!("{:?}", tutor.view().blocks).contains("2 · Further"), "folded to the one under way");
+    let folded = format!("{:?}", tutor.view().blocks);
+    assert!(folded.contains("A book") && !folded.contains("1 · Basics") && !folded.contains("2 · Further") && folded.contains("Zebras"), "folded to its heading");
     assert!(tutor.save().is_some_and(|saved| saved.contains("A book")), "kept folded");
     tutor.update(Msg::Pressed("group:A book".into()), 0);
     assert!(format!("{:?}", tutor.view().blocks).contains("2 · Further"));
