@@ -64,10 +64,10 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
-pub const SHIPPED: [&str; 4] = ["chat", "editor", "today", "tutor"];
+pub const SHIPPED: [&str; 4] = ["chat", "editor", "planner", "tutor"];
 
 /// Plugins tau ships under another name now: their saved sessions open in it.
-const RENAMED: [(&str, &str); 1] = [("sezai", "editor")];
+const RENAMED: [(&str, &str); 2] = [("sezai", "editor"), ("today", "planner")];
 
 /// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -156,8 +156,13 @@ pub fn chat() -> Available {
     ours("chat")
 }
 
+/// What plugin `name` is called now.
+pub fn renamed(name: &str) -> &str {
+    RENAMED.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| *new)
+}
+
 pub fn named(name: &str) -> Option<Available> {
-    let name = RENAMED.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| *new);
+    let name = renamed(name);
     available().into_iter().find(|plugin| plugin.name == name)
 }
 

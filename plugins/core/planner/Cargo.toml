@@ -2,7 +2,7 @@
 # appointments) and the flexible to-dos (mail to answer, say) it finds in the user's mail and
 # calendar. It ships inside Tau.app (`script/bundle`).
 [package]
-name = "today"
+name = "planner"
 version = "0.1.0"
 edition = "2024"
 publish = false

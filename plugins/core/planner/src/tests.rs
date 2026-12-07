@@ -144,7 +144,7 @@ fn whats_next_is_in_the_status_and_about_to_start_is_a_notice() {
 fn a_chat_adds_to_the_plan_of_today_or_another_day() {
     let called = Today::default().update(Msg::Call { tool: "add".into(), input: json!({ "title": "Dentist", "start": "15:00", "end": "15:30" }) }, 7);
     let Cmd::Start { plugin, props } = &called[0] else { panic!("{called:?}") };
-    assert!(plugin == "today" && matches!(&called[1], Cmd::Answer(Ok(said)) if said.contains("the event \"Dentist\" in the plan today")));
+    assert!(plugin == "planner" && matches!(&called[1], Cmd::Answer(Ok(said)) if said.contains("the event \"Dentist\" in the plan today")));
     assert!(matches!(&Today::default().update(Msg::Call { tool: "add".into(), input: json!({ "title": "x", "start": "3pm" }) }, 0)[0], Cmd::Answer(Err(_))));
     let mut today = started();
     today.update(Msg::Props(props.clone()), 0);

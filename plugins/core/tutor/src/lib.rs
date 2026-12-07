@@ -296,7 +296,7 @@ impl Tutor {
         let minutes = self.budget.min((due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.).ceil() as u32 + if new.is_some() { self.budget } else { 0 });
         self.planned = today;
         let add = json!({ "title": "Study in Tutor", "why": parts.join(", "), "minutes": minutes.max(5) });
-        out.extend([Cmd::Start { plugin: "today".into(), props: json!({ "add": add, "asked": self.now }) }, Cmd::Save]);
+        out.extend([Cmd::Start { plugin: "planner".into(), props: json!({ "add": add, "asked": self.now }) }, Cmd::Save]);
     }
 
     /// The time a day set aside, `by` minutes more.

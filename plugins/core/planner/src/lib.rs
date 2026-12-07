@@ -1,11 +1,11 @@
-//! Today: the user's days planned, today and the week ahead, by an agent of its own, the
+//! The Planner: the user's days planned, today and the week ahead, by an agent of its own, the
 //! planner, in the background. Each day's fixed events (meetings, appointments) and to-dos (mail
 //! to answer, say), found in the user's mail and calendar (`guide`), as a file a day (`plan`).
 //! Tau runs it from the start, out of sight: it plans each morning from six by itself, and looks
 //! again every two hours through the day, on Sonnet. The user goes from day to day (‹ ›, ← →),
 //! and through the to-dos (↑ ↓, j k), checking them off (space, ↵).
-//! What they check off or add stays theirs. Any chat adds to the plan (`today_add`) and tells the planner what the user says
-//! (`today_tell`): the session's told where it is (`Props`).
+//! What they check off or add stays theirs. Any chat adds to the plan (`planner_add`) and tells the planner what the user says
+//! (`planner_tell`): the session's told where it is (`Props`).
 
 pub mod guide;
 pub mod plan;
@@ -70,7 +70,7 @@ pub struct Today {
 impl App for Today {
     fn manifest() -> Manifest {
         let today = Entry {
-            id: "today".into(),
+            id: "planner".into(),
             name: "Planner".into(),
             about: "your day: meetings, and what to do from your mail".into(),
             keys: Some("cmd-d".into()),
@@ -83,7 +83,7 @@ impl App for Today {
             description: "Put something in the user's day plan, in tau's Planner session: a to-do (a reply to write, a call to make), or, \
                           with `kind: fixed` or an `end`, something at a set time (a meeting, an appointment). For when the user asks to \
                           add something to their day, their to-dos or their plan. Each day's plan is ~/.tau/today/<YYYY-MM-DD>.json, to \
-                          read when they ask what's on it, never to edit: move or take things off with `today_move`."
+                          read when they ask what's on it, never to edit: move or take things off with `planner_move`."
                 .into(),
             input: json!({
                 "type": "object",
@@ -127,7 +127,7 @@ impl App for Today {
                 "required": ["title"]
             }),
         };
-        Manifest { commands: vec![today], tools: vec![add, tell, shift], ..tau_sdk::manifest("today") }
+        Manifest { commands: vec![today], tools: vec![add, tell, shift], ..tau_sdk::manifest("planner") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -152,7 +152,7 @@ impl App for Today {
                     return vec![Cmd::Answer(Err("give it what the user `said`".into()))];
                 }
                 let props = json!({ "tell": said, "asked": now });
-                return vec![Cmd::Start { plugin: "today".into(), props }, Cmd::Answer(Ok("Told the planner: it plans again with it.".into()))];
+                return vec![Cmd::Start { plugin: "planner".into(), props }, Cmd::Answer(Ok("Told the planner: it plans again with it.".into()))];
             }
             Msg::Props(props) => self.given(&props, &mut out),
             Msg::Clock { utc, offset } => {
@@ -233,7 +233,7 @@ fn called(input: Value, now: u64) -> Vec<Cmd> {
     let fixed = input["kind"] == "fixed" || input["end"].is_string();
     let when = input["date"].as_str().map_or("today".to_string(), |date| format!("on {date}"));
     let said = format!("Put {} \"{title}\" in the plan {when}.", if fixed { "the event" } else { "the to-do" });
-    vec![Cmd::Start { plugin: "today".into(), props: json!({ "add": input, "asked": now }) }, Cmd::Answer(Ok(said))]
+    vec![Cmd::Start { plugin: "planner".into(), props: json!({ "add": input, "asked": now }) }, Cmd::Answer(Ok(said))]
 }
 
 fn dated(date: &str) -> bool {
@@ -253,7 +253,7 @@ fn moved(input: Value, now: u64) -> Vec<Cmd> {
         Some(to) => format!("Moving \"{title}\" {from} to {to}; if it isn't found there, the Planner says so."),
         None => format!("Taking \"{title}\" {from} off the plan; if it isn't found there, the Planner says so."),
     };
-    vec![Cmd::Start { plugin: "today".into(), props: json!({ "move": input, "asked": now }) }, Cmd::Answer(Ok(said))]
+    vec![Cmd::Start { plugin: "planner".into(), props: json!({ "move": input, "asked": now }) }, Cmd::Answer(Ok(said))]
 }
 
 impl Today {

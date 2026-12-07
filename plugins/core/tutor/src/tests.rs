@@ -283,7 +283,7 @@ fn the_days_study_time_is_put_in_the_plan_once_a_day() {
     for (name, text) in files() {
         told.extend(tutor.update(Msg::Read { path: format!("{FOLDER}/{name}"), text: Ok(text) }, 0));
     }
-    let planned: Vec<&serde_json::Value> = told.iter().filter_map(|cmd| if let Cmd::Start { plugin, props } = cmd { (plugin == "today").then_some(props) } else { None }).collect();
+    let planned: Vec<&serde_json::Value> = told.iter().filter_map(|cmd| if let Cmd::Start { plugin, props } = cmd { (plugin == "planner").then_some(props) } else { None }).collect();
     assert_eq!(planned.len(), 1);
     assert_eq!((planned[0]["add"]["title"].as_str(), planned[0]["add"]["why"].as_str()), (Some("Study in Tutor"), Some("then Group")));
     assert_eq!(planned[0]["add"]["minutes"].as_u64(), Some(20));

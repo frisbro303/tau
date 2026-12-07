@@ -78,7 +78,7 @@ impl Store {
                 let saved = fs::metadata(self.path(id)).and_then(|m| m.modified()).ok()?;
                 let session = self.load(id).ok()?;
                 let description = session["description"].as_str()?.to_string();
-                let plugin = session["plugin"].as_str()?.to_string();
+                let plugin = crate::sandboxed::renamed(session["plugin"].as_str()?).to_string();
                 let listed = session["listed"].as_bool().unwrap_or(false);
                 Some(Info { id, description, saved, owned: session["owned"].as_bool().unwrap_or(false), plugin, listed })
             })

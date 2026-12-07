@@ -919,14 +919,14 @@ mod tests {
     #[test]
     fn a_background_plugin_runs_unseen_till_gone_to_and_closing_hides_it() {
         let mut m = with(&["a"]);
-        let today = Offered { one: true, background: true, saved: Some(4), ..offered("today", "today", "Today", None) };
+        let today = Offered { one: true, background: true, saved: Some(4), ..offered("planner", "planner", "Planner", None) };
         m.update(Msg::Commands(vec![today.clone()]), 0);
-        let hidden = m.sessions.iter().find(|session| session.plugin == "today").map(|session| session.id.clone()).unwrap();
+        let hidden = m.sessions.iter().find(|session| session.plugin == "planner").map(|session| session.id.clone()).unwrap();
         assert_eq!(m.view().children.iter().find(|child| child.id == hidden).unwrap().session, Some(4), "its saved session");
         assert_eq!(m.order, ["s1"], "out of sight");
         m.update(Msg::Commands(vec![today.clone()]), 0);
         assert_eq!(m.sessions.len(), 2, "started once");
-        m.update(Msg::Open(vec![open("s1", "a"), Open { plugin: "today".into(), ..open(&hidden, "Today") }]), 0);
+        m.update(Msg::Open(vec![open("s1", "a"), Open { plugin: "planner".into(), ..open(&hidden, "Planner") }]), 0);
         m.run(today);
         assert_eq!(shown(&m), Some(hidden.clone()), "gone to, not started again");
         m.update(Msg::Child { id: hidden.clone(), body: Message::Close }, 0);
@@ -936,10 +936,10 @@ mod tests {
     #[test]
     fn a_session_asked_for_of_a_plugin_with_one_is_given_the_props_where_it_is() {
         let mut m = with(&["a"]);
-        m.update(Msg::Commands(vec![Offered { one: true, background: true, ..offered("today", "today", "Today", None) }]), 0);
+        m.update(Msg::Commands(vec![Offered { one: true, background: true, ..offered("planner", "planner", "Planner", None) }]), 0);
         let props = json!({ "add": { "title": "Buy milk" } });
-        m.update(Msg::Start { plugin: "today".into(), props: props.clone() }, 0);
-        let today = m.view().children.into_iter().find(|child| child.plugin == "today").unwrap();
+        m.update(Msg::Start { plugin: "planner".into(), props: props.clone() }, 0);
+        let today = m.view().children.into_iter().find(|child| child.plugin == "planner").unwrap();
         assert_eq!((today.props, m.order.clone(), m.sessions.len()), (props, vec!["s1".to_string()], 2), "not another, and not shown");
     }
 
