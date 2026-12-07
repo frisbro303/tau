@@ -12,12 +12,12 @@ pub const WRITER: AgentId = 2;
 
 const WRITING: &str = r#"You write the next review question for one concept in a spaced-repetition course. The learner met the concept on a slide and answered its first question; it comes back for review at growing intervals, and each time it's asked by the question you write now.
 
-You're given the slide, the concept, its question as first written (with its steps, model answer and points), the source passage it rests on, and the questions asked before with how the answers went.
+You're given the slide, the concept, its question as first written (with its steps, model answer and points), the source passage it rests on, and the questions asked before with how the answers went; for the latest, also what the learner wrote and what the grader said of it.
 
 Decide how much to change it:
 - The aim is that the learner knows the idea, not one answer to one question. Varying a question (another case, other numbers, another function or distribution, the converse, a special case) keeps it from being remembered as a string. Condition on what was asked before: don't ask the same variant twice in a row if there's a natural other one.
 - Make it a different kind of question (another angle: a why instead of a how, a non-example, a consequence) only if the concept really has that other side and it is worth knowing. Many concepts don't: a definition or a fact may be best asked the same way, or nearly. Then keep it close, or the same. Never force novelty, and never drift to a neighbouring concept.
-- After a weak answer, stay close to what was missed; after strong ones, a harder variant is fine, at most a step harder.
+- After a weak answer, aim at what the grader found missing or wrong: the step skipped, the condition forgotten, the idea it was confused with. Ask it so that exactly that has to be got right this time, without saying what it was. After strong ones, a harder variant is fine, at most a step harder.
 - Keep its kind: a recall card stays a short recall, a problem stays a problem, an explanation stays an explanation.
 - It must be answerable from the slide and what's standard, in a few lines. One question, one task: no "and explain why". It makes sense alone: never refer to the slide, the course, concepts, a source or earlier questions.
 - Be correct. Work the answer and every step yourself; a wrong reference teaches the wrong thing.
@@ -58,10 +58,17 @@ pub fn prompt(concept: &Concept, asked: &[&Attempt]) -> String {
     }
     if !asked.is_empty() {
         said.push_str("<asked_before>\n");
-        for attempt in asked {
+        let latest = asked.len().saturating_sub(2);
+        for (at, attempt) in asked.iter().enumerate() {
             let q = attempt.q.as_deref().unwrap_or(card.q.as_str()).trim();
             let score = attempt.score.map_or("not scored".to_string(), |score| format!("{score:.0}/100"));
             said.push_str(&format!("<question score=\"{score}\">\n{q}\n</question>\n"));
+            if at >= latest && !attempt.answer.trim().is_empty() {
+                said.push_str(&format!("<learner_wrote>\n{}\n</learner_wrote>\n", attempt.answer.trim()));
+            }
+            if at >= latest && !attempt.feedback.trim().is_empty() {
+                said.push_str(&format!("<grader_said>\n{}\n</grader_said>\n", attempt.feedback.trim()));
+            }
         }
         said.push_str("</asked_before>\n\n");
     }

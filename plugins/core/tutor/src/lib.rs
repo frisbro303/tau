@@ -123,7 +123,8 @@ impl App for Tutor {
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let returned = serde_json::from_value(saved["unread"].clone()).unwrap_or_default();
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, returned, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -198,7 +199,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned })
                 .to_string(),
         )
     }

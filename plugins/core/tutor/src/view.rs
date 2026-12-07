@@ -27,6 +27,7 @@ pub fn view(tutor: &Tutor) -> View {
             Some(_) if sheet.book.is_some() => (tutor.slide_layout(), tutor.slide()),
             Some(Item::Slide(..)) => (tutor.slide_layout(), tutor.slide()),
             Some(Item::Card(..)) => (tutor.sheet_layout(), tutor.answer_key()),
+            Some(Item::Feedback(at)) => (tutor.feedback_layout(), tutor.feedback_page(*at)),
         },
     };
     let title = match (tutor.concept(), tutor.card()) {
@@ -157,15 +158,21 @@ impl Tutor {
         if waiting > 0 {
             page.push(text(format!("Marking {waiting} more…")).color(Color::Dim).into());
         }
-        let mut blocks = vec![block(0, page_of(page, 12), false)];
-        for (at, returned) in self.returned.iter().enumerate().rev() {
-            blocks.push(block(1 + at as u64, page_of(vec![self.handed_back(returned)], 0), false));
-        }
-        blocks
+        vec![block(0, page_of(page, 12), false)]
     }
 
     /// An answer handed back: the question, what was written, the grader's marks and what it
     /// said, and the score.
+    fn feedback_layout(&self) -> Node {
+        let bar = div().row().gap(8).center().pad(16, 8).rule(Color::Border).child(div().grow()).child(button("Go on", "↵", "on", true));
+        div().grow().child(self.header()).child(Node::Blocks { empty: None }).child(bar).into()
+    }
+
+    fn feedback_page(&self, at: i64) -> Vec<Shown> {
+        let Some(returned) = self.feedback(at) else { return vec![] };
+        vec![block(0, page_of(vec![label("Marked"), self.handed_back(returned)], 12), false)]
+    }
+
     fn handed_back(&self, returned: &Returned) -> Node {
         let Some((concept, card)) = self.course(&returned.folder).and_then(|course| course.card(&returned.key)) else { return div().into() };
         let card = returned.card.as_ref().unwrap_or(card);

@@ -322,8 +322,27 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
     let second = marks(&mut tutor, r#"{"marks": [{"quote": "$e = f e = e$", "ok": false, "note": "should end in $f$"}], "verdict": "Nearly.", "feedback": "", "score": 58}"#);
     assert_eq!(appended(&second, "answers.jsonl").unwrap()["score"].as_f64(), Some(58.));
     assert_eq!(tutor.courses[0].reviews.len(), 2);
+    assert_eq!(current(&tutor), Some(Item::Feedback(NOON * 1000)), "the first handed back as soon as it's marked");
+    assert!(format!("{:?}", tutor.view().blocks).contains("Right."));
+    tutor.update(Msg::Pressed("on".into()), 0);
     let shown = format!("{:?}", tutor.view().blocks);
-    assert!(shown.contains("Nearly.") && shown.contains("58 · Hard") && shown.contains("should end in"), "handed back");
+    assert!(shown.contains("Nearly.") && shown.contains("58 · Hard") && shown.contains("should end in"), "then the second");
+    assert_eq!(tutor.returned.len(), 1, "the first read");
+}
+
+#[test]
+fn feedback_waits_for_the_end_of_the_slides_exercises_and_is_kept_till_read() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "associative");
+    shortcut(&mut tutor, "cmd-enter");
+    marks(&mut tutor, r#"{"marks": [], "verdict": "Right.", "score": 92}"#);
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "not in the middle of the slide's exercises");
+    assert!(matches!(tutor.sheet.as_ref().unwrap().queue.front(), Some(Item::Feedback(_))), "but right after them");
+    shortcut(&mut tutor, "escape");
+    let (again, _) = Tutor::init(Flags { saved: tutor.save(), grants: vec![Grant::Models], ..Flags::default() });
+    assert_eq!(again.returned.len(), 1, "unread, kept");
 }
 
 #[test]
@@ -533,10 +552,14 @@ fn a_question_is_written_ahead_for_a_concepts_next_review_and_asked_then() {
         .find_map(|cmd| if let Cmd::Agent(crate::writer::WRITER, Command::Run(prompt)) = cmd { Some(prompt.clone()) } else { None })
         .expect("once it's marked, its next question is written");
     assert!(prompt.contains("score=\"10/100\"") && prompt.contains("A group's operation is"));
+    assert!(prompt.contains("<learner_wrote>\ncommutative") && prompt.contains("<grader_said>\nNo."), "what was written, and what was said of it");
     tutor.update(Msg::Agent(crate::writer::WRITER, Heard::Text(r#"{"q": "Group operations satisfy $(a b) c = …$", "steps": [], "a": "$a (b c)$", "points": []}"#.into())), 0);
     tutor.update(Msg::Agent(crate::writer::WRITER, Heard::Done { left: vec![] }), 0);
     assert!(tutor.save().unwrap().contains("(a b) c"), "kept till it's due");
+    assert!(tutor.save().unwrap().contains("unread"), "its feedback kept till it's read");
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    assert!(matches!(current(&tutor), Some(Item::Feedback(_))), "the feedback first");
+    tutor.update(Msg::Pressed("on".into()), 0);
     let (.., card) = tutor.card().expect("a weak answer comes back today");
     assert_eq!(card.q, "Group operations satisfy $(a b) c = …$");
     write(&mut tutor, "$a (b c)$");

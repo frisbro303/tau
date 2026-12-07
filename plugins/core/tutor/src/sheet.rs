@@ -14,11 +14,14 @@ use crate::{SHEET, Tutor, complete, look, page};
 pub enum Item {
     Slide(String, String),
     Card(String, String),
+    Feedback(i64),
 }
 
 /// An answer marked in the background: what the grader made of it, or why it couldn't.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Returned {
+    #[serde(default)]
+    pub at: i64,
     pub folder: String,
     pub key: String,
     pub card: Option<Card>,
@@ -113,6 +116,7 @@ impl Tutor {
         match self.sheet.as_ref()?.current.as_ref()? {
             Item::Slide(folder, id) => Some((folder, id)),
             Item::Card(folder, key) => Some((folder, key.split_once('/').map_or(key.as_str(), |(concept, _)| concept))),
+            Item::Feedback(_) => None,
         }
     }
 
@@ -248,8 +252,9 @@ impl Tutor {
     }
 
     pub(crate) fn study(&mut self, prefer: Option<String>, first: Vec<Item>, more: bool, out: &mut Vec<Cmd>) {
-        self.sheet = Some(Sheet { course: prefer, more, queue: first.into(), ..Sheet::default() });
-        self.returned.clear();
+        let mut queue = self.unread();
+        queue.extend(first);
+        self.sheet = Some(Sheet { course: prefer, more, queue: queue.into(), ..Sheet::default() });
         if self.sheet.as_ref().is_some_and(|sheet| sheet.queue.is_empty()) {
             self.refill();
         }
@@ -257,10 +262,43 @@ impl Tutor {
     }
 
     pub(crate) fn study_in(&mut self, scope: Option<String>, out: &mut Vec<Cmd>) {
-        self.sheet = Some(Sheet { scope, ..Sheet::default() });
-        self.returned.clear();
-        self.refill();
+        self.sheet = Some(Sheet { scope, queue: self.unread().into(), ..Sheet::default() });
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.queue.is_empty()) {
+            self.refill();
+        }
         self.step(out);
+    }
+
+    fn unread(&self) -> Vec<Item> {
+        self.returned.iter().map(|returned| Item::Feedback(returned.at)).collect()
+    }
+
+    pub(crate) fn feedback(&self, at: i64) -> Option<&Returned> {
+        self.returned.iter().find(|returned| returned.at == at)
+    }
+
+    fn feedback_slot(&self) -> usize {
+        let Some(sheet) = &self.sheet else { return 0 };
+        let block = match &sheet.current {
+            Some(Item::Slide(folder, id)) => self.course(folder).and_then(|course| Some((folder.clone(), course.concept(id)?.1.lesson.clone()))),
+            Some(Item::Card(folder, key)) => self.course(folder).and_then(|course| {
+                let (_, concept) = course.concept(key.split_once('/').map_or(key.as_str(), |(concept, _)| concept))?;
+                (!course.seen(concept)).then(|| (folder.clone(), concept.lesson.clone()))
+            }),
+            _ => None,
+        };
+        sheet
+            .queue
+            .iter()
+            .take_while(|item| match item {
+                Item::Feedback(_) => true,
+                Item::Card(folder, key) => block.as_ref().is_some_and(|(f, lesson)| {
+                    f == folder
+                        && self.course(folder).and_then(|course| course.concept(key.split_once('/').map_or(key.as_str(), |(concept, _)| concept))).is_some_and(|(_, concept)| concept.lesson == *lesson && !self.course(folder).is_some_and(|course| course.seen(concept)))
+                }),
+                Item::Slide(..) => false,
+            })
+            .count()
     }
 
     pub(crate) fn scoped_next(&self, scope: &str) -> Option<(&crate::course::Course, usize)> {
@@ -433,6 +471,15 @@ impl Tutor {
             return self.close(out);
         }
         match (&sheet.current, self.kind()) {
+            (Some(Item::Feedback(at)), _) => {
+                let at = *at;
+                self.returned.retain(|returned| returned.at != at);
+                out.push(Cmd::Save);
+                if self.sheet.as_ref().is_some_and(|sheet| sheet.queue.is_empty()) {
+                    self.refill();
+                }
+                self.step(out);
+            }
             (Some(Item::Slide(..)), _) => {
                 let today = self.today();
                 self.slides = if self.slides.0 == today { (today, self.slides.1 + 1) } else { (today, 1) };
@@ -504,7 +551,9 @@ impl Tutor {
         out.push(Cmd::Save);
         if let Ok(verdict) = &verdict {
             let score = verdict.score.unwrap_or(75.0);
-            let feedback = [verdict.verdict.as_str(), verdict.feedback.as_str()].iter().filter(|said| !said.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+            let marks: Vec<String> = verdict.marks.iter().map(|(quote, ok, note)| format!("{} “{}”: {}", if *ok { "✓" } else { "✗" }, quote.trim(), note.trim())).collect();
+            let marks = marks.join("\n");
+            let feedback = [verdict.verdict.as_str(), verdict.feedback.as_str(), marks.as_str()].iter().filter(|said| !said.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
             let grade = grade_of(score) as u8;
             let attempt = Attempt { card: job.key.clone(), at: job.at, q: job.card.as_ref().map(|card| card.q.clone()), answer: job.answer.clone(), feedback, grade: Some(grade), score: Some(score) };
             let review = Review { card: job.key.clone(), at: job.at, grade, score: Some(score) };
@@ -518,8 +567,20 @@ impl Tutor {
                 course.attempts.push(attempt);
             }
         }
-        self.returned.push(Returned { folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
+        let mut at = job.at;
+        while self.returned.iter().any(|returned| returned.at == at) {
+            at += 1;
+        }
+        self.returned.push(Returned { at, folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
         self.prepare(out);
+        let slot = self.feedback_slot();
+        if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.browsing) {
+            sheet.queue.insert(slot.min(sheet.queue.len()), Item::Feedback(at));
+            if sheet.current.is_none() {
+                self.step(out);
+                return;
+            }
+        }
         let refill = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && !sheet.browsing);
         if refill {
             self.refill();
