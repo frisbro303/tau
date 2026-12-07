@@ -64,6 +64,9 @@ impl Tau {
                 self.screens.remove(&at);
                 crate::pick::forget();
                 self.screen(at, cx).pinned = true;
+                if self.tree.is_shown(at) {
+                    self.show(at, window, cx);
+                }
             }
             Out::Shown(at) => {
                 self.settling.set(Some(Instant::now()));
