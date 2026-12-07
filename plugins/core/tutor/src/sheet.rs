@@ -269,12 +269,37 @@ impl Tutor {
         self.step(out);
     }
 
-    fn unread(&self) -> Vec<Item> {
-        self.returned.iter().map(|returned| Item::Feedback(returned.at)).collect()
+    pub(crate) fn unread(&self) -> Vec<Item> {
+        let read = self.read.unwrap_or(i64::MAX);
+        let mut ats: Vec<i64> = self
+            .courses
+            .iter()
+            .flat_map(|course| course.attempts.iter())
+            .filter(|attempt| attempt.at > read && !attempt.feedback.trim().is_empty())
+            .map(|attempt| attempt.at)
+            .chain(self.returned.iter().filter(|returned| returned.marked.is_err()).map(|returned| returned.at))
+            .collect();
+        ats.sort();
+        ats.dedup();
+        ats.into_iter().map(Item::Feedback).collect()
     }
 
-    pub(crate) fn feedback(&self, at: i64) -> Option<&Returned> {
-        self.returned.iter().find(|returned| returned.at == at)
+    pub(crate) fn feedback(&self, at: i64) -> Option<Returned> {
+        if let Some(returned) = self.returned.iter().find(|returned| returned.at == at) {
+            return Some(returned.clone());
+        }
+        self.courses.iter().find_map(|course| {
+            let attempt = course.attempts.iter().find(|attempt| attempt.at == at)?;
+            let (_, card) = course.card(&attempt.card)?;
+            let card = Card { q: attempt.q.clone().unwrap_or_else(|| card.q.clone()), ..card.clone() };
+            let verdict = Verdict { feedback: attempt.feedback.clone(), score: attempt.score, ..Verdict::default() };
+            Some(Returned { at, folder: course.folder.clone(), key: attempt.card.clone(), card: Some(card), answer: attempt.answer.clone(), marked: Ok(verdict) })
+        })
+    }
+
+    fn read_up_to(&mut self, at: i64) {
+        self.read = Some(self.read.map_or(at, |read| read.max(at)));
+        self.returned.retain(|returned| returned.at != at);
     }
 
     fn feedback_slot(&self) -> usize {
@@ -473,7 +498,7 @@ impl Tutor {
         match (&sheet.current, self.kind()) {
             (Some(Item::Feedback(at)), _) => {
                 let at = *at;
-                self.returned.retain(|returned| returned.at != at);
+                self.read_up_to(at);
                 out.push(Cmd::Save);
                 if self.sheet.as_ref().is_some_and(|sheet| sheet.queue.is_empty()) {
                     self.refill();
@@ -567,15 +592,14 @@ impl Tutor {
                 course.attempts.push(attempt);
             }
         }
-        let mut at = job.at;
-        while self.returned.iter().any(|returned| returned.at == at) {
-            at += 1;
-        }
+        let at = job.at;
         self.returned.push(Returned { at, folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
         self.prepare(out);
         let slot = self.feedback_slot();
         if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.browsing) {
-            sheet.queue.insert(slot.min(sheet.queue.len()), Item::Feedback(at));
+            if !sheet.queue.contains(&Item::Feedback(at)) && sheet.current != Some(Item::Feedback(at)) {
+                sheet.queue.insert(slot.min(sheet.queue.len()), Item::Feedback(at));
+            }
             if sheet.current.is_none() {
                 self.step(out);
                 return;

@@ -97,6 +97,7 @@ pub struct Tutor {
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
     cursor: Option<String>,
+    read: Option<i64>,
     laid: std::cell::RefCell<Option<(u64, corpus::Corpus)>>,
     zooms: i32,
     fits: u32,
@@ -124,7 +125,8 @@ impl App for Tutor {
         let planned = saved["planned"].as_i64().unwrap_or_default();
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
         let returned = serde_json::from_value(saved["unread"].clone()).unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, returned, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let read = saved["read"].as_i64();
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, returned, read, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -199,7 +201,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned, "read": self.read })
                 .to_string(),
         )
     }
@@ -433,6 +435,9 @@ impl Tutor {
         }
         self.courses = courses;
         self.loaded = true;
+        if self.read.is_none() && self.clock.is_some() {
+            self.read = Some(self.wall().0 - 12 * 3_600_000);
+        }
         if self.able {
             self.grader.resume(out);
         }

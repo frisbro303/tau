@@ -170,7 +170,7 @@ impl Tutor {
 
     fn feedback_page(&self, at: i64) -> Vec<Shown> {
         let Some(returned) = self.feedback(at) else { return vec![] };
-        vec![block(0, page_of(vec![label("Marked"), self.handed_back(returned)], 12), false)]
+        vec![block(0, page_of(vec![label("Marked"), self.handed_back(&returned)], 12), false)]
     }
 
     fn handed_back(&self, returned: &Returned) -> Node {

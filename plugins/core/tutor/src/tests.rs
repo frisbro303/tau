@@ -310,7 +310,7 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "on to the next at once");
     assert!(!tutor.keys().contains(&"3".to_string()), "no grading by hand");
     write(&mut tutor, "Let $e, f$ be identities. Then $e = f e = e$.");
-    let second = shortcut(&mut tutor, "cmd-enter");
+    let second = tutor.update(Msg::Key { field: Some(SHEET.into()), key: Key::Shortcut("cmd-enter".into()) }, 5000);
     assert!(asked(&second).is_none(), "it waits for the first to be marked");
     assert_eq!(current(&tutor), None, "the pile's done");
     let first = marks(&mut tutor, r#"{"marks": [{"quote": "associative", "ok": true, "note": "yes"}], "verdict": "Right.", "score": 92}"#);
@@ -327,7 +327,7 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
     tutor.update(Msg::Pressed("on".into()), 0);
     let shown = format!("{:?}", tutor.view().blocks);
     assert!(shown.contains("Nearly.") && shown.contains("58 · Hard") && shown.contains("should end in"), "then the second");
-    assert_eq!(tutor.returned.len(), 1, "the first read");
+    assert_eq!(tutor.unread().len(), 1, "the first read");
 }
 
 #[test]
@@ -341,8 +341,10 @@ fn feedback_waits_for_the_end_of_the_slides_exercises_and_is_kept_till_read() {
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "not in the middle of the slide's exercises");
     assert!(matches!(tutor.sheet.as_ref().unwrap().queue.front(), Some(Item::Feedback(_))), "but right after them");
     shortcut(&mut tutor, "escape");
-    let (again, _) = Tutor::init(Flags { saved: tutor.save(), grants: vec![Grant::Models], ..Flags::default() });
-    assert_eq!(again.returned.len(), 1, "unread, kept");
+    let (mut again, _) = Tutor::init(Flags { saved: tutor.save(), grants: vec![Grant::Models], ..Flags::default() });
+    again.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    again.courses = tutor.courses.clone();
+    assert_eq!(again.unread().len(), 1, "unread, kept: it's in the answers, newer than what's been read");
 }
 
 #[test]
