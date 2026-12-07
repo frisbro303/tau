@@ -192,6 +192,7 @@ struct Shaped {
     start: usize,
     end: usize,
     top: Pixels,
+    size: Pixels,
     line_height: Pixels,
     line: WrappedLine,
     pieces: Vec<Piece>,
@@ -252,6 +253,17 @@ impl Laid {
         let line = self.line_of(at)?;
         let within = line.line.position_for_index(line.shown_at(at), line.line_height)?;
         Some((point(within.x, line.top + within.y), line.line_height))
+    }
+
+    /// Where the cursor's drawn at `at`, and how tall: as tall as the line's letters, in the
+    /// middle of the line, where gpui sets them.
+    fn caret(&self, at: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let line = self.line_of(at)?;
+        let (top, line_height) = self.position(at)?;
+        let layout = &line.line.unwrapped_layout;
+        let glyphs = layout.ascent + layout.descent;
+        let height = if glyphs > px(0.) { glyphs } else { line.size * 1.2 }.min(line_height);
+        Some((point(top.x, top.y + (line_height - height) / 2.), height))
     }
 
     /// The place in the text nearest `at`, in the text's own coordinates.
@@ -970,7 +982,7 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
             let shaped = window.text_system().shape_text(plan.shown.clone(), plan.size, &plan.runs, Some(width.max(px(20.))), None);
             let line = shaped.ok().and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0))).unwrap_or_default();
             let laid =
-                Shaped { start: plan.start, end: plan.end, top, line_height: plan.line_height, line, pieces: plan.pieces.clone(), pictures: plan.pictures.clone() };
+                Shaped { start: plan.start, end: plan.end, top, size: plan.size, line_height: plan.line_height, line, pieces: plan.pieces.clone(), pictures: plan.pictures.clone() };
             top += laid.height();
             laid
         })
@@ -1057,7 +1069,7 @@ impl Element for EditorElement {
         let origin = bounds.origin + point(left, pad().y);
         let laid = Laid { lines, origin };
         let (cursor, selection) = if editor.selected.is_empty() {
-            let cursor = laid.position(editor.cursor()).map(|(at, height)| fill(Bounds::new(origin + at, size(px(2.), height)), theme.cursor_insert));
+            let cursor = laid.caret(editor.cursor()).map(|(at, height)| fill(Bounds::new(origin + at, size(px(2.), height)), theme.cursor_insert));
             (cursor, vec![])
         } else {
             let (from, to) = (editor.selected.start, editor.selected.end);

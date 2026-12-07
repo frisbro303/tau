@@ -606,7 +606,10 @@ impl Element for TextFieldElement {
         let scroll = (cursor.y + line_height - bounds.size.height).max(px(0.));
         let origin = bounds.origin - point(px(0.), scroll);
         let (cursor, selection) = if field.selected.is_empty() {
-            (Some(fill(Bounds::new(origin + cursor, size(px(2.), line_height)), theme.cursor_insert)), vec![])
+            let glyphs = line.unwrapped_layout.ascent + line.unwrapped_layout.descent;
+            let height = if glyphs > px(0.) { glyphs } else { font_size * 1.2 }.min(line_height);
+            let caret = point(cursor.x, cursor.y + (line_height - height) / 2.);
+            (Some(fill(Bounds::new(origin + caret, size(px(2.), height)), theme.cursor_insert)), vec![])
         } else {
             let (from, to) = (at(field.selected.start), at(field.selected.end));
             let rows = ((to.y - from.y) / line_height).round() as usize;
