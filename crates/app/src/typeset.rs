@@ -513,7 +513,7 @@ fn preamble(look: &Look) -> String {
          #set table(stroke: 0.5pt + {border}, inset: 7pt)\n\
          #set list(marker: text(fill: {accent})[•])\n\
          #set enum(numbering: n => text(fill: {accent})[#n.])\n\
-         #let tau = (foreground: {fg}, muted: {muted}, dim: {dim}, accent: {accent}, danger: {danger}, warning: {warning}, \
+         #let tau-theme = (foreground: {fg}, muted: {muted}, dim: {dim}, accent: {accent}, danger: {danger}, warning: {warning}, \
          success: {success}, link: {link}, border: {border}, background: {background}, surface: {surface}, user: {user}, \
          pending: {pending}, passed: {passed}, failed: {failed})\n",
         width = look.width,
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(lines, ["cargo test -p \"tau\" 2>&1 | grep -E 'ok|\\d+' # and \\ more", "ls    x"]);
         assert!(page.height < 40., "two lines, no box around them: {}", page.height);
         let plain = r#"#set raw(theme: none)
-#text(fill: tau.dim, raw(block: true, "plain #text $ ["))"#;
+#text(fill: tau-theme.dim, raw(block: true, "plain #text $ ["))"#;
         assert!(doc.typeset(plain, &look).is_ok(), "markup in it is only text, in the theme's colors");
     }
 
@@ -926,7 +926,7 @@ mod tests {
             ("list", doc.typeset("- jumpy", &reply)),
             ("inline code", doc.typeset("see `typeset.rs`", &reply)),
             ("tool", doc.typeset(r#"#raw(block: true, lang: "bash", "grep -rn typography")"#, &bare)),
-            ("output", doc.typeset("#set raw(theme: none)\n#text(fill: tau.dim, raw(block: true, \"a\\npygmy_jq\"))", &bare)),
+            ("output", doc.typeset("#set raw(theme: none)\n#text(fill: tau-theme.dim, raw(block: true, \"a\\npygmy_jq\"))", &bare)),
         ];
         for (what, page) in pages {
             let page = page.unwrap();
@@ -1008,8 +1008,8 @@ mod tests {
         let t = crate::theme::dark();
         let look = Look { bare: true, ..look(500., 1., 1., &t) };
         let diff = r#"#let marks = ("@", " ", "-", "+", )
-#let band(mark) = if mark == "+" { tau.passed } else if mark == "-" { tau.failed } else { none }
-#let sign(mark) = text(fill: tau.dim, if mark == "@" { " " } else { mark })
+#let band(mark) = if mark == "+" { tau-theme.passed } else if mark == "-" { tau-theme.failed } else { none }
+#let sign(mark) = text(fill: tau-theme.dim, if mark == "@" { " " } else { mark })
 #show raw.where(block: true): it => grid(
 columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, default: " ")),
 ..it.lines.map(line => (sign(marks.at(line.number - 1, default: " ")), line)).flatten(),

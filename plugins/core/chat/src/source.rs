@@ -1,17 +1,17 @@
 //! Typst for what isn't a reply: a tool's command and output, and a file's diff, each typeset
-//! whole, in the theme's colors (`tau.dim` and so on).
+//! whole, in the theme's colors (`tau-theme.dim` and so on).
 
 /// `text` as code: in `lang`'s colors, or all in `color`.
 pub fn code(text: &str, lang: Option<&str>, color: &str) -> String {
     let quoted = string(text.trim_end());
     match lang {
         Some(lang) => format!("#raw(block: true, lang: {}, {quoted})", string(lang)),
-        None => format!("#set raw(theme: none)\n#text(fill: tau.{color}, raw(block: true, {quoted}))"),
+        None => format!("#set raw(theme: none)\n#text(fill: tau-theme.{color}, raw(block: true, {quoted}))"),
     }
 }
 
 pub fn headed(name: &str, body: &str) -> String {
-    format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
+    format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau-theme.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
 }
 
 pub fn plain(text: &str) -> String {
@@ -37,8 +37,8 @@ pub fn diff(diff: &str, lang: Option<&str>) -> String {
     let lang = lang.map(|lang| format!("lang: {}, ", string(lang))).unwrap_or_default();
     format!(
         "#let marks = ({marks})\n\
-         #let band(mark) = if mark == \"+\" {{ tau.passed }} else if mark == \"-\" {{ tau.failed }} else {{ none }}\n\
-         #let sign(mark) = text(fill: tau.dim, if mark == \"@\" {{ \" \" }} else {{ mark }})\n\
+         #let band(mark) = if mark == \"+\" {{ tau-theme.passed }} else if mark == \"-\" {{ tau-theme.failed }} else {{ none }}\n\
+         #let sign(mark) = text(fill: tau-theme.dim, if mark == \"@\" {{ \" \" }} else {{ mark }})\n\
          #show raw.where(block: true): it => grid(\n\
          columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, default: \" \")),\n\
          ..it.lines.map(line => (sign(marks.at(line.number - 1, default: \" \")), line)).flatten(),\n\
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn code_is_quoted_whole_and_a_diff_marked_by_line() {
         assert_eq!(code("say \"hi\"\tnow\n", Some("bash"), "accent"), r#"#raw(block: true, lang: "bash", "say \"hi\"    now")"#);
-        assert!(code("#x $", None, "dim").ends_with(r##"#text(fill: tau.dim, raw(block: true, "#x $"))"##));
+        assert!(code("#x $", None, "dim").ends_with(r##"#text(fill: tau-theme.dim, raw(block: true, "#x $"))"##));
         let diff = diff("@@ -1 +1 @@\n-a\n+b\n c", Some("rs"));
         assert!(diff.starts_with(r#"#let marks = ("@", "-", "+", " ", )"#));
         assert!(diff.ends_with(r#"#raw(block: true, lang: "rs", "⋯\na\nb\nc")"#));
