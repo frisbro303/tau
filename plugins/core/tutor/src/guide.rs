@@ -7,7 +7,7 @@ pub const GUIDE: &str = r#"Tutor is tau's spaced-repetition session: the user st
 Where: each folder in ~/.tau/tutor/ with a course.json is a course.
 
 The files of a course folder, say ~/.tau/tutor/groups/:
-- course.json: {"title": "Groups", "about": "A line: what it covers, for whom.", "slides": ["group", "identity", "subgroup"]}. The slides' ids in the order they're taught; ids are lowercase-with-dashes. A course that's one of a series (a book's chapters, a sequence of topics) has a "group" too, the same in each: {"title": "1 · Preliminaries", "group": "Bobrowski: Functional Analysis for Probability", …}. The desk shows a group's courses together, under its name and by title, so number the titles in the order they're studied; all of them, till the user folds the group to its heading.
+- course.json: {"title": "Groups", "about": "A line: what it covers, for whom.", "slides": ["group", "identity", "subgroup"]}. The slides' ids in the order they're taught; ids are lowercase-with-dashes. A course that's one of a series (a book's chapters, a sequence of topics) has a "group" too, the same in each: {"title": "1 · Preliminaries", "group": "Bobrowski: Functional Analysis for Probability", …}. Tutor's map and course list show a group's courses together, under its name and by title, so number the titles in the order they're studied.
 - sources.json: {"wikipedia": {"title": "Group (mathematics)", "authors": ["Wikipedia contributors"], "year": 2026, "kind": "encyclopedia", "url": "https://en.wikipedia.org/w/index.php?title=…&oldid=…", "file": "sources/wikipedia.txt"}}. Keys are short and lowercase; file is the source's saved text, from the course folder.
 - sources/<key>.txt: each source's text, as plain text.
 - <slide>.typ: the slide, Typst markup.

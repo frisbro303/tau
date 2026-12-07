@@ -97,7 +97,7 @@ pub struct Tutor {
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
     folded: BTreeSet<String>,
-    map: Option<String>,
+    list: bool,
 }
 
 impl App for Tutor {
@@ -506,20 +506,28 @@ impl Tutor {
     fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
         let (what, arg) = what.split_once(':').unwrap_or((what, ""));
         match what {
-            "review" => self.begin(None, false, out),
-            "review-more" => self.begin(None, true, out),
-            "study" => self.begin(Some(arg.to_string()), false, out),
+            "go" | "review" => self.study(None, vec![], false, out),
+            "review-more" => {
+                self.study(None, vec![], false, out);
+                self.more_due(out);
+            }
+            "more-due" => self.more_due(out),
+            "study" => self.study(Some(arg.to_string()), vec![], false, out),
+            "learn" => {
+                if let Some((folder, id)) = arg.split_once('|') {
+                    self.learn_here(folder, id, out);
+                }
+            }
+            "list" => {
+                self.list = true;
+                out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+            }
             "more" if arg.is_empty() => self.more(out),
             "budget" => self.budget(arg.parse().unwrap_or(0), out),
-            "more" => self.begin(Some(arg.to_string()), true, out),
+            "more" => self.study(Some(arg.to_string()), vec![], true, out),
             "desk" => {
-                self.map = None;
+                self.list = false;
                 self.desk(out)
-            }
-            "map" => {
-                self.map = Some(arg.to_string());
-                self.sheet = None;
-                out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
             }
             "spot" => {
                 if let Some((folder, id)) = arg.split_once('|') {
@@ -550,17 +558,11 @@ impl Tutor {
     /// A key, with no field taking it: on the desk, or on a slide.
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         match (&self.sheet, key) {
-            (None, Key::Escape) if self.map.is_some() => {
-                self.map = None;
+            (None, Key::Escape) if self.list => {
+                self.list = false;
                 out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
             }
-            (None, _) if self.map.is_some() => {}
-            (None, Key::Enter) if self.due() > 0 => self.begin(None, false, out),
-            (None, Key::Enter) => {
-                if let Some(folder) = self.courses.iter().find(|course| self.room_for(course)).map(|course| course.folder.clone()) {
-                    self.begin(Some(folder), false, out);
-                }
-            }
+            (None, Key::Enter) if !self.courses.is_empty() => self.study(None, vec![], false, out),
             (Some(sheet), Key::Escape) if sheet.book.is_some() => self.close(out),
             (Some(_), Key::Escape) => self.desk(out),
             (Some(_), Key::Left) => self.page(-1, out),

@@ -238,18 +238,50 @@ pub fn graph(id: &str, members: &[&Course], today: i64) -> Graph {
         courses.push((spots, named, r + 16.));
     }
     let radii: Vec<f32> = courses.iter().map(|c| c.2).collect();
-    let placed = rows(&radii);
+    let mut units: Vec<(String, Vec<usize>)> = vec![];
+    for (at, course) in members.iter().enumerate() {
+        let group = &course.outline.group;
+        match units.last_mut() {
+            Some(unit) if !group.is_empty() && unit.0 == *group => unit.1.push(at),
+            _ => units.push((group.clone(), vec![at])),
+        }
+    }
+    let mut inner: Vec<Vec<(f32, f32)>> = vec![];
+    let mut sizes = vec![];
+    for (group, list) in &units {
+        if group.is_empty() {
+            inner.push(vec![(0., 0.)]);
+            sizes.push(radii[list[0]]);
+            continue;
+        }
+        let rs: Vec<f32> = list.iter().map(|&at| radii[at]).collect();
+        let laid = rows(&rs);
+        let circles: Vec<(f32, f32, f32)> = laid.iter().zip(&rs).map(|(p, r)| (p.0, p.1, *r)).collect();
+        let (x0, x1) = circles.iter().fold((f32::MAX, f32::MIN), |m, c| (m.0.min(c.0 - c.2), m.1.max(c.0 + c.2)));
+        let (y0, y1) = circles.iter().fold((f32::MAX, f32::MIN), |m, c| (m.0.min(c.1 - c.2), m.1.max(c.1 + c.2)));
+        let (cx, cy) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+        let r = circles.iter().map(|c| ((c.0 - cx).powi(2) + (c.1 - cy).powi(2)).sqrt() + c.2).fold(0f32, f32::max);
+        inner.push(laid.iter().map(|p| (p.0 - cx, p.1 - cy)).collect());
+        sizes.push(r + 28.);
+    }
+    let centres = rows(&sizes);
+    let mut placed = vec![(0., 0.); members.len()];
+    for (u, (group, list)) in units.iter().enumerate() {
+        if !group.is_empty() {
+            areas.push(Area { x: centres[u].0, y: centres[u].1, r: sizes[u], name: group.clone(), level: 0, color: Color::Muted });
+        }
+        for (k, &at) in list.iter().enumerate() {
+            placed[at] = (centres[u].0 + inner[u][k].0, centres[u].1 + inner[u][k].1);
+        }
+    }
     let mut where_: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (at, course) in members.iter().enumerate() {
         let (spots, named, r) = &courses[at];
         let (cx, cy, _) = enclosing(spots);
         let (ox, oy) = (placed[at].0 - cx, placed[at].1 - cy);
-        let level = if members.len() > 1 { 1 } else { 0 };
-        if members.len() > 1 {
-            areas.push(Area { x: placed[at].0, y: placed[at].1, r: *r, name: course.outline.title.clone(), level: 0, color: Color::Muted });
-        }
+        areas.push(Area { x: placed[at].0, y: placed[at].1, r: *r, name: course.outline.title.clone(), level: 1, color: Color::Muted });
         for (x, y, sr, title) in named {
-            areas.push(Area { x: x + ox, y: y + oy, r: *sr, name: title.clone(), level, color: Color::Dim });
+            areas.push(Area { x: x + ox, y: y + oy, r: *sr, name: title.clone(), level: 2, color: Color::Dim });
         }
         for (i, concept) in course.concepts.iter().enumerate() {
             let Some(&spot) = index.get(&(at, i)) else { continue };

@@ -92,7 +92,7 @@ fn courses_are_read_from_their_folders_and_shown_on_the_desk() {
     let course = &tutor.courses[0];
     assert_eq!((course.outline.title.as_str(), course.concepts.len(), course.concepts[0].cards.len()), ("Groups", 2, 1));
     assert!(course.problems.is_empty(), "{:?}", course.problems);
-    assert!(format!("{:?}", tutor.view().blocks).contains("Learn Group"));
+    assert!(format!("{:?}", tutor.view().ui).contains("Next: Group"));
 }
 
 #[test]
@@ -113,6 +113,7 @@ fn a_group_of_courses_is_shown_together_and_can_be_folded_to_its_heading() {
     }
     let titles: Vec<&str> = tutor.courses.iter().map(|course| course.outline.title.as_str()).collect();
     assert_eq!(titles, ["1 · Basics", "2 · Further", "Zebras"], "the group's courses together, where its name sorts");
+    tutor.update(Msg::Pressed("list".into()), 0);
     let shown = format!("{:?}", tutor.view().blocks);
     assert!(shown.contains("A book") && shown.contains("0 of 2 courses") && shown.contains("1 · Basics") && shown.contains("2 · Further") && shown.contains("Zebras"), "all its courses at first");
     tutor.update(Msg::Pressed("group:A book".into()), 0);
@@ -146,27 +147,68 @@ fn a_groups_map_shows_its_concepts_and_what_they_need_and_opens_their_slides() {
         }
     }
     assert!(tutor.courses[1].problems.iter().any(|problem| problem.contains("nowhere")), "a need that isn't a concept is a problem");
-    tutor.update(Msg::Pressed("map:A book".into()), 0);
     let view = tutor.view();
-    let graph = format!("{:?}", view.ui);
-    assert!(graph.contains("Graph") && view.title.contains("Map"));
     let Some(tau_protocol::Node::Div(page)) = view.ui else { panic!() };
     let found = page.children.iter().find_map(|node| match node {
         tau_protocol::Node::Graph(graph) => Some(graph.clone()),
         _ => None,
     });
-    let graph = found.expect("a graph");
+    let graph = found.expect("the map, first thing");
     assert_eq!(graph.dots.len(), 4);
     assert_eq!(graph.lines.len(), 2, "within the course, and from the one before");
     assert!(graph.dots.iter().all(|a| graph.dots.iter().filter(|b| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt() < 2. * a.r).count() == 1), "apart");
-    assert_eq!(graph.areas.iter().filter(|area| area.level == 0).count(), 2, "a circle a course");
+    assert!(graph.areas.iter().any(|area| area.level == 0 && area.name == "A book"), "the group around its courses");
+    assert_eq!(graph.areas.iter().filter(|area| area.level == 1).count(), 2, "a circle a course");
     let press = graph.dots.iter().find(|dot| dot.name == "The identity is unique" && dot.press.as_deref().is_some_and(|p| p.contains("second"))).and_then(|dot| dot.press.clone()).unwrap();
     tutor.update(Msg::Pressed(press), 0);
-    assert!(format!("{:?}", tutor.view().ui).contains("Back to the map"), "its slide, to read");
+    let shown = format!("{:?}", tutor.view().ui);
+    assert!(shown.contains("Back to the map") && shown.contains("Learn this slide"), "its slide, to read, and to learn");
     tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
-    assert!(tutor.sheet.is_none() && tutor.view().title.contains("Map"), "back to the map");
+    assert!(tutor.sheet.is_none() && format!("{:?}", tutor.view().ui).contains("Graph"), "back to the map");
+    tutor.update(Msg::Pressed(format!("learn:{HOME}/second|unique")), 0);
+    assert_eq!(current(&tutor), Some(Item::Card(format!("{HOME}/second"), "assoc/first".into())), "its exercises at once, the slide read");
     tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
-    assert!(tutor.map.is_none() && format!("{:?}", tutor.view().blocks).contains("A book"), "then the desk");
+    tutor.update(Msg::Pressed("list".into()), 0);
+    assert!(format!("{:?}", tutor.view().blocks).contains("2 · Further"), "the courses, listed");
+    tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    assert!(tutor.view().blocks.is_empty(), "then the map again");
+}
+
+#[test]
+fn studying_is_one_go_a_slide_then_its_exercises_then_reviews_mixed_in() {
+    let (mut tutor, _) = Tutor::init(Flags::default());
+    tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    let folders = Ok(["first", "second"].iter().map(|name| File { name: (*name).into(), folder: true, modified: 0 }).collect());
+    tutor.update(Msg::Listed { path: HOME.into(), files: folders }, 0);
+    let long_ago = (NOON - 20 * 86_400) * 1000;
+    for name in ["first", "second"] {
+        let folder = format!("{HOME}/{name}");
+        let mut course = files();
+        if name == "first" {
+            let reviews = ["assoc/first", "unique/first"].map(|card| json!({ "card": card, "at": long_ago, "grade": 3 }).to_string()).join("\n");
+            course.push(("reviews.jsonl", reviews));
+        }
+        tutor.update(Msg::Listed { path: folder.clone(), files: Ok(course.iter().map(|(name, _)| file(name, 1)).collect()) }, 0);
+        for (name, text) in &course {
+            tutor.update(Msg::Read { path: format!("{folder}/{name}"), text: Ok(text.clone()) }, 0);
+        }
+    }
+    assert!(format!("{:?}", tutor.view().ui).contains("with 2 reviews mixed in"));
+    tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
+    let (second, first) = (format!("{HOME}/second"), format!("{HOME}/first"));
+    let mut pile = vec![current(&tutor).unwrap()];
+    pile.extend(tutor.sheet.as_ref().unwrap().queue.iter().cloned());
+    assert_eq!(
+        pile,
+        [
+            Item::Slide(second.clone(), "assoc".into()),
+            Item::Card(second.clone(), "assoc/first".into()),
+            Item::Card(second, "unique/first".into()),
+            Item::Card(first.clone(), "assoc/first".into()),
+            Item::Card(first, "unique/first".into()),
+        ],
+        "the new slide's exercises straight after it, then what's due"
+    );
 }
 
 #[test]
@@ -333,7 +375,7 @@ fn the_time_set_aside_decides_whether_a_new_concept_comes() {
     }
     assert_eq!(tutor.budget, 5);
     assert!(!tutor.room_for(&tutor.courses[0]), "five don't");
-    assert!(format!("{:?}", tutor.view().blocks).contains("Learn one anyway"));
+    assert!(format!("{:?}", tutor.view().ui).contains("Learn one anyway"));
     tutor.update(Msg::Pressed(format!("more:{FOLDER}")), 0);
     assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "assoc".into())), "unless asked for");
     let (again, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
@@ -428,7 +470,7 @@ fn a_slide_left_part_way_goes_on_where_it_was_left() {
     write(&mut tutor, "Take two identities");
     shortcut(&mut tutor, "escape");
     assert!(tutor.sheet.is_none());
-    assert!(format!("{:?}", tutor.view().blocks).contains("Go on"), "{:?}", tutor.view().blocks);
+    assert!(format!("{:?}", tutor.view().ui).contains("Go on"), "{:?}", tutor.view().ui);
     let back = tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
     assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "the slide's read: on to its next concept");
     assert!(back.contains(&Cmd::SetField { id: SHEET.into(), text: "Take two identities".into() }), "with what was written");

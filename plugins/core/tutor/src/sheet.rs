@@ -42,6 +42,7 @@ pub struct Sheet {
     /// The question on the card in front: as written, or as written for this review.
     pub asking: Option<Card>,
     pub browsing: bool,
+    pub all: bool,
 }
 
 /// What a character is, for moving by words as Helix does: a word is a run of one kind.
@@ -239,17 +240,97 @@ impl Tutor {
         self.grader.jobs().iter().map(|job| (job.folder.clone(), job.key.split_once('/').map_or(job.key.as_str(), |(concept, _)| concept).to_string())).collect()
     }
 
-    /// Studying: what's due in every course, or what's new in one.
-    pub(crate) fn begin(&mut self, course: Option<String>, more: bool, out: &mut Vec<Cmd>) {
-        self.sheet = Some(Sheet { course, more, ..Sheet::default() });
-        self.returned.clear();
-        self.refill();
-        self.step(out);
-    }
-
     pub(crate) fn desk(&mut self, out: &mut Vec<Cmd>) {
         self.sheet = None;
         out.push(Cmd::Scroll(tau_protocol::Scroll::Up));
+    }
+
+    pub(crate) fn study(&mut self, prefer: Option<String>, first: Vec<Item>, more: bool, out: &mut Vec<Cmd>) {
+        self.sheet = Some(Sheet { course: prefer, more, queue: first.into(), ..Sheet::default() });
+        self.returned.clear();
+        if self.sheet.as_ref().is_some_and(|sheet| sheet.queue.is_empty()) {
+            self.refill();
+        }
+        self.step(out);
+    }
+
+    pub(crate) fn learn_here(&mut self, folder: &str, id: &str, out: &mut Vec<Cmd>) {
+        let Some(course) = self.course(folder) else { return };
+        let Some((at, concept)) = course.concept(id) else { return };
+        let marking = self.marking();
+        let lesson = concept.lesson.clone();
+        let first: Vec<Item> = match self.lesson(course, at).0 {
+            fresh if !fresh.is_empty() => fresh.into_iter().filter_map(|at| course.concepts[at].cards.first().map(|card| Item::Card(folder.to_string(), card_key(&course.concepts[at].id, &card.id)))).collect(),
+            _ => course
+                .lesson(&lesson)
+                .filter(|concept| course.seen(concept) && !marking.contains(&(folder.to_string(), concept.id.clone())))
+                .filter_map(|concept| course.pick(concept))
+                .map(|key| Item::Card(folder.to_string(), key))
+                .collect(),
+        };
+        self.study(Some(folder.to_string()), first, false, out);
+    }
+
+    pub(crate) fn next_course(&self, prefer: Option<&str>) -> Option<&crate::course::Course> {
+        let open = |course: &&crate::course::Course| self.next_new(course).is_some();
+        prefer
+            .and_then(|folder| self.course(folder))
+            .filter(open)
+            .or_else(|| self.courses.iter().filter(open).filter(|course| !course.reviews.is_empty()).max_by_key(|course| course.reviews.last().map(|review| review.at)))
+            .or_else(|| self.courses.iter().find(open))
+    }
+
+    fn refill(&mut self) {
+        let today = self.today();
+        let marking = self.marking();
+        let concept_of = |key: &str| key.split_once('/').map_or(key.to_string(), |(concept, _)| concept.to_string());
+        let current = self.sheet.as_ref().and_then(|sheet| sheet.current.clone());
+        let learning: Vec<Item> = self
+            .courses
+            .iter()
+            .flat_map(|course| course.learning(today).into_iter().filter(|key| !marking.contains(&(course.folder.clone(), concept_of(key)))).map(|key| Item::Card(course.folder.clone(), key)))
+            .filter(|item| Some(item) != current.as_ref())
+            .collect();
+        if !learning.is_empty() {
+            if let Some(sheet) = &mut self.sheet {
+                sheet.queue.extend(learning);
+            }
+            return;
+        }
+        let (prefer, more, all) = match &self.sheet {
+            Some(sheet) => (sheet.course.clone(), sheet.more, sheet.all),
+            None => return,
+        };
+        let mut lesson = vec![];
+        if let Some(course) = self.next_course(prefer.as_deref())
+            && (more || self.room_for(course))
+            && let Some(at) = self.next_new(course)
+        {
+            let (fresh, slide) = self.lesson(course, at);
+            if slide {
+                lesson.push(Item::Slide(course.folder.clone(), course.concepts[at].id.clone()));
+            }
+            lesson.extend(fresh.into_iter().filter_map(|at| course.concepts[at].cards.first().map(|card| Item::Card(course.folder.clone(), card_key(&course.concepts[at].id, &card.id)))));
+        }
+        let (due, fit) = self.reviews();
+        let take = if all { due.len() } else { fit };
+        let take = if lesson.is_empty() { take } else { take.min(4) };
+        let reviews: Vec<Item> = due.into_iter().take(take).map(|(folder, key, _)| Item::Card(folder, key)).filter(|item| Some(item) != current.as_ref()).collect();
+        let Some(sheet) = &mut self.sheet else { return };
+        if !lesson.is_empty() {
+            sheet.more = false;
+        }
+        sheet.queue.extend(lesson);
+        sheet.queue.extend(reviews);
+    }
+
+    pub(crate) fn more_due(&mut self, out: &mut Vec<Cmd>) {
+        let Some(sheet) = &mut self.sheet else { return };
+        sheet.all = true;
+        if sheet.current.is_none() {
+            self.refill();
+            self.step(out);
+        }
     }
 
     /// Another concept, past the day's.
@@ -259,48 +340,6 @@ impl Tutor {
         if sheet.current.is_none() {
             self.refill();
             self.step(out);
-        }
-    }
-
-    /// More on the pile: in review, what's due that fits in today's time (all of it, once asked
-    /// to keep going); in a course, what's being learned, then a new concept, if it fits.
-    fn refill(&mut self) {
-        let today = self.today();
-        let (due, fit) = self.reviews();
-        let room = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).is_some_and(|course| self.room_for(course));
-        let marking = self.marking();
-        let next = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).and_then(|course| self.next_new(course));
-        let lesson = match (next, self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder))) {
-            (Some(at), Some(course)) => self.lesson(course, at),
-            _ => (vec![], false),
-        };
-        let Some(sheet) = &mut self.sheet else { return };
-        let Some(folder) = sheet.course.clone() else {
-            let take = if sheet.more { due.len() } else { fit };
-            let items = due.into_iter().take(take).map(|(folder, key, _)| Item::Card(folder, key));
-            sheet.queue.extend(items.filter(|item| Some(item) != sheet.current.as_ref()));
-            return;
-        };
-        let Some(course) = self.courses.iter().find(|course| course.folder == folder) else { return };
-        let card = |key: String| Item::Card(folder.clone(), key);
-        let concept_of = |key: &String| key.split_once('/').map_or(key.clone(), |(concept, _)| concept.to_string());
-        let learning: Vec<String> = course.learning(today).into_iter().filter(|key| !marking.contains(&(folder.clone(), concept_of(key)))).collect();
-        if !learning.is_empty() {
-            sheet.queue.extend(learning.into_iter().map(card));
-            return;
-        }
-        if (room || sheet.more)
-            && let Some(at) = next
-        {
-            sheet.more = false;
-            let (fresh, slide) = lesson;
-            if slide {
-                sheet.queue.push_back(Item::Slide(folder.clone(), course.concepts[at].id.clone()));
-            }
-            for at in fresh {
-                let concept = &course.concepts[at];
-                sheet.queue.extend(concept.cards.first().map(|c| card(card_key(&concept.id, &c.id))));
-            }
         }
     }
 
@@ -432,7 +471,7 @@ impl Tutor {
         }
         self.returned.push(Returned { folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
         self.prepare(out);
-        let refill = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && sheet.course.is_some());
+        let refill = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && !sheet.browsing);
         if refill {
             self.refill();
             if self.sheet.as_ref().is_some_and(|sheet| !sheet.queue.is_empty()) {

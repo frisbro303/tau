@@ -20,7 +20,7 @@ const KEY: u16 = 340;
 
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
-        None if tutor.map.is_some() => (tutor.map_layout(), vec![]),
+        None if tutor.home() => (tutor.home_layout(), vec![]),
         None => (desk_layout(), tutor.desk_blocks()),
         Some(sheet) => match &sheet.current {
             None => (desk_layout(), tutor.finished()),
@@ -32,7 +32,6 @@ pub fn view(tutor: &Tutor) -> View {
     let title = match (tutor.concept(), tutor.card()) {
         (_, Some((_, concept, _))) if tutor.sheet.as_ref().is_some_and(|sheet| sheet.book.is_none()) => format!("Tutor · {}", concept.title),
         (Some((_, concept)), _) => format!("Tutor · {}", concept.heading),
-        _ if tutor.sheet.is_none() && tutor.map.is_some() => format!("Tutor · Map of {}", tutor.map_title()),
         _ => "Tutor".into(),
     };
     let agents = if tutor.able { vec![Grader::declared(), crate::writer::declared()] } else { vec![] };
@@ -109,7 +108,11 @@ impl Tutor {
         let (due, fit) = self.reviews();
         let minutes: f64 = due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.;
         let waiting = due.len() - fit;
-        let mut blocks = vec![block(0, page_of(vec![self.time_row().into()], 0), false)];
+        let mut top = vec![self.time_row().into()];
+        if !self.courses.is_empty() {
+            top.insert(0, div().row().size(13).child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Map").color(Color::Muted))).into());
+        }
+        let mut blocks = vec![block(0, page_of(top, 8), false)];
         let review = match fit {
             0 if self.courses.is_empty() => div().child(text("No courses yet").size(18).bold()).child(
                 text("Ask any chat for a course on something you want to learn: it writes one here, with its sources, slides and exercises.").color(Color::Muted),
@@ -178,11 +181,12 @@ impl Tutor {
         let (due, fit) = self.reviews();
         let used = self.left() <= 0.;
         let title = if used { "That's today's time ✓" } else { "All done ✓" };
-        let mut buttons = div().row().gap(8).child(button("Back to the desk", "↵", "desk", true));
-        match sheet.course.as_deref().and_then(|folder| self.course(folder)) {
-            Some(course) if self.next_new(course).is_some() => buttons = buttons.child(button("One more concept", "", "more", false)),
-            None if due.len() > fit => buttons = buttons.child(button(&format!("Keep going ({} more due)", due.len() - fit), "", "more", false)),
-            _ => {}
+        let mut buttons = div().row().gap(8).child(button("Back to the map", "↵", "desk", true));
+        if self.next_course(sheet.course.as_deref()).is_some() {
+            buttons = buttons.child(button("One more concept", "", "more", false));
+        }
+        if due.len() > fit {
+            buttons = buttons.child(button(&format!("Keep going ({} more due)", due.len() - fit), "", "more-due", false));
         }
         let mut page = vec![text(title).size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
         let waiting = self.grader.jobs().len();
@@ -227,23 +231,48 @@ impl Tutor {
         column.into()
     }
 
-    fn map_title(&self) -> String {
-        let Some(map) = &self.map else { return String::new() };
-        match self.courses.iter().find(|course| course.folder == *map) {
-            Some(course) => course.outline.title.clone(),
-            None => map.clone(),
-        }
+    pub(crate) fn home(&self) -> bool {
+        self.loaded && !self.courses.is_empty() && !self.list
     }
 
-    fn map_layout(&self) -> Node {
-        let Some(map) = &self.map else { return div().into() };
-        let members = crate::map::members(&self.courses, map);
+    fn next_up(&self) -> Option<(&Course, &Concept)> {
+        let course = self.next_course(None)?;
+        Some((course, &course.concepts[self.next_new(course)?]))
+    }
+
+    fn study_row(&self) -> Div {
+        let (due, fit) = self.reviews();
+        let next = self.next_up();
+        let room = next.is_some_and(|(course, _)| self.room_for(course));
+        let reviews = |n: usize| if n == 1 { "1 review".to_string() } else { format!("{n} reviews") };
+        let go = match next {
+            Some((course, concept)) if course.concept(&concept.id).is_some_and(|(at, _)| !self.lesson(course, at).1) => "Go on",
+            _ => "Study",
+        };
+        let (said, about, action) = match (fit, next, room) {
+            (0, Some((course, concept)), false) if due.is_empty() => (
+                "Today's time is used ✓".to_string(),
+                format!("Next is {} in {}.", concept.heading, course.outline.title),
+                Some(button("Learn one anyway", "", format!("more:{}", course.folder), false)),
+            ),
+            (0, _, _) if due.len() > fit => ("Today's time is used ✓".to_string(), format!("{} more wait for another day.", reviews(due.len() - fit)), Some(button("Keep going", "", "review-more", false))),
+            (0, None, _) => ("All learned ✓".to_string(), "Nothing is due, and nothing new is left.".to_string(), None),
+            (0, Some((course, concept)), true) => (format!("Next: {}", concept.heading), course.outline.title.clone(), Some(button(go, "↵", "go", true))),
+            (n, Some((course, concept)), true) => (format!("Next: {}", concept.heading), format!("{}, with {} mixed in", course.outline.title, reviews(n)), Some(button(go, "↵", "go", true))),
+            (n, _, _) => (format!("{} to do", reviews(n)), "The likeliest forgotten first; then something new, if there's time.".to_string(), Some(button("Study", "↵", "go", true))),
+        };
+        let mut row = div().row().gap(16).center().child(div().grow().gap(2).child(text(said).size(18).bold()).child(text(about).size(12).color(Color::Muted)));
+        if let Some(action) = action {
+            row = row.child(action);
+        }
+        row
+    }
+
+    fn home_layout(&self) -> Node {
+        let members: Vec<&Course> = self.courses.iter().collect();
         let today = self.today();
         let (sure, fading, lost, all) = crate::map::tally(&members, today);
-        let key = |color: Color, hollow: bool, said: String| {
-            let dot = text(if hollow { "○" } else { "●" }).color(color);
-            div().row().gap(4).center().child(dot).child(text(said).color(Color::Muted))
-        };
+        let key = |color: Color, hollow: bool, said: String| div().row().gap(4).center().child(text(if hollow { "○" } else { "●" }).color(color)).child(text(said).color(Color::Muted));
         let legend = div()
             .row()
             .gap(14)
@@ -253,23 +282,19 @@ impl Tutor {
             .child(key(Color::Warning, false, format!("{fading} fading")))
             .child(key(Color::Danger, false, format!("{lost} slipping")))
             .child(key(Color::Accent, true, "next".into()))
-            .child(key(Color::Dim, true, format!("{} to learn", all - sure - fading - lost)));
-        let top = div()
-            .row()
-            .gap(12)
-            .center()
-            .pad(16, 6)
-            .size(13)
-            .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Desk").color(Color::Muted)))
-            .child(text(self.map_title()).bold().grow())
-            .child(legend);
-        let hint = div().pad(16, 6).child(text("Drag to move, scroll to zoom; over a concept, what it builds on and leads to lights up. Click one to read its slide.").size(11).color(Color::Dim));
-        let graph = crate::map::graph(map, &members, today);
-        let body: Node = match graph.dots.is_empty() {
-            true => div().grow().center().pad(16, 40).child(text("No concepts yet.").color(Color::Dim)).into(),
-            false => graph.into(),
-        };
-        div().grow().child(top).child(body).child(hint).into()
+            .child(key(Color::Dim, true, format!("{} to learn", all - sure - fading - lost)))
+            .child(div().grow());
+        let troubled = self.courses.iter().filter(|course| !self.problems_of(course).is_empty()).count();
+        let mut tools = div().row().gap(10).center().child(legend);
+        if troubled > 0 {
+            let said = if troubled == 1 { "1 course has problems".to_string() } else { format!("{troubled} courses have problems") };
+            tools = tools.child(div().pad(6, 2).round(4).hover(Color::Surface).press("list").child(text(said).size(12).color(Color::Warning)));
+        }
+        tools = tools.child(button("Courses", "", "list", false));
+        let top = div().gap(10).pad(20, 12).rule(Color::Border).child(self.study_row()).child(self.time_row()).child(tools);
+        let hint = div().pad(20, 6).child(text("Drag to move, scroll to zoom; over a concept, what it builds on and leads to light up. Click one to read its slide, and learn or practise it.").size(11).color(Color::Dim));
+        let graph = crate::map::graph("all", &members, today);
+        div().grow().child(top).child(graph).child(hint).into()
     }
 
     fn header(&self) -> Node {
@@ -289,7 +314,7 @@ impl Tutor {
             .center()
             .pad(16, 6)
             .size(13)
-            .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Desk").color(Color::Muted)))
+            .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Map").color(Color::Muted)))
             .child(text(place).color(Color::Muted).grow())
             .child(text(count).color(Color::Dim))
             .into()
@@ -310,8 +335,20 @@ impl Tutor {
         }
         bar = bar.child(div().grow());
         let browsing = self.sheet.as_ref().is_some_and(|sheet| sheet.browsing);
+        if browsing && let Some((course, concept)) = self.concept() {
+            let learn = format!("learn:{}|{}", course.folder, concept.id);
+            let fresh = course.lesson(&concept.lesson).any(|c| !course.seen(c));
+            return div()
+                .grow()
+                .child(self.header())
+                .child(Node::Blocks { empty: None })
+                .child(match fresh {
+                    true => bar.child(button("Back to the map", "Esc", "close", false)).child(button("Learn this slide", "", learn, true)),
+                    false => bar.child(button("Practise this slide", "", learn, false)).child(button("Back to the map", "↵", "close", true)),
+                })
+                .into();
+        }
         bar = match self.reading() {
-            true if browsing => bar.child(button("Back to the map", "↵", "close", true)),
             true if self.card().is_some() => bar.child(button("Back to the card", "↵", "close", true)),
             true => bar.child(button("Back to the new slide", "↵", "close", true)),
             false => bar.child(button("On to the cards", "↵", "on", true)),
@@ -428,9 +465,9 @@ impl Tutor {
         let action = |id: &str, name: &str, about: &str| Action { id: id.into(), name: name.into(), about: about.into() };
         let mut actions = vec![];
         match &self.sheet {
-            None if self.due() > 0 => actions.push(action("review", "Review what's due", "↵")),
+            None if !self.courses.is_empty() => actions.push(action("go", "Study", "↵")),
             None => {}
-            Some(_) => actions.extend([action("ask", "Ask about this in chat", "⌘/"), action("desk", "Back to the desk", "Esc")]),
+            Some(_) => actions.extend([action("ask", "Ask about this in chat", "⌘/"), action("desk", "Back to the map", "Esc")]),
         }
         let due = self.due();
         let status = (due > 0).then(|| text(format!("{due} to review")).size(12).color(Color::Accent).into());
@@ -451,7 +488,7 @@ fn group_row(group: &str, members: &[&Course], folded: bool) -> Div {
     let said = format!("{done} of {} courses · {seen} of {all} concepts", members.len());
     let about = div().grow().gap(4).child(text(group).size(18).bold()).child(div().row().gap(10).center().child(progress).child(text(said).size(12).color(Color::Dim)));
     let toggle = if folded { format!("Show its {} courses", members.len()) } else { "Fold".to_string() };
-    div().row().gap(16).center().pad(4, 8).child(about).child(button("Map", "", format!("map:{group}"), false)).child(button(&toggle, "", format!("group:{group}"), false))
+    div().row().gap(16).center().pad(4, 8).child(about).child(button(&toggle, "", format!("group:{group}"), false))
 }
 
 fn course_row(course: &Course, problems: &[String], next: Option<(&Concept, bool)>, room: bool, today: i64) -> Div {
@@ -471,9 +508,6 @@ fn course_row(course: &Course, problems: &[String], next: Option<(&Concept, bool
         (0, None) => None,
     };
     let mut row = div().row().gap(16).center().pad(20, 14).round(10).border(Color::Border).child(about);
-    if course.outline.group.is_empty() && !course.concepts.is_empty() {
-        row = row.child(button("Map", "", format!("map:{}", course.folder), false));
-    }
     if let Some(action) = action {
         row = row.child(action);
     }
