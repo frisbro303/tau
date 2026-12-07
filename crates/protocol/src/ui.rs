@@ -59,6 +59,10 @@ pub struct Graph {
     #[serde(default)]
     pub selected: Option<usize>,
     #[serde(default)]
+    pub area: Option<usize>,
+    #[serde(default)]
+    pub frame: Option<usize>,
+    #[serde(default)]
     pub zooms: i32,
     #[serde(default)]
     pub fits: u32,

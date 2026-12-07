@@ -205,7 +205,7 @@ impl Tutor {
         let next = self.next_up();
         let room = next.is_some_and(|(course, _)| self.room_for(course));
         let reviews = |n: usize| if n == 1 { "1 review".to_string() } else { format!("{n} reviews") };
-        let keys = if self.picked.is_some() { "s" } else { "↵" };
+        let keys = if self.cursor.is_some() { "s" } else { "↵" };
         let go = match next {
             Some((course, concept)) if course.concept(&concept.id).is_some_and(|(at, _)| !self.lesson(course, at).1) => "Go on",
             _ => "Study",
@@ -229,19 +229,28 @@ impl Tutor {
         row
     }
 
-    pub(crate) fn corpus(&self) -> tau_protocol::Graph {
+    pub(crate) fn corpus(&self) -> crate::corpus::Corpus {
         let members: Vec<&Course> = self.courses.iter().collect();
-        let mut graph = crate::corpus::graph("all", &members, self.today());
-        graph.selected = self.picked.as_ref().and_then(|picked| graph.dots.iter().position(|dot| dot.press.as_ref() == Some(picked)));
+        let mut corpus = crate::corpus::graph("all", &members, self.today());
+        let at = self.cursor.as_deref().and_then(|id| corpus.find(id));
+        let graph = &mut corpus.graph;
+        graph.selected = at.and_then(|at| corpus.spots[at].dot);
+        graph.area = at.and_then(|at| corpus.spots[at].area);
+        graph.frame = at.and_then(|at| corpus.spots[at].parent).and_then(|parent| corpus.spots[parent].area);
         graph.zooms = self.zooms;
         graph.fits = self.fits;
-        graph
+        corpus
     }
 
-    fn picked_dot(&self) -> Option<(usize, tau_protocol::Dot)> {
-        let graph = self.corpus();
-        let at = graph.selected?;
-        Some((at, graph.dots[at].clone()))
+    fn cursor_name(&self) -> Option<(String, bool)> {
+        let corpus = self.corpus();
+        let at = corpus.find(self.cursor.as_deref()?)?;
+        let spot = &corpus.spots[at];
+        match (spot.dot, spot.area) {
+            (Some(dot), _) => Some((corpus.graph.dots[dot].name.clone(), false)),
+            (None, Some(area)) => Some((corpus.graph.areas[area].name.clone(), true)),
+            _ => None,
+        }
     }
 
     fn home_layout(&self) -> Node {
@@ -260,12 +269,13 @@ impl Tutor {
             .child(key(Color::Accent, true, "next".into()))
             .child(key(Color::Dim, true, format!("{} to learn", all - sure - fading - lost)));
         let top = div().gap(10).pad(20, 12).rule(Color::Border).child(self.study_row()).child(self.time_row()).child(legend);
-        let said = match self.picked_dot() {
-            Some((_, dot)) => format!("{} · ↵ opens it · arrows or h j k l move · = − zoom · 0 fits · Esc lets go · s studies", dot.name),
-            None => "Arrows or h j k l pick a concept, ↵ opens it; n picks the next to learn; = − zoom, 0 fits. Or drag, scroll and click.".to_string(),
+        let said = match self.cursor_name() {
+            Some((name, true)) => format!("{name} · h j k l or arrows move beside it · ↵ goes in · Esc goes out · = − zoom, 0 fits · s studies"),
+            Some((name, false)) => format!("{name} · h j k l or arrows move beside it · ↵ opens its slide · Esc goes out · s studies"),
+            None => "h j k l or arrows pick a cluster, ↵ goes in, Esc out; n picks the next to learn. Or drag, scroll and click.".to_string(),
         };
         let hint = div().pad(20, 6).child(text(said).size(11).color(Color::Dim));
-        let graph = self.corpus();
+        let graph = self.corpus().graph;
         div().grow().child(top).child(graph).child(hint).into()
     }
 

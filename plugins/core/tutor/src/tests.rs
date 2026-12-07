@@ -157,35 +157,46 @@ fn a_groups_map_shows_its_concepts_and_what_they_need_and_opens_their_slides() {
     let shown = format!("{:?}", tutor.view().ui);
     assert!(shown.contains("Back to the corpus") && shown.contains("Learn this slide"), "its slide, to read, and to learn");
     tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
-    assert!(tutor.sheet.is_none() && tutor.corpus().selected.is_some(), "back to the corpus, where it was");
+    assert!(tutor.sheet.is_none() && tutor.corpus().graph.selected.is_some(), "back to the corpus, where it was");
     tutor.update(Msg::Pressed(format!("learn:{HOME}/second|unique")), 0);
     assert_eq!(current(&tutor), Some(Item::Card(format!("{HOME}/second"), "assoc/first".into())), "its exercises at once, the slide read");
 }
 
 #[test]
-fn the_corpus_is_walked_with_keys() {
+fn the_corpus_is_walked_a_level_at_a_time() {
     let mut tutor = opened(vec![]);
     let key = |tutor: &mut Tutor, key: Key| tutor.update(Msg::Key { field: None, key }, 0);
-    assert_eq!(tutor.corpus().selected, None);
-    key(&mut tutor, Key::Char('n'));
-    let first = tutor.corpus().selected.expect("the next to learn");
-    assert_eq!(tutor.corpus().dots[first].name, "Associativity");
-    let moved: Vec<Option<usize>> = [Key::Right, Key::Left, Key::Down, Key::Up, Key::Char('l'), Key::Char('j')]
+    let at = |tutor: &Tutor| {
+        let corpus = tutor.corpus();
+        let graph = corpus.graph;
+        (graph.area.map(|i| graph.areas[i].name.clone()), graph.selected.map(|i| graph.dots[i].name.clone()), graph.frame.map(|i| graph.areas[i].name.clone()))
+    };
+    assert_eq!(at(&tutor), (None, None, None));
+    key(&mut tutor, Key::Char('j'));
+    assert_eq!(at(&tutor), (Some("Groups".into()), None, None), "the course, at the top");
+    key(&mut tutor, Key::Enter);
+    assert_eq!(at(&tutor), (Some("Group".into()), None, Some("Groups".into())), "in it: its slide, the course framed");
+    key(&mut tutor, Key::Enter);
+    assert_eq!(at(&tutor), (None, Some("Associativity".into()), Some("Group".into())), "in the slide: the concept next to learn");
+    let moved: Vec<Option<String>> = [Key::Right, Key::Left, Key::Down, Key::Up, Key::Char('l'), Key::Char('h')]
         .into_iter()
         .map(|way| {
             key(&mut tutor, way);
-            tutor.corpus().selected
+            at(&tutor).1
         })
         .collect();
-    assert!(moved.iter().all(Option::is_some) && moved.iter().any(|at| *at != Some(first)), "{moved:?}");
+    assert!(moved.iter().all(Option::is_some) && moved.iter().any(|name| name.as_deref() == Some("The identity is unique")), "{moved:?}");
     key(&mut tutor, Key::Char('='));
     key(&mut tutor, Key::Char('0'));
-    assert_eq!((tutor.corpus().zooms, tutor.corpus().fits), (1, 1));
+    assert_eq!((tutor.corpus().graph.zooms, tutor.corpus().graph.fits), (1, 1));
     key(&mut tutor, Key::Enter);
-    assert!(tutor.sheet.as_ref().is_some_and(|sheet| sheet.browsing), "↵ opens the one picked");
+    assert!(tutor.sheet.as_ref().is_some_and(|sheet| sheet.browsing), "↵ on a concept opens its slide");
     key(&mut tutor, Key::Escape);
     key(&mut tutor, Key::Escape);
-    assert_eq!(tutor.corpus().selected, None, "let go");
+    assert_eq!(at(&tutor).0, Some("Group".into()), "out a level");
+    key(&mut tutor, Key::Escape);
+    key(&mut tutor, Key::Escape);
+    assert_eq!(at(&tutor), (None, None, None), "out of it all");
     key(&mut tutor, Key::Enter);
     assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "assoc".into())), "and ↵ studies");
 }

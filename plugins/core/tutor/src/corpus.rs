@@ -192,9 +192,64 @@ pub fn press(course: &Course, concept: &Concept) -> String {
     format!("spot:{}|{}", course.folder, concept.id)
 }
 
-type Laid = (Vec<(f32, f32, f32)>, Vec<(f32, f32, f32, String)>, f32);
+type Laid = (Vec<(f32, f32, f32)>, Vec<(f32, f32, f32, String, String)>, f32, Vec<usize>);
 
-pub fn graph(id: &str, members: &[&Course], today: i64) -> Graph {
+pub struct Spot {
+    pub id: String,
+    pub parent: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub area: Option<usize>,
+    pub dot: Option<usize>,
+    pub children: Vec<usize>,
+}
+
+pub struct Corpus {
+    pub graph: Graph,
+    pub spots: Vec<Spot>,
+}
+
+impl Corpus {
+    pub fn find(&self, id: &str) -> Option<usize> {
+        self.spots.iter().position(|spot| spot.id == id)
+    }
+
+    pub fn holds(&self, spot: usize, inner: usize) -> bool {
+        let mut at = Some(inner);
+        while let Some(here) = at {
+            if here == spot {
+                return true;
+            }
+            at = self.spots[here].parent;
+        }
+        false
+    }
+
+    pub fn siblings(&self, spot: Option<usize>) -> Vec<usize> {
+        let parent = spot.and_then(|spot| self.spots[spot].parent);
+        match parent {
+            Some(parent) => self.spots[parent].children.clone(),
+            None => (0..self.spots.len()).filter(|&i| self.spots[i].parent.is_none()).collect(),
+        }
+    }
+
+    pub fn step(&self, from: usize, way: (f32, f32)) -> Option<usize> {
+        let here = &self.spots[from];
+        self.siblings(Some(from))
+            .into_iter()
+            .filter(|&i| i != from)
+            .filter_map(|i| {
+                let (dx, dy) = (self.spots[i].x - here.x, self.spots[i].y - here.y);
+                let along = dx * way.0 + dy * way.1;
+                let across = (dx * way.1 - dy * way.0).abs();
+                (along > 0. && across < 2.5 * along).then_some((i, along + 2. * across))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+}
+
+pub fn graph(id: &str, members: &[&Course], today: i64) -> Corpus {
     let mut dots: Vec<Dot> = vec![];
     let mut areas: Vec<Area> = vec![];
     let mut index: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -224,18 +279,20 @@ pub fn graph(id: &str, members: &[&Course], today: i64) -> Graph {
         let placed = pack(&radii, &links);
         let mut spots = vec![];
         let mut named = vec![];
+        let mut owner = vec![0; course.concepts.len()];
         for (s, slide) in slides.iter().enumerate() {
             let (cx, cy) = placed[s];
             for (k, &i) in slide.2.iter().enumerate() {
+                owner[i] = s;
                 let (dx, dy) = shapes[s].0[k];
                 spots.push((cx + dx, cy + dy, 0.));
                 index.insert((at, i), spots.len() - 1);
             }
-            named.push((cx, cy, radii[s], slide.1.clone()));
+            named.push((cx, cy, radii[s], slide.1.clone(), slide.0.clone()));
         }
         let circles: Vec<(f32, f32, f32)> = placed.iter().zip(&radii).map(|(p, r)| (p.0, p.1, *r)).collect();
         let (_, _, r) = enclosing(&circles);
-        courses.push((spots, named, r + 16.));
+        courses.push((spots, named, r + 16., owner));
     }
     let radii: Vec<f32> = courses.iter().map(|c| c.2).collect();
     let mut units: Vec<(String, Vec<usize>)> = vec![];
@@ -266,48 +323,48 @@ pub fn graph(id: &str, members: &[&Course], today: i64) -> Graph {
     }
     let centres = rows(&sizes);
     let mut placed = vec![(0., 0.); members.len()];
+    let mut tree: Vec<Spot> = vec![];
+    let mut home: Vec<Option<usize>> = vec![None; members.len()];
+    let add = |tree: &mut Vec<Spot>, id: String, parent: Option<usize>, x: f32, y: f32, area: Option<usize>, dot: Option<usize>| {
+        tree.push(Spot { id, parent, x, y, area, dot, children: vec![] });
+        let at = tree.len() - 1;
+        if let Some(parent) = parent {
+            tree[parent].children.push(at);
+        }
+        at
+    };
     for (u, (group, list)) in units.iter().enumerate() {
         if !group.is_empty() {
             areas.push(Area { x: centres[u].0, y: centres[u].1, r: sizes[u], name: group.clone(), level: 0, color: Color::Muted });
+            let node = add(&mut tree, format!("g:{group}"), None, centres[u].0, centres[u].1, Some(areas.len() - 1), None);
+            for &at in list {
+                home[at] = Some(node);
+            }
         }
         for (k, &at) in list.iter().enumerate() {
             placed[at] = (centres[u].0 + inner[u][k].0, centres[u].1 + inner[u][k].1);
         }
     }
     for (at, course) in members.iter().enumerate() {
-        let (spots, named, r) = &courses[at];
+        let (spots, named, r, owner) = &courses[at];
         let (cx, cy, _) = enclosing(spots);
         let (ox, oy) = (placed[at].0 - cx, placed[at].1 - cy);
         areas.push(Area { x: placed[at].0, y: placed[at].1, r: *r, name: course.outline.title.clone(), level: 1, color: Color::Muted });
-        for (x, y, sr, title) in named {
+        let node = add(&mut tree, format!("c:{}", course.folder), home[at], placed[at].0, placed[at].1, Some(areas.len() - 1), None);
+        let mut slide_nodes = vec![];
+        for (x, y, sr, title, lesson) in named {
             areas.push(Area { x: x + ox, y: y + oy, r: *sr, name: title.clone(), level: 2, color: Color::Dim });
+            slide_nodes.push(add(&mut tree, format!("s:{}|{lesson}", course.folder), Some(node), x + ox, y + oy, Some(areas.len() - 1), None));
         }
         for (i, concept) in course.concepts.iter().enumerate() {
             let Some(&spot) = index.get(&(at, i)) else { continue };
             let (x, y, _) = spots[spot];
             let (r, color, hollow) = look(&mastery(course, members, at, i, today));
             dots.push(Dot { x: x + ox, y: y + oy, r, color, hollow, name: concept.title.clone(), named: false, press: Some(press(course, concept)) });
+            add(&mut tree, press(course, concept), slide_nodes.get(owner[i]).copied(), x + ox, y + oy, None, Some(dots.len() - 1));
         }
     }
-    Graph { id: id.to_string(), dots, areas, ..Graph::default() }
-}
-
-pub fn step(graph: &Graph, from: Option<usize>, way: (f32, f32)) -> Option<usize> {
-    let from = from?;
-    let here = &graph.dots[from];
-    graph
-        .dots
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != from)
-        .filter_map(|(i, dot)| {
-            let (dx, dy) = (dot.x - here.x, dot.y - here.y);
-            let along = dx * way.0 + dy * way.1;
-            let across = (dx * way.1 - dy * way.0).abs();
-            (along > 0. && across < 2.5 * along).then_some((i, along + 2. * across))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+    Corpus { graph: Graph { id: id.to_string(), dots, areas, ..Graph::default() }, spots: tree }
 }
 
 pub fn tally(members: &[&Course], today: i64) -> (usize, usize, usize, usize) {

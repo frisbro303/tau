@@ -101,7 +101,8 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
   it and the dots joined to it are bright and named, the rest faint; a dot with a `press` is
   told as `Pressed` when it's clicked. The plugin can mark one dot `selected` (ringed, named,
   and panned into view when it changes), and zoom it by steps (`zooms`, each step a change) or
-  fit it again (`fits`, likewise).
+  fit it again (`fits`, likewise). It can mark an `area` too (ringed and named), and `frame` one:
+  zoomed to fill the view when it changes, or when `fits` does (none: all of it).
 - `Clock { since }`: the time since then, ticking. `Field { id, placeholder }`: a line to
   type in. `Child { id }` and `Blocks { empty }`: where a child and the transcript go.
 - `Editor`: text to write, many lines, in a column like a page's (`width`, `page`, `font`,

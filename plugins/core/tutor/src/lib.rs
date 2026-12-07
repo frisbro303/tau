@@ -96,7 +96,7 @@ pub struct Tutor {
     /// The day the study time was last put in the user's plan, in Today.
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
-    picked: Option<String>,
+    cursor: Option<String>,
     zooms: i32,
     fits: u32,
 }
@@ -518,7 +518,7 @@ impl Tutor {
             "more" => self.study(Some(arg.to_string()), vec![], true, out),
             "desk" => self.desk(out),
             "spot" => {
-                self.picked = Some(format!("spot:{arg}"));
+                self.cursor = Some(format!("spot:{arg}"));
                 if let Some((folder, id)) = arg.split_once('|') {
                     self.browse(folder.to_string(), id.to_string(), out);
                 }
@@ -566,34 +566,44 @@ impl Tutor {
             Key::Down | Key::Char('j') => Some((0., 1.)),
             _ => None,
         };
-        let graph = self.corpus();
-        if let Some(way) = way {
-            let at = match graph.selected {
-                None => self.next_dot(&graph).or((!graph.dots.is_empty()).then_some(0)),
-                from => corpus::step(&graph, from, way).or(from),
-            };
-            self.picked = at.and_then(|at| graph.dots[at].press.clone());
-            return;
-        }
-        match key {
-            Key::Enter => match graph.selected.and_then(|at| graph.dots[at].press.clone()) {
-                Some(press) => self.pressed(&press, out),
-                None => self.study(None, vec![], false, out),
-            },
-            Key::Char('s') => self.study(None, vec![], false, out),
-            Key::Char('n') => self.picked = self.next_dot(&graph).and_then(|at| graph.dots[at].press.clone()),
-            Key::Escape => self.picked = None,
-            Key::Char('=' | '+') => self.zooms += 1,
-            Key::Char('-') => self.zooms -= 1,
-            Key::Char('0') => self.fits += 1,
-            _ => {}
-        }
+        let corpus = self.corpus();
+        let at = self.cursor.as_deref().and_then(|id| corpus.find(id));
+        let next = self.next_spot(&corpus);
+        let toward = |among: Vec<usize>| among.iter().copied().find(|&i| next.is_some_and(|next| corpus.holds(i, next))).or(among.first().copied());
+        let to = match (key, at) {
+            (_, None) if way.is_some() => toward(corpus.siblings(None)),
+            (_, Some(at)) if let Some(way) = way => corpus.step(at, way).or(Some(at)),
+            (Key::Enter, Some(at)) if corpus.spots[at].children.is_empty() => {
+                if let Some(press) = corpus.spots[at].dot.and_then(|dot| corpus.graph.dots[dot].press.clone()) {
+                    self.pressed(&press, out);
+                }
+                return;
+            }
+            (Key::Enter, Some(at)) => toward(corpus.spots[at].children.clone()),
+            (Key::Enter, None) => return self.study(None, vec![], false, out),
+            (Key::Char('s'), _) => return self.study(None, vec![], false, out),
+            (Key::Escape, Some(at)) => corpus.spots[at].parent,
+            (Key::Char('n'), _) => next,
+            (Key::Char('=' | '+'), _) => {
+                self.zooms += 1;
+                return;
+            }
+            (Key::Char('-'), _) => {
+                self.zooms -= 1;
+                return;
+            }
+            (Key::Char('0'), _) => {
+                self.fits += 1;
+                return;
+            }
+            _ => return,
+        };
+        self.cursor = to.map(|to| corpus.spots[to].id.clone());
     }
 
-    fn next_dot(&self, graph: &tau_protocol::Graph) -> Option<usize> {
+    fn next_spot(&self, corpus: &corpus::Corpus) -> Option<usize> {
         let (course, concept) = self.next_course(None).and_then(|course| Some((course, &course.concepts[self.next_new(course)?])))?;
-        let press = corpus::press(course, concept);
-        graph.dots.iter().position(|dot| dot.press.as_ref() == Some(&press))
+        corpus.find(&corpus::press(course, concept))
     }
 }
 

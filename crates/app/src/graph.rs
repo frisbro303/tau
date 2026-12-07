@@ -29,7 +29,7 @@ struct View {
     zoom: f32,
     pan: (f32, f32),
     hover: Option<usize>,
-    told: Option<(Option<usize>, i32, u32)>,
+    told: Option<(Option<usize>, i32, u32, Option<usize>)>,
     down: Option<(f32, f32)>,
     last: (f32, f32),
     dragged: bool,
@@ -196,11 +196,15 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
         },
         &hitbox,
     );
+    let marked = graph.area.filter(|&i| i < graph.areas.len());
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-        for (area, c) in graph.areas.iter().zip(&colors.areas) {
+        for (i, (area, c)) in graph.areas.iter().zip(&colors.areas).enumerate() {
             let (x, y) = fit.at(&view, area.x, area.y);
             let dim = if near.is_empty() { 1. } else { 0.5 };
-            window.paint_quad(circle(x, y, area.r * s, faint(*c, 0.05 * dim), 1., faint(*c, 0.35 * dim)));
+            match Some(i) == marked {
+                true => window.paint_quad(circle(x, y, area.r * s, faint(colors.accent, 0.08), 2., colors.accent)),
+                false => window.paint_quad(circle(x, y, area.r * s, faint(*c, 0.05 * dim), 1., faint(*c, 0.35 * dim))),
+            }
         }
         for (line, c) in graph.lines.iter().zip(&colors.lines) {
             let (Some(a), Some(b)) = (graph.dots.get(line.from), graph.dots.get(line.to)) else { continue };
@@ -225,10 +229,15 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
                 window.paint_quad(circle(x, y, r + 5., faint(colors.accent, 0.), 2., colors.accent));
             }
         }
-        for (area, c) in graph.areas.iter().zip(&colors.areas) {
+        for (i, (area, c)) in graph.areas.iter().zip(&colors.areas).enumerate() {
             let (x, y) = fit.at(&view, area.x, area.y);
             let r = area.r * s;
             let size = [17., 14., 12., 11.][usize::from(area.level).min(3)] * zoom;
+            if Some(i) == marked {
+                let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
+                label(Label { text: area.name.clone().into(), at, size: size.max(13. * zoom), color: colors.text, behind: Some(colors.behind) }, &colors.ui, window, cx);
+                continue;
+            }
             if r < size * 2.5 {
                 continue;
             }
@@ -252,16 +261,28 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
 }
 
 fn follow(graph: &Graph, fit: &Fit, bounds: Bounds<Pixels>, selected: Option<usize>, v: &mut View) {
-    let told = (selected, graph.zooms, graph.fits);
-    let Some((was, zooms, fits)) = v.told.replace(told) else { return };
-    if fits != graph.fits {
+    let frame = graph.frame.filter(|&i| i < graph.areas.len());
+    let told = (selected, graph.zooms, graph.fits, frame);
+    let first = v.told.is_none();
+    let (was, zooms, fits, framed) = v.told.replace(told).unwrap_or((selected, graph.zooms, graph.fits.wrapping_add(1), None));
+    if fits != graph.fits || framed != frame {
         v.zoom = 1.;
         v.pan = (0., 0.);
+        if let Some(area) = frame.map(|i| &graph.areas[i]) {
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            v.zoom = (0.46 * w.min(h) / (area.r * fit.scale).max(1e-3)).clamp(0.4, 16.);
+            let (x, y) = fit.at(v, area.x, area.y);
+            v.pan = (fit.center.0 - x, fit.center.1 - y);
+        }
+    }
+    if first {
+        return;
     }
     if zooms != graph.zooms {
-        let about = match selected {
-            Some(i) => fit.at(v, graph.dots[i].x, graph.dots[i].y),
-            None => fit.center,
+        let about = match (selected, graph.area.and_then(|i| graph.areas.get(i))) {
+            (Some(i), _) => fit.at(v, graph.dots[i].x, graph.dots[i].y),
+            (None, Some(area)) => fit.at(v, area.x, area.y),
+            (None, None) => fit.center,
         };
         let s = fit.scale * v.zoom;
         let world = ((about.0 - fit.center.0 - v.pan.0) / s, (about.1 - fit.center.1 - v.pan.1) / s);
