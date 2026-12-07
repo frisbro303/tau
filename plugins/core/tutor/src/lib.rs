@@ -94,6 +94,8 @@ pub struct Tutor {
     slides: (i64, usize),
     /// The day the study time was last put in the user's plan, in Today.
     planned: i64,
+    /// The groups of courses shown whole on the desk; the others show only the course under way.
+    opened: BTreeSet<String>,
 }
 
 impl App for Tutor {
@@ -117,7 +119,8 @@ impl App for Tutor {
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let opened = serde_json::from_value(saved["opened"].clone()).unwrap_or_default();
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, opened, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -192,7 +195,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "opened": self.opened })
                 .to_string(),
         )
     }
@@ -351,7 +354,7 @@ impl Tutor {
         {
             for file in sources.values().filter_map(|source| source.file.as_ref()).filter(|file| !file.contains("..")) {
                 let path = format!("{folder}/{file}");
-                if !self.texts.contains_key(&path) && self.pending.insert(path.clone()) {
+                if self.pending.insert(path.clone()) {
                     out.push(Cmd::Read(path));
                 }
             }
@@ -417,7 +420,7 @@ impl Tutor {
             }
             courses.push(course);
         }
-        courses.sort_by(|a, b| a.outline.title.cmp(&b.outline.title));
+        courses.sort_by(|a, b| a.shelved().cmp(&b.shelved()));
         self.courses = courses;
         self.loaded = true;
         if self.able {
@@ -497,6 +500,12 @@ impl Tutor {
             "budget" => self.budget(arg.parse().unwrap_or(0), out),
             "more" => self.begin(Some(arg.to_string()), true, out),
             "desk" => self.desk(out),
+            "group" => {
+                if !self.opened.remove(arg) {
+                    self.opened.insert(arg.to_string());
+                }
+                out.push(Cmd::Save);
+            }
             "on" => self.on(out),
             "back" => self.page(-1, out),
             "forth" => self.page(1, out),

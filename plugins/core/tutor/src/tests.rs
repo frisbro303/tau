@@ -96,6 +96,33 @@ fn courses_are_read_from_their_folders_and_shown_on_the_desk() {
 }
 
 #[test]
+fn a_group_of_courses_is_shown_together_and_folded_to_the_one_under_way() {
+    let (mut tutor, _) = Tutor::init(Flags::default());
+    tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    let names = ["first", "second", "alone"];
+    let folders = Ok(names.iter().map(|name| File { name: (*name).into(), folder: true, modified: 0 }).collect());
+    tutor.update(Msg::Listed { path: HOME.into(), files: folders }, 0);
+    for (name, title, group) in [("first", "1 · Basics", "A book"), ("second", "2 · Further", "A book"), ("alone", "Zebras", "")] {
+        let folder = format!("{HOME}/{name}");
+        let mut course = files();
+        course[0].1 = json!({ "title": title, "group": group, "slides": ["group"] }).to_string();
+        tutor.update(Msg::Listed { path: folder.clone(), files: Ok(course.iter().map(|(name, _)| file(name, 1)).collect()) }, 0);
+        for (name, text) in &course {
+            tutor.update(Msg::Read { path: format!("{folder}/{name}"), text: Ok(text.clone()) }, 0);
+        }
+    }
+    let titles: Vec<&str> = tutor.courses.iter().map(|course| course.outline.title.as_str()).collect();
+    assert_eq!(titles, ["1 · Basics", "2 · Further", "Zebras"], "the group's courses together, where its name sorts");
+    let shown = format!("{:?}", tutor.view().blocks);
+    assert!(shown.contains("A book") && shown.contains("0 of 2 courses") && shown.contains("1 · Basics") && !shown.contains("2 · Further") && shown.contains("Zebras"));
+    tutor.update(Msg::Pressed("group:A book".into()), 0);
+    assert!(format!("{:?}", tutor.view().blocks).contains("2 · Further"), "opened, all its courses");
+    assert!(tutor.save().is_some_and(|saved| saved.contains("A book")), "kept open");
+    tutor.update(Msg::Pressed("group:A book".into()), 0);
+    assert!(!format!("{:?}", tutor.view().blocks).contains("2 · Further"));
+}
+
+#[test]
 fn a_course_changed_on_disk_is_read_again_and_reviews_made_meanwhile_are_kept() {
     let mut tutor = opened(vec![]);
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);

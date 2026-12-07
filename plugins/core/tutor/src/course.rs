@@ -13,6 +13,8 @@ pub struct Outline {
     #[serde(default)]
     pub about: String,
     pub slides: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
 }
@@ -241,6 +243,15 @@ pub fn attempts_text(attempts: &[Attempt]) -> String {
 }
 
 impl Course {
+    /// Where the course stands on the desk: a group's courses together, by title, where the
+    /// group's name would stand among the other courses' titles.
+    pub fn shelved(&self) -> (&str, &str, &str) {
+        match self.outline.group.as_str() {
+            "" => (&self.outline.title, "", &self.folder),
+            group => (group, &self.outline.title, &self.folder),
+        }
+    }
+
     pub fn replay(&mut self, offset: i32) {
         let fsrs = Fsrs::default();
         self.states.clear();
