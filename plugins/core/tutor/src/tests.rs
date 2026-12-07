@@ -348,6 +348,19 @@ fn feedback_waits_for_the_end_of_the_slides_exercises_and_is_kept_till_read() {
 }
 
 #[test]
+fn feedback_is_shown_where_its_studied_and_the_rest_kept() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.courses[0].attempts.push(crate::course::Attempt { card: "assoc/first".into(), at: NOON * 1000 - 1000, q: None, answer: "a".into(), feedback: "Old.".into(), grade: Some(3), score: Some(80.) });
+    tutor.courses[0].attempts.push(crate::course::Attempt { card: "unique/first".into(), at: NOON * 1000 - 500, q: None, answer: "b".into(), feedback: "Newer.".into(), grade: Some(3), score: Some(80.) });
+    tutor.update(Msg::Pressed(format!("spot:{FOLDER}|unique")), 0);
+    tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    tutor.update(Msg::Key { field: None, key: Key::Char('s') }, 0);
+    assert_eq!(current(&tutor), Some(Item::Feedback(NOON * 1000 - 500)), "only what's picked");
+    tutor.update(Msg::Pressed("on".into()), 0);
+    assert_eq!(tutor.unread(), [Item::Feedback(NOON * 1000 - 1000)], "the older, unseen, kept");
+}
+
+#[test]
 fn an_answer_that_cant_be_marked_is_asked_again_and_what_is_marking_survives_closing() {
     let mut tutor = opened(vec![Grant::Models]);
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);

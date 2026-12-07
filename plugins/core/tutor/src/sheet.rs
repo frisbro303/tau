@@ -262,7 +262,8 @@ impl Tutor {
     }
 
     pub(crate) fn study_in(&mut self, scope: Option<String>, out: &mut Vec<Cmd>) {
-        self.sheet = Some(Sheet { scope, queue: self.unread().into(), ..Sheet::default() });
+        let unread: Vec<Item> = self.unread().into_iter().filter(|item| self.in_scope(item, scope.as_deref())).collect();
+        self.sheet = Some(Sheet { scope, queue: unread.into(), ..Sheet::default() });
         if self.sheet.as_ref().is_some_and(|sheet| sheet.queue.is_empty()) {
             self.refill();
         }
@@ -275,7 +276,7 @@ impl Tutor {
             .courses
             .iter()
             .flat_map(|course| course.attempts.iter())
-            .filter(|attempt| attempt.at > read && !attempt.feedback.trim().is_empty())
+            .filter(|attempt| attempt.at > read && !self.seen.contains(&attempt.at) && !attempt.feedback.trim().is_empty())
             .map(|attempt| attempt.at)
             .chain(self.returned.iter().filter(|returned| returned.marked.is_err()).map(|returned| returned.at))
             .collect();
@@ -297,9 +298,29 @@ impl Tutor {
         })
     }
 
+    fn in_scope(&self, item: &Item, scope: Option<&str>) -> bool {
+        let Some(scope) = scope else { return true };
+        let (folder, key) = match item {
+            Item::Feedback(at) => match self.feedback(*at) {
+                Some(returned) => (returned.folder, returned.key),
+                None => return false,
+            },
+            Item::Card(folder, key) => (folder.clone(), key.clone()),
+            Item::Slide(folder, id) => (folder.clone(), id.clone()),
+        };
+        let concept = key.split_once('/').map_or(key.as_str(), |(concept, _)| concept);
+        self.course(&folder).and_then(|course| Some(crate::corpus::within(scope, course, course.concept(concept)?.1))).unwrap_or(false)
+    }
+
     fn read_up_to(&mut self, at: i64) {
-        self.read = Some(self.read.map_or(at, |read| read.max(at)));
+        self.seen.insert(at);
         self.returned.retain(|returned| returned.at != at);
+        let floor = match self.unread().first() {
+            Some(Item::Feedback(first)) => first - 1,
+            _ => self.seen.iter().copied().max().unwrap_or(at),
+        };
+        self.read = Some(self.read.map_or(floor, |read| read.max(floor)));
+        self.seen.retain(|&seen| seen > floor);
     }
 
     fn feedback_slot(&self) -> usize {
@@ -596,7 +617,8 @@ impl Tutor {
         self.returned.push(Returned { at, folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
         self.prepare(out);
         let slot = self.feedback_slot();
-        if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.browsing) {
+        let fits = self.sheet.as_ref().is_some_and(|sheet| self.in_scope(&Item::Feedback(at), sheet.scope.as_deref()));
+        if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.browsing && fits) {
             if !sheet.queue.contains(&Item::Feedback(at)) && sheet.current != Some(Item::Feedback(at)) {
                 sheet.queue.insert(slot.min(sheet.queue.len()), Item::Feedback(at));
             }

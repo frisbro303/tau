@@ -98,6 +98,7 @@ pub struct Tutor {
     /// The groups of courses shown whole on the desk; the others show only the course under way.
     cursor: Option<String>,
     read: Option<i64>,
+    seen: BTreeSet<i64>,
     laid: std::cell::RefCell<Option<(u64, corpus::Corpus)>>,
     zooms: i32,
     fits: u32,
@@ -126,7 +127,8 @@ impl App for Tutor {
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
         let returned = serde_json::from_value(saved["unread"].clone()).unwrap_or_default();
         let read = saved["read"].as_i64();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, returned, read, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let seen = serde_json::from_value(saved["seen"].clone()).unwrap_or_default();
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, returned, read, seen, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -201,7 +203,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned, "read": self.read })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned, "read": self.read, "seen": self.seen })
                 .to_string(),
         )
     }
