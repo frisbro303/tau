@@ -467,8 +467,10 @@ impl Host for Tau {
 impl Render for Tau {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
-        crate::zoom::apply(window);
         let root = self.tree.root();
+        let view = self.tree.shown().and_then(|shown| self.tree.get(shown)).map_or("", |shown| shown.plugin());
+        crate::zoom::view(view);
+        crate::zoom::apply(window);
         let width = f32::from(window.viewport_size().width);
         self.prepare(root, width, window, cx);
         let overlaid = self.overlaid(root);
