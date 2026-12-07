@@ -42,6 +42,8 @@ pub struct Sheet {
     /// The question on the card in front: as written, or as written for this review.
     pub asking: Option<Card>,
     pub browsing: bool,
+    pub scope: Option<String>,
+    pub practised: bool,
     pub all: bool,
 }
 
@@ -254,6 +256,23 @@ impl Tutor {
         self.step(out);
     }
 
+    pub(crate) fn study_in(&mut self, scope: Option<String>, out: &mut Vec<Cmd>) {
+        self.sheet = Some(Sheet { scope, ..Sheet::default() });
+        self.returned.clear();
+        self.refill();
+        self.step(out);
+    }
+
+    pub(crate) fn scoped_next(&self, scope: &str) -> Option<(&crate::course::Course, usize)> {
+        let marking = self.marking();
+        self.courses.iter().find_map(|course| {
+            let at = course.concepts.iter().position(|concept| {
+                crate::corpus::within(scope, course, concept) && !course.seen(concept) && !concept.cards.is_empty() && !marking.contains(&(course.folder.clone(), concept.id.clone()))
+            })?;
+            Some((course, at))
+        })
+    }
+
     pub(crate) fn learn_here(&mut self, folder: &str, id: &str, out: &mut Vec<Cmd>) {
         let Some(course) = self.course(folder) else { return };
         let Some((at, concept)) = course.concept(id) else { return };
@@ -285,10 +304,17 @@ impl Tutor {
         let marking = self.marking();
         let concept_of = |key: &str| key.split_once('/').map_or(key.to_string(), |(concept, _)| concept.to_string());
         let current = self.sheet.as_ref().and_then(|sheet| sheet.current.clone());
+        let scope = self.sheet.as_ref().and_then(|sheet| sheet.scope.clone());
+        let inside = |folder: &str, key: &str| {
+            scope.as_deref().is_none_or(|scope| {
+                self.course(folder).and_then(|course| Some(crate::corpus::within(scope, course, course.concept(&concept_of(key))?.1))).unwrap_or(false)
+            })
+        };
         let learning: Vec<Item> = self
             .courses
             .iter()
             .flat_map(|course| course.learning(today).into_iter().filter(|key| !marking.contains(&(course.folder.clone(), concept_of(key)))).map(|key| Item::Card(course.folder.clone(), key)))
+            .filter(|item| matches!(item, Item::Card(folder, key) if inside(folder, key)))
             .filter(|item| Some(item) != current.as_ref())
             .collect();
         if !learning.is_empty() {
@@ -302,21 +328,44 @@ impl Tutor {
             None => return,
         };
         let mut lesson = vec![];
-        if let Some(course) = self.next_course(prefer.as_deref())
-            && (more || self.room_for(course))
-            && let Some(at) = self.next_new(course)
-        {
+        let next = match scope.as_deref() {
+            Some(scope) => self.scoped_next(scope),
+            None => self.next_course(prefer.as_deref()).filter(|course| more || self.room_for(course)).and_then(|course| Some((course, self.next_new(course)?))),
+        };
+        if let Some((course, at)) = next {
             let (fresh, slide) = self.lesson(course, at);
+            let fresh: Vec<usize> = fresh.into_iter().filter(|&i| scope.as_deref().is_none_or(|scope| crate::corpus::within(scope, course, &course.concepts[i]))).collect();
             if slide {
                 lesson.push(Item::Slide(course.folder.clone(), course.concepts[at].id.clone()));
             }
             lesson.extend(fresh.into_iter().filter_map(|at| course.concepts[at].cards.first().map(|card| Item::Card(course.folder.clone(), card_key(&course.concepts[at].id, &card.id)))));
         }
         let (due, fit) = self.reviews();
-        let take = if all { due.len() } else { fit };
+        let due: Vec<(String, String, f64)> = due.into_iter().filter(|(folder, key, _)| inside(folder, key)).collect();
+        let take = if all || scope.is_some() { due.len() } else { fit };
         let take = if lesson.is_empty() { take } else { take.min(4) };
         let reviews: Vec<Item> = due.into_iter().take(take).map(|(folder, key, _)| Item::Card(folder, key)).filter(|item| Some(item) != current.as_ref()).collect();
+        let practice: Vec<Item> = match scope.as_deref() {
+            Some(scope) if lesson.is_empty() && reviews.is_empty() && (scope.starts_with("s:") || scope.starts_with("spot:")) && self.sheet.as_ref().is_some_and(|sheet| !sheet.practised) => self
+                .courses
+                .iter()
+                .flat_map(|course| {
+                    course
+                        .concepts
+                        .iter()
+                        .filter(|concept| crate::corpus::within(scope, course, concept) && course.seen(concept) && !marking.contains(&(course.folder.clone(), concept.id.clone())))
+                        .filter_map(|concept| course.pick(concept))
+                        .map(|key| Item::Card(course.folder.clone(), key))
+                })
+                .collect(),
+            _ => vec![],
+        };
         let Some(sheet) = &mut self.sheet else { return };
+        if !practice.is_empty() {
+            sheet.practised = true;
+            sheet.queue.extend(practice);
+            return;
+        }
         if !lesson.is_empty() {
             sheet.more = false;
         }

@@ -160,6 +160,16 @@ fn a_groups_map_shows_its_concepts_and_what_they_need_and_opens_their_slides() {
     assert!(tutor.sheet.is_none() && tutor.corpus().graph.selected.is_some(), "back to the corpus, where it was");
     tutor.update(Msg::Pressed(format!("learn:{HOME}/second|unique")), 0);
     assert_eq!(current(&tutor), Some(Item::Card(format!("{HOME}/second"), "assoc/first".into())), "its exercises at once, the slide read");
+    tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    tutor.cursor = Some(format!("spot:{HOME}/first|unique"));
+    tutor.update(Msg::Key { field: None, key: Key::Char('s') }, 0);
+    let mut pile = vec![current(&tutor).unwrap()];
+    pile.extend(tutor.sheet.as_ref().unwrap().queue.iter().cloned());
+    assert_eq!(pile, [Item::Slide(format!("{HOME}/first"), "unique".into()), Item::Card(format!("{HOME}/first"), "unique/first".into())], "s studies only what's picked");
+    tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
+    tutor.cursor = Some(format!("c:{HOME}/second"));
+    tutor.update(Msg::Key { field: None, key: Key::Char('s') }, 0);
+    assert_eq!(current(&tutor), Some(Item::Slide(format!("{HOME}/second"), "assoc".into())), "a course picked: its own next lesson");
 }
 
 #[test]

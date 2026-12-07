@@ -194,6 +194,7 @@ pub fn press(course: &Course, concept: &Concept) -> String {
 
 type Laid = (Vec<(f32, f32, f32)>, Vec<(f32, f32, f32, String, String)>, f32, Vec<usize>);
 
+#[derive(Clone)]
 pub struct Spot {
     pub id: String,
     pub parent: Option<usize>,
@@ -204,6 +205,7 @@ pub struct Spot {
     pub children: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub struct Corpus {
     pub graph: Graph,
     pub spots: Vec<Spot>,
@@ -365,6 +367,32 @@ pub fn graph(id: &str, members: &[&Course], today: i64) -> Corpus {
         }
     }
     Corpus { graph: Graph { id: id.to_string(), dots, areas, ..Graph::default() }, spots: tree }
+}
+
+pub fn within(scope: &str, course: &Course, concept: &Concept) -> bool {
+    match scope.split_once(':') {
+        Some(("g", group)) => course.outline.group == group,
+        Some(("c", folder)) => course.folder == folder,
+        Some(("s", place)) => place.split_once('|').is_some_and(|(folder, lesson)| course.folder == folder && concept.lesson == lesson),
+        Some(("spot", place)) => place.split_once('|').is_some_and(|(folder, id)| course.folder == folder && concept.id == id),
+        _ => true,
+    }
+}
+
+pub fn fingerprint(courses: &[Course], today: i64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    today.hash(&mut hasher);
+    for course in courses {
+        (&course.folder, &course.outline.group, &course.outline.title).hash(&mut hasher);
+        for concept in &course.concepts {
+            (&concept.id, &concept.title, &concept.lesson, &concept.heading, &concept.needs, concept.cards.is_empty()).hash(&mut hasher);
+            if let Some(state) = course.states.get(&concept.id) {
+                (state.last_day, state.memory.stability.to_bits()).hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
 }
 
 pub fn tally(members: &[&Course], today: i64) -> (usize, usize, usize, usize) {

@@ -142,10 +142,14 @@ impl Tutor {
         let used = self.left() <= 0.;
         let title = if used { "That's today's time ✓" } else { "All done ✓" };
         let mut buttons = div().row().gap(8).child(button("Back to the corpus", "↵", "desk", true));
-        if self.next_course(sheet.course.as_deref()).is_some() {
+        let another = match sheet.scope.as_deref() {
+            Some(scope) => self.scoped_next(scope).is_some(),
+            None => self.next_course(sheet.course.as_deref()).is_some(),
+        };
+        if another {
             buttons = buttons.child(button("One more concept", "", "more", false));
         }
-        if due.len() > fit {
+        if sheet.scope.is_none() && due.len() > fit {
             buttons = buttons.child(button(&format!("Keep going ({} more due)", due.len() - fit), "", "more-due", false));
         }
         let mut page = vec![text(title).size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
@@ -223,15 +227,30 @@ impl Tutor {
             (n, _, _) => (format!("{} to do", reviews(n)), "The likeliest forgotten first; then something new, if there's time.".to_string(), Some(button("Study", keys, "go", true))),
         };
         let mut row = div().row().gap(16).center().child(div().grow().gap(2).child(text(said).size(18).bold()).child(text(about).size(12).color(Color::Muted)));
-        if let Some(action) = action {
-            row = row.child(action);
+        match self.cursor_name() {
+            Some((name, _)) => {
+                let name: String = if name.chars().count() > 32 { name.chars().take(31).chain(['…']).collect() } else { name };
+                row = row.child(button(&format!("Study {name}"), "s", "go", true));
+            }
+            None => {
+                if let Some(action) = action {
+                    row = row.child(action);
+                }
+            }
         }
         row
     }
 
     pub(crate) fn corpus(&self) -> crate::corpus::Corpus {
-        let members: Vec<&Course> = self.courses.iter().collect();
-        let mut corpus = crate::corpus::graph("all", &members, self.today());
+        let today = self.today();
+        let print = crate::corpus::fingerprint(&self.courses, today);
+        let kept = self.laid.borrow().as_ref().filter(|(had, _)| *had == print).map(|(_, corpus)| corpus.clone());
+        let mut corpus = kept.unwrap_or_else(|| {
+            let members: Vec<&Course> = self.courses.iter().collect();
+            let corpus = crate::corpus::graph("all", &members, today);
+            *self.laid.borrow_mut() = Some((print, corpus.clone()));
+            corpus
+        });
         let at = self.cursor.as_deref().and_then(|id| corpus.find(id));
         let graph = &mut corpus.graph;
         graph.selected = at.and_then(|at| corpus.spots[at].dot);

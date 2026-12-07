@@ -30,6 +30,8 @@ struct View {
     pan: (f32, f32),
     hover: Option<usize>,
     told: Option<(Option<usize>, i32, u32, Option<usize>)>,
+    goal: Option<(f32, (f32, f32))>,
+    tick: Option<std::time::Instant>,
     down: Option<(f32, f32)>,
     last: (f32, f32),
     dragged: bool,
@@ -37,7 +39,7 @@ struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 1., pan: (0., 0.), hover: None, told: None, down: None, last: (0., 0.), dragged: false }
+        Self { zoom: 1., pan: (0., 0.), hover: None, told: None, goal: None, tick: None, down: None, last: (0., 0.), dragged: false }
     }
 }
 
@@ -179,7 +181,12 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
     let fit = fit(graph, bounds);
     let zoom = crate::zoom::get();
     let selected = graph.selected.filter(|&i| i < graph.dots.len());
-    with(key, |v| follow(graph, &fit, bounds, selected, v));
+    if with(key, |v| {
+        follow(graph, &fit, bounds, selected, v);
+        glide(&fit, v)
+    }) {
+        window.request_animation_frame();
+    }
     let (view_zoom, pan, hover) = with(key, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
     let focus = hover.or(selected);
     let view = View { zoom: view_zoom, pan, hover, ..View::default() };
@@ -265,42 +272,73 @@ fn follow(graph: &Graph, fit: &Fit, bounds: Bounds<Pixels>, selected: Option<usi
     let told = (selected, graph.zooms, graph.fits, frame);
     let first = v.told.is_none();
     let (was, zooms, fits, framed) = v.told.replace(told).unwrap_or((selected, graph.zooms, graph.fits.wrapping_add(1), None));
-    if fits != graph.fits || framed != frame {
-        v.zoom = 1.;
-        v.pan = (0., 0.);
-        if let Some(area) = frame.map(|i| &graph.areas[i]) {
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            v.zoom = (0.46 * w.min(h) / (area.r * fit.scale).max(1e-3)).clamp(0.4, 16.);
-            let (x, y) = fit.at(v, area.x, area.y);
-            v.pan = (fit.center.0 - x, fit.center.1 - y);
-        }
-    }
-    if first {
+    if (was, zooms, fits, framed) == told {
         return;
     }
-    if zooms != graph.zooms {
+    let (zoom, pan) = v.goal.unwrap_or((v.zoom, v.pan));
+    let mut aim = View { zoom, pan, ..View::default() };
+    if fits != graph.fits || framed != frame {
+        aim.zoom = 1.;
+        aim.pan = (0., 0.);
+        if let Some(area) = frame.map(|i| &graph.areas[i]) {
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            aim.zoom = (0.46 * w.min(h) / (area.r * fit.scale).max(1e-3)).clamp(0.4, 16.);
+            let (x, y) = fit.at(&aim, area.x, area.y);
+            aim.pan = (fit.center.0 - x, fit.center.1 - y);
+        }
+    }
+    if !first && zooms != graph.zooms {
         let about = match (selected, graph.area.and_then(|i| graph.areas.get(i))) {
-            (Some(i), _) => fit.at(v, graph.dots[i].x, graph.dots[i].y),
-            (None, Some(area)) => fit.at(v, area.x, area.y),
+            (Some(i), _) => fit.at(&aim, graph.dots[i].x, graph.dots[i].y),
+            (None, Some(area)) => fit.at(&aim, area.x, area.y),
             (None, None) => fit.center,
         };
-        let s = fit.scale * v.zoom;
-        let world = ((about.0 - fit.center.0 - v.pan.0) / s, (about.1 - fit.center.1 - v.pan.1) / s);
-        v.zoom = (v.zoom * 1.5f32.powi(graph.zooms - zooms)).clamp(0.4, 16.);
-        let s = fit.scale * v.zoom;
-        v.pan = (about.0 - fit.center.0 - world.0 * s, about.1 - fit.center.1 - world.1 * s);
+        let s = fit.scale * aim.zoom;
+        let world = ((about.0 - fit.center.0 - aim.pan.0) / s, (about.1 - fit.center.1 - aim.pan.1) / s);
+        aim.zoom = (aim.zoom * 1.5f32.powi(graph.zooms - zooms)).clamp(0.4, 16.);
+        let s = fit.scale * aim.zoom;
+        aim.pan = (about.0 - fit.center.0 - world.0 * s, about.1 - fit.center.1 - world.1 * s);
     }
     if let Some(i) = selected
         && (was != selected || zooms != graph.zooms)
     {
-        let (x, y) = fit.at(v, graph.dots[i].x, graph.dots[i].y);
+        let (x, y) = fit.at(&aim, graph.dots[i].x, graph.dots[i].y);
         let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let margin = 0.15;
         if x < left + w * margin || x > left + w * (1. - margin) || y < top + h * margin || y > top + h * (1. - margin) {
-            v.pan = (v.pan.0 + fit.center.0 - x, v.pan.1 + fit.center.1 - y);
+            aim.pan = (aim.pan.0 + fit.center.0 - x, aim.pan.1 + fit.center.1 - y);
         }
     }
+    if first {
+        (v.zoom, v.pan, v.goal) = (aim.zoom, aim.pan, None);
+    } else if (aim.zoom, aim.pan) != (v.zoom, v.pan) {
+        v.goal = Some((aim.zoom, aim.pan));
+    }
+}
+
+fn glide(fit: &Fit, v: &mut View) -> bool {
+    let Some((zoom, pan)) = v.goal else {
+        v.tick = None;
+        return false;
+    };
+    let now = std::time::Instant::now();
+    let dt = v.tick.map_or(1. / 60., |then| now.duration_since(then).as_secs_f32()).clamp(0., 0.05);
+    v.tick = Some(now);
+    let k = 1. - (-dt / 0.085).exp();
+    let centre = |zoom: f32, pan: (f32, f32)| (fit.mid.0 - pan.0 / (fit.scale * zoom), fit.mid.1 - pan.1 / (fit.scale * zoom));
+    let (from, to) = (centre(v.zoom, v.pan), centre(zoom, pan));
+    let z = (v.zoom.ln() + (zoom.ln() - v.zoom.ln()) * k).exp();
+    let c = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+    let s = fit.scale * z;
+    let off = ((to.0 - c.0).powi(2) + (to.1 - c.1).powi(2)).sqrt() * s;
+    if (zoom.ln() - z.ln()).abs() < 0.002 && off < 0.5 {
+        (v.zoom, v.pan, v.goal, v.tick) = (zoom, pan, None, None);
+        return false;
+    }
+    v.zoom = z;
+    v.pan = (-(c.0 - fit.mid.0) * s, -(c.1 - fit.mid.1) * s);
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -348,6 +386,7 @@ fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, wi
             let at = xy(e.position);
             let changed = with(&key, |v| {
                 if let (Some(down), Some(MouseButton::Left)) = (v.down, e.pressed_button) {
+                    v.goal = None;
                     v.pan = (v.pan.0 + at.0 - v.last.0, v.pan.1 + at.1 - v.last.1);
                     v.last = at;
                     v.dragged |= (at.0 - down.0).abs() + (at.1 - down.1).abs() > 4.;
@@ -378,6 +417,7 @@ fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, wi
             let dy = f32::from(e.delta.pixel_delta(gpui::px(16.)).y);
             let at = xy(e.position);
             with(&key, |v| {
+                v.goal = None;
                 let s = fit.scale * v.zoom;
                 let world = ((at.0 - fit.center.0 - v.pan.0) / s, (at.1 - fit.center.1 - v.pan.1) / s);
                 v.zoom = (v.zoom * (dy * 0.004).exp()).clamp(0.4, 16.);

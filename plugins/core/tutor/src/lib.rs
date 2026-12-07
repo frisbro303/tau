@@ -97,6 +97,7 @@ pub struct Tutor {
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
     cursor: Option<String>,
+    laid: std::cell::RefCell<Option<(u64, corpus::Corpus)>>,
     zooms: i32,
     fits: u32,
 }
@@ -501,7 +502,8 @@ impl Tutor {
     fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
         let (what, arg) = what.split_once(':').unwrap_or((what, ""));
         match what {
-            "go" | "review" => self.study(None, vec![], false, out),
+            "go" => self.study_in(self.cursor.clone(), out),
+            "review" => self.study(None, vec![], false, out),
             "review-more" => {
                 self.study(None, vec![], false, out);
                 self.more_due(out);
@@ -587,8 +589,8 @@ impl Tutor {
                 return;
             }
             (Key::Enter, Some(at)) => toward(corpus.spots[at].children.clone()),
-            (Key::Enter, None) => return self.study(None, vec![], false, out),
-            (Key::Char('s'), _) => return self.study(None, vec![], false, out),
+            (Key::Enter, None) => return self.study_in(None, out),
+            (Key::Char('s'), _) => return self.study_in(self.cursor.clone(), out),
             (Key::Escape, Some(at)) => corpus.spots[at].parent,
             (Key::Char('n'), _) => next,
             (Key::Char('=' | '+'), _) => {
