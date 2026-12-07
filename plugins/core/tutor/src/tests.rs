@@ -186,6 +186,12 @@ fn the_corpus_is_walked_a_level_at_a_time() {
         })
         .collect();
     assert!(moved.iter().all(Option::is_some) && moved.iter().any(|name| name.as_deref() == Some("The identity is unique")), "{moved:?}");
+    key(&mut tutor, Key::Tab);
+    let after = at(&tutor).1;
+    key(&mut tutor, Key::Tab);
+    let again = at(&tutor).1;
+    key(&mut tutor, Key::BackTab);
+    assert!(after != again && at(&tutor).1 == after, "Tab on in order, round again, ⇧Tab back");
     key(&mut tutor, Key::Char('='));
     key(&mut tutor, Key::Char('0'));
     assert_eq!((tutor.corpus().graph.zooms, tutor.corpus().graph.fits), (1, 1));

@@ -270,9 +270,9 @@ impl Tutor {
             .child(key(Color::Dim, true, format!("{} to learn", all - sure - fading - lost)));
         let top = div().gap(10).pad(20, 12).rule(Color::Border).child(self.study_row()).child(self.time_row()).child(legend);
         let said = match self.cursor_name() {
-            Some((name, true)) => format!("{name} · h j k l or arrows move beside it · ↵ goes in · Esc goes out · = − zoom, 0 fits · s studies"),
-            Some((name, false)) => format!("{name} · h j k l or arrows move beside it · ↵ opens its slide · Esc goes out · s studies"),
-            None => "h j k l or arrows pick a cluster, ↵ goes in, Esc out; n picks the next to learn. Or drag, scroll and click.".to_string(),
+            Some((name, true)) => format!("{name} · h j k l move beside it, Tab ⇧Tab in order · ↵ goes in · Esc goes out · = − zoom, 0 fits · s studies"),
+            Some((name, false)) => format!("{name} · h j k l move beside it, Tab ⇧Tab in order · ↵ opens its slide · Esc goes out · s studies"),
+            None => "h j k l or Tab pick a cluster, ↵ goes in, Esc out; n picks the next to learn. Or drag, scroll and click.".to_string(),
         };
         let hint = div().pad(20, 6).child(text(said).size(11).color(Color::Dim));
         let graph = self.corpus().graph;

@@ -570,8 +570,15 @@ impl Tutor {
         let at = self.cursor.as_deref().and_then(|id| corpus.find(id));
         let next = self.next_spot(&corpus);
         let toward = |among: Vec<usize>| among.iter().copied().find(|&i| next.is_some_and(|next| corpus.holds(i, next))).or(among.first().copied());
+        let forward = key == Key::Tab;
         let to = match (key, at) {
-            (_, None) if way.is_some() => toward(corpus.siblings(None)),
+            (Key::Tab | Key::BackTab | Key::Char('h' | 'j' | 'k' | 'l') | Key::Left | Key::Right | Key::Up | Key::Down, None) => toward(corpus.siblings(None)),
+            (Key::Tab | Key::BackTab, Some(at)) => {
+                let among = corpus.siblings(Some(at));
+                let here = among.iter().position(|&i| i == at).unwrap_or(0) as isize;
+                let by = if forward { 1 } else { -1 };
+                among.get((here + by).rem_euclid(among.len().max(1) as isize) as usize).copied()
+            }
             (_, Some(at)) if let Some(way) = way => corpus.step(at, way).or(Some(at)),
             (Key::Enter, Some(at)) if corpus.spots[at].children.is_empty() => {
                 if let Some(press) = corpus.spots[at].dot.and_then(|dot| corpus.graph.dots[dot].press.clone()) {
