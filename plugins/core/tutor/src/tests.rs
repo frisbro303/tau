@@ -96,7 +96,7 @@ fn courses_are_read_from_their_folders_and_shown_on_the_desk() {
 }
 
 #[test]
-fn a_group_of_courses_is_shown_together_and_folded_to_the_one_under_way() {
+fn a_group_of_courses_is_shown_together_and_can_be_folded_to_the_one_under_way() {
     let (mut tutor, _) = Tutor::init(Flags::default());
     tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
     let names = ["first", "second", "alone"];
@@ -114,12 +114,12 @@ fn a_group_of_courses_is_shown_together_and_folded_to_the_one_under_way() {
     let titles: Vec<&str> = tutor.courses.iter().map(|course| course.outline.title.as_str()).collect();
     assert_eq!(titles, ["1 · Basics", "2 · Further", "Zebras"], "the group's courses together, where its name sorts");
     let shown = format!("{:?}", tutor.view().blocks);
-    assert!(shown.contains("A book") && shown.contains("0 of 2 courses") && shown.contains("1 · Basics") && !shown.contains("2 · Further") && shown.contains("Zebras"));
+    assert!(shown.contains("A book") && shown.contains("0 of 2 courses") && shown.contains("1 · Basics") && shown.contains("2 · Further") && shown.contains("Zebras"), "all its courses at first");
     tutor.update(Msg::Pressed("group:A book".into()), 0);
-    assert!(format!("{:?}", tutor.view().blocks).contains("2 · Further"), "opened, all its courses");
-    assert!(tutor.save().is_some_and(|saved| saved.contains("A book")), "kept open");
+    assert!(!format!("{:?}", tutor.view().blocks).contains("2 · Further"), "folded to the one under way");
+    assert!(tutor.save().is_some_and(|saved| saved.contains("A book")), "kept folded");
     tutor.update(Msg::Pressed("group:A book".into()), 0);
-    assert!(!format!("{:?}", tutor.view().blocks).contains("2 · Further"));
+    assert!(format!("{:?}", tutor.view().blocks).contains("2 · Further"));
 }
 
 #[test]

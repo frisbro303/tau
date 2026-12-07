@@ -135,10 +135,10 @@ impl Tutor {
             let group = course.outline.group.as_str();
             let members: Vec<&Course> = self.courses.iter().filter(|other| !group.is_empty() && other.outline.group == group).collect();
             if !group.is_empty() && self.courses[..at].iter().all(|before| before.outline.group != group) {
-                blocks.push(block(2 + 2 * at as u64, page_of(vec![group_row(group, &members, self.opened.contains(group)).into()], 0), false));
+                blocks.push(block(2 + 2 * at as u64, page_of(vec![group_row(group, &members, self.folded.contains(group)).into()], 0), false));
             }
             let shown = group.is_empty()
-                || self.opened.contains(group)
+                || !self.folded.contains(group)
                 || members.iter().find(|member| under_way(member)).is_some_and(|current| current.folder == course.folder)
                 || !self.problems_of(course).is_empty();
             if !shown {
@@ -397,8 +397,8 @@ impl Tutor {
 /// A course on the desk: how far it's got, and what's next in it.
 /// `next` is the next new concept, and whether its slide's been read.
 /// A group's heading: its name, how far through its courses the user is, and whether all of them
-/// are shown or only the one under way.
-fn group_row(group: &str, members: &[&Course], opened: bool) -> Div {
+/// are shown or, folded, only the one under way.
+fn group_row(group: &str, members: &[&Course], folded: bool) -> Div {
     let seen: usize = members.iter().map(|course| course.concepts_seen()).sum();
     let all: usize = members.iter().map(|course| course.concepts.len()).sum();
     let done = members.iter().filter(|course| !course.concepts.is_empty() && course.concepts_seen() == course.concepts.len()).count();
@@ -406,7 +406,7 @@ fn group_row(group: &str, members: &[&Course], opened: bool) -> Div {
     let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
     let said = format!("{done} of {} courses · {seen} of {all} concepts", members.len());
     let about = div().grow().gap(4).child(text(group).size(18).bold()).child(div().row().gap(10).center().child(progress).child(text(said).size(12).color(Color::Dim)));
-    let toggle = if opened { "Only the one under way".to_string() } else { format!("All {} courses", members.len()) };
+    let toggle = if folded { format!("All {} courses", members.len()) } else { "Only the one under way".to_string() };
     div().row().gap(16).center().pad(4, 8).child(about).child(button(&toggle, "", format!("group:{group}"), false))
 }
 

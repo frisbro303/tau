@@ -95,7 +95,7 @@ pub struct Tutor {
     /// The day the study time was last put in the user's plan, in Today.
     planned: i64,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
-    opened: BTreeSet<String>,
+    folded: BTreeSet<String>,
 }
 
 impl App for Tutor {
@@ -119,8 +119,8 @@ impl App for Tutor {
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
-        let opened = serde_json::from_value(saved["opened"].clone()).unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, opened, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let folded = serde_json::from_value(saved["folded"].clone()).unwrap_or_default();
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, folded, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -195,7 +195,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "opened": self.opened })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "folded": self.folded })
                 .to_string(),
         )
     }
@@ -501,8 +501,8 @@ impl Tutor {
             "more" => self.begin(Some(arg.to_string()), true, out),
             "desk" => self.desk(out),
             "group" => {
-                if !self.opened.remove(arg) {
-                    self.opened.insert(arg.to_string());
+                if !self.folded.remove(arg) {
+                    self.folded.insert(arg.to_string());
                 }
                 out.push(Cmd::Save);
             }
