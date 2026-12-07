@@ -19,10 +19,10 @@ fn concept() -> String {
     json!({
         "title": "Group",
         "cites": [{ "source": "wiki", "at": "§1", "quote": "A group is a set" }],
-        "cards": [
-            { "id": "assoc", "q": "A group's operation is …", "a": "associative", "cite": { "source": "wiki", "at": "§1", "quote": "A group is a set" } },
+        "concepts": [
+            { "id": "assoc", "title": "Associativity", "q": "A group's operation is …", "a": "associative", "cite": { "source": "wiki", "at": "§1", "quote": "A group is a set" } },
             {
-                "id": "unique", "kind": "problem", "q": "Show the identity is unique.",
+                "id": "unique", "title": "The identity is unique", "kind": "problem", "q": "Show the identity is unique.",
                 "steps": ["Take two identities $e, f$.", "Then $e = e f = f$."], "a": "$e = e f = f$",
                 "points": ["uses both identities"], "cite": { "source": "wiki", "at": "§2", "quote": "A group is a set" }
             }
@@ -33,7 +33,7 @@ fn concept() -> String {
 
 fn files() -> Vec<(&'static str, String)> {
     vec![
-        ("course.json", json!({ "title": "Groups", "about": "Groups, for a start.", "concepts": ["group"] }).to_string()),
+        ("course.json", json!({ "title": "Groups", "about": "Groups, for a start.", "slides": ["group"] }).to_string()),
         ("sources.json", json!({ "wiki": { "title": "Group", "authors": ["Wikipedia"] } }).to_string()),
         ("group.json", concept()),
         ("group.typ", "A *group* is a set with an associative operation, an identity and inverses.".into()),
@@ -90,7 +90,7 @@ fn courses_are_read_from_their_folders_and_shown_on_the_desk() {
     let tutor = opened(vec![]);
     assert!(tutor.loaded);
     let course = &tutor.courses[0];
-    assert_eq!((course.outline.title.as_str(), course.concepts.len(), course.concepts[0].cards.len()), ("Groups", 1, 2));
+    assert_eq!((course.outline.title.as_str(), course.concepts.len(), course.concepts[0].cards.len()), ("Groups", 2, 1));
     assert!(course.problems.is_empty(), "{:?}", course.problems);
     assert!(format!("{:?}", tutor.view().blocks).contains("Learn Group"));
 }
@@ -104,7 +104,7 @@ fn a_course_changed_on_disk_is_read_again_and_reviews_made_meanwhile_are_kept() 
     shortcut(&mut tutor, "3");
     assert!(tutor.update(Msg::Listed { path: FOLDER.into(), files: Ok(files().iter().map(|(name, _)| file(name, 1)).collect()) }, 0).is_empty(), "unchanged");
     let mut changed = files();
-    changed[0].1 = json!({ "title": "Groups, renamed", "concepts": ["group"] }).to_string();
+    changed[0].1 = json!({ "title": "Groups, renamed", "slides": ["group"] }).to_string();
     read_folder(&mut tutor, 2, &changed);
     assert_eq!(tutor.courses[0].outline.title, "Groups, renamed");
     assert_eq!(tutor.courses[0].reviews.len(), 1, "the review not yet read back");
@@ -115,9 +115,9 @@ fn a_new_concept_is_its_slide_then_its_cards_a_recall_card_turned_and_graded() {
     let mut tutor = opened(vec![]);
     let started = tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
     assert!(started.is_empty() || !started.iter().any(|cmd| matches!(cmd, Cmd::FocusField(_))), "a slide has nothing to write in");
-    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "group".into())));
+    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "assoc".into())));
     let on = tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
-    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/assoc".into())));
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "assoc/first".into())));
     assert!(on.contains(&Cmd::FocusField(SHEET.into())), "the sheet's to write on");
     assert!(!tutor.keys().contains(&"3".to_string()), "digits are written till the card's turned");
     shortcut(&mut tutor, "cmd-enter");
@@ -125,9 +125,9 @@ fn a_new_concept_is_its_slide_then_its_cards_a_recall_card_turned_and_graded() {
     assert!(tutor.keys().contains(&"3".to_string()));
     let graded = shortcut(&mut tutor, "2");
     let review = appended(&graded, "reviews.jsonl").expect("the review's appended");
-    assert_eq!((review["card"].as_str(), review["grade"].as_u64()), (Some("group/assoc"), Some(2)));
+    assert_eq!((review["card"].as_str(), review["grade"].as_u64()), (Some("assoc/first"), Some(2)));
     assert_eq!(review["at"].as_i64(), Some(NOON * 1000));
-    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/unique".into())));
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())));
 }
 
 fn asked(out: &[Cmd]) -> Option<String> {
@@ -148,7 +148,7 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
     let handed = shortcut(&mut tutor, "cmd-enter");
     let prompt = asked(&handed).expect("a recall card's answer goes to the grader");
     assert!(prompt.contains("<recall/>") && prompt.contains("<learner_work>\nassociative"));
-    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "group/unique".into())), "on to the next at once");
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "on to the next at once");
     assert!(!tutor.keys().contains(&"3".to_string()), "no grading by hand");
     shortcut(&mut tutor, "cmd-.");
     write(&mut tutor, "Let $e, f$ be identities. Then $e = f e = e$.");
@@ -157,7 +157,7 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
     assert_eq!(current(&tutor), None, "the pile's done");
     let first = marks(&mut tutor, r#"{"marks": [{"quote": "associative", "ok": true, "note": "yes"}], "verdict": "Right.", "score": 92}"#);
     let review = appended(&first, "reviews.jsonl").expect("the grader's score is the review");
-    assert_eq!((review["card"].as_str(), review["score"].as_f64(), review["grade"].as_u64()), (Some("group/assoc"), Some(92.), Some(4)));
+    assert_eq!((review["card"].as_str(), review["score"].as_f64(), review["grade"].as_u64()), (Some("assoc/first"), Some(92.), Some(4)));
     assert_eq!(review["at"].as_i64(), Some(NOON * 1000), "when it was handed in");
     let prompt = asked(&first).expect("then the next is marked");
     assert!(prompt.contains("<learner_work>\nLet $e, f$") && prompt.contains("peeked at 1 of the 2"));
@@ -238,7 +238,7 @@ fn asking_opens_a_chat_told_what_is_on_the_sheet_but_not_the_answer() {
     tutor.update(Msg::Pressed("on".into()), 0);
     let asked = shortcut(&mut tutor, "cmd-/");
     let Some(Cmd::Start { plugin, props }) = asked.first() else { panic!("no chat: {asked:?}") };
-    assert_eq!((plugin.as_str(), props["title"].as_str()), ("chat", Some("Tutor: Group")));
+    assert_eq!((plugin.as_str(), props["title"].as_str()), ("chat", Some("Tutor: Associativity")));
     assert!(props["context"].as_str().unwrap().contains("don't give it away"));
 }
 
@@ -272,7 +272,7 @@ fn the_time_set_aside_decides_whether_a_new_concept_comes() {
     assert!(!tutor.room_for(&tutor.courses[0]), "five don't");
     assert!(format!("{:?}", tutor.view().blocks).contains("Learn one anyway"));
     tutor.update(Msg::Pressed(format!("more:{FOLDER}")), 0);
-    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "group".into())), "unless asked for");
+    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "assoc".into())), "unless asked for");
     let (again, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
     assert_eq!(again.budget, 5, "kept");
 }
@@ -299,7 +299,7 @@ fn the_days_study_time_is_put_in_the_plan_once_a_day() {
     assert_eq!((planned[0]["add"]["title"].as_str(), planned[0]["add"]["why"].as_str()), (Some("Study in Tutor"), Some("then Group")));
     assert_eq!(planned[0]["add"]["minutes"].as_u64(), Some(20));
     let mut again = files();
-    again[0].1 = json!({ "title": "Groups!", "concepts": ["group"] }).to_string();
+    again[0].1 = json!({ "title": "Groups!", "slides": ["group"] }).to_string();
     let reread = read_folder(&mut tutor, 2, &again);
     assert!(!reread.iter().any(|cmd| matches!(cmd, Cmd::Start { .. })), "once a day");
     let (later, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
@@ -310,8 +310,8 @@ fn the_days_study_time_is_put_in_the_plan_once_a_day() {
 fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
     let mut tutor = opened(vec![]);
     let mut more = files();
-    more[0].1 = json!({ "title": "Groups", "concepts": ["group", "ring"] }).to_string();
-    more.push(("ring.json", json!({ "title": "Ring", "cards": [{ "id": "two", "q": "A ring has how many operations?", "a": "two" }] }).to_string()));
+    more[0].1 = json!({ "title": "Groups", "slides": ["group", "ring"] }).to_string();
+    more.push(("ring.json", json!({ "title": "Ring", "cites": [], "concepts": [{ "id": "two", "title": "Two operations", "q": "A ring has how many operations?", "a": "two" }] }).to_string()));
     more.push(("ring.typ", "A *ring* has two operations.".into()));
     read_folder(&mut tutor, 2, &more);
     let book = |tutor: &Tutor| tutor.sheet.as_ref().and_then(|sheet| sheet.book.clone());
@@ -326,21 +326,21 @@ fn the_slides_read_can_be_gone_back_to_from_a_slide_or_a_card() {
     shortcut(&mut tutor, "cmd-enter");
     shortcut(&mut tutor, "3");
     tutor.update(Msg::Pressed("more".into()), 0);
-    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "ring".into())));
+    assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "two".into())));
     left(&mut tutor);
-    assert_eq!(book(&tutor).as_deref(), Some("group"));
+    assert_eq!(book(&tutor).as_deref(), Some("assoc"));
     assert!(format!("{:?}", tutor.view().blocks).contains("READ · 1 OF 2"));
     tutor.update(Msg::Key { field: None, key: Key::Right }, 0);
     assert_eq!(book(&tutor), None, "forward again to the new slide");
     tutor.update(Msg::Key { field: None, key: Key::Enter }, 0);
-    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "ring/two".into())));
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "two/first".into())));
     write(&mut tutor, "two");
     shortcut(&mut tutor, "ctrl-h");
-    assert_eq!(book(&tutor).as_deref(), Some("ring"), "a card's own slide first");
+    assert_eq!(book(&tutor).as_deref(), Some("two"), "a card's own slide first");
     tutor.update(Msg::Key { field: None, key: Key::Shortcut("ctrl-h".into()) }, 0);
-    assert_eq!(book(&tutor).as_deref(), Some("group"));
+    assert_eq!(book(&tutor).as_deref(), Some("assoc"));
     let back = tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
-    assert_eq!((book(&tutor), current(&tutor)), (None, Some(Item::Card(FOLDER.into(), "ring/two".into()))));
+    assert_eq!((book(&tutor), current(&tutor)), (None, Some(Item::Card(FOLDER.into(), "two/first".into()))));
     assert!(back.contains(&Cmd::SetField { id: SHEET.into(), text: "two".into() }), "the sheet as it was left");
 }
 
@@ -352,4 +352,97 @@ fn with_a_model_a_recall_card_needs_an_answer_written() {
     let empty = shortcut(&mut tutor, "cmd-enter");
     assert!(!empty.iter().any(|cmd| matches!(cmd, Cmd::Agent(GRADER, Command::Run(_)))) && tutor.failed.is_some(), "nothing written, nothing handed in");
     assert!(!tutor.sheet.as_ref().unwrap().turned);
+}
+
+#[test]
+fn a_slide_left_part_way_goes_on_where_it_was_left() {
+    let mut tutor = opened(vec![]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    shortcut(&mut tutor, "cmd-enter");
+    shortcut(&mut tutor, "3");
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())));
+    write(&mut tutor, "Take two identities");
+    shortcut(&mut tutor, "escape");
+    assert!(tutor.sheet.is_none());
+    assert!(format!("{:?}", tutor.view().blocks).contains("Go on"), "{:?}", tutor.view().blocks);
+    let back = tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "the slide's read: on to its next concept");
+    assert!(back.contains(&Cmd::SetField { id: SHEET.into(), text: "Take two identities".into() }), "with what was written");
+}
+
+#[test]
+fn a_question_is_written_ahead_for_a_concepts_next_review_and_asked_then() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "commutative");
+    shortcut(&mut tutor, "cmd-enter");
+    shortcut(&mut tutor, "escape");
+    let marked = marks(&mut tutor, r#"{"marks": [], "verdict": "No.", "score": 10}"#);
+    let prompt = marked
+        .iter()
+        .find_map(|cmd| if let Cmd::Agent(crate::writer::WRITER, Command::Run(prompt)) = cmd { Some(prompt.clone()) } else { None })
+        .expect("once it's marked, its next question is written");
+    assert!(prompt.contains("score=\"10/100\"") && prompt.contains("A group's operation is"));
+    tutor.update(Msg::Agent(crate::writer::WRITER, Heard::Text(r#"{"q": "Group operations satisfy $(a b) c = …$", "steps": [], "a": "$a (b c)$", "points": []}"#.into())), 0);
+    tutor.update(Msg::Agent(crate::writer::WRITER, Heard::Done { left: vec![] }), 0);
+    assert!(tutor.save().unwrap().contains("(a b) c"), "kept till it's due");
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    let (.., card) = tutor.card().expect("a weak answer comes back today");
+    assert_eq!(card.q, "Group operations satisfy $(a b) c = …$");
+    write(&mut tutor, "$a (b c)$");
+    let handed = shortcut(&mut tutor, "cmd-enter");
+    let prompt = asked(&handed).expect("marked against the question asked");
+    assert!(prompt.contains("<reference_answer>\n$a (b c)$"));
+    assert!(tutor.prepared.is_empty(), "used up");
+}
+
+/// Every course in `TUTOR` (`~/.tau/tutor` say), read as the tutor reads it: what's wrong, said.
+#[test]
+#[ignore = "it reads the user's courses"]
+fn the_users_courses_read() {
+    let Ok(root) = std::env::var("TUTOR") else { return };
+    let mut failed = vec![];
+    for entry in std::fs::read_dir(&root).unwrap().flatten().filter(|entry| entry.path().is_dir()) {
+        let (mut tutor, _) = Tutor::init(Flags::default());
+        tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+        let name = entry.file_name().to_string_lossy().to_string();
+        tutor.update(Msg::Listed { path: HOME.into(), files: Ok(vec![File { name: name.clone(), folder: true, modified: 0 }]) }, 0);
+        let folder = format!("{HOME}/{name}");
+        let files: Vec<File> = std::fs::read_dir(entry.path()).unwrap().flatten().map(|f| File { name: f.file_name().to_string_lossy().into(), folder: f.path().is_dir(), modified: 1 }).collect();
+        let mut asked = tutor.update(Msg::Listed { path: folder.clone(), files: Ok(files) }, 0);
+        while let Some(path) = asked.iter().find_map(|cmd| if let Cmd::Read(path) = cmd { Some(path.clone()) } else { None }) {
+            asked.retain(|cmd| *cmd != Cmd::Read(path.clone()));
+            let file = path.replacen(HOME, &root, 1);
+            asked.extend(tutor.update(Msg::Read { path, text: std::fs::read_to_string(file).map_err(|e| e.to_string()) }, 0));
+        }
+        let removed = std::fs::read_to_string(entry.path().join("course.json")).unwrap_or_default().contains("\"removed\": true");
+        match tutor.courses.first() {
+            Some(course) if course.concepts.is_empty() => failed.push(format!("{name}: no concepts read")),
+            Some(course) => failed.extend(course.problems.iter().map(|problem| format!("{name}: {problem}"))),
+            None if removed => {}
+            None => failed.push(format!("{name}: not read")),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn a_line_broken_between_dollars_opens_display_math() {
+    let mut tutor = opened(vec![]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "  So ");
+    write(&mut tutor, "$");
+    assert_eq!(tutor.text, "  So $$");
+    let at = tutor.text.len() - 1;
+    tutor.update(Msg::Selected { field: SHEET.into(), from: at, to: at }, 0);
+    let out = tutor.update(Msg::Edited { field: SHEET.into(), from: at, to: at, text: "\n".into() }, 0);
+    assert_eq!(tutor.text, "  So $\n    \n  $");
+    assert_eq!(tutor.selected, (at + 5, at + 5), "on the line between, indented");
+    assert!(out.contains(&Cmd::Select { id: SHEET.into(), from: at + 5, to: at + 5 }));
+    let plain = tutor.text.len();
+    tutor.update(Msg::Edited { field: SHEET.into(), from: plain, to: plain, text: "\n".into() }, 0);
+    assert!(tutor.text.ends_with("$\n"), "a line broken elsewhere is just broken");
 }

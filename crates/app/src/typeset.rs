@@ -1052,7 +1052,8 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
     }
 
     /// Every slide of the tutor's courses in `TUTOR` (`~/.tau/tutor` say), typeset as the tutor
-    /// shows it, a block at a time, into `TUTOR_OUT/<course>-<concept>.png`; what fails, said.
+    /// shows it, a block at a time, into `TUTOR_OUT/<course>-<slide>.png`, and its concepts'
+    /// cards; what fails, said.
     #[test]
     #[ignore = "it reads the user's courses"]
     fn the_tutors_slides_typeset() {
@@ -1075,6 +1076,16 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
                         }
                         Ok(_) => {}
                         Err(why) => failed.push(format!("{name} block {i}: {why}")),
+                    }
+                }
+                let Ok(lesson) = std::fs::read_to_string(slide.with_extension("json")) else { continue };
+                let Ok(lesson) = serde_json::from_str::<serde_json::Value>(&lesson) else { continue };
+                for concept in lesson["concepts"].as_array().into_iter().flatten() {
+                    let texts = ["q", "a"].iter().filter_map(|key| concept[*key].as_str()).chain(["steps", "points"].iter().flat_map(|key| concept[*key].as_array().into_iter().flatten().filter_map(|item| item.as_str())));
+                    for text in texts {
+                        if let Err(why) = doc.laid_out(text, &look) {
+                            failed.push(format!("{name}, concept {}: {why}: {text}", concept["id"].as_str().unwrap_or_default()));
+                        }
                     }
                 }
             }

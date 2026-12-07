@@ -12,7 +12,7 @@ pub struct Outline {
     pub title: String,
     #[serde(default)]
     pub about: String,
-    pub concepts: Vec<String>,
+    pub slides: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
 }
@@ -69,16 +69,66 @@ pub struct Card {
     pub cite: Option<Cite>,
 }
 
+/// A slide's file, `<slide>.json`: its title, what it rests on, and the concepts it teaches,
+/// each asked by one card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Concept {
-    #[serde(skip)]
-    pub id: String,
+pub struct Lesson {
     pub title: String,
     #[serde(default)]
     pub cites: Vec<Cite>,
+    pub concepts: Vec<Entry>,
+}
+
+/// A concept as written: its card, asked the first time, beside its id and title. When it
+/// falls due, a question's written for it afresh (`writer`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub kind: Kind,
+    pub q: String,
+    #[serde(default)]
+    pub steps: Vec<String>,
+    pub a: String,
+    #[serde(default)]
+    pub points: Vec<String>,
+    pub cite: Option<Cite>,
+}
+
+/// The id of a concept's card as written.
+pub const FIRST: &str = "first";
+
+/// What's scheduled: a concept, taught on a slide with others, asked by its card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Concept {
+    pub id: String,
+    pub title: String,
     pub cards: Vec<Card>,
-    #[serde(skip)]
+    /// Its slide: the id, the title, what it cites, and the Typst.
+    pub lesson: String,
+    pub heading: String,
+    pub cites: Vec<Cite>,
     pub slide: String,
+}
+
+impl Concept {
+    /// The concepts a slide's file teaches.
+    pub fn taught(lesson_id: &str, lesson: Lesson, slide: &str) -> Vec<Concept> {
+        lesson
+            .concepts
+            .into_iter()
+            .map(|entry| Concept {
+                id: entry.id.clone(),
+                title: entry.title,
+                cards: vec![Card { id: FIRST.into(), kind: entry.kind, q: entry.q, steps: entry.steps, a: entry.a, points: entry.points, cite: entry.cite }],
+                lesson: lesson_id.to_string(),
+                heading: lesson.title.clone(),
+                cites: lesson.cites.clone(),
+                slide: slide.to_string(),
+            })
+            .collect()
+    }
 }
 
 /// A card answered, and how well: graded 1 to 4 by hand, or scored out of 100 by the grader
@@ -274,10 +324,16 @@ impl Course {
         self.concepts.iter().position(|concept| !self.seen(concept) && !concept.cards.is_empty())
     }
 
+    /// A card by its key: a question written for a review is known by its concept's card.
     pub fn card(&self, key: &str) -> Option<(&Concept, &Card)> {
         let (concept, card) = key.split_once('/')?;
         let concept = self.concepts.iter().find(|c| c.id == concept)?;
-        Some((concept, concept.cards.iter().find(|c| c.id == card)?))
+        Some((concept, concept.cards.iter().find(|c| c.id == card).or(concept.cards.first())?))
+    }
+
+    /// The concepts taught on `lesson`'s slide, in order.
+    pub fn lesson(&self, lesson: &str) -> impl Iterator<Item = &Concept> {
+        self.concepts.iter().filter(move |concept| concept.lesson == lesson)
     }
 
     pub fn concept(&self, id: &str) -> Option<(usize, &Concept)> {
@@ -304,14 +360,22 @@ impl Course {
 
     pub fn check(&mut self) {
         let mut problems = vec![];
-        for concept in &self.concepts {
+        let mut ids = std::collections::BTreeSet::new();
+        for (at, concept) in self.concepts.iter().enumerate() {
+            if !ids.insert(concept.id.as_str()) {
+                problems.push(format!("two concepts are called {}", concept.id));
+            }
+            if concept.id.contains('/') {
+                problems.push(format!("{} has a / in its id", concept.id));
+            }
             if concept.cards.is_empty() {
                 problems.push(format!("{} has no cards", concept.id));
             }
-            if concept.cites.is_empty() {
-                problems.push(format!("{}'s slide cites nothing", concept.id));
+            let first = at == 0 || self.concepts[at - 1].lesson != concept.lesson;
+            if first && concept.cites.is_empty() {
+                problems.push(format!("{}'s slide cites nothing", concept.lesson));
             }
-            let mut cites: Vec<(String, &Cite)> = concept.cites.iter().map(|cite| (format!("{}'s slide", concept.id), cite)).collect();
+            let mut cites: Vec<(String, &Cite)> = if first { concept.cites.iter().map(|cite| (format!("{}'s slide", concept.lesson), cite)).collect() } else { vec![] };
             for card in &concept.cards {
                 let key = card_key(&concept.id, &card.id);
                 if card.kind == Kind::Problem && card.steps.is_empty() {
@@ -369,7 +433,7 @@ mod tests {
 
     fn course() -> Course {
         let card = |id: &str| Card { id: id.into(), q: "q".into(), a: "a".into(), ..Card::default() };
-        let concept = |id: &str, cards: Vec<Card>| Concept { id: id.into(), title: id.into(), cites: vec![], cards, slide: String::new() };
+        let concept = |id: &str, cards: Vec<Card>| Concept { id: id.into(), title: id.into(), cites: vec![], cards, lesson: id.into(), ..Concept::default() };
         Course { concepts: vec![concept("one", vec![card("a"), card("b")]), concept("two", vec![card("c")])], ..Course::default() }
     }
 
@@ -415,7 +479,7 @@ mod tests {
     #[test]
     fn the_card_asked_follows_how_the_last_answer_went() {
         let card = |id: &str| Card { id: id.into(), q: "q".into(), a: "a".into(), ..Card::default() };
-        let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: ["r", "e1", "e2", "e3"].map(card).to_vec(), slide: String::new() };
+        let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: ["r", "e1", "e2", "e3"].map(card).to_vec(), ..Concept::default() };
         let mut course = Course { concepts: vec![concept.clone()], ..Course::default() };
         let scored = |card: &str, at: i64, score: f64| Review { card: format!("c/{card}"), at, grade: grade_of(score) as u8, score: Some(score) };
         course.review(scored("e1", 1, 98.0), 0);

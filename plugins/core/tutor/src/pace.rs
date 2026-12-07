@@ -65,9 +65,11 @@ impl Pace {
         Pace { recall: mean(Kind::Recall), problem: mean(Kind::Problem), write: mean(Kind::Write) }
     }
 
-    /// The seconds a concept takes the first time: its slide and its cards.
-    pub fn concept(&self, course: &Course, at: usize) -> f64 {
-        SLIDE + course.concepts[at].cards.iter().map(|card| self.of(card.kind)).sum::<f64>()
+    /// The seconds the concepts at `concepts` take the first time, with their slide if it's
+    /// to be read.
+    pub fn lesson(&self, course: &Course, concepts: &[usize], slide: bool) -> f64 {
+        let cards: f64 = concepts.iter().filter_map(|&at| course.concepts[at].cards.first()).map(|card| self.of(card.kind)).sum();
+        if slide { SLIDE + cards } else { cards }
     }
 
     pub fn card(&self, course: &Course, key: &str) -> f64 {
@@ -149,7 +151,7 @@ mod tests {
 
     fn course(reviews: Vec<(&str, i64)>) -> Course {
         let card = |id: &str, kind: Kind| Card { id: id.into(), kind, q: "q".into(), a: "a".into(), ..Card::default() };
-        let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: vec![card("r", Kind::Recall), card("p", Kind::Problem)], slide: String::new() };
+        let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: vec![card("r", Kind::Recall), card("p", Kind::Problem)], ..Concept::default() };
         let mut course = Course { folder: "f".into(), concepts: vec![concept], ..Course::default() };
         course.reviews = reviews.into_iter().map(|(card, at)| Review { card: format!("c/{card}"), at, grade: 3, score: None }).collect();
         course.replay(0);

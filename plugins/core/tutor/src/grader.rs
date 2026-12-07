@@ -49,20 +49,24 @@ pub struct Verdict {
     pub score: Option<f64>,
 }
 
-/// An answer handed in, waiting to be marked: whose it is, what was written and when, and
-/// what the grader's asked.
+/// An answer handed in, waiting to be marked: whose it is, the question it answers, what was
+/// written and when, and what the grader's asked. For the writer, a concept to write a question
+/// for (`key` its id).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub folder: String,
     pub key: String,
+    #[serde(default)]
+    pub card: Option<Card>,
     pub answer: String,
     pub at: i64,
     pub prompt: String,
 }
 
-/// The grader, marking in the background what's handed in, in turn, while the user goes on.
-#[derive(Default)]
+/// An agent of the tutor's, the grader or the writer, given its jobs in turn in the background
+/// while the user goes on.
 pub struct Grader {
+    id: AgentId,
     jobs: VecDeque<Job>,
     running: bool,
     said: String,
@@ -74,7 +78,17 @@ pub enum Reply {
     Failed(String),
 }
 
+impl Default for Grader {
+    fn default() -> Self {
+        Grader::new(GRADER)
+    }
+}
+
 impl Grader {
+    pub fn new(id: AgentId) -> Self {
+        Grader { id, jobs: VecDeque::new(), running: false, said: String::new(), error: None }
+    }
+
     pub fn declared() -> Agent {
         Agent { id: GRADER, setup: Setup { instructions: GRADING.into(), tools: Some(vec![]), approve: false } }
     }
@@ -99,7 +113,7 @@ impl Grader {
     pub fn resume(&mut self, out: &mut Vec<Cmd>) {
         let Some(job) = self.jobs.front().filter(|_| !self.running) else { return };
         (self.running, self.said, self.error) = (true, String::new(), None);
-        out.extend([Cmd::Agent(GRADER, Command::Clear), Cmd::Agent(GRADER, Command::Run(job.prompt.clone()))]);
+        out.extend([Cmd::Agent(self.id, Command::Clear), Cmd::Agent(self.id, Command::Run(job.prompt.clone()))]);
     }
 
     /// What the grader said: once it's done, the job it was marking and its answer.
@@ -107,7 +121,7 @@ impl Grader {
         match heard {
             Heard::Models { models, current } => {
                 if let Some(model) = model_of(&models, &current) {
-                    out.push(Cmd::Agent(GRADER, Command::SetModel(model)));
+                    out.push(Cmd::Agent(self.id, Command::SetModel(model)));
                 }
                 None
             }
@@ -204,7 +218,7 @@ mod tests {
     }
 
     fn job(answer: &str) -> Job {
-        Job { folder: "f".into(), key: "c/k".into(), answer: answer.into(), at: 0, prompt: format!("mark {answer}") }
+        Job { folder: "f".into(), key: "c/k".into(), card: None, answer: answer.into(), at: 0, prompt: format!("mark {answer}") }
     }
 
     #[test]

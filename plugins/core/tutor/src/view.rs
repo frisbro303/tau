@@ -15,7 +15,6 @@ const PAGE: u16 = 640;
 const KEY: u16 = 340;
 /// The sheet's page, as part of the document's column: the editor scales the page to fit, so a
 /// narrower one is written larger.
-const SHEET_SCALE: f32 = 0.6;
 
 pub fn view(tutor: &Tutor) -> View {
     let (ui, blocks) = match &tutor.sheet {
@@ -27,11 +26,12 @@ pub fn view(tutor: &Tutor) -> View {
             Some(Item::Card(..)) => (tutor.sheet_layout(), tutor.answer_key()),
         },
     };
-    let title = match tutor.concept() {
-        Some((_, concept)) => format!("Tutor · {}", concept.title),
-        None => "Tutor".into(),
+    let title = match (tutor.concept(), tutor.card()) {
+        (_, Some((_, concept, _))) if tutor.sheet.as_ref().is_some_and(|sheet| sheet.book.is_none()) => format!("Tutor · {}", concept.title),
+        (Some((_, concept)), _) => format!("Tutor · {}", concept.heading),
+        _ => "Tutor".into(),
     };
-    let agents = if tutor.able { vec![Grader::declared()] } else { vec![] };
+    let agents = if tutor.able { vec![Grader::declared(), crate::writer::declared()] } else { vec![] };
     View { title, listed: true, ui: Some(ui), blocks, presence: Some(tutor.presence()), agents, ..View::default() }
 }
 
@@ -128,8 +128,8 @@ impl Tutor {
         };
         blocks.push(block(1, page_of(vec![div().pad(20, 16).round(10).border(Color::Border).child(review).into()], 0), false));
         for (at, course) in self.courses.iter().enumerate() {
-            let next = self.next_new(course).map(|at| &course.concepts[at]);
-            blocks.push(block(2 + at as u64, page_of(vec![course_row(course, next, self.room_for(course), self.today()).into()], 0), false));
+            let next = self.next_new(course).map(|at| (&course.concepts[at], !self.lesson(course, at).1));
+            blocks.push(block(2 + at as u64, page_of(vec![course_row(course, &self.problems_of(course), next, self.room_for(course), self.today()).into()], 0), false));
         }
         blocks
     }
@@ -185,6 +185,7 @@ impl Tutor {
     /// said, and the score.
     fn handed_back(&self, returned: &Returned) -> Node {
         let Some((concept, card)) = self.course(&returned.folder).and_then(|course| course.card(&returned.key)) else { return div().into() };
+        let card = returned.card.as_ref().unwrap_or(card);
         let course = self.course(&returned.folder).expect("found above");
         let mut column = div().gap(8).pad(20, 14).round(10).border(Color::Border).child(label(&concept.title)).child(taught(course, &card.q));
         column = column.child(div().pad(12, 8).round(6).fill(Color::Surface).child(taught(course, &returned.answer)));
@@ -263,7 +264,7 @@ impl Tutor {
             Some((at, len)) if self.reading() => format!("Read · {} of {len}", at + 1),
             _ => "New".into(),
         };
-        let mut page = vec![label(&said), text(&concept.title).size(24).bold().into(), taught(course, &concept.slide)];
+        let mut page = vec![label(&said), text(&concept.heading).size(24).bold().into(), taught(course, &concept.slide)];
         if !concept.cites.is_empty() {
             let refs = concept.cites.iter().map(|cite| text(course.reference(cite)).size(12).color(Color::Dim).into());
             page.push(div().gap(2).pad(0, 10).rule(Color::Border).children(refs.collect::<Vec<Node>>()).into());
@@ -284,7 +285,7 @@ impl Tutor {
         let editor = Node::Editor(Editor {
             id: SHEET.into(),
             width: None,
-            page: Some((measure.text_width * SHEET_SCALE).round() as u16),
+            page: Some(measure.text_width.round() as u16),
             font: Some(measure.font.clone()),
             size: Some(measure.size.round() as u8),
             leading: Some((measure.leading * 100.).round() as u16),
@@ -383,7 +384,8 @@ impl Tutor {
 }
 
 /// A course on the desk: how far it's got, and what's next in it.
-fn course_row(course: &Course, next: Option<&Concept>, room: bool, today: i64) -> Div {
+/// `next` is the next new concept, and whether its slide's been read.
+fn course_row(course: &Course, problems: &[String], next: Option<(&Concept, bool)>, room: bool, today: i64) -> Div {
     let (seen, all) = (course.concepts_seen(), course.concepts.len());
     let filled = (160 * seen).checked_div(all).unwrap_or(0) as u16;
     let progress = div().row().width(160).fill(Color::Border).round(2).child(div().width(filled.max(1)).pad(0, 2).round(2).fill(Color::Accent));
@@ -394,8 +396,8 @@ fn course_row(course: &Course, next: Option<&Concept>, room: bool, today: i64) -
     about = about.child(div().row().gap(10).center().child(progress).child(text(format!("{seen} of {all} concepts")).size(12).color(Color::Dim)));
     let learning = course.learning(today).len();
     let action = match (learning, next) {
-        (1.., _) => Some(button("Go on", "", format!("study:{}", course.folder), true)),
-        (0, Some(concept)) if room => Some(button(&format!("Learn {}", concept.title), "", format!("study:{}", course.folder), false)),
+        (1.., _) | (0, Some((_, true))) => Some(button("Go on", "", format!("study:{}", course.folder), true)),
+        (0, Some((concept, false))) if room => Some(button(&format!("Learn {}", concept.heading), "", format!("study:{}", course.folder), false)),
         (0, Some(_)) => Some(button("Learn one anyway", "", format!("more:{}", course.folder), false)),
         (0, None) => None,
     };
@@ -404,9 +406,9 @@ fn course_row(course: &Course, next: Option<&Concept>, room: bool, today: i64) -
         row = row.child(action);
     }
     let mut column = div().gap(6).child(row);
-    if !course.problems.is_empty() {
-        let shown: Vec<&str> = course.problems.iter().take(3).map(String::as_str).collect();
-        let more = course.problems.len().saturating_sub(3);
+    if !problems.is_empty() {
+        let shown: Vec<&str> = problems.iter().take(3).map(String::as_str).collect();
+        let more = problems.len().saturating_sub(3);
         let said = if more > 0 { format!("{} (and {more} more)", shown.join(" · ")) } else { shown.join(" · ") };
         column = column.child(div().pad(20, 0).child(text(said).size(12).color(Color::Warning)));
     }

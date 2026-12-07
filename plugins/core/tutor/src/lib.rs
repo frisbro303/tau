@@ -1,7 +1,8 @@
-//! The tutor: courses (`course`), each a concept at a time, a slide and then cards on it, the
-//! concepts reviewed for years after with FSRS (`fsrs`), each review asking one of a concept's
-//! cards, chosen by how its last answer went. It opens on the desk: what's due across every
-//! course, and each course with what's next in it.
+//! The tutor: courses (`course`), each a slide at a time, the slide teaching a few concepts and
+//! each concept asked by its card; the concepts reviewed for years after with FSRS (`fsrs`), each
+//! review asking a question the writer (`writer`) prepared for it once its last answer was
+//! marked. It opens on the desk: what's due across every course, and each course with what's
+//! next in it.
 //!
 //! Studying is a sheet of paper (`sheet`): the question at the top, typeset, and under it room
 //! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`).
@@ -15,9 +16,11 @@
 //!   front.
 //!
 //! Courses are written in chat (the skill `tutor-courses`, `guide`): the tutor looks at its
-//! folder every few seconds and reads again what's changed. What's written on a sheet is kept
+//! folder every few seconds and reads again what's changed, and checks that its Typst typesets
+//! (`checks`), writing what's wrong to the course's problems.txt. What's written on a sheet is kept
 //! till it's handed in, and what's handed in till it's marked.
 
+mod checks;
 pub mod complete;
 pub mod course;
 pub mod fsrs;
@@ -28,10 +31,11 @@ pub mod page;
 mod pace;
 mod sheet;
 pub mod view;
+mod writer;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use course::{Concept, Course, Outline, Source, card_key, normalized, parse_attempts, parse_reviews};
+use course::{Concept, Course, Lesson, Outline, Source, card_key, normalized, parse_attempts, parse_reviews};
 use serde_json::{Value, json};
 use tau_protocol::{Cmd, Entry, File, Flags, Grant, Key, Manifest, Mark, Message, Msg, Problem, Skill, View};
 use tau_sdk::App;
@@ -76,6 +80,11 @@ pub struct Tutor {
     marked: Vec<Mark>,
     completion: Option<complete::Completion>,
     grader: grader::Grader,
+    /// The writer, and the questions it's written for concepts' next reviews, by
+    /// `prepared_key`.
+    writer: grader::Grader,
+    prepared: BTreeMap<String, course::Card>,
+    checks: checks::Checks,
     /// What the grader's marked since studying began, to hand back.
     returned: Vec<Returned>,
     failed: Option<String>,
@@ -106,8 +115,10 @@ impl App for Tutor {
         let budget = saved["minutes"].as_u64().map_or(BUDGET, |minutes| (minutes as u32).clamp(*BUDGETS.start(), *BUDGETS.end()));
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, ..Tutor::default() };
+        let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
+        tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
     }
 
@@ -131,7 +142,18 @@ impl App for Tutor {
             Msg::Woke(tag) if tag == format!("draft:{}", self.version) => out.push(Cmd::Save),
             Msg::Edited { field, from, to, text } if field == SHEET => self.typed(from, to.min(self.text.len()), &text, &mut out),
             Msg::Selected { field, from, to } if field == SHEET => self.select(from, to),
-            Msg::Checked { tag, problems } if tag == self.version => self.problems = problems,
+            Msg::Checked { tag, problems } if checks::is_ours(tag) => {
+                if self.checks.checked(tag, problems, &mut out) {
+                    self.checks.report(&self.courses, &mut out);
+                }
+            }
+            Msg::Checked { tag, problems } => {
+                self.checks.bumped(&mut out);
+                if tag == self.version {
+                    self.problems = problems;
+                }
+            }
+            Msg::Woke(tag) if tag.starts_with("check:") => self.checks.woke(&tag, &mut out),
             Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if field == SHEET => self.shortcut(&keys, &mut out),
             Msg::Key { field: None, key } => self.key(key, &mut out),
             Msg::Pressed(what) | Msg::Owner(Message::Do(what)) => self.pressed(&what, &mut out),
@@ -140,10 +162,16 @@ impl App for Tutor {
                     self.marked_by_grader(job, reply, &mut out);
                 }
             }
+            Msg::Agent(writer::WRITER, heard) => {
+                if let Some((job, reply)) = self.writer.heard(heard, &mut out) {
+                    self.written(job, reply, &mut out);
+                }
+            }
             Msg::Grants(grants) => {
                 self.able = grants.contains(&Grant::Models);
                 if self.able && self.loaded {
                     self.grader.resume(&mut out);
+                    self.prepare(&mut out);
                 }
             }
             Msg::Failed(why) => self.failed = Some(why),
@@ -161,7 +189,11 @@ impl App for Tutor {
     /// What's written on sheets not yet handed in, and what's handed in and not yet marked.
     fn save(&self) -> Option<String> {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
-        Some(json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking }).to_string())
+        let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
+        Some(
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared })
+                .to_string(),
+        )
     }
 }
 
@@ -178,6 +210,11 @@ impl Tutor {
     fn today(&self) -> i64 {
         let (at, offset) = self.wall();
         course::day(at, offset)
+    }
+
+    /// What's wrong with a course: in its files, and in its Typst as far as it's been checked.
+    pub(crate) fn problems_of(&self, course: &Course) -> Vec<String> {
+        course.problems.iter().cloned().chain(self.checks.problems(course).0).collect()
     }
 
     fn course(&self, folder: &str) -> Option<&Course> {
@@ -209,10 +246,20 @@ impl Tutor {
         self.reviews().1
     }
 
-    /// The course's next new concept, unless an answer on it is still being marked.
+    /// The course's next new concept: not yet answered, nor being marked.
     pub(crate) fn next_new(&self, course: &Course) -> Option<usize> {
-        let at = course.next_new()?;
-        (!self.marking().contains(&(course.folder.clone(), course.concepts[at].id.clone()))).then_some(at)
+        let marking = self.marking();
+        course.concepts.iter().position(|concept| !course.seen(concept) && !concept.cards.is_empty() && !marking.contains(&(course.folder.clone(), concept.id.clone())))
+    }
+
+    /// The concepts of `at`'s slide still to be met, from `at` on, and whether its slide is yet
+    /// to be read: none of them answered or being marked.
+    pub(crate) fn lesson(&self, course: &Course, at: usize) -> (Vec<usize>, bool) {
+        let marking = self.marking();
+        let lesson = &course.concepts[at].lesson;
+        let begun = |concept: &Concept| course.seen(concept) || marking.contains(&(course.folder.clone(), concept.id.clone()));
+        let fresh = course.concepts.iter().enumerate().filter(|(_, concept)| concept.lesson == *lesson && !begun(concept) && !concept.cards.is_empty()).map(|(at, _)| at).collect();
+        (fresh, !course.lesson(lesson).any(begun))
     }
 
     /// Whether `course`'s next concept fits in today's time, after the reviews that do.
@@ -222,7 +269,8 @@ impl Tutor {
         let (due, fit) = self.reviews();
         let reviewing: f64 = due.iter().take(fit).map(|(.., seconds)| seconds).sum();
         let ahead = pace::ahead(&self.courses, &pace, self.today());
-        pace::room(self.left() - reviewing, pace.concept(course, at), ahead, f64::from(self.budget) * 60.)
+        let (rest, slide) = self.lesson(course, at);
+        pace::room(self.left() - reviewing, pace.lesson(course, &rest, slide), ahead, f64::from(self.budget) * 60.)
     }
 
     /// Once a day, once the courses are read: the day's study time put in the user's plan, in
@@ -233,7 +281,7 @@ impl Tutor {
             return;
         }
         let (due, fit) = self.reviews();
-        let new = self.courses.iter().find(|course| self.room_for(course)).and_then(|course| Some(course.concepts.get(self.next_new(course)?)?.title.clone()));
+        let new = self.courses.iter().find(|course| self.room_for(course)).and_then(|course| Some(course.concepts.get(self.next_new(course)?)?.heading.clone()));
         let mut parts = vec![];
         if fit > 0 {
             parts.push(format!("{fit} {}", if fit == 1 { "review" } else { "reviews" }));
@@ -336,16 +384,14 @@ impl Tutor {
                 Some(Err(why)) => problems.push(format!("sources.json: {why}")),
                 None => problems.push("there's no sources.json".into()),
             }
-            for id in course.outline.concepts.clone() {
-                match text(&format!("{id}.json")).map(|text| serde_json::from_str::<Concept>(&text)) {
-                    Some(Ok(mut concept)) => {
-                        concept.id = id.clone();
-                        concept.slide = text(&format!("{id}.typ")).unwrap_or_default();
-                        if concept.slide.trim().is_empty() {
-                            problems.push(format!("{id} has no slide ({id}.typ)"));
-                        }
-                        course.concepts.push(concept);
-                    }
+            for id in course.outline.slides.clone() {
+                let slide = text(&format!("{id}.typ")).unwrap_or_default();
+                if slide.trim().is_empty() {
+                    problems.push(format!("{id} has no slide ({id}.typ)"));
+                }
+                match text(&format!("{id}.json")).map(|text| serde_json::from_str::<Lesson>(&text)) {
+                    Some(Ok(lesson)) if lesson.concepts.is_empty() => problems.push(format!("{id}.json teaches no concepts")),
+                    Some(Ok(lesson)) => course.concepts.extend(Concept::taught(&id, lesson, &slide)),
                     Some(Err(why)) => problems.push(format!("{id}.json: {why}")),
                     None => problems.push(format!("there's no {id}.json")),
                 }
@@ -376,7 +422,45 @@ impl Tutor {
         if self.able {
             self.grader.resume(out);
         }
+        self.prepare(out);
+        self.checks.look(&self.courses, out);
+        self.checks.report(&self.courses, out);
         self.plan(out);
+    }
+
+    /// Every concept met and not being marked, with no question written for its next review,
+    /// given to the writer, so the question's ready when it's due.
+    fn prepare(&mut self, out: &mut Vec<Cmd>) {
+        if !self.able {
+            return;
+        }
+        let marking = self.marking();
+        let writing: BTreeSet<String> = self.writer.jobs().iter().map(|job| prepared_key(&job.folder, &job.key)).collect();
+        let mut asks = vec![];
+        for course in &self.courses {
+            for concept in course.concepts.iter().filter(|concept| course.seen(concept)) {
+                let key = prepared_key(&course.folder, &concept.id);
+                if self.prepared.contains_key(&key) || writing.contains(&key) || marking.contains(&(course.folder.clone(), concept.id.clone())) {
+                    continue;
+                }
+                let asked: Vec<&course::Attempt> = course.attempts.iter().filter(|attempt| attempt.card.split('/').next() == Some(concept.id.as_str())).collect();
+                let asked = &asked[asked.len().saturating_sub(6)..];
+                asks.push(grader::Job { folder: course.folder.clone(), key: concept.id.clone(), card: None, answer: String::new(), at: 0, prompt: writer::prompt(concept, asked) });
+            }
+        }
+        for job in asks {
+            self.writer.ask(job, out);
+        }
+    }
+
+    /// The writer's done with a concept: its question kept for the next review. One it couldn't
+    /// write is asked for again when the courses are next read.
+    fn written(&mut self, job: grader::Job, reply: grader::Reply, out: &mut Vec<Cmd>) {
+        let grader::Reply::Done(said) = reply else { return };
+        let at = self.wall().0;
+        let Some(card) = self.course(&job.folder).and_then(|course| course.concept(&job.key)).and_then(|(_, concept)| writer::read(&said, concept, at)) else { return };
+        self.prepared.insert(prepared_key(&job.folder, &job.key), card);
+        out.push(Cmd::Save);
     }
 
     /// Cites whose passages aren't in their source's saved text.
@@ -388,8 +472,9 @@ impl Tutor {
                 problems.push(format!("{key}'s text ({}) is missing", source.file.as_deref().unwrap_or_default()));
                 continue;
             }
-            for concept in &course.concepts {
-                let cites = concept.cites.iter().map(|cite| (format!("{}'s slide", concept.id), cite));
+            for (at, concept) in course.concepts.iter().enumerate() {
+                let first = at == 0 || course.concepts[at - 1].lesson != concept.lesson;
+                let cites = concept.cites.iter().filter(|_| first).map(|cite| (format!("{}'s slide", concept.lesson), cite));
                 let cards = concept.cards.iter().filter_map(|card| Some((format!("card {}", card_key(&concept.id, &card.id)), card.cite.as_ref()?)));
                 for (whose, cite) in cites.chain(cards) {
                     if cite.source == *key && !cite.quote.trim().is_empty() && !text.contains(&normalized(&cite.quote)) {
@@ -458,6 +543,11 @@ impl Tutor {
         let title = self.concept().map_or("Tutor".to_string(), |(_, concept)| format!("Tutor: {}", concept.title));
         out.push(Cmd::Start { plugin: "chat".into(), props: json!({ "title": title, "context": context, "model": "opus" }) });
     }
+}
+
+/// Where a concept's prepared question is kept.
+pub(crate) fn prepared_key(folder: &str, concept: &str) -> String {
+    format!("{folder}|{concept}")
 }
 
 tau_sdk::app!(Tutor);

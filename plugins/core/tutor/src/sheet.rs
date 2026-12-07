@@ -21,6 +21,7 @@ pub enum Item {
 pub struct Returned {
     pub folder: String,
     pub key: String,
+    pub card: Option<Card>,
     pub answer: String,
     pub marked: Result<Verdict, String>,
 }
@@ -40,6 +41,8 @@ pub struct Sheet {
     pub more: bool,
     /// A slide read before, gone back to: its concept, in the course of what's in front.
     pub book: Option<String>,
+    /// The question on the card in front: as written, or as written for this review.
+    pub asking: Option<Card>,
 }
 
 /// Where `at` is once `from..to` is `len` long.
@@ -58,7 +61,7 @@ impl Tutor {
     fn place(&self) -> Option<(&str, &str)> {
         match self.sheet.as_ref()?.current.as_ref()? {
             Item::Slide(folder, id) => Some((folder, id)),
-            Item::Card(folder, key) => Some((folder, key.split_once('/')?.0)),
+            Item::Card(folder, key) => Some((folder, key.split_once('/').map_or(key.as_str(), |(concept, _)| concept))),
         }
     }
 
@@ -70,19 +73,27 @@ impl Tutor {
         Some((course, course.concept(id)?.1))
     }
 
-    /// The slides read in the course of what's in front, in its order: each concept begun, and
-    /// the one being learned.
+    /// The slides read in the course of what's in front, in its order, each by its first
+    /// concept: each slide with a concept begun, and the one being learned.
     pub(crate) fn shelf(&self) -> Vec<&Concept> {
         let Some((folder, id)) = self.place() else { return vec![] };
         let Some(course) = self.course(folder) else { return vec![] };
-        course.concepts.iter().filter(|concept| concept.id == id || course.seen(concept)).collect()
+        let Some((_, here)) = course.concept(id) else { return vec![] };
+        let read: BTreeSet<&str> = course.concepts.iter().filter(|concept| concept.lesson == here.lesson || course.seen(concept)).map(|concept| concept.lesson.as_str()).collect();
+        let mut shelf: Vec<&Concept> = vec![];
+        for concept in course.concepts.iter().filter(|concept| read.contains(concept.lesson.as_str())) {
+            if shelf.last().is_none_or(|last| last.lesson != concept.lesson) {
+                shelf.push(concept);
+            }
+        }
+        shelf
     }
 
     /// Where the slide shown is on the shelf, and how many there are.
     pub(crate) fn shelved(&self) -> Option<(usize, usize)> {
         let (_, concept) = self.concept()?;
         let shelf = self.shelf();
-        Some((shelf.iter().position(|c| c.id == concept.id)?, shelf.len()))
+        Some((shelf.iter().position(|c| c.lesson == concept.lesson)?, shelf.len()))
     }
 
     /// Paging through the slides read, `by` on: from a card, back is its own concept's slide;
@@ -114,7 +125,8 @@ impl Tutor {
             return;
         }
         let target = self.shelf()[to as usize].id.clone();
-        if !on_card && target == id {
+        let lesson = |id: &str| self.place().and_then(|(folder, _)| self.course(folder)).and_then(|course| Some(course.concept(id)?.1.lesson.clone()));
+        if !on_card && lesson(&target) == lesson(&id) {
             return self.close(out);
         }
         if let Some(sheet) = &mut self.sheet {
@@ -143,10 +155,11 @@ impl Tutor {
     }
 
     pub(crate) fn card(&self) -> Option<(&crate::course::Course, &Concept, &Card)> {
-        let Item::Card(folder, key) = self.sheet.as_ref()?.current.as_ref()? else { return None };
+        let sheet = self.sheet.as_ref()?;
+        let Item::Card(folder, key) = sheet.current.as_ref()? else { return None };
         let course = self.course(folder)?;
         let (concept, card) = course.card(key)?;
-        Some((course, concept, card))
+        Some((course, concept, sheet.asking.as_ref().unwrap_or(card)))
     }
 
     pub(crate) fn kind(&self) -> Option<Kind> {
@@ -195,6 +208,10 @@ impl Tutor {
         let room = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).is_some_and(|course| self.room_for(course));
         let marking = self.marking();
         let next = self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder)).and_then(|course| self.next_new(course));
+        let lesson = match (next, self.sheet.as_ref().and_then(|sheet| sheet.course.as_deref()).and_then(|folder| self.course(folder))) {
+            (Some(at), Some(course)) => self.lesson(course, at),
+            _ => (vec![], false),
+        };
         let Some(sheet) = &mut self.sheet else { return };
         let Some(folder) = sheet.course.clone() else {
             let take = if sheet.more { due.len() } else { fit };
@@ -214,9 +231,14 @@ impl Tutor {
             && let Some(at) = next
         {
             sheet.more = false;
-            let concept = &course.concepts[at];
-            sheet.queue.push_back(Item::Slide(folder.clone(), concept.id.clone()));
-            sheet.queue.extend(concept.cards.iter().map(|c| card(card_key(&concept.id, &c.id))));
+            let (fresh, slide) = lesson;
+            if slide {
+                sheet.queue.push_back(Item::Slide(folder.clone(), course.concepts[at].id.clone()));
+            }
+            for at in fresh {
+                let concept = &course.concepts[at];
+                sheet.queue.extend(concept.cards.first().map(|c| card(card_key(&concept.id, &c.id))));
+            }
         }
     }
 
@@ -226,6 +248,16 @@ impl Tutor {
         sheet.current = sheet.queue.pop_front();
         sheet.book = None;
         (sheet.turned, sheet.peeked) = (false, 0);
+        let asking = match &sheet.current {
+            Some(Item::Card(folder, key)) => {
+                let concept = key.split_once('/').map_or(key.as_str(), |(concept, _)| concept);
+                let met = self.courses.iter().find(|course| course.folder == *folder).and_then(|course| Some(course.seen(course.concept(concept)?.1))).unwrap_or(false);
+                met.then(|| self.prepared.get(&crate::prepared_key(folder, concept)).cloned()).flatten()
+            }
+            _ => None,
+        };
+        let Some(sheet) = &mut self.sheet else { return };
+        sheet.asking = asking;
         let key = match &sheet.current {
             Some(Item::Card(_, key)) => Some(key.clone()),
             _ => None,
@@ -294,8 +326,15 @@ impl Tutor {
         let Some(Item::Card(folder, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) else { return };
         let peeked = self.sheet.as_ref().map_or(0, |sheet| sheet.peeked);
         let prompt = grader::prompt(concept, card, &self.text, peeked);
-        let job = Job { folder, key: key.clone(), answer: self.text.clone(), at: self.wall().0, prompt };
+        let concept = concept.id.clone();
+        let asked = self.sheet.as_ref().and_then(|sheet| sheet.asking.clone());
+        let key = asked.as_ref().map_or(key.clone(), |card| card_key(&concept, &card.id));
+        let job = Job { folder: folder.clone(), key: key.clone(), card: Some(card.clone()), answer: self.text.clone(), at: self.wall().0, prompt };
         self.grader.ask(job, out);
+        if asked.is_some() {
+            self.prepared.remove(&crate::prepared_key(&folder, &concept));
+        }
+        self.drafts.remove(&card_key(&concept, crate::course::FIRST));
         self.drafts.remove(&key);
         self.next(out);
     }
@@ -326,7 +365,7 @@ impl Tutor {
             let score = verdict.score.unwrap_or(75.0);
             let feedback = [verdict.verdict.as_str(), verdict.feedback.as_str()].iter().filter(|said| !said.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
             let grade = grade_of(score) as u8;
-            let attempt = Attempt { card: job.key.clone(), at: job.at, q: None, answer: job.answer.clone(), feedback, grade: Some(grade), score: Some(score) };
+            let attempt = Attempt { card: job.key.clone(), at: job.at, q: job.card.as_ref().map(|card| card.q.clone()), answer: job.answer.clone(), feedback, grade: Some(grade), score: Some(score) };
             let review = Review { card: job.key.clone(), at: job.at, grade, score: Some(score) };
             for (name, line) in [("answers.jsonl", serde_json::to_string(&attempt)), ("reviews.jsonl", serde_json::to_string(&review))] {
                 if let Ok(line) = line {
@@ -335,9 +374,11 @@ impl Tutor {
             }
             if let Some(course) = self.courses.iter_mut().find(|course| course.folder == job.folder) {
                 course.review(review, offset);
+                course.attempts.push(attempt);
             }
         }
-        self.returned.push(Returned { folder: job.folder, key: job.key, answer: job.answer, marked: verdict });
+        self.returned.push(Returned { folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
+        self.prepare(out);
         let refill = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && sheet.course.is_some());
         if refill {
             self.refill();
@@ -384,6 +425,8 @@ impl Tutor {
 
     /// Math's dollars come in pairs: one typed opens and closes it, the cursor between; one typed
     /// at the closing one steps over it; and one opening an empty pair, deleted, takes it along.
+    /// A line broken between an empty pair opens it out into display math, the cursor indented
+    /// on the line between.
     fn paired(&mut self, from: usize, deleted: &str, typed: &str, out: &mut Vec<Cmd>) {
         let opens = |text: &str, at: usize| text[..at].char_indices().filter(|&(ix, c)| c == '$' && !text[..ix].ends_with('\\')).count() % 2 == 0;
         let mut change = |tutor: &mut Self, at: usize, to: usize, text: &str, cursor: usize| {
@@ -392,6 +435,14 @@ impl Tutor {
             tutor.selected = (cursor, cursor);
         };
         let after = |tutor: &Self, at: usize| tutor.text[at..].starts_with('$');
+        let between = from > 0 && self.text[..from].ends_with('$') && opens(&self.text, from - 1) && self.text[from + typed.len()..].starts_with('$');
+        if deleted.is_empty() && typed.starts_with('\n') && typed.trim().is_empty() && between {
+            let line = self.text[..from].rfind('\n').map_or(0, |at| at + 1);
+            let indent: String = self.text[line..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            let block = format!("\n{indent}  \n{indent}");
+            let cursor = from + 1 + indent.len() + 2;
+            return change(self, from, from + typed.len(), &block, cursor);
+        }
         match (deleted, typed) {
             ("", "$") if after(self, from + 1) && !opens(&self.text, from) => change(self, from + 1, from + 2, "", from + 1),
             ("", "$") if opens(&self.text, from) && !self.text[..from].ends_with('\\') => change(self, from + 1, from + 1, "$", from + 1),
