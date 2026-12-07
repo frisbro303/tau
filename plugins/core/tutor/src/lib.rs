@@ -270,6 +270,12 @@ impl Tutor {
     }
 
     /// Whether `course`'s next concept fits in today's time, after the reviews that do.
+    pub(crate) fn anyway(&self) -> Option<String> {
+        let (due, fit) = self.reviews();
+        let (course, _) = self.next_up()?;
+        (fit == 0 && due.is_empty() && !self.room_for(course)).then(|| course.folder.clone())
+    }
+
     fn room_for(&self, course: &Course) -> bool {
         let Some(at) = self.next_new(course) else { return false };
         let pace = self.pace();
@@ -597,6 +603,7 @@ impl Tutor {
                 return;
             }
             (Key::Enter, Some(at)) => toward(corpus.spots[at].children.clone()),
+            (Key::Enter, None) | (Key::Char('s'), None) if let Some(folder) = self.anyway() => return self.study(Some(folder), vec![], true, out),
             (Key::Enter, None) => return self.study_in(None, out),
             (Key::Char('s'), _) => return self.study_in(self.cursor.clone(), out),
             (Key::Escape, Some(at)) => corpus.spots[at].parent,

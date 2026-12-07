@@ -206,7 +206,7 @@ impl Tutor {
         self.loaded && !self.courses.is_empty()
     }
 
-    fn next_up(&self) -> Option<(&Course, &Concept)> {
+    pub(crate) fn next_up(&self) -> Option<(&Course, &Concept)> {
         let course = self.next_course(None)?;
         Some((course, &course.concepts[self.next_new(course)?]))
     }
@@ -222,10 +222,15 @@ impl Tutor {
             _ => "Study",
         };
         let (said, about, action) = match (fit, next, room) {
+            (0, Some((course, concept)), false) if due.is_empty() && self.left() >= 60. => (
+                format!("Next: {}", concept.heading),
+                format!("{}, a little more than the {} min left today", course.outline.title, (self.left() / 60.).floor()),
+                Some(button("Study", keys, format!("more:{}", course.folder), true)),
+            ),
             (0, Some((course, concept)), false) if due.is_empty() => (
                 "Today's time is used ✓".to_string(),
                 format!("Next is {} in {}.", concept.heading, course.outline.title),
-                Some(button("Study anyway", "", format!("more:{}", course.folder), false)),
+                Some(button("Study anyway", keys, format!("more:{}", course.folder), false)),
             ),
             (0, _, _) if due.len() > fit => ("Today's time is used ✓".to_string(), format!("{} more wait for another day.", reviews(due.len() - fit)), Some(button("Keep going", "", "review-more", false))),
             (0, None, _) => ("All learned ✓".to_string(), "Nothing is due, and nothing new is left.".to_string(), None),

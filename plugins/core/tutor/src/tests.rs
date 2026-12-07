@@ -452,8 +452,9 @@ fn the_time_set_aside_decides_whether_a_new_concept_comes() {
     }
     assert_eq!(tutor.budget, 5);
     assert!(!tutor.room_for(&tutor.courses[0]), "five don't");
-    assert!(format!("{:?}", tutor.view().ui).contains("Study anyway"));
-    tutor.update(Msg::Pressed(format!("more:{FOLDER}")), 0);
+    let shown = format!("{:?}", tutor.view().ui);
+    assert!(shown.contains("min left today") && !shown.contains("Study anyway"), "minutes left: it's offered as it is");
+    tutor.update(Msg::Key { field: None, key: Key::Char('s') }, 0);
     assert_eq!(current(&tutor), Some(Item::Slide(FOLDER.into(), "assoc".into())), "unless asked for");
     let (again, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
     assert_eq!(again.budget, 5, "kept");
