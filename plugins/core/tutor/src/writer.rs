@@ -19,7 +19,7 @@ Decide how much to change it:
 - Make it a different kind of question (another angle: a why instead of a how, a non-example, a consequence) only if the concept really has that other side and it is worth knowing. Many concepts don't: a definition or a fact may be best asked the same way, or nearly. Then keep it close, or the same. Never force novelty, and never drift to a neighbouring concept.
 - After a weak answer, stay close to what was missed; after strong ones, a harder variant is fine, at most a step harder.
 - Keep its kind: a recall card stays a short recall, a problem stays a problem, an explanation stays an explanation.
-- It must be answerable from the slide and what's standard, in a few lines. One question, one task: no "and explain why". It makes sense alone: never refer to the slide, the course, a source or earlier questions.
+- It must be answerable from the slide and what's standard, in a few lines. One question, one task: no "and explain why". It makes sense alone: never refer to the slide, the course, concepts, a source or earlier questions.
 - Be correct. Work the answer and every step yourself; a wrong reference teaches the wrong thing.
 
 Reply with only a JSON object, nothing else:

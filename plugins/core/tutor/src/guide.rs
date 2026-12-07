@@ -32,6 +32,7 @@ The slide is for understanding, before anything is memorized (rules 1 and 2). It
 3. Why it holds, or the intuition: the picture or the one-line reason that makes it unsurprising; a figure where a picture says it faster.
 4. A worked example, done in full (rule 14): a concrete case, each step on its own line with the reason for it in a few words. Studying a worked example before solving is the single most reliable way to learn a procedure; the first exercises then ask for the same moves on a new case.
 5. The trap: the mistake learners make with this idea, or the neighbouring idea it's confused with, set against it (a non-example, a contrast in a #grid or table). Naming a misconception and saying why it's wrong corrects it far better than only stating what's right.
+Concepts are Tutor's own bookkeeping, never shown to the user: a slide or card never mentions them ("concept 4", "the next three concepts", "the previous concept"), nor numbers slides. To point back or ahead, name the idea: "detailed balance makes $P$ stationary", "irreducibility, which comes later".
 Keep it to a screen or so; the worked example may run longer. Cut whatever doesn't serve the cards (rule 1: understanding first, but only of what's taught). Labels go on a figure, next to what they name, not in a legend. The slide's title is shown above it, so it needn't start with it.
 
 Teach with whatever makes the idea plain, not only prose: a figure where a picture says it faster (a geometric picture, a diagram of how parts connect, a plot of how something behaves, a commutative diagram), a table to set things side by side, a worked example laid out step by step, a #grid(columns: 2, …) for a comparison, a boxed key result (#block(stroke: 0.5pt, inset: 8pt, radius: 4pt)[…]). Use one where it helps understanding, not for decoration. They work the same in cards (q, a, steps): an exercise can ask about a figure.
@@ -62,7 +63,7 @@ Recall cards are scaffolding: what the exercises rest on and you'd otherwise loo
 - Optimize wording (rule 12): as few words as are clear; no "What is the definition of".
 - Don't give the answer away: the question must not contain the answer or a word it's built from ("describes a verb, an adjective or another adverb" answered "adverb"; "whose head is a preposition" answered "prepositional"). Cue with an example instead, and let the learner name it.
 - Date stamping (rule 19): what may change says as of when, in the answer.
-- A question makes sense alone: never refer to the slide, the course or a source. The concept's title is shown above its card, so it mustn't give the answer away either.
+- A question makes sense alone: never refer to the slide, the course, a concept or a source. The concept's title is shown above its card, so it mustn't give the answer away either.
 - Each card cites the passage its answer rests on; the slide cites what it rests on.
 
 Quotes: copied exactly from the saved text (a sentence or two, math as it is there), so they can be found in it; check each with grep -F on the source file before you're done. Tutor checks them too.
