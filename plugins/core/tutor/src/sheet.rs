@@ -45,6 +45,55 @@ pub struct Sheet {
     pub asking: Option<Card>,
 }
 
+/// What a character is, for moving by words as Helix does: a word is a run of one kind.
+#[derive(PartialEq)]
+enum Class {
+    Space,
+    Word,
+    Mark,
+}
+
+fn class(c: char) -> Class {
+    match c {
+        c if c.is_whitespace() => Class::Space,
+        c if c.is_alphanumeric() || c == '_' => Class::Word,
+        _ => Class::Mark,
+    }
+}
+
+/// The start of the next word after `at` (ctrl-w).
+pub(crate) fn next_word(text: &str, at: usize) -> usize {
+    let mut chars = text[at..].char_indices().map(|(ix, c)| (at + ix, c)).peekable();
+    let Some(&(_, first)) = chars.peek() else { return at };
+    let kind = class(first);
+    while chars.next_if(|&(_, c)| class(c) == kind && kind != Class::Space).is_some() {}
+    while chars.next_if(|&(_, c)| class(c) == Class::Space).is_some() {}
+    chars.peek().map_or(text.len(), |&(ix, _)| ix)
+}
+
+/// The start of this word, or of the one before if it's at a start already (ctrl-b).
+pub(crate) fn previous_word(text: &str, at: usize) -> usize {
+    let mut chars = text[..at].char_indices().rev().peekable();
+    while chars.next_if(|&(_, c)| class(c) == Class::Space).is_some() {}
+    let Some(&(_, last)) = chars.peek() else { return 0 };
+    let kind = class(last);
+    let mut start = at;
+    while let Some((ix, _)) = chars.next_if(|&(_, c)| class(c) == kind) {
+        start = ix;
+    }
+    start
+}
+
+/// The end of this word, or of the next if it's at an end already (ctrl-e).
+pub(crate) fn word_end(text: &str, at: usize) -> usize {
+    let mut chars = text[at..].char_indices().map(|(ix, c)| (at + ix, c)).peekable();
+    while chars.next_if(|&(_, c)| class(c) == Class::Space).is_some() {}
+    let Some(&(_, first)) = chars.peek() else { return text.len() };
+    let kind = class(first);
+    while chars.next_if(|&(_, c)| class(c) == kind).is_some() {}
+    chars.peek().map_or(text.len(), |&(ix, _)| ix)
+}
+
 /// Where `at` is once `from..to` is `len` long.
 fn moved(at: usize, from: usize, to: usize, len: usize) -> usize {
     if at <= from {
@@ -475,6 +524,17 @@ impl Tutor {
             "cmd-." => self.peek(),
             "cmd-/" => self.ask(out),
             "ctrl-h" => self.page(-1, out),
+            "ctrl-w" | "ctrl-b" | "ctrl-e" => {
+                let at = self.selected.1;
+                let to = match keys {
+                    "ctrl-w" => next_word(&self.text, at),
+                    "ctrl-b" => previous_word(&self.text, at),
+                    _ => word_end(&self.text, at),
+                };
+                self.selected = (to, to);
+                self.completion = None;
+                out.push(Cmd::Select { id: SHEET.into(), from: to, to });
+            }
             "tab" => self.complete(out),
             "escape" if self.completion.is_some() => self.completion = None,
             "escape" => self.desk(out),
@@ -489,7 +549,7 @@ impl Tutor {
 
     /// The keys the sheet's editor leaves to the tutor: the grades only once it can be graded.
     pub(crate) fn keys(&self) -> Vec<String> {
-        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "ctrl-h", "escape"];
+        let mut keys = vec!["cmd-enter", "cmd-.", "cmd-/", "ctrl-h", "ctrl-w", "ctrl-b", "ctrl-e", "escape"];
         if self.completion.is_some() {
             keys.push("tab");
         }

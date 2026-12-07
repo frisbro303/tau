@@ -446,3 +446,24 @@ fn a_line_broken_between_dollars_opens_display_math() {
     tutor.update(Msg::Edited { field: SHEET.into(), from: plain, to: plain, text: "\n".into() }, 0);
     assert!(tutor.text.ends_with("$\n"), "a line broken elsewhere is just broken");
 }
+
+#[test]
+fn ctrl_w_b_and_e_move_by_words_as_helix_does() {
+    use crate::sheet::{next_word, previous_word, word_end};
+    let text = "Let $f(x) = x^2$ here";
+    assert_eq!(next_word(text, 0), 4, "past Let and the space, to $");
+    assert_eq!(next_word(text, 4), 5, "$ is a word of its own kind");
+    assert_eq!(word_end(text, 0), 3);
+    assert_eq!(word_end(text, 3), 5, "the next word's end, a mark");
+    assert_eq!(previous_word(text, text.len()), 17);
+    assert_eq!(previous_word(text, 17), 15);
+    assert_eq!((next_word(text, text.len()), previous_word(text, 0)), (text.len(), 0));
+    let mut tutor = opened(vec![]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "one two");
+    tutor.update(Msg::Selected { field: SHEET.into(), from: 0, to: 0 }, 0);
+    assert!(tutor.keys().contains(&"ctrl-w".to_string()));
+    let moved = shortcut(&mut tutor, "ctrl-w");
+    assert!(moved.contains(&Cmd::Select { id: SHEET.into(), from: 4, to: 4 }));
+}
