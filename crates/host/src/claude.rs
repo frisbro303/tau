@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -16,6 +16,23 @@ use crate::provider::{Model, Provider, Turn};
 
 /// What Claude Code says of a session it no longer has.
 pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
+
+const STALL: Duration = Duration::from_secs(10 * 60);
+
+struct Pulse {
+    last: Mutex<Instant>,
+    in_tool: AtomicBool,
+}
+
+impl Pulse {
+    fn beat(&self) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    fn stalled(&self) -> bool {
+        !self.in_tool.load(Ordering::SeqCst) && self.last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > STALL
+    }
+}
 
 /// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
 const SIDECAR: &str = include_str!("../../../agent/sidecar.mjs");
@@ -113,26 +130,41 @@ impl Claude {
         // Stopped: the sidecar is told at once, not when it next says something.
         let done = AtomicBool::new(false);
         let stdin = sidecar.stdin.clone();
-        let (mut session, mut written) = (None, 0);
+        let pid = sidecar.child.id() as i32;
+        let pulse = Pulse { last: Mutex::new(Instant::now()), in_tool: AtomicBool::new(false) };
+        let stalled = AtomicBool::new(false);
+        let mut heard = (None, 0);
         let finished = std::thread::scope(|scope| {
             scope.spawn(|| {
+                let mut interrupted = false;
                 while !done.load(Ordering::SeqCst) {
-                    if cancel.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) && !interrupted {
                         send(&stdin, &json!({ "type": "interrupt" })).ok();
+                        interrupted = true;
+                    }
+                    if pulse.stalled() {
+                        stalled.store(true, Ordering::SeqCst);
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let finished = read_turn(&mut sidecar.lines, &sidecar.stdin, with, cancel, &mut session, &mut written, emit);
+            let finished = read_turn(&mut sidecar.lines, &sidecar.stdin, with, cancel, &mut heard, &pulse, emit);
             done.store(true, Ordering::SeqCst);
             finished
         });
+        let (session, written) = heard;
         if session.is_some() {
             self.session = session;
         }
         self.written += written;
-        if !finished {
+        if stalled.load(Ordering::SeqCst) {
+            self.process = None;
+            emit(Event::Error(format!("the agent stopped answering for {} minutes, so its turn was ended", STALL.as_secs() / 60)));
+        } else if !finished {
             self.process = None;
             emit(Event::Error("the agent exited (its errors are on tau's stderr)".into()));
         }
@@ -174,12 +206,13 @@ fn read_turn(
     stdin: &Mutex<ChildStdin>,
     with: &Turn,
     cancel: &AtomicBool,
-    session: &mut Option<String>,
-    written: &mut u64,
+    (session, written): &mut (Option<String>, u64),
+    pulse: &Pulse,
     emit: &mut dyn FnMut(Event),
 ) -> bool {
     for line in lines {
         let Ok(line) = line else { return false };
+        pulse.beat();
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
         let s = |k: &str| message[k].as_str().unwrap_or_default().to_string();
         match message["type"].as_str().unwrap_or_default() {
@@ -187,7 +220,10 @@ fn read_turn(
             "text" => emit(Event::Text(s("text"))),
             "tool_call" => {
                 let (id, name, input) = (s("id"), s("name"), &message["input"]);
+                pulse.in_tool.store(true, Ordering::SeqCst);
                 let (output, picture, error) = crate::provider::call_tool(&id, &name, input, with, cancel, emit);
+                pulse.beat();
+                pulse.in_tool.store(false, Ordering::SeqCst);
                 let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
                 if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })).is_err() {
                     return false;

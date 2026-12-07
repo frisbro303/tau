@@ -11,7 +11,7 @@
 //   { type: "models", cwd }: the models the user's login can use
 // Out, on stdout:
 //   { type: "session", session }  { type: "text", text }  { type: "tool_call", id, name, input }
-//   { type: "usage", context, written }  { type: "done", error }
+//   { type: "usage", context, written }  { type: "done", error }  { type: "alive" }: still at it
 //   { type: "models", models: [{ value, resolved, name, about }] }
 // Anything else it has to say goes to stderr.
 
@@ -83,7 +83,12 @@ async function turn({ prompt, cwd, model, system, tools, resume }) {
   try {
     running = query({ prompt: asked(), options });
     let told = false;
+    let beat = 0;
     for await (const m of running) {
+      if (Date.now() - beat > 15000) {
+        beat = Date.now();
+        emit({ type: "alive" });
+      }
       if (m.session_id && !told) {
         told = true;
         emit({ type: "session", session: m.session_id });
