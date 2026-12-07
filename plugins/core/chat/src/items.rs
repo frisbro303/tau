@@ -32,7 +32,7 @@ impl Item {
     pub fn node(&self, ix: usize) -> Node {
         let line = |child: Node| div().pad(4, 0).child(child).into();
         match self {
-            Item::User(text) => div().fill(Color::User).pad(12, 8).round(6).child(said(text)).into(),
+            Item::User(text) => div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: source::plain(text), whole: true }).into(),
             Item::Reply(text) => line(Node::Typst { source: text.clone(), whole: false }),
             Item::Error(text) => line(said(text).color(Color::Danger).into()),
             Item::Note(text) => line(said(text).color(Color::Dim).size(13).into()),
