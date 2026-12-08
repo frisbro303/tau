@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tau_protocol::size;
 use tau_protocol::{Action, Agent, AgentId, Cmd, Color, Command, Flags, Grant, Heard, Key, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown, Tool, View, When, div, text};
 use tau_sdk::{App, block};
 use tour::{Step, Tour};
@@ -492,22 +493,22 @@ impl Review {
             .width(560)
             .gap(10)
             .pad(0, 40)
-            .child(text("Review code").bold().size(22))
+            .child(text("Review code").bold().size(size::TITLE))
             .child(text("Ask for a review in a chat (\"walk me through my uncommitted changes in ~/proj\"): it opens one here.").color(Color::Muted));
         div().grow().center().child(page).into()
     }
 
     fn reading(&self) -> Node {
         let mut page = div().width(560).gap(10).pad(0, 20);
-        page = page.child(text(self.title()).bold().size(20));
+        page = page.child(text(self.title()).bold().size(size::HEADING));
         if let Some(root) = &self.root {
-            page = page.child(div().mono().size(12).color(Color::Dim).child(text(root.clone())));
+            page = page.child(div().mono().size(size::SMALL).color(Color::Dim).child(text(root.clone())));
         }
         match (&self.doing, &self.failed) {
             (Some(_), _) => {
                 page = page.child(div().row().gap(6).color(Color::Accent).child(text("The guide is reading the code")).child(Node::Clock { since: self.since }));
                 for summary in &self.trail {
-                    page = page.child(div().mono().size(12).color(Color::Dim).child(text(short(summary, 90))));
+                    page = page.child(div().mono().size(size::SMALL).color(Color::Dim).child(text(short(summary, 90))));
                 }
             }
             (None, Some(failed)) => {
@@ -525,8 +526,8 @@ impl Review {
     }
 
     fn outline(&self, tour: &Tour) -> Node {
-        let mut column = div().width(OUTLINE).fill(Color::Surface).pad(10, 14).gap(2).size(13);
-        column = column.child(div().pad(8, 0).child(text(short(&tour.title, 60)).bold())).child(div().pad(8, 6).child(text(short(&self.what, 80)).size(12).color(Color::Dim)));
+        let mut column = div().width(OUTLINE).fill(Color::Surface).pad(10, 14).gap(2).size(size::SMALL);
+        column = column.child(div().pad(8, 0).child(text(short(&tour.title, 60)).bold())).child(div().pad(8, 6).child(text(short(&self.what, 80)).size(size::SMALL).color(Color::Dim)));
         let entry = |at: usize, number: String, title: String| {
             let here = at == self.at;
             let comments = self.notes.iter().filter(|note| note.at == at && !note.asked).count();
@@ -564,7 +565,7 @@ impl Review {
         } else {
             "Comment on this · end with ? or press ⌘↵ to ask the guide · ↵ alone goes on"
         };
-        let mut hints = div().row().gap(14).size(12).color(Color::Dim);
+        let mut hints = div().row().gap(14).size(size::SMALL).color(Color::Dim);
         match self.doing {
             Some(Doing::Answering(_)) => {
                 hints = hints.child(div().row().gap(4).color(Color::Accent).child(text("The guide is answering")).child(Node::Clock { since: self.since }));
@@ -605,7 +606,7 @@ impl Review {
                         .round(6)
                         .pad(12, 8)
                         .gap(4)
-                        .child(text("Look for").bold().size(12).color(Color::Warning))
+                        .child(text("Look for").bold().size(size::SMALL).color(Color::Warning))
                         .child(Node::Typst { source: code::listed(&step.check), whole: false });
                     blocks.push(block(base + 3, check.into(), false));
                 }
@@ -614,7 +615,7 @@ impl Review {
                 let head = div()
                     .gap(4)
                     .pad(0, 6)
-                    .child(text(tour.title.clone()).bold().size(22))
+                    .child(text(tour.title.clone()).bold().size(size::TITLE))
                     .child(text(format!("{} · {}", self.what.trim(), plural(tour.steps.len(), "step"))).color(Color::Muted));
                 blocks.push(block(base, head.into(), false));
                 blocks.push(block(base + 1, Node::Typst { source: tour.overview.clone(), whole: false }, false));
@@ -630,10 +631,10 @@ impl Review {
     }
 
     fn head(&self, step: &Step) -> Node {
-        let line = div().row().gap(10).child(text(format!("{} / {}", self.at, self.count())).color(Color::Dim).size(14)).child(text(step.title.clone()).bold().size(20).grow());
+        let line = div().row().gap(10).child(text(format!("{} / {}", self.at, self.count())).color(Color::Dim).size(size::BODY)).child(text(step.title.clone()).bold().size(size::HEADING).grow());
         let mut head = div().gap(4).pad(0, 6).child(line);
         if !step.place().is_empty() {
-            head = head.child(div().mono().size(12).color(Color::Muted).child(text(step.place())));
+            head = head.child(div().mono().size(size::SMALL).color(Color::Muted).child(text(step.place())));
         }
         head.into()
     }
@@ -653,7 +654,7 @@ impl Review {
                 let (first, lines, cut) = tour::excerpt(file, step.from, step.to);
                 let typeset = Node::Typst { source: code::numbered(&lines, first, &step.focus, step.lang()), whole: true };
                 if cut {
-                    return frame.gap(6).child(typeset).child(text("⋯ cut here: ask the guide for the rest").size(12).color(Color::Dim)).into();
+                    return frame.gap(6).child(typeset).child(text("⋯ cut here: ask the guide for the rest").size(size::SMALL).color(Color::Dim)).into();
                 }
                 typeset
             }
@@ -672,7 +673,7 @@ impl Review {
                 .border(Color::Border)
                 .child(text("✎").color(Color::Accent))
                 .child(text(note.text.clone()).grow())
-                .child(div().pad(6, 0).round(3).size(12).color(Color::Accent).hover(Color::Surface).press(format!("ask:{ix}")).child(text("ask")))
+                .child(div().pad(6, 0).round(3).size(size::SMALL).color(Color::Accent).hover(Color::Surface).press(format!("ask:{ix}")).child(text("ask")))
                 .child(drop())
                 .into();
         }
@@ -682,8 +683,8 @@ impl Review {
         }
         let mut thread = div().gap(6).pad(12, 10).round(6).fill(Color::User).child(question);
         thread = match (note.answer.trim().is_empty(), answering) {
-            (true, true) => thread.child(div().row().gap(6).size(13).color(Color::Muted).child(text("The guide is looking")).child(Node::Clock { since: self.since })),
-            (true, false) if !note.answered => thread.child(text("Waiting for the guide").size(13).color(Color::Dim)),
+            (true, true) => thread.child(div().row().gap(6).size(size::SMALL).color(Color::Muted).child(text("The guide is looking")).child(Node::Clock { since: self.since })),
+            (true, false) if !note.answered => thread.child(text("Waiting for the guide").size(size::SMALL).color(Color::Dim)),
             _ => thread.child(Node::Typst { source: note.answer.clone(), whole: false }),
         };
         thread.into()
@@ -695,7 +696,7 @@ impl Review {
         let head = div()
             .gap(4)
             .pad(0, 6)
-            .child(text("Your review").bold().size(22))
+            .child(text("Your review").bold().size(size::TITLE))
             .child(text(format!("{} · {} of {} steps seen", plural(comments, "comment"), seen, self.count())).color(Color::Muted));
         let mut blocks = vec![block(base, head.into(), false)];
         for at in 0..self.end() {
@@ -706,7 +707,7 @@ impl Review {
             let title = self.step(at).map_or("On the whole".to_string(), |step| format!("{at}. {}", step.title));
             let mut part = div().gap(4).pad(10, 8).round(6).hover(Color::Surface).press(format!("go:{at}")).child(text(title).bold());
             if let Some(place) = self.step(at).map(Step::place).filter(|place| !place.is_empty()) {
-                part = part.child(div().mono().size(12).color(Color::Dim).child(text(place)));
+                part = part.child(div().mono().size(size::SMALL).color(Color::Dim).child(text(place)));
             }
             for note in said {
                 part = part.child(div().row().gap(8).child(text("✎").color(Color::Accent)).child(text(note.text.clone()).grow()));

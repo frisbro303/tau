@@ -648,7 +648,7 @@ impl Editor {
     }
 
     fn size(&self) -> Pixels {
-        px(self.look.size.map_or(15., f32::from)) * self.scale()
+        px(self.look.size.map_or(f32::from(tau_protocol::size::BODY), f32::from)) * self.scale()
     }
 
     fn line_height(&self) -> Pixels {

@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use tau_protocol::size;
 use tau_protocol::{Color, Node, Text, div, elapsed};
 
 use crate::source;
@@ -35,7 +36,7 @@ impl Item {
             Item::User(text) => div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: source::plain(text), whole: true }).into(),
             Item::Reply(text) => line(Node::Typst { source: text.clone(), whole: false }),
             Item::Error(text) => line(said(text).color(Color::Danger).into()),
-            Item::Note(text) => line(said(text).color(Color::Dim).size(13).into()),
+            Item::Note(text) => line(said(text).color(Color::Dim).size(size::SMALL).into()),
             Item::Tool(tool) => tool.node(ix),
         }
     }

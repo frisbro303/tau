@@ -198,7 +198,7 @@ pub fn blocks_width(node: &Node, width: f32) -> Option<f32> {
 }
 
 fn sized(d: gpui::Div, size: u8) -> gpui::Div {
-    d.text_size(px(f32::from(size))).line_height(gpui::relative(1.3))
+    d.text_size(px(f32::from(tau_protocol::size::snap(size)))).line_height(gpui::relative(1.3))
 }
 
 /// How wide it is, unzoomed, if it doesn't grow: what it says, or a guess from its letters.
@@ -248,8 +248,8 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().font_family(theme.mono_font.clone()).text_size(px(12.)).text_color(theme.muted_foreground).child(text))
-            .child(div().text_xs().text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
+            .child(div().font_family(theme.mono_font.clone()).text_size(px(f32::from(tau_protocol::size::SMALL))).text_color(theme.muted_foreground).child(text))
+            .child(div().text_size(px(f32::from(tau_protocol::size::SMALL))).text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
             .into_any_element(),
     }
 }

@@ -1,6 +1,7 @@
 //! How the tutor looks: the desk, a slide as a page of the book, and the sheet with the answer
 //! key beside it.
 
+use tau_protocol::size;
 use tau_protocol::{Action, Color, Div, Editor, Node, Presence, Shown, View, div, text};
 use tau_sdk::block;
 
@@ -52,13 +53,13 @@ fn button(label: &str, keys: &str, press: impl Into<String>, primary: bool) -> D
     };
     button = button.child(text(label));
     if !keys.is_empty() {
-        button = button.child(text(keys).size(11).color(if primary { Color::Background } else { Color::Dim }));
+        button = button.child(text(keys).size(size::SMALL).color(if primary { Color::Background } else { Color::Dim }));
     }
     button
 }
 
 fn label(said: &str) -> Node {
-    text(said.to_uppercase()).size(11).color(Color::Dim).bold().into()
+    text(said.to_uppercase()).size(size::SMALL).color(Color::Dim).bold().into()
 }
 
 /// A course's Typst: its pictures' paths (`figures/x.svg`) from its folder.
@@ -106,7 +107,7 @@ impl Tutor {
         let page = match self.loaded {
             false => vec![text("Reading your courses…").color(Color::Dim).into()],
             true => vec![
-                text("No courses yet").size(18).bold().into(),
+                text("No courses yet").size(size::HEADING).bold().into(),
                 text("Ask any chat for a course on something you want to learn: it writes one here, with its sources, slides and exercises.").color(Color::Muted).into(),
             ],
         };
@@ -123,7 +124,7 @@ impl Tutor {
             .gap(8)
             .center()
             .pad(4, 0)
-            .size(13)
+            .size(size::SMALL)
             .child(text(said).color(Color::Dim).grow())
             .child(text("A day:").color(Color::Muted))
             .child(step("−", -5))
@@ -153,7 +154,7 @@ impl Tutor {
         if sheet.scope.is_none() && due.len() > fit {
             buttons = buttons.child(button(&format!("Keep going ({} more due)", due.len() - fit), "", "more-due", false));
         }
-        let mut page = vec![text(title).size(22).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
+        let mut page = vec![text(title).size(size::TITLE).bold().into(), text(said).color(Color::Muted).into(), buttons.into()];
         let waiting = self.grader.jobs().len();
         if waiting > 0 {
             page.push(text(format!("Marking {waiting} more…")).color(Color::Dim).into());
@@ -192,7 +193,7 @@ impl Tutor {
                     let quote: String = quote.chars().take(60).collect();
                     let color = if *ok { Color::Success } else { Color::Danger };
                     let line = div().row().gap(8).child(text(if *ok { "✓" } else { "✗" }).color(color).bold()).child(
-                        div().grow().gap(2).child(text(quote).size(12).color(Color::Dim)).child(typst(note)),
+                        div().grow().gap(2).child(text(quote).size(size::SMALL).color(Color::Dim)).child(typst(note)),
                     );
                     column = column.child(line);
                 }
@@ -238,7 +239,7 @@ impl Tutor {
             (n, Some((course, concept)), true) => (format!("Next: {}", concept.heading), format!("{}, with {} mixed in", course.outline.title, reviews(n)), Some(button(go, keys, "go", true))),
             (n, _, _) => (format!("{} to do", reviews(n)), "The likeliest forgotten first; then something new, if there's time.".to_string(), Some(button("Study", keys, "go", true))),
         };
-        let mut row = div().row().gap(16).center().child(div().grow().gap(2).child(text(said).size(18).bold()).child(text(about).size(12).color(Color::Muted)));
+        let mut row = div().row().gap(16).center().child(div().grow().gap(2).child(text(said).size(size::HEADING).bold()).child(text(about).size(size::SMALL).color(Color::Muted)));
         match self.cursor_name() {
             Some((name, _)) => {
                 let name: String = if name.chars().count() > 32 { name.chars().take(31).chain(['…']).collect() } else { name };
@@ -293,7 +294,7 @@ impl Tutor {
             .row()
             .gap(14)
             .center()
-            .size(12)
+            .size(size::SMALL)
             .child(key(Color::Success, false, format!("{sure} remembered")))
             .child(key(Color::Warning, false, format!("{fading} fading")))
             .child(key(Color::Danger, false, format!("{lost} slipping")))
@@ -305,7 +306,7 @@ impl Tutor {
             Some((name, false)) => format!("{name} · h j k l move beside it, Tab ⇧Tab in order · ↵ opens its slide · Esc goes out · s studies"),
             None => "h j k l or Tab pick a cluster, ↵ goes in, Esc out; n picks the next to learn. Or drag, scroll and click.".to_string(),
         };
-        let hint = div().pad(20, 6).child(text(said).size(11).color(Color::Dim));
+        let hint = div().pad(20, 6).child(text(said).size(size::SMALL).color(Color::Dim));
         let graph = self.corpus().graph;
         div().grow().child(top).child(graph).child(hint).into()
     }
@@ -326,7 +327,7 @@ impl Tutor {
             .gap(12)
             .center()
             .pad(16, 6)
-            .size(13)
+            .size(size::SMALL)
             .child(div().pad(6, 2).round(4).hover(Color::Surface).press("desk").child(text("‹ Corpus").color(Color::Muted)))
             .child(text(place).color(Color::Muted).grow())
             .child(text(count).color(Color::Dim))
@@ -376,9 +377,9 @@ impl Tutor {
             Some((at, len)) if self.reading() => format!("Read · {} of {len}", at + 1),
             _ => "New".into(),
         };
-        let mut page = vec![label(&said), text(&concept.heading).size(24).bold().into(), taught(course, &concept.slide)];
+        let mut page = vec![label(&said), text(&concept.heading).size(size::TITLE).bold().into(), taught(course, &concept.slide)];
         if !concept.cites.is_empty() {
-            let refs = concept.cites.iter().map(|cite| text(course.reference(cite)).size(12).color(Color::Dim).into());
+            let refs = concept.cites.iter().map(|cite| text(course.reference(cite)).size(size::SMALL).color(Color::Dim).into());
             page.push(div().gap(2).pad(0, 10).rule(Color::Border).children(refs.collect::<Vec<Node>>()).into());
         }
         vec![block(0, page_of(page, 14), false)]
@@ -403,7 +404,7 @@ impl Tutor {
             leading: Some((measure.leading * 100.).round() as u16),
             keys: self.keys(),
         });
-        let hint = div().pad(28, 0).child(text(self.hint()).size(12).color(Color::Dim));
+        let hint = div().pad(28, 0).child(text(self.hint()).size(size::SMALL).color(Color::Dim));
         let paper = div().grow().child(question).child(hint).child(editor);
         let mut desk = div().row().grow().child(paper);
         if self.sheet.as_ref().is_some_and(|sheet| sheet.turned) {
@@ -451,12 +452,12 @@ impl Tutor {
         let errors = self.problems.iter().filter(|problem| problem.error).count();
         bar = match &self.failed {
             Some(failed) => bar.child(text(failed).color(Color::Danger).grow()),
-            None if errors > 0 => bar.child(text(format!("{errors} Typst {}", if errors == 1 { "error" } else { "errors" })).size(12).color(Color::Danger).grow()),
+            None if errors > 0 => bar.child(text(format!("{errors} Typst {}", if errors == 1 { "error" } else { "errors" })).size(size::SMALL).color(Color::Danger).grow()),
             None => bar.child(div().grow()),
         };
         let waiting = self.grader.jobs().len();
         if waiting > 0 {
-            bar = bar.child(text(format!("Marking {waiting}…")).size(12).color(Color::Dim));
+            bar = bar.child(text(format!("Marking {waiting}…")).size(size::SMALL).color(Color::Dim));
         }
         bar = bar.child(button("Slide", "⌘[", "back", false));
         if self.grading() {
@@ -483,7 +484,7 @@ impl Tutor {
             Some(_) => actions.extend([action("ask", "Ask about this in chat", "⌘/"), action("desk", "Back to the corpus", "Esc")]),
         }
         let due = self.due();
-        let status = (due > 0).then(|| text(format!("{due} to review")).size(12).color(Color::Accent).into());
+        let status = (due > 0).then(|| text(format!("{due} to review")).size(size::SMALL).color(Color::Accent).into());
         Presence { actions, status, ..Presence::default() }
     }
 }
@@ -504,7 +505,7 @@ fn solution(course: &Course, card: &Card) -> Vec<Node> {
         said.push(taught(course, &points.join("\n")));
     }
     if let Some(cite) = &card.cite {
-        said.push(text(course.reference(cite)).size(12).color(Color::Dim).into());
+        said.push(text(course.reference(cite)).size(size::SMALL).color(Color::Dim).into());
     }
     said
 }

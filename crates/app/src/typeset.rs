@@ -27,8 +27,8 @@ use gpui::{Hsla, RenderImage};
 use crate::theme::Theme;
 
 /// The reply's text size, in points (shown a point to a pixel).
-const SIZE: f32 = 14.;
-const MONO_SIZE: f32 = 12.;
+const SIZE: f32 = tau_protocol::size::BODY as f32;
+const MONO_SIZE: f32 = tau_protocol::size::SMALL as f32;
 /// How tall a strip of a page's pixels is at most: a GPU's textures are 8192 high, or 16384.
 const STRIP: u32 = 4096;
 

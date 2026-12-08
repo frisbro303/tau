@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
 use plan::{Fixed, Item, Plan, minutes};
 use serde_json::{Value, json};
+use tau_protocol::size;
 use tau_protocol::{Action, Agent, Cmd, Color, Command, Entry, Flags, Grant, Heard, Key, Manifest, Message, Msg, Node, Presence, Setup, Tool, View, div, text};
 use tau_sdk::{App, block};
 
@@ -634,7 +635,7 @@ impl Today {
 
     fn head(&self) -> Node {
         let mut head = div().pad(16, 10).gap(6);
-        let (Some(today), Some(shown)) = (self.day, self.showing()) else { return head.child(text("Planner").bold().size(18)).into() };
+        let (Some(today), Some(shown)) = (self.day, self.showing()) else { return head.child(text("Planner").bold().size(size::HEADING)).into() };
         let (_, month, date) = civil(shown);
         let title = format!("{} {date} {}", WEEKDAY_NAMES[weekday(shown)], MONTHS[month as usize - 1]);
         let near = match shown - today {
@@ -643,8 +644,8 @@ impl Today {
             -1 => "Yesterday",
             _ => "",
         };
-        let arrow = |said: &str, press: &str| div().pad(8, 0).round(4).hover(Color::Surface).press(press).child(text(said).size(18).color(Color::Muted));
-        let mut line = div().row().gap(8).center().child(arrow("‹", "earlier")).child(text(title).bold().size(18)).child(arrow("›", "later"));
+        let arrow = |said: &str, press: &str| div().pad(8, 0).round(4).hover(Color::Surface).press(press).child(text(said).size(size::HEADING).color(Color::Muted));
+        let mut line = div().row().gap(8).center().child(arrow("‹", "earlier")).child(text(title).bold().size(size::HEADING)).child(arrow("›", "later"));
         if shown != today {
             line = line.child(text(near).color(Color::Muted).grow());
             line = line.child(div().pad(10, 3).round(4).border(Color::Border).hover(Color::Surface).press("today").child(text("Back to today")));

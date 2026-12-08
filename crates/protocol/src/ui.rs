@@ -242,6 +242,23 @@ impl Div {
     }
 }
 
+/// Tau's text sizes: every size shown is one of these.
+pub mod size {
+    pub const SMALL: u8 = 12;
+    pub const BODY: u8 = 14;
+    pub const HEADING: u8 = 18;
+    pub const TITLE: u8 = 24;
+    pub const ALL: [u8; 4] = [SMALL, BODY, HEADING, TITLE];
+
+    /// The size of the scale nearest `size`; past the largest, as it is.
+    pub fn snap(size: u8) -> u8 {
+        if size > TITLE + 8 {
+            return size;
+        }
+        ALL.into_iter().min_by_key(|step| step.abs_diff(size)).unwrap_or(BODY)
+    }
+}
+
 impl Text {
     pub fn color(self, color: Color) -> Self {
         Self { color: Some(color), ..self }

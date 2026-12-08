@@ -402,7 +402,7 @@ impl Tau {
     /// An instance, drawn: what its plugin lays out, or till it's allowed to run, tau's
     /// question.
     fn instance(&self, at: Id, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let base = div().size_full().flex().flex_col().text_color(theme.foreground).font_family(theme.ui_font.clone()).text_size(px(14.));
+        let base = div().size_full().flex().flex_col().text_color(theme.foreground).font_family(theme.ui_font.clone()).text_size(px(f32::from(tau_protocol::size::BODY)));
         let Some(screen) = self.screens.get(&at) else { return base };
         let Some(instance) = self.tree.get(at) else { return base };
         let base = base
@@ -468,8 +468,6 @@ impl Render for Tau {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let root = self.tree.root();
-        let shown = self.tree.shown().unwrap_or(root);
-        crate::zoom::show(shown, self.tree.get(shown).and_then(|instance| instance.session()));
         crate::zoom::apply(window);
         let width = f32::from(window.viewport_size().width);
         self.prepare(root, width, window, cx);

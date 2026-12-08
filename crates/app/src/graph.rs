@@ -285,16 +285,16 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
         if let Some(dot) = focus.map(|i| &graph.dots[i]).filter(|dot| !dot.name.is_empty()) {
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
-            let size = 13. * zoom;
+            let size = f32::from(tau_protocol::size::BODY) * zoom;
             place(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
         }
         if let Some(i) = marked {
             let area = &graph.areas[i];
             let (x, y) = fit.at(&view, area.x, area.y);
             let r = area.r * s;
-            let size = [17., 14., 12., 11.][usize::from(area.level).min(3)] * zoom;
+            let size = f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(area.level).min(2)]) * zoom;
             let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
-            place(Label { text: area.name.clone().into(), at, size: size.max(13. * zoom), color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+            place(Label { text: area.name.clone().into(), at, size: size.max(f32::from(tau_protocol::size::BODY) * zoom), color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
         }
         let mut level: Vec<usize> = (0..graph.areas.len()).filter(|&i| Some(i) != marked && up[i] == frame).collect();
         level.sort_by(|&a, &b| graph.areas[b].r.total_cmp(&graph.areas[a].r));
@@ -302,7 +302,7 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             let (area, c) = (&graph.areas[i], colors.areas[i]);
             let (x, y) = fit.at(&view, area.x, area.y);
             let r = area.r * s;
-            let size = [17., 14., 12., 11.][usize::from(area.level).min(3)] * zoom;
+            let size = f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(area.level).min(2)]) * zoom;
             if r < size * 2.5 {
                 continue;
             }
@@ -317,7 +317,7 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             }
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
-            let size = 11.5 * zoom;
+            let size = f32::from(tau_protocol::size::SMALL) * zoom;
             place(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.muted, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
         }
         paint_labels(placed, window, cx);

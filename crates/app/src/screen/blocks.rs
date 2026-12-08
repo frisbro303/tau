@@ -63,7 +63,7 @@ impl Tau {
                 .py(px(2.))
                 .rounded_md()
                 .bg(theme.foreground)
-                .text_xs()
+                .text_size(crate::zoom::px(f32::from(tau_protocol::size::SMALL)))
                 .text_color(theme.background)
                 .child(what)
         });

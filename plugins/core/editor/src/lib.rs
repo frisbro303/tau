@@ -22,6 +22,7 @@ use std::ops::Range;
 
 use ai::{Answer, Part};
 use serde_json::{Value, json};
+use tau_protocol::size;
 use tau_protocol::{Cmd, Color, Flags, Grant, Key, Look, Manifest, Mark, Msg, Node, Problem, Style, Tool, View, div, text};
 use tau_sdk::App;
 use typst_syntax::SyntaxNode;
@@ -624,7 +625,7 @@ impl Editor {
             .gap(12)
             .center()
             .pad(16, 4)
-            .size(13)
+            .size(size::SMALL)
             .fill(Color::Surface)
             .child(text(name).color(Color::Muted))
             .child(state.grow())

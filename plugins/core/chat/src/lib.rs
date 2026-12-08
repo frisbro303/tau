@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tau_protocol::size;
 use tau_protocol::{
     Agent, Cmd, Command, Color, Div, Entry, Flags, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown,
     View, When, div, text,
@@ -363,7 +364,7 @@ impl Chat {
                 .row()
                 .gap(12)
                 .center()
-                .size(13)
+                .size(size::SMALL)
                 .child(text(label).color(Color::Dim).width(76))
                 .child(text(said).color(Color::Muted).grow())
                 .child(button("send now", send))
@@ -382,7 +383,7 @@ impl Chat {
             (false, Some((context, written))) => Some(text(format!("context {} · written {}", tokens(context), tokens(written))).into()),
             (false, None) => None,
         };
-        div().row().gap(12).size(13).color(Color::Dim).children([jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
+        div().row().gap(12).size(size::SMALL).color(Color::Dim).children([jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
     }
 
     fn submit(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
