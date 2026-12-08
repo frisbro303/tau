@@ -47,7 +47,7 @@ impl Pace {
     /// each kind's mean drawn toward its default till there are enough.
     pub fn learned(courses: &[Course]) -> Pace {
         let mut all: Vec<(i64, Kind)> =
-            courses.iter().flat_map(|course| course.reviews.iter().filter_map(|review| Some((review.at, course.card(&review.card)?.1.kind)))).collect();
+            courses.iter().flat_map(|course| course.reviews.iter().filter(|review| review.via.is_none()).filter_map(|review| Some((review.at, course.card(&review.card)?.1.kind)))).collect();
         all.sort_by_key(|(at, _)| *at);
         let mut timed: BTreeMap<u8, (f64, f64)> = BTreeMap::new();
         for pair in all.windows(2) {
@@ -81,7 +81,7 @@ impl Pace {
 pub fn spent(courses: &[Course], pace: &Pace, today: i64, offset: i32, slides: usize) -> f64 {
     let mut done: Vec<(i64, f64)> = courses
         .iter()
-        .flat_map(|course| course.reviews.iter().filter(|review| day(review.at, offset) == today).map(|review| (review.at, pace.card(course, &review.card))))
+        .flat_map(|course| course.reviews.iter().filter(|review| review.via.is_none() && day(review.at, offset) == today).map(|review| (review.at, pace.card(course, &review.card))))
         .collect();
     done.sort_by_key(|(at, _)| *at);
     let mut seconds = slides as f64 * SLIDE;
@@ -153,7 +153,7 @@ mod tests {
         let card = |id: &str, kind: Kind| Card { id: id.into(), kind, q: "q".into(), a: "a".into(), ..Card::default() };
         let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: vec![card("r", Kind::Recall), card("p", Kind::Problem)], ..Concept::default() };
         let mut course = Course { folder: "f".into(), concepts: vec![concept], ..Course::default() };
-        course.reviews = reviews.into_iter().map(|(card, at)| Review { card: format!("c/{card}"), at, grade: 3, score: None }).collect();
+        course.reviews = reviews.into_iter().map(|(card, at)| Review { card: format!("c/{card}"), at, grade: 3, score: None, via: None }).collect();
         course.replay(0);
         course
     }

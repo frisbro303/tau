@@ -24,6 +24,8 @@ You're given what was taught (the concept's slide), the exercise, a reference an
 - Expect only what the slide and what came before it teach.
 - Be exact and brief. Never invent facts the materials don't support.
 
+The concept builds on others the learner has met before, listed in <prerequisites> (each with its id, its question and answer), if any. Say which of them the work actually used, and how well that use shows the prerequisite is known: only those it really put to work (applied a definition, used the result, carried out the method), not those it only names, and none the work didn't need to touch. A use that's correct scores high; one that misapplies it, states it wrongly or confuses it with something else scores low, even if the rest of the work is fine. Most work uses none or one or two.
+
 The score, out of 100, is how well the work shows the idea is known; it schedules when the concept comes back, so use the whole range:
 - under 50: not known. Blank, wrong, a guess around the point, or the central idea missing (0 nothing of use, 25 the wrong idea, 40 fragments of the right one).
 - 50 to 74: the central idea is there, with a real gap or error (50 barely, 65 one clear gap).
@@ -31,11 +33,12 @@ The score, out of 100, is how well the work shows the idea is known; it schedule
 - 90 to 100: correct, complete and precise; nothing to add.
 
 Reply with only a JSON object, nothing else:
-{"marks": [{"quote": "…", "ok": true, "note": "…"}], "verdict": "…", "feedback": "…", "score": 80}
+{"marks": [{"quote": "…", "ok": true, "note": "…"}], "verdict": "…", "feedback": "…", "score": 80, "uses": [{"id": "…", "score": 90}]}
 - marks: 1 to 5 of them, in the order of the work: a tick (ok true) on a step that's right and matters, a cross (ok false) on each error or gap. quote is copied exactly from the learner's work, a few words up to a line, found once in it, so it can be underlined there; note is a few words to the learner, as a teacher writes in the margin ("sign flipped", "why?", "yes: the constant drops").
 - verdict: one short sentence.
 - feedback: at most 80 words, to the learner as "you": what's missing or wrong and why, and, below 90, the one thing to fix first. Don't restate the reference answer wholesale. Empty if there's nothing to add.
 - score: the number, 0 to 100.
+- uses: the prerequisites used, each by its id as given and scored 0 to 100 on the same scale; [] if none.
 
 Write the notes, verdict and feedback in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x); letters side by side are one name, so write $a b$ for a product. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\."#;
 
@@ -46,6 +49,9 @@ pub struct Verdict {
     pub verdict: String,
     pub feedback: String,
     pub score: Option<f64>,
+    /// The prerequisites the work used, by the ids they were given by, each with how well.
+    #[serde(default)]
+    pub uses: Vec<(String, f64)>,
 }
 
 /// An answer handed in, waiting to be marked: whose it is, the question it answers, what was
@@ -60,6 +66,10 @@ pub struct Job {
     pub answer: String,
     pub at: i64,
     pub prompt: String,
+    /// The prerequisites the grader's told of, as (course folder, concept id), in the order of
+    /// the ids it's given: `p1`, `p2`, ….
+    #[serde(default)]
+    pub needs: Vec<(String, String)>,
 }
 
 /// An agent of the tutor's, the grader or the writer, given its jobs in turn in the background
@@ -154,8 +164,9 @@ fn model_of(models: &[Model], current: &str) -> Option<String> {
     Some(model.full()).filter(|full| full != current)
 }
 
-/// What the grader's asked: the lesson, the exercise and its answer, and the work.
-pub fn prompt(concept: &Concept, card: &Card, work: &str) -> String {
+/// What the grader's asked: the lesson, the exercise and its answer, the concepts it builds on,
+/// and the work.
+pub fn prompt(concept: &Concept, card: &Card, needs: &[&Concept], work: &str) -> String {
     let mut said = format!("<concept title=\"{}\">\n{}\n</concept>\n\n<exercise>\n{}\n</exercise>\n\n", concept.title, concept.slide.trim(), card.q.trim());
     if card.kind == crate::course::Kind::Recall {
         said.push_str("<recall/>\n\n");
@@ -173,6 +184,14 @@ pub fn prompt(concept: &Concept, card: &Card, work: &str) -> String {
     }
     if let Some(cite) = card.cite.as_ref().filter(|cite| !cite.quote.trim().is_empty()) {
         said.push_str(&format!("<source_passage>\n{}\n</source_passage>\n\n", cite.quote.trim()));
+    }
+    if !needs.is_empty() {
+        said.push_str("<prerequisites>\n");
+        for (at, need) in needs.iter().enumerate() {
+            let Some(card) = need.cards.first() else { continue };
+            said.push_str(&format!("<prerequisite id=\"p{}\" title=\"{}\">\nQ: {}\nA: {}\n</prerequisite>\n", at + 1, need.title, card.q.trim(), card.a.trim()));
+        }
+        said.push_str("</prerequisites>\n\n");
     }
     said.push_str(&format!("<learner_work>\n{}\n</learner_work>", work.trim()));
     said
@@ -192,9 +211,20 @@ pub fn read(said: &str) -> Option<Verdict> {
         })
         .unwrap_or_default();
     let number = |key: &str| value[key].as_f64().or_else(|| value[key].as_str()?.trim().parse().ok());
-    let score = number("score").or_else(|| Some(Review { card: String::new(), at: 0, grade: number("grade")? as u8, score: None }.score())).map(|score| score.clamp(0.0, 100.0));
+    let score = number("score").or_else(|| Some(Review { card: String::new(), at: 0, grade: number("grade")? as u8, score: None, via: None }.score())).map(|score| score.clamp(0.0, 100.0));
     let text = |key: &str| value[key].as_str().unwrap_or_default().trim().to_string();
-    Some(Verdict { marks, verdict: text("verdict"), feedback: text("feedback"), score })
+    let uses = value["uses"]
+        .as_array()
+        .map(|uses| {
+            uses.iter()
+                .filter_map(|used| {
+                    let score = used["score"].as_f64().or_else(|| used["score"].as_str()?.trim().parse().ok())?;
+                    Some((used["id"].as_str()?.trim().to_string(), score.clamp(0.0, 100.0)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Verdict { marks, verdict: text("verdict"), feedback: text("feedback"), score, uses })
 }
 
 #[cfg(test)]
@@ -210,10 +240,12 @@ mod tests {
         assert_eq!(read("{\"verdict\": \"Right.\", \"score\": \"140\"}").unwrap().score, Some(100.0));
         assert_eq!(read("{\"verdict\": \"Right.\", \"grade\": 3}").unwrap().score, Some(80.0), "a grade, from an older grader");
         assert!(read("no json").is_none());
+        let used = read(r#"{"verdict": "Right.", "score": 90, "uses": [{"id": "p2", "score": 85}, {"id": "p1", "score": "30"}, {"score": 50}]}"#).unwrap();
+        assert_eq!(used.uses, [("p2".to_string(), 85.0), ("p1".to_string(), 30.0)]);
     }
 
     fn job(answer: &str) -> Job {
-        Job { folder: "f".into(), key: "c/k".into(), card: None, answer: answer.into(), at: 0, prompt: format!("mark {answer}") }
+        Job { folder: "f".into(), key: "c/k".into(), card: None, answer: answer.into(), at: 0, prompt: format!("mark {answer}"), needs: vec![] }
     }
 
     #[test]

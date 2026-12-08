@@ -130,6 +130,23 @@ impl Tutor {
             .child(step("−", -5))
             .child(text(format!("{} min", self.budget)).bold())
             .child(step("+", 5))
+            .child(self.when_row())
+    }
+
+    /// The time of day to study at, which the day's plan holds it at: to set, move or clear.
+    fn when_row(&self) -> Div {
+        let press = |said: &str, what: String| div().pad(8, 1).round(4).border(Color::Border).hover(Color::Surface).press(what).child(text(said));
+        let row = div().row().gap(8).center().pad(12, 0).child(text("At:").color(Color::Muted));
+        match self.when {
+            None => row.child(press("any time", "when:set".into())),
+            Some(when) => {
+                let step = crate::WHEN_STEP as i32;
+                row.child(press("−", format!("when:-{step}")))
+                    .child(text(format!("{:02}:{:02}", when / 60, when % 60)).bold())
+                    .child(press("+", format!("when:{step}")))
+                    .child(press("×", "when:none".into()))
+            }
+        }
     }
 
     /// The pile's done.
@@ -196,6 +213,9 @@ impl Tutor {
                         div().grow().gap(2).child(text(quote).size(size::SMALL).color(Color::Dim)).child(typst(note)),
                     );
                     column = column.child(line);
+                }
+                if !card.a.trim().is_empty() {
+                    column = column.child(div().gap(4).pad(0, 6).child(label("A model answer")).child(taught(course, &card.a)));
                 }
             }
             Err(why) => column = column.child(text(format!("It couldn't be marked ({why}), so it'll be asked again.")).color(Color::Danger)),

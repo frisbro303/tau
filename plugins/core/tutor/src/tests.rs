@@ -331,15 +331,40 @@ fn answers_are_handed_in_and_marked_in_the_background_while_the_next_card_is_tak
 }
 
 #[test]
-fn feedback_waits_for_the_end_of_the_slides_exercises_and_is_kept_till_read() {
+fn marked_work_comes_back_a_while_after_its_handed_in_or_when_the_pile_is_done() {
     let mut tutor = opened(vec![Grant::Models]);
     tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
     tutor.update(Msg::Pressed("on".into()), 0);
     write(&mut tutor, "associative");
     shortcut(&mut tutor, "cmd-enter");
     marks(&mut tutor, r#"{"marks": [], "verdict": "Right.", "score": 92}"#);
-    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "not in the middle of the slide's exercises");
-    assert!(matches!(tutor.sheet.as_ref().unwrap().queue.front(), Some(Item::Feedback(_))), "but right after them");
+    assert_eq!(current(&tutor), Some(Item::Card(FOLDER.into(), "unique/first".into())), "not at once");
+    assert!(!tutor.sheet.as_ref().unwrap().queue.iter().any(|item| matches!(item, Item::Feedback(_))));
+    let extra = Item::Card(FOLDER.into(), "assoc/first".into());
+    tutor.sheet.as_mut().unwrap().queue.extend([extra.clone(), extra.clone()]);
+    write(&mut tutor, "$e = f$");
+    tutor.update(Msg::Key { field: Some(SHEET.into()), key: Key::Shortcut("cmd-enter".into()) }, 60_000);
+    assert_eq!(current(&tutor), Some(extra.clone()), "a minute on, it isn't back yet");
+    write(&mut tutor, "associative");
+    tutor.update(Msg::Key { field: Some(SHEET.into()), key: Key::Shortcut("cmd-enter".into()) }, crate::sheet::RETURN_AFTER as u64 + 1);
+    assert_eq!(current(&tutor), Some(Item::Feedback(NOON * 1000)), "ten minutes on, it's a second look");
+    tutor.update(Msg::Pressed("on".into()), crate::sheet::RETURN_AFTER as u64 + 2);
+    assert_eq!(current(&tutor), Some(extra));
+    shortcut(&mut tutor, "escape");
+    let (mut again, _) = Tutor::init(Flags { saved: tutor.save(), grants: vec![Grant::Models], ..Flags::default() });
+    again.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    again.courses = tutor.courses.clone();
+    assert!(again.unread().is_empty(), "read, and kept read");
+}
+
+#[test]
+fn marked_work_not_yet_back_is_kept_till_read() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "associative");
+    shortcut(&mut tutor, "cmd-enter");
+    marks(&mut tutor, r#"{"marks": [], "verdict": "Right.", "score": 92}"#);
     shortcut(&mut tutor, "escape");
     let (mut again, _) = Tutor::init(Flags { saved: tutor.save(), grants: vec![Grant::Models], ..Flags::default() });
     again.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
@@ -348,10 +373,44 @@ fn feedback_waits_for_the_end_of_the_slides_exercises_and_is_kept_till_read() {
 }
 
 #[test]
+fn an_answer_that_uses_what_its_concept_builds_on_counts_for_that_too() {
+    let mut tutor = opened(vec![Grant::Models]);
+    let mut slide: serde_json::Value = serde_json::from_str(&concept()).unwrap();
+    slide["concepts"][1]["needs"] = json!(["assoc"]);
+    let mut course = files();
+    course[2].1 = slide.to_string();
+    read_folder(&mut tutor, 2, &course);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "associative");
+    shortcut(&mut tutor, "cmd-enter");
+    marks(&mut tutor, r#"{"marks": [], "verdict": "Right.", "score": 92}"#);
+    write(&mut tutor, "$e = e f = f$, by associativity");
+    let handed = shortcut(&mut tutor, "cmd-enter");
+    let prompt = asked(&handed).expect("marked");
+    assert!(prompt.contains("<prerequisite id=\"p1\" title=\"Associativity\">"), "told what it builds on, met already");
+    let before = tutor.courses[0].states["assoc"];
+    let marked = marks(&mut tutor, r#"{"marks": [], "verdict": "Right.", "score": 90, "uses": [{"id": "p1", "score": 30}, {"id": "p9", "score": 90}]}"#);
+    let implied: Vec<serde_json::Value> = marked
+        .iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::Append { path, text } if path.ends_with("reviews.jsonl") => serde_json::from_str::<serde_json::Value>(text.trim()).ok(),
+            _ => None,
+        })
+        .filter(|review| review["via"].is_string())
+        .collect();
+    assert_eq!(implied.len(), 1, "only what it was told of");
+    assert_eq!((implied[0]["card"].as_str(), implied[0]["via"].as_str(), implied[0]["score"].as_f64()), (Some("assoc/first"), Some("groups/unique/first"), Some(30.)));
+    let after = tutor.courses[0].states["assoc"];
+    assert!(after.memory.stability < before.memory.stability, "a wrong use counts against it");
+    assert!(appended(&marked, "answers.jsonl").unwrap()["feedback"].as_str().unwrap().contains("Also used: ✗ Associativity"));
+}
+
+#[test]
 fn feedback_is_shown_where_its_studied_and_the_rest_kept() {
     let mut tutor = opened(vec![Grant::Models]);
-    tutor.courses[0].attempts.push(crate::course::Attempt { card: "assoc/first".into(), at: NOON * 1000 - 1000, q: None, answer: "a".into(), feedback: "Old.".into(), grade: Some(3), score: Some(80.) });
-    tutor.courses[0].attempts.push(crate::course::Attempt { card: "unique/first".into(), at: NOON * 1000 - 500, q: None, answer: "b".into(), feedback: "Newer.".into(), grade: Some(3), score: Some(80.) });
+    tutor.courses[0].attempts.push(crate::course::Attempt { card: "assoc/first".into(), at: NOON * 1000 - 1000, q: None, a: None, answer: "a".into(), feedback: "Old.".into(), grade: Some(3), score: Some(80.) });
+    tutor.courses[0].attempts.push(crate::course::Attempt { card: "unique/first".into(), at: NOON * 1000 - 500, q: None, a: None, answer: "b".into(), feedback: "Newer.".into(), grade: Some(3), score: Some(80.) });
     tutor.update(Msg::Pressed(format!("spot:{FOLDER}|unique")), 0);
     tutor.update(Msg::Key { field: None, key: Key::Escape }, 0);
     tutor.update(Msg::Key { field: None, key: Key::Char('s') }, 0);
@@ -487,6 +546,58 @@ fn the_days_study_time_is_put_in_the_plan_once_a_day() {
     assert!(!reread.iter().any(|cmd| matches!(cmd, Cmd::Start { .. })), "once a day");
     let (later, _) = Tutor::init(Flags { saved: tutor.save(), ..Flags::default() });
     assert_eq!(later.planned, tutor.today());
+}
+
+#[test]
+fn of_whats_due_what_builds_on_the_rest_goes_first_and_can_count_for_it() {
+    let mut tutor = opened(vec![Grant::Models]);
+    let mut slide: serde_json::Value = serde_json::from_str(&concept()).unwrap();
+    slide["concepts"][1]["needs"] = json!(["assoc"]);
+    let mut course = files();
+    course[2].1 = slide.to_string();
+    read_folder(&mut tutor, 2, &course);
+    let long_ago = NOON * 1000 - 10 * crate::course::DAY;
+    let good = |card: &str, at: i64| crate::course::Review { card: card.into(), at, grade: 3, score: None, via: None };
+    tutor.courses[0].reviews = vec![good("assoc/first", long_ago), good("unique/first", long_ago + 1)];
+    tutor.courses[0].replay(60);
+    let (due, fit) = tutor.reviews();
+    let order: Vec<&str> = due[..fit].iter().map(|(_, key, _)| key.as_str()).collect();
+    assert_eq!(order, ["unique/first", "assoc/first"], "the one that uses the other first");
+    tutor.update(Msg::Pressed("review".into()), 0);
+    write(&mut tutor, "$e = e f = f$");
+    shortcut(&mut tutor, "cmd-enter");
+    assert!(tutor.may_be_shown(FOLDER, "assoc"), "while it's marked, it may count");
+    marks(&mut tutor, r#"{"marks": [], "verdict": "Right.", "score": 92, "uses": [{"id": "p1", "score": 95}]}"#);
+    assert!(!tutor.reviews().0.iter().any(|(_, key, _)| key == "assoc/first"), "counted, so no longer due");
+}
+
+fn planned_with(when: Option<u32>) -> serde_json::Value {
+    let saved = json!({ "when": when }).to_string();
+    let (mut tutor, _) = Tutor::init(Flags { saved: Some(saved), ..Flags::default() });
+    tutor.update(Msg::Clock { utc: NOON, offset: 60 }, 0);
+    tutor.update(Msg::Listed { path: HOME.into(), files: Ok(vec![File { name: "groups".into(), folder: true, modified: 0 }]) }, 0);
+    let listing = files().iter().map(|(name, _)| file(name, 1)).collect();
+    tutor.update(Msg::Listed { path: FOLDER.into(), files: Ok(listing) }, 0);
+    let mut told = vec![];
+    for (name, text) in files() {
+        told.extend(tutor.update(Msg::Read { path: format!("{FOLDER}/{name}"), text: Ok(text) }, 0));
+    }
+    told.iter().find_map(|cmd| if let Cmd::Start { plugin, props } = cmd { (plugin == "planner").then(|| props["add"].clone()) } else { None }).expect("planned")
+}
+
+#[test]
+fn with_a_time_of_day_set_studying_is_put_in_the_plan_at_it() {
+    let at = planned_with(Some(18 * 60));
+    assert_eq!((at["kind"].as_str(), at["start"].as_str(), at["end"].as_str()), (Some("fixed"), Some("18:00"), Some("18:20")));
+    let passed = planned_with(Some(9 * 60));
+    assert!(passed["kind"].is_null() && passed["minutes"].as_u64() == Some(20), "it's one in the afternoon: a to-do, the time gone");
+    let mut tutor = opened(vec![]);
+    tutor.update(Msg::Pressed("when:set".into()), 0);
+    assert_eq!(tutor.when, Some(14 * 60), "the next whole hour");
+    tutor.update(Msg::Pressed("when:-30".into()), 0);
+    assert_eq!(tutor.when, Some(13 * 60 + 30));
+    tutor.update(Msg::Pressed("when:none".into()), 0);
+    assert_eq!(tutor.when, None);
 }
 
 #[test]

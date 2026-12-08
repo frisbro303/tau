@@ -48,7 +48,14 @@ pub struct Sheet {
     pub scope: Option<String>,
     pub practised: bool,
     pub all: bool,
+    /// The cards on the pile because they're due: one no longer due when it comes up, counted
+    /// meanwhile by an answer that used it, is passed over.
+    pub reviewing: BTreeSet<(String, String)>,
 }
+
+/// How long after it's handed in an answer comes back marked, at the soonest, while there's
+/// more to study: reading it then is a second look, spaced from the first.
+pub const RETURN_AFTER: i64 = 10 * 60_000;
 
 /// What a character is, for moving by words as Helix does: a word is a run of one kind.
 #[derive(PartialEq)]
@@ -292,7 +299,9 @@ impl Tutor {
         self.courses.iter().find_map(|course| {
             let attempt = course.attempts.iter().find(|attempt| attempt.at == at)?;
             let (_, card) = course.card(&attempt.card)?;
-            let card = Card { q: attempt.q.clone().unwrap_or_else(|| card.q.clone()), ..card.clone() };
+            let varied = attempt.q.as_ref().is_some_and(|q| q.trim() != card.q.trim());
+            let a = attempt.a.clone().unwrap_or_else(|| if varied { String::new() } else { card.a.clone() });
+            let card = Card { q: attempt.q.clone().unwrap_or_else(|| card.q.clone()), a, ..card.clone() };
             let verdict = Verdict { feedback: attempt.feedback.clone(), score: attempt.score, ..Verdict::default() };
             Some(Returned { at, folder: course.folder.clone(), key: attempt.card.clone(), card: Some(card), answer: attempt.answer.clone(), marked: Ok(verdict) })
         })
@@ -454,7 +463,52 @@ impl Tutor {
             sheet.more = false;
         }
         sheet.queue.extend(lesson);
+        sheet.reviewing.extend(reviews.iter().filter_map(|item| match item {
+            Item::Card(folder, key) => Some((folder.clone(), key.clone())),
+            _ => None,
+        }));
         sheet.queue.extend(reviews);
+    }
+
+    /// A due card that's no longer due, or that an answer being marked may count for, while
+    /// there's other to do first.
+    fn passed_over(&self, item: &Item, others: bool) -> Option<bool> {
+        let Item::Card(folder, key) = item else { return None };
+        if !self.sheet.as_ref()?.reviewing.contains(&(folder.clone(), key.clone())) {
+            return None;
+        }
+        let concept = key.split_once('/').map_or(key.as_str(), |(concept, _)| concept);
+        let course = self.course(folder)?;
+        let state = course.states.get(concept)?;
+        if state.due_day > self.today() {
+            return Some(true);
+        }
+        (others && self.may_be_shown(folder, concept)).then_some(false)
+    }
+
+    /// Answers marked a while ago and not yet read, put on the pile where they don't break into
+    /// a slide's exercises; all of them, if there's nothing else to do.
+    fn return_marked(&mut self) {
+        let Some(sheet) = &self.sheet else { return };
+        if sheet.browsing {
+            return;
+        }
+        let scope = sheet.scope.clone();
+        let last = sheet.queue.is_empty();
+        let now = self.wall().0;
+        let ready: Vec<Item> = self
+            .unread()
+            .into_iter()
+            .filter(|item| matches!(item, Item::Feedback(at) if last || at + RETURN_AFTER <= now))
+            .filter(|item| self.in_scope(item, scope.as_deref()))
+            .collect();
+        let slot = self.feedback_slot();
+        let Some(sheet) = &mut self.sheet else { return };
+        let fresh: Vec<Item> = ready.into_iter().filter(|item| !sheet.queue.contains(item) && sheet.current.as_ref() != Some(item)).collect();
+        let at = slot.min(sheet.queue.len());
+        for (n, item) in fresh.into_iter().enumerate() {
+            sheet.queue.insert(at + n, item);
+        }
     }
 
     pub(crate) fn more_due(&mut self, out: &mut Vec<Cmd>) {
@@ -478,8 +532,25 @@ impl Tutor {
 
     /// The next thing on the pile: a fresh sheet, or what was written on it before.
     fn step(&mut self, out: &mut Vec<Cmd>) {
+        self.return_marked();
+        let mut turns = self.sheet.as_ref().map_or(0, |sheet| sheet.queue.len());
+        let current = loop {
+            let Some(sheet) = &mut self.sheet else { return };
+            let Some(item) = sheet.queue.pop_front() else { break None };
+            let others = turns > 0 && !sheet.queue.is_empty();
+            match self.passed_over(&item, others) {
+                Some(true) => continue,
+                Some(false) => {
+                    turns -= 1;
+                    if let Some(sheet) = &mut self.sheet {
+                        sheet.queue.push_back(item);
+                    }
+                }
+                None => break Some(item),
+            }
+        };
         let Some(sheet) = &mut self.sheet else { return };
-        sheet.current = sheet.queue.pop_front();
+        sheet.current = current;
         sheet.book = None;
         sheet.turned = false;
         let asking = match &sheet.current {
@@ -559,11 +630,13 @@ impl Tutor {
             return self.turn();
         }
         let Some(Item::Card(folder, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) else { return };
-        let prompt = grader::prompt(concept, card, &self.text);
+        let needs = self.needs(&folder, &concept.id);
+        let shown: Vec<&Concept> = needs.iter().filter_map(|(f, c)| Some(self.course(f)?.concept(c)?.1)).collect();
+        let prompt = grader::prompt(concept, card, &shown, &self.text);
         let concept = concept.id.clone();
         let asked = self.sheet.as_ref().and_then(|sheet| sheet.asking.clone());
         let key = asked.as_ref().map_or(key.clone(), |card| card_key(&concept, &card.id));
-        let job = Job { folder: folder.clone(), key: key.clone(), card: Some(card.clone()), answer: self.text.clone(), at: self.wall().0, prompt };
+        let job = Job { folder: folder.clone(), key: key.clone(), card: Some(card.clone()), answer: self.text.clone(), at: self.wall().0, prompt, needs };
         self.grader.ask(job, out);
         if asked.is_some() {
             self.prepared.remove(&crate::prepared_key(&folder, &concept));
@@ -599,33 +672,54 @@ impl Tutor {
             let score = verdict.score.unwrap_or(75.0);
             let marks: Vec<String> = verdict.marks.iter().map(|(quote, ok, note)| format!("{} “{}”: {}", if *ok { "✓" } else { "✗" }, quote.trim(), note.trim())).collect();
             let marks = marks.join("\n");
-            let feedback = [verdict.verdict.as_str(), verdict.feedback.as_str(), marks.as_str()].iter().filter(|said| !said.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+            let implied = self.implied(&job, verdict);
+            let used: Vec<String> = implied
+                .iter()
+                .filter_map(|(folder, review)| {
+                    let (_, concept) = self.course(folder)?.concept(review.concept())?;
+                    Some(format!("{} {} ({:.0})", if review.score.unwrap_or(0.) >= 50. { "✓" } else { "✗" }, concept.title, review.score.unwrap_or(0.)))
+                })
+                .collect();
+            let used = if used.is_empty() { String::new() } else { format!("Also used: {}", used.join(", ")) };
+            let feedback = [verdict.verdict.as_str(), verdict.feedback.as_str(), marks.as_str(), used.as_str()].iter().filter(|said| !said.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
             let grade = grade_of(score) as u8;
-            let attempt = Attempt { card: job.key.clone(), at: job.at, q: job.card.as_ref().map(|card| card.q.clone()), answer: job.answer.clone(), feedback, grade: Some(grade), score: Some(score) };
-            let review = Review { card: job.key.clone(), at: job.at, grade, score: Some(score) };
+            let attempt = Attempt {
+                card: job.key.clone(),
+                at: job.at,
+                q: job.card.as_ref().map(|card| card.q.clone()),
+                a: job.card.as_ref().map(|card| card.a.clone()),
+                answer: job.answer.clone(),
+                feedback,
+                grade: Some(grade),
+                score: Some(score),
+            };
+            let review = Review { card: job.key.clone(), at: job.at, grade, score: Some(score), via: None };
             for (name, line) in [("answers.jsonl", serde_json::to_string(&attempt)), ("reviews.jsonl", serde_json::to_string(&review))] {
                 if let Ok(line) = line {
                     out.push(Cmd::Append { path: format!("{}/{name}", job.folder), text: line + "\n" });
+                }
+            }
+            for (folder, review) in &implied {
+                if let Ok(line) = serde_json::to_string(review) {
+                    out.push(Cmd::Append { path: format!("{folder}/reviews.jsonl"), text: line + "\n" });
                 }
             }
             if let Some(course) = self.courses.iter_mut().find(|course| course.folder == job.folder) {
                 course.review(review, offset);
                 course.attempts.push(attempt);
             }
+            for (folder, review) in implied {
+                if let Some(course) = self.courses.iter_mut().find(|course| course.folder == folder) {
+                    course.review(review, offset);
+                }
+            }
         }
         let at = job.at;
         self.returned.push(Returned { at, folder: job.folder, key: job.key, card: job.card, answer: job.answer, marked: verdict });
         self.prepare(out);
-        let slot = self.feedback_slot();
-        let fits = self.sheet.as_ref().is_some_and(|sheet| self.in_scope(&Item::Feedback(at), sheet.scope.as_deref()));
-        if let Some(sheet) = self.sheet.as_mut().filter(|sheet| !sheet.browsing && fits) {
-            if !sheet.queue.contains(&Item::Feedback(at)) && sheet.current != Some(Item::Feedback(at)) {
-                sheet.queue.insert(slot.min(sheet.queue.len()), Item::Feedback(at));
-            }
-            if sheet.current.is_none() {
-                self.step(out);
-                return;
-            }
+        let idle = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && !sheet.browsing);
+        if idle {
+            self.step(out);
         }
         let refill = self.sheet.as_ref().is_some_and(|sheet| sheet.current.is_none() && sheet.queue.is_empty() && !sheet.browsing);
         if refill {
@@ -636,6 +730,22 @@ impl Tutor {
         }
     }
 
+    /// The concepts an answer used, as the grader judged: a part review of each, by the answer
+    /// it was used in, with the course it's in.
+    fn implied(&self, job: &Job, verdict: &Verdict) -> Vec<(String, Review)> {
+        let via = format!("{}/{}", job.folder.rsplit('/').next().unwrap_or(&job.folder), job.key);
+        let mut implied: Vec<(String, Review)> = vec![];
+        for (id, score) in &verdict.uses {
+            let Some((folder, concept)) = id.strip_prefix('p').and_then(|n| n.parse::<usize>().ok()).and_then(|n| job.needs.get(n.checked_sub(1)?)) else { continue };
+            if implied.iter().any(|(f, review)| f == folder && review.concept() == concept) {
+                continue;
+            }
+            let review = Review { card: card_key(concept, crate::course::FIRST), at: job.at, grade: grade_of(*score) as u8, score: Some(*score), via: Some(via.clone()) };
+            implied.push((folder.clone(), review));
+        }
+        implied
+    }
+
     /// Graded: the review's written, the sheet put away, and the next one's taken.
     pub(crate) fn grade(&mut self, grade: Grade, out: &mut Vec<Cmd>) {
         if !self.grading() {
@@ -644,7 +754,7 @@ impl Tutor {
         let (at, offset) = self.wall();
         let Some(Item::Card(folder, key)) = self.sheet.as_ref().and_then(|sheet| sheet.current.clone()) else { return };
         let Some(course) = self.courses.iter_mut().find(|course| course.folder == folder) else { return };
-        let review = Review { card: key.clone(), at, grade: grade as u8, score: None };
+        let review = Review { card: key.clone(), at, grade: grade as u8, score: None, via: None };
         course.review(review.clone(), offset);
         if let Ok(line) = serde_json::to_string(&review) {
             out.push(Cmd::Append { path: format!("{folder}/reviews.jsonl"), text: line + "\n" });

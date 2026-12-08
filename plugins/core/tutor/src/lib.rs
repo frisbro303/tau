@@ -8,8 +8,9 @@
 //! to write, in Typst, the math typeset as it's written (`look`, `page`, `complete`).
 //! - Write the answer, worked out or recalled. ⌘↵ hands it
 //!   in and the next card comes at once: the grader (`grader`) marks it in the background, ticks
-//!   and crosses with notes and a score out of 100, which is the review. What it said is handed
-//!   back when the pile's done.
+//!   and crosses with notes and a score out of 100, which is the review, and which of the
+//!   concepts it builds on the work used, each then counted as part of a review. What it said
+//!   is handed back ten minutes on, or when the pile's done: a second look, spaced.
 //! - With no model, a card is turned over to show its answer, and graded 1–4 by hand.
 //! - A slide is a page of the book: ⌘↵, ↵ or → goes on. ⌃H or ← (⌘[ from a card) goes back
 //!   through the slides read in the course, ⌃L or → forward again, ↵ or Esc back to what's in
@@ -49,6 +50,13 @@ pub const HOME: &str = "~/.tau/tutor";
 /// The minutes a day set aside, till the user says, and how far they go.
 const BUDGET: u32 = 20;
 const BUDGETS: std::ops::RangeInclusive<u32> = 5..=180;
+/// How far down what a concept builds on the grader looks for what an answer used, and how
+/// many it's told of at most.
+const NEEDS_DEPTH: usize = 2;
+const NEEDS_SHOWN: usize = 8;
+/// The minutes in a day, and the steps the time of day to study at moves by.
+const DAY_MINUTES: u32 = 24 * 60;
+pub(crate) const WHEN_STEP: u32 = 30;
 /// How often the folder's looked at.
 const LOOK_EVERY: u64 = 3000;
 /// The sheet's field.
@@ -93,8 +101,10 @@ pub struct Tutor {
     /// The minutes a day set aside for studying, and the slides read today (they aren't logged).
     budget: u32,
     slides: (i64, usize),
-    /// The day the study time was last put in the user's plan, in Today.
+    /// The day the study time was last put in the user's plan, in Today, and the time of day
+    /// it's at (minutes from midnight), if the user's set one.
     planned: i64,
+    pub(crate) when: Option<u32>,
     /// The groups of courses shown whole on the desk; the others show only the course under way.
     cursor: Option<String>,
     read: Option<i64>,
@@ -124,11 +134,12 @@ impl App for Tutor {
         let budget = saved["minutes"].as_u64().map_or(BUDGET, |minutes| (minutes as u32).clamp(*BUDGETS.start(), *BUDGETS.end()));
         let slides = serde_json::from_value(saved["slides"].clone()).unwrap_or_default();
         let planned = saved["planned"].as_i64().unwrap_or_default();
+        let when = saved["when"].as_u64().map(|at| (at as u32).min(DAY_MINUTES - WHEN_STEP));
         let prepared = serde_json::from_value(saved["prepared"].clone()).unwrap_or_default();
         let returned = serde_json::from_value(saved["unread"].clone()).unwrap_or_default();
         let read = saved["read"].as_i64();
         let seen = serde_json::from_value(saved["seen"].clone()).unwrap_or_default();
-        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, prepared, returned, read, seen, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
+        let mut tutor = Tutor { able: flags.grants.contains(&Grant::Models), drafts, budget, slides, planned, when, prepared, returned, read, seen, writer: grader::Grader::new(writer::WRITER), ..Tutor::default() };
         tutor.grader.restore(serde_json::from_value(saved["marking"].clone()).unwrap_or_default());
         tutor.writer.restore(serde_json::from_value(saved["writing"].clone()).unwrap_or_default());
         (tutor, vec![Cmd::Clock, Cmd::List(HOME.into()), Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }])
@@ -203,7 +214,7 @@ impl App for Tutor {
         let marking: Vec<&grader::Job> = self.grader.jobs().iter().collect();
         let writing: Vec<&grader::Job> = self.writer.jobs().iter().collect();
         Some(
-            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned, "read": self.read, "seen": self.seen })
+            json!({ "drafts": self.drafts, "minutes": self.budget, "slides": self.slides, "planned": self.planned, "when": self.when, "marking": marking, "writing": writing, "prepared": self.prepared, "unread": self.returned, "read": self.read, "seen": self.seen })
                 .to_string(),
         )
     }
@@ -240,12 +251,56 @@ impl Tutor {
     }
 
     /// What's due, likeliest forgotten first, with how long each takes; and how many fit today.
+    /// Of those that fit, a concept that builds on others due goes before them, so that its
+    /// answer, using them, may count for them too.
     fn reviews(&self) -> (Vec<(String, String, f64)>, usize) {
         let marking = self.marking();
+        let concept_of = |key: &str| key.split_once('/').map_or(key, |(concept, _)| concept).to_string();
         let mut due = pace::due(&self.courses, &self.pace(), self.today());
-        due.retain(|(folder, key, _)| !marking.contains(&(folder.clone(), key.split_once('/').map_or(key.as_str(), |(concept, _)| concept).to_string())));
+        due.retain(|(folder, key, _)| !marking.contains(&(folder.clone(), concept_of(key))));
         let fit = pace::fitting(&due, self.left());
+        let fitting: BTreeSet<(String, String)> = due[..fit].iter().map(|(folder, key, _)| (folder.clone(), concept_of(key))).collect();
+        let covers = |(folder, key, _): &(String, String, f64)| self.needs(folder, &concept_of(key)).iter().any(|need| fitting.contains(need));
+        due[..fit].sort_by_key(|item| !covers(item));
         (due, fit)
+    }
+
+    /// The concepts `concept` builds on, met already: those it needs, and those they need in
+    /// turn, nearest first, as (course folder, concept id).
+    pub(crate) fn needs(&self, folder: &str, concept: &str) -> Vec<(String, String)> {
+        let Some(course) = self.course(folder) else { return vec![] };
+        let map = if course.outline.group.is_empty() { course.folder.as_str() } else { course.outline.group.as_str() };
+        let members = corpus::members(&self.courses, map);
+        let Some(from) = members.iter().position(|member| member.folder == folder) else { return vec![] };
+        let mut found: Vec<(usize, usize)> = vec![];
+        let mut ring: Vec<(usize, usize)> = members[from].concepts.iter().position(|c| c.id == concept).map(|at| vec![(from, at)]).unwrap_or_default();
+        let start = ring.clone();
+        for _ in 0..NEEDS_DEPTH {
+            let mut next = vec![];
+            for (c, i) in ring {
+                for need in &members[c].concepts[i].needs {
+                    if let Some(at) = corpus::resolve(&members, c, need)
+                        && !found.contains(&at)
+                        && !start.contains(&at)
+                    {
+                        found.push(at);
+                        next.push(at);
+                    }
+                }
+            }
+            ring = next;
+        }
+        found
+            .into_iter()
+            .filter(|&(c, i)| members[c].seen(&members[c].concepts[i]))
+            .take(NEEDS_SHOWN)
+            .map(|(c, i)| (members[c].folder.clone(), members[c].concepts[i].id.clone()))
+            .collect()
+    }
+
+    /// The concept may yet be counted as reviewed by an answer being marked, which can use it.
+    pub(crate) fn may_be_shown(&self, folder: &str, concept: &str) -> bool {
+        self.grader.jobs().iter().any(|job| job.needs.iter().any(|(f, c)| f == folder && c == concept))
     }
 
     /// How many of what's due fit in today's time.
@@ -305,10 +360,32 @@ impl Tutor {
         if parts.is_empty() {
             return;
         }
-        let minutes = self.budget.min((due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.).ceil() as u32 + if new.is_some() { self.budget } else { 0 });
+        let minutes = self.budget.min((due.iter().take(fit).map(|(.., seconds)| seconds).sum::<f64>() / 60.).ceil() as u32 + if new.is_some() { self.budget } else { 0 }).max(5);
         self.planned = today;
-        let add = json!({ "title": "Study in Tutor", "why": parts.join(", "), "minutes": minutes.max(5) });
+        let (at, offset) = self.wall();
+        let now = (at / 60_000 + i64::from(offset)).rem_euclid(i64::from(DAY_MINUTES)) as u32;
+        let clock = |minutes: u32| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        let add = match self.when.filter(|&when| when > now) {
+            Some(when) => json!({ "title": "Study in Tutor", "why": parts.join(", "), "kind": "fixed", "start": clock(when), "end": clock((when + minutes).min(DAY_MINUTES - 1)) }),
+            None => json!({ "title": "Study in Tutor", "why": parts.join(", "), "minutes": minutes }),
+        };
         out.extend([Cmd::Start { plugin: "planner".into(), props: json!({ "add": add, "asked": self.now }) }, Cmd::Save]);
+    }
+
+    /// The time of day to study at: set (at the next whole hour), moved by `by` minutes, or
+    /// cleared.
+    fn when(&mut self, how: &str, out: &mut Vec<Cmd>) {
+        self.when = match (how, self.when) {
+            ("none", _) => None,
+            ("set", _) => {
+                let (at, offset) = self.wall();
+                let now = (at / 60_000 + i64::from(offset)).rem_euclid(i64::from(DAY_MINUTES)) as u32;
+                Some((now / 60 + 1) * 60 % DAY_MINUTES)
+            }
+            (by, Some(when)) => Some((when as i32 + by.parse::<i32>().unwrap_or(0)).rem_euclid(DAY_MINUTES as i32) as u32),
+            (_, None) => None,
+        };
+        out.push(Cmd::Save);
     }
 
     /// The time a day set aside, `by` minutes more.
@@ -472,7 +549,7 @@ impl Tutor {
                 }
                 let asked: Vec<&course::Attempt> = course.attempts.iter().filter(|attempt| attempt.card.split('/').next() == Some(concept.id.as_str())).collect();
                 let asked = &asked[asked.len().saturating_sub(6)..];
-                asks.push(grader::Job { folder: course.folder.clone(), key: concept.id.clone(), card: None, answer: String::new(), at: 0, prompt: writer::prompt(concept, asked) });
+                asks.push(grader::Job { folder: course.folder.clone(), key: concept.id.clone(), card: None, answer: String::new(), at: 0, prompt: writer::prompt(concept, asked), needs: vec![] });
             }
         }
         for job in asks {
@@ -531,6 +608,7 @@ impl Tutor {
             }
             "more" if arg.is_empty() => self.more(out),
             "budget" => self.budget(arg.parse().unwrap_or(0), out),
+            "when" => self.when(arg, out),
             "more" => self.study(Some(arg.to_string()), vec![], true, out),
             "desk" => self.desk(out),
             "spot" => {

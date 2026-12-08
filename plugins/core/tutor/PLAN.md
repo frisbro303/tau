@@ -39,8 +39,8 @@ Courses are kept in `~/.tau/tutor`.
   sources/        what was fetched of them, kept: PDFs, pages as text
   <id>.typ        the concept's slide, Typst
   <id>.json       { "title", "cites": [cite], "cards": [{ "id", "kind"?, "q", "steps"?, "a", "points"?, "cite" }] }
-  reviews.jsonl   one line per review: { "card": "<concept>/<card>", "at": unix ms, "grade": 1..4, "score"?: 0..100 }
-  answers.jsonl   one line per answer marked: { "card", "at", "answer", "feedback", "grade", "score" (the grader's) }
+  reviews.jsonl   one line per review: { "card": "<concept>/<card>", "at": unix ms, "grade": 1..4, "score"?: 0..100, "via"?: "<course>/<concept>/<card>" }
+  answers.jsonl   one line per answer marked: { "card", "at", "q", "a", "answer", "feedback", "grade", "score" (the grader's) }
 ```
 
 A card's `kind` is `recall` (left out), `problem` (a derivation, with `steps` that can be shown
@@ -62,6 +62,17 @@ a plugin with nothing linked in). The 21 default weights, desired retention 0.9.
 use FSRS-6's short-term stability formula. The time of day comes from tau (`Cmd::Clock`, asked as it opens and every few seconds: UTC and the time zone), and a day
 begins at 4 in the morning. Each card's state (stability, difficulty, last review, due) is replayed from the log on open and updated as reviews are added. Fitting the weights to
 the log comes later, outside the plugin.
+
+Implied reviews (`via`). An answer to one concept often puts those it builds on (`needs`, and
+theirs, two deep, met already) to work. The grader is told of them and says which the work used
+and how well (0–100). Each is logged in its own course's `reviews.jsonl` with `via`, the answer
+it was shown by, and counts for half of a review: stability and difficulty move half as far as a
+review with that score would move them, and it's due again from that day; a weak use doesn't
+bring it back the same day. It never begins a concept not yet met, and isn't timed (pace) or
+used to pick a card. Of the reviews that fit today, one that builds on others due goes first, and
+a due card is passed over when it comes up if a use has counted for it meanwhile, or held back
+while an answer that may use it is being marked. (After Math Academy's FIRe; the grader judges
+the use, where FIRe has hand-set weights.)
 
 ## Studying
 
@@ -92,8 +103,12 @@ Courses introduce; review retains. The two are kept apart.
   (cetz, fletcher, lilaq, in the text's color so they read on a dark page or a light one), tables,
   and pictures kept in the course's `figures/`, whose paths are from the course folder.
 - Today: once a day, once the courses are read, the day's study time goes into the user's plan
-  in Today, as a to-do ("Study in Tutor": how many reviews, and the concept next), if there's
-  anything to study.
+  in Today ("Study in Tutor": how many reviews, and the concept next), if there's anything to
+  study: as a fixed event at the time of day the user's set on the desk (At: − 18:00 +), a
+  when-then plan, or as a to-do if they haven't set one or it's past.
+- Marked work comes back as its own short step ten minutes after it was handed in at the
+  soonest, where it doesn't break into a slide's exercises, or when the pile's done: a second
+  look, spaced, with the marks, the feedback and a model answer.
 - A card is a sheet. The question's typeset at the top, and under it is room to write, in
   Typst, the math typeset in place as it's written, as in the editor, and completed with Tab
   (`alp` → `alpha`). What's written is kept till the card's graded. Beside the sheet is the answer

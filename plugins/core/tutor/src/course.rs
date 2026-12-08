@@ -146,7 +146,15 @@ pub struct Review {
     pub grade: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    /// Shown by an answer to another concept, which used this one: `<course folder name>/<card
+    /// key>` of that answer. Not a review of its own, only part of one (`IMPLIED`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
+
+/// How much a concept's use in an answer to another counts, of a review of its own: the change
+/// it makes to what's remembered, this much of what a review with that score would make.
+pub const IMPLIED: f64 = 0.5;
 
 impl Review {
     pub fn rating(&self) -> Option<f64> {
@@ -187,6 +195,8 @@ pub struct Attempt {
     pub at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub q: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a: Option<String>,
     pub answer: String,
     pub feedback: String,
     pub grade: Option<u8>,
@@ -264,6 +274,15 @@ impl Course {
             let concept = review.concept().to_string();
             let today = day(review.at, offset);
             let had = self.states.get(&concept);
+            if review.via.is_some() {
+                let Some(state) = had.copied() else { continue };
+                let full = fsrs.next(state.memory, (today - state.last_day).max(0) as u32, rating);
+                let part = |was: f64, would: f64| was + IMPLIED * (would - was);
+                let memory = Memory { stability: part(state.memory.stability, full.stability).max(0.001), difficulty: part(state.memory.difficulty, full.difficulty) };
+                let due_day = today + fsrs.interval(memory.stability) as i64;
+                self.states.insert(concept, State { memory, last_day: today, due_day, ..state });
+                continue;
+            }
             let memory = match had {
                 None => fsrs.first(rating),
                 Some(state) => fsrs.next(state.memory, (today - state.last_day).max(0) as u32, rating),
@@ -323,10 +342,10 @@ impl Course {
     /// longest ago.
     pub fn pick(&self, concept: &Concept) -> Option<String> {
         let keys: Vec<String> = concept.cards.iter().map(|card| card_key(&concept.id, &card.id)).collect();
-        let last = self.reviews.iter().rev().find(|review| review.concept() == concept.id);
+        let last = self.reviews.iter().rev().find(|review| review.concept() == concept.id && review.via.is_none());
         let level = last.map_or(0.5, |review| ((review.score() - 40.0) / 55.0).clamp(0.0, 1.0));
         let target = level * keys.len().saturating_sub(1) as f64;
-        let asked = |key: &str| self.reviews.iter().rev().find(|review| review.card == key).map_or(i64::MIN, |review| review.at);
+        let asked = |key: &str| self.reviews.iter().rev().find(|review| review.card == key && review.via.is_none()).map_or(i64::MIN, |review| review.at);
         let near = |at: usize, key: &str| ((at as f64 - target).abs(), asked(key));
         keys.iter()
             .enumerate()
@@ -470,7 +489,7 @@ mod tests {
     }
 
     fn graded(card: &str, at: i64, grade: Grade) -> Review {
-        Review { card: card.into(), at, grade: grade as u8, score: None }
+        Review { card: card.into(), at, grade: grade as u8, score: None, via: None }
     }
 
     #[test]
@@ -492,11 +511,35 @@ mod tests {
     }
 
     #[test]
+    fn a_use_in_another_answer_counts_part_of_a_review_and_never_begins_a_concept() {
+        let mut course = course();
+        let at = 100 * DAY;
+        let implied = |at: i64, score: f64| Review { card: "one/a".into(), at, grade: grade_of(score) as u8, score: Some(score), via: Some("other/two/c".into()) };
+        course.review(implied(at, 90.), 0);
+        assert!(course.states.is_empty(), "not met yet, so not begun");
+        course.reviews.clear();
+        course.review(graded("one/a", at, Grade::Good), 0);
+        let learned = course.states["one"];
+        let mut used = course.clone();
+        used.review(implied(at + 2 * DAY, 90.), 0);
+        let mut asked = course.clone();
+        asked.review(Review { via: None, ..implied(at + 2 * DAY, 90.) }, 0);
+        let (used, asked) = (used.states["one"], asked.states["one"]);
+        assert!(learned.memory.stability < used.memory.stability && used.memory.stability < asked.memory.stability, "a part of a review");
+        assert!(used.due_day > learned.due_day);
+        let mut wrong = course.clone();
+        wrong.review(implied(at + 2 * DAY, 20.), 0);
+        let wrong = wrong.states["one"];
+        assert!(wrong.memory.stability < learned.memory.stability && wrong.due_day > day(at + 2 * DAY, 0), "weaker, but not relearned today");
+        assert_eq!(course.pick(&course.concepts[0].clone()), Some("one/b".into()));
+    }
+
+    #[test]
     fn the_card_asked_follows_how_the_last_answer_went() {
         let card = |id: &str| Card { id: id.into(), q: "q".into(), a: "a".into(), ..Card::default() };
         let concept = Concept { id: "c".into(), title: "C".into(), cites: vec![], cards: ["r", "e1", "e2", "e3"].map(card).to_vec(), ..Concept::default() };
         let mut course = Course { concepts: vec![concept.clone()], ..Course::default() };
-        let scored = |card: &str, at: i64, score: f64| Review { card: format!("c/{card}"), at, grade: grade_of(score) as u8, score: Some(score) };
+        let scored = |card: &str, at: i64, score: f64| Review { card: format!("c/{card}"), at, grade: grade_of(score) as u8, score: Some(score), via: None };
         course.review(scored("e1", 1, 98.0), 0);
         assert_eq!(course.pick(&concept).as_deref(), Some("c/e3"), "a strong answer, the hardest next");
         course.review(scored("e3", 2, 20.0), 0);
