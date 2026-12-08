@@ -78,7 +78,7 @@ rustup target add wasm32-unknown-unknown
 script/plugin chat            # build plugins/core/chat into ~/.tau/plugins/, in place of the shipped one
 ```
 
-Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**.
+Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. From a shell, or an agent's turn, `script/relaunch` asks tau to relaunch the same way: once no session is working, the open ones reopened. `script/relaunch --now` kills it and opens it again, for a tau that's stuck or older than the script.
 
 ## Tests
 

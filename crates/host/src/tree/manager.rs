@@ -225,7 +225,11 @@ impl Manager {
                 self.order.insert(self.order.len().min(1), id);
             }
             Msg::Pressed(what) => {
-                if what == "waiting"
+                if what == "relaunch" {
+                    if !self.relaunching {
+                        self.relaunch(out);
+                    }
+                } else if what == "waiting"
                     && let Some(id) = self.others().into_iter().find(|id| self.waits(id))
                 {
                     self.show(&id);
@@ -888,6 +892,16 @@ mod tests {
         m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
         relaunch(&mut m);
         assert!(relaunched(&relaunch(&mut m)).is_some(), "asked again: now");
+    }
+
+    #[test]
+    fn a_relaunch_asked_from_outside_always_waits_for_the_work() {
+        let mut m = with(&["a", "b"]);
+        m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
+        let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_))));
+        assert!(!restarts(&m.update(Msg::Pressed("relaunch".into()), 0)));
+        assert!(!restarts(&m.update(Msg::Pressed("relaunch".into()), 0)), "asked again from outside, it still waits");
+        assert!(restarts(&m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b")]), 0)));
     }
 
     fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {

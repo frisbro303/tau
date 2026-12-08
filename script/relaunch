@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+app="$PWD/target/release/Tau.app"
+asked="$HOME/.tau/relaunch"
+[ -x "$app/Contents/MacOS/tau" ] && [ -f "$app/Contents/Info.plist" ] || { echo "$app isn't whole: run script/bundle" >&2; exit 1; }
+
+if ! pgrep -a -x tau >/dev/null; then
+    rm -f "$asked"
+    open -n "$app"
+    echo "opened $app"
+    exit 0
+fi
+
+if [ "${1:-}" != "--now" ]; then
+    mkdir -p "$HOME/.tau"
+    touch "$asked"
+    sleep 3
+    if [ ! -e "$asked" ]; then
+        echo "tau relaunches once no session is working, the sessions open reopened"
+        exit 0
+    fi
+    rm -f "$asked"
+    echo "tau didn't take the request (built before script/relaunch?): script/relaunch --now kills it and opens it again" >&2
+    exit 1
+fi
+
+exec /usr/bin/python3 -I - "$app" <<'EOF'
+import subprocess, sys
+steps = r'''
+sleep 1
+pkill -a -TERM -x tau || true
+for _ in $(seq 100); do pgrep -a -x tau >/dev/null || break; sleep 0.1; done
+pkill -a -KILL -x tau || true
+sleep 0.5
+exec /usr/bin/open -n "$0"
+'''
+subprocess.Popen(["/bin/sh", "-c", steps, sys.argv[1]], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print("relaunching now:", sys.argv[1])
+EOF

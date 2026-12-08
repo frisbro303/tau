@@ -79,6 +79,11 @@ impl Tree {
     /// Each instance's plugin reloaded if its file has changed since, and it's idle: not once
     /// tau itself has been rebuilt, as they may be of the new tau, to be relaunched into.
     pub fn check_plugins(&mut self) {
+        if let Some(asked) = std::env::home_dir().map(|home| home.join(".tau/relaunch")).filter(|asked| !cfg!(test) && asked.exists()) {
+            std::fs::remove_file(asked).ok();
+            self.queue.push_back((self.root, Msg::Pressed("relaunch".into())));
+            self.settle();
+        }
         if rebuilt() {
             return;
         }
