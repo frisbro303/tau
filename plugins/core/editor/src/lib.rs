@@ -14,6 +14,7 @@
 //! - ⌘' and ⌘⇧' go to the next and the last of all these.
 
 mod ai;
+pub mod complete;
 pub mod look;
 pub mod page;
 
@@ -99,6 +100,13 @@ pub struct Editor {
     dismissed: HashSet<String>,
     /// What the AI's doing, or what went wrong.
     said: Option<String>,
+    completion: Option<complete::Completion>,
+    /// A look at the file on disk is under way: the next is set once it's read.
+    looking: bool,
+    /// Where the cursor was left by typing, till it's moved.
+    typed_to: Option<usize>,
+    /// The last completion asked of Typst, and where.
+    asked: (u64, usize),
 }
 
 impl App for Editor {
@@ -133,7 +141,16 @@ impl App for Editor {
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
             Msg::Edited { field, from, to, text } if field == TEXT => self.typed(from, to.min(self.text.len()), &text, &mut out),
-            Msg::Selected { field, from, to } if field == TEXT => self.selected = (from, to),
+            Msg::Selected { field, from, to } if field == TEXT => self.select(from, to, &mut out),
+            Msg::Completed { tag, from, choices } => self.completed(tag, from, choices),
+            Msg::FilesChanged => {
+                if let Some(path) = &self.path
+                    && self.writing.is_none()
+                    && !self.loading
+                {
+                    out.push(Cmd::Read(path.clone()));
+                }
+            }
             Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if field == TEXT => self.keystroke(&keys, &mut out),
             Msg::Entered { field, text, .. } if field == INSTRUCTION => self.instructed(text, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field == INSTRUCTION => self.reject(&mut out),
@@ -189,6 +206,25 @@ fn called(input: &Value) -> Vec<Cmd> {
 }
 
 /// Where `at` is once `from..to` is `len` long.
+/// A Typst completion's snippet as it's put in: its placeholders (`${}`, `${name}`) left
+/// as what they hold, and how many characters from its end the first leaves the cursor.
+fn snippet(apply: &str) -> (String, usize) {
+    let mut insert = String::new();
+    let mut cursor = None;
+    let mut rest = apply;
+    while let Some(start) = rest.find("${") {
+        insert.push_str(&rest[..start]);
+        cursor.get_or_insert(insert.len());
+        let after = &rest[start + 2..];
+        let end = after.find('}').unwrap_or(after.len());
+        insert.push_str(&after[..end]);
+        rest = after.get(end + 1..).unwrap_or("");
+    }
+    insert.push_str(rest);
+    let back = cursor.map_or(0, |at| insert[at..].chars().count());
+    (insert, back)
+}
+
 fn moved(at: usize, from: usize, to: usize, len: usize) -> usize {
     if at <= from {
         at
@@ -209,7 +245,9 @@ impl Editor {
     /// brought in.
     fn read(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) {
         let first = std::mem::take(&mut self.loading);
-        out.push(Cmd::Wake { after: LOOK_EVERY, tag: "look".into() });
+        if first || std::mem::take(&mut self.looking) {
+            out.push(Cmd::Wake { after: LOOK_EVERY, tag: "look".into() });
+        }
         match text {
             Ok(text) if first => {
                 (self.text, self.on_disk) = (text.clone(), Some(text.clone()));
@@ -251,6 +289,7 @@ impl Editor {
             self.touched.push(spot.from..spot.to);
         }
         self.applied(from, to, text);
+        self.typed_to = Some(from + text.len());
         self.said = None;
         self.changed(out);
     }
@@ -282,6 +321,55 @@ impl Editor {
         }
         let (a, b) = self.selected;
         self.selected = (moved(a, from, to, len), moved(b, from, to, len));
+        self.completion = None;
+    }
+
+    fn select(&mut self, from: usize, to: usize, out: &mut Vec<Cmd>) {
+        self.selected = (from.min(self.text.len()), to.min(self.text.len()));
+        let busy = self.editing.is_some() || self.active_suggestion().is_some();
+        let typing = from == to && self.typed_to.take() == Some(from) && !busy;
+        self.completion = None;
+        if typing {
+            let tree = self.tree().clone();
+            self.completion = complete::complete(&self.text, &tree, from);
+        }
+        if typing {
+            self.asked = (self.asked.0 + 1, from);
+            out.push(Cmd::Complete { tag: self.asked.0, source: self.text.clone(), at: from, root: self.folder() });
+        }
+    }
+
+    /// What Typst offers where the cursor was asked about: what starts with what's typed, in
+    /// place of the editor's own, if it offers any.
+    fn completed(&mut self, tag: u64, from: usize, offered: Vec<tau_protocol::Completion>) {
+        let at = self.asked.1;
+        if tag != self.asked.0 || self.selected != (at, at) || from > at || !self.text.is_char_boundary(from) || !self.text.is_char_boundary(at) {
+            return;
+        }
+        let typed = &self.text[from..at];
+        let mut choices: Vec<complete::Choice> = vec![];
+        for offer in offered {
+            let (insert, back) = snippet(&offer.apply);
+            if !insert.starts_with(typed) || insert == typed || choices.iter().any(|choice| choice.insert == insert) {
+                continue;
+            }
+            let detail = offer.detail.split(". ").next().unwrap_or_default().trim_end_matches('.').to_string();
+            let glyph = if detail.is_empty() { offer.kind } else { detail };
+            choices.push(complete::Choice { name: offer.label, glyph, insert, back });
+        }
+        if !choices.is_empty() {
+            choices.truncate(8);
+            self.completion = Some(complete::Completion { from, to: at, choices, chosen: 0 });
+        }
+    }
+
+    fn complete(&mut self, out: &mut Vec<Cmd>) {
+        let Some(completion) = self.completion.take() else { return };
+        let choice = completion.choice().clone();
+        let end = completion.from + choice.insert.len() - choice.insert.chars().rev().take(choice.back).map(char::len_utf8).sum::<usize>();
+        self.change(completion.from, completion.to, &choice.insert, out);
+        self.selected = (end, end);
+        out.push(Cmd::Select { id: TEXT.into(), from: end, to: end });
     }
 
     /// The text's changed: it's saved soon, checked, and its paragraphs looked at again later.
@@ -303,7 +391,10 @@ impl Editor {
             "save" if now && self.edited() => self.write(out),
             "suggest" if now && !self.agents.running(ai::SUGGEST) => self.check_paragraphs(out),
             "look" => match &self.path {
-                Some(path) if self.writing.is_none() => out.push(Cmd::Read(path.clone())),
+                Some(path) if self.writing.is_none() => {
+                    self.looking = true;
+                    out.push(Cmd::Read(path.clone()));
+                }
                 _ => out.push(Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }),
             },
             _ => {}
@@ -313,6 +404,8 @@ impl Editor {
     fn keystroke(&mut self, keys: &str, out: &mut Vec<Cmd>) {
         match keys {
             "cmd-s" => self.write(out),
+            "tab" if self.completion.is_some() => self.complete(out),
+            "escape" if self.completion.is_some() => self.completion = None,
             "tab" => self.accept(out),
             "escape" => self.reject(out),
             "cmd-k" if self.ai => self.open_edit(out),
@@ -328,7 +421,7 @@ impl Editor {
         if self.ai {
             keys.push("cmd-k");
         }
-        if self.editing.is_some() || self.active_suggestion().is_some() {
+        if self.editing.is_some() || self.active_suggestion().is_some() || self.completion.is_some() {
             keys.extend(["tab", "escape"]);
         }
         keys.into_iter().map(str::to_string).collect()
@@ -553,6 +646,10 @@ impl Editor {
         let tree = self.tree().clone();
         let mut marks = look::marks(&self.text, &tree, from.min(to)..to.max(from), &page::read(&self.text), &self.problems, self.folder().as_deref());
         self.ai_marks(&mut marks);
+        if let Some(completion) = &self.completion {
+            let style = Style { color: Some(Color::Dim), ..Style::default() };
+            marks.push(Mark { from: completion.to, to: completion.to, look: Look::Show { text: completion.rest().to_string(), style } });
+        }
         if marks != self.marked {
             self.marked = marks.clone();
             out.push(Cmd::Mark { id: TEXT.into(), marks });
@@ -592,6 +689,12 @@ impl Editor {
             let s = &self.suggestions[ix];
             let kind = if s.grammar { "Grammar fix" } else { "Style" };
             return Some((format!("{kind}: {} · Tab applies · Esc dismisses", s.reason), if s.grammar { Color::Danger } else { Color::Warning }));
+        }
+        if let Some(completion) = &self.completion {
+            let choice = completion.choice();
+            let others: Vec<&str> = completion.choices.iter().skip(1).take(4).map(|choice| choice.name.as_str()).collect();
+            let also = if others.is_empty() { String::new() } else { format!(" · also {}", others.join(", ")) };
+            return Some((format!("Tab: {} {}{also} · Esc", choice.name, choice.glyph), Color::Muted));
         }
         let at = self.selected.0;
         if let Some(problem) = self.problems.iter().find(|p| p.from <= at && at <= p.to.max(p.from + 1)) {
@@ -782,6 +885,62 @@ mod tests {
 
     fn shown(editor: &Editor) -> Vec<String> {
         editor.marked.iter().filter_map(|m| if let Look::Show { text, .. } = &m.look { Some(text.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn what_is_typed_is_completed_with_tab_and_esc_drops_it() {
+        let (mut editor, _) = given("/tmp/a.typ", "Wings\n");
+        let out = typed(&mut editor, 6, 6, "#ima");
+        assert!(out.iter().any(|cmd| matches!(cmd, Cmd::Complete { at: 10, .. })), "Typst's asked too");
+        assert!(takes(&editor, "tab") && takes(&editor, "escape"));
+        assert!(out.iter().any(|cmd| matches!(cmd, Cmd::Mark { marks, .. } if marks.iter().any(|m| matches!(&m.look, Look::Show { text, .. } if text == "ge()")))), "the rest shown after the cursor");
+        let done = key(&mut editor, "tab");
+        assert_eq!(editor.text, "Wings\n#image()");
+        assert!(done.contains(&Cmd::Select { id: TEXT.into(), from: 13, to: 13 }), "the cursor between the brackets");
+        typed(&mut editor, 13, 13, " $x = alp");
+        key(&mut editor, "escape");
+        assert!(editor.completion.is_none() && !takes(&editor, "tab"), "Esc drops it, and Tab is the editor's again");
+    }
+
+    #[test]
+    fn what_typst_offers_takes_the_place_of_the_editors_own() {
+        let (mut editor, _) = given("/tmp/a.typ", "#let slide(title, body) = body\n");
+        let out = typed(&mut editor, 31, 31, "#sl");
+        let tag = out.iter().find_map(|cmd| if let Cmd::Complete { tag, .. } = cmd { Some(*tag) } else { None }).unwrap();
+        let offer = |label: &str, apply: &str| tau_protocol::Completion { label: label.into(), apply: apply.into(), detail: "Its own. More.".into(), kind: "func".into() };
+        editor.update(Msg::Completed { tag, from: 32, choices: vec![offer("image", "image(${})"), offer("slide", "slide(${title}, ${body})")] }, 0);
+        let completion = editor.completion.clone().unwrap();
+        assert_eq!(completion.choices.len(), 1, "only what starts with what's typed");
+        assert_eq!((completion.rest(), completion.choice().glyph.as_str()), ("ide(title, body)", "Its own"));
+        key(&mut editor, "tab");
+        assert!(editor.text.ends_with("#slide(title, body)"));
+        assert_eq!(editor.selected, (38, 38), "the cursor at the first placeholder");
+        let out = typed(&mut editor, 50, 50, " #ima");
+        let stale = out.iter().find_map(|cmd| if let Cmd::Complete { tag, .. } = cmd { Some(*tag) } else { None }).unwrap() - 1;
+        let before = editor.completion.clone();
+        editor.update(Msg::Completed { tag: stale, from: 52, choices: vec![offer("image", "image(${})")] }, 0);
+        assert_eq!(editor.completion, before, "an answer to an older question is dropped");
+    }
+
+    #[test]
+    fn a_file_an_agent_may_have_changed_is_read_at_once_without_a_second_look_set() {
+        let (mut editor, _) = given("/tmp/a.typ", "Wings");
+        let out = editor.update(Msg::FilesChanged, 0);
+        assert_eq!(out.iter().filter(|cmd| matches!(cmd, Cmd::Read(path) if path == "/tmp/a.typ")).count(), 1);
+        let read = editor.update(Msg::Read { path: "/tmp/a.typ".into(), text: Ok("Wings, changed".into()) }, 0);
+        assert_eq!(editor.text, "Wings, changed");
+        assert!(!read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look")), "the look it already has goes on");
+        let looked = editor.update(Msg::Woke("look".into()), 0);
+        assert!(looked.contains(&Cmd::Read("/tmp/a.typ".into())));
+        let read = editor.update(Msg::Read { path: "/tmp/a.typ".into(), text: Ok("Wings, changed".into()) }, 0);
+        assert!(read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look")), "and the next set");
+    }
+
+    #[test]
+    fn a_snippets_placeholders_are_left_as_what_they_hold() {
+        assert_eq!(snippet("image(${})"), ("image()".into(), 1));
+        assert_eq!(snippet("grid(columns: ${}, ${})"), ("grid(columns: , )".into(), 3));
+        assert_eq!(snippet("alpha"), ("alpha".into(), 0));
     }
 
     fn key(editor: &mut Editor, keys: &str) -> Vec<Cmd> {

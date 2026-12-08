@@ -116,6 +116,17 @@ impl Tau {
                 })
                 .detach();
             }
+            Cmd::Complete { tag, source, at: cursor, root } => {
+                let (send, found) = futures::channel::oneshot::channel();
+                crate::typeset::complete(screen.slot, source, cursor, root.map(Into::into), move |offered| drop(send.send(offered)));
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(offered) = found.await {
+                        let (from, choices) = offered.unwrap_or((cursor, vec![]));
+                        this.update_in(cx, |this, window, cx| this.tell(at, Msg::Completed { tag, from, choices }, window, cx)).ok();
+                    }
+                })
+                .detach();
+            }
             Cmd::FocusField(id) => self.focus_field(at, &id, window, cx),
             Cmd::Scroll(scroll) => {
                 let page = screen.scroll.bounds().size.height * 0.5;

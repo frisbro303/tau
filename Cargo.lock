@@ -6664,6 +6664,7 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 name = "tau"
 version = "0.1.0"
 dependencies = [
+ "block",
  "flate2",
  "futures",
  "gpui",
@@ -6676,6 +6677,7 @@ dependencies = [
  "tau-sdk",
  "typst",
  "typst-assets",
+ "typst-ide",
  "typst-layout",
  "typst-render",
  "ureq",
@@ -7242,6 +7244,25 @@ dependencies = [
  "typst-timing",
  "typst-utils",
  "unicode-math-class",
+]
+
+[[package]]
+name = "typst-ide"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ffbba2bc8bb6b08410e4ee6f8ca04f12e79c9f42d37d03b0776870a8920c08b"
+dependencies = [
+ "comemo",
+ "ecow",
+ "indexmap",
+ "rustc-hash 2.1.3",
+ "serde",
+ "typst",
+ "typst-eval",
+ "typst-html",
+ "typst-layout",
+ "typst-utils",
+ "unscanny",
 ]
 
 [[package]]

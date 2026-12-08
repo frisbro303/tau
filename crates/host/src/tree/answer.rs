@@ -63,6 +63,10 @@ impl Tree {
                 let root = root.filter(|_| self.has(at, &Grant::Files));
                 screen(self, Cmd::Check { tag, source, root })
             }
+            Cmd::Complete { tag, source, at: cursor, root } => {
+                let root = root.filter(|_| self.has(at, &Grant::Files));
+                screen(self, Cmd::Complete { tag, source, at: cursor, root })
+            }
             Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
             Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(home(&path)).map_err(|e| e.to_string()), path }),
             Cmd::Write { path, text } => {

@@ -8,6 +8,7 @@ pub struct Page {
     /// In points.
     pub width: f32,
     pub text_width: f32,
+    pub text_height: f32,
     pub size: f32,
     pub font: String,
     /// A line's height, in ems.
@@ -143,7 +144,7 @@ pub fn read(source: &str) -> Page {
     }
     // Typst's own margin: 2.5/21 of the shorter side.
     let auto = 2.5 / 21. * width.min(height);
-    let (mut left, mut right) = (auto, auto);
+    let (mut left, mut right, mut top, mut bottom) = (auto, auto, auto, auto);
     match page.get("margin").map(|margin| margin.trim()) {
         Some(margin) if margin.starts_with('(') => {
             let sides = arguments(&margin[1..margin.len().saturating_sub(1)]);
@@ -152,23 +153,28 @@ pub fn read(source: &str) -> Page {
                 _ => length(sides.get(name), size),
             };
             if let Some(rest) = side("rest") {
-                (left, right) = (rest, rest);
+                (left, right, top, bottom) = (rest, rest, rest, rest);
             }
             if let Some(x) = side("x") {
                 (left, right) = (x, x);
             }
+            if let Some(y) = side("y") {
+                (top, bottom) = (y, y);
+            }
+            top = side("top").unwrap_or(top);
+            bottom = side("bottom").unwrap_or(bottom);
             left = side("left").or(side("inside")).unwrap_or(left);
             right = side("right").or(side("outside")).unwrap_or(right);
         }
         Some("auto") | None => {}
         Some(_) => {
             if let Some(all) = length(page.get("margin"), size) {
-                (left, right) = (all, all);
+                (left, right, top, bottom) = (all, all, all, all);
             }
         }
     }
     let leading = length(par.get("leading"), size).map_or(0.65, |leading| leading / size);
-    Page { width, text_width: (width - left - right).max(72.), size, font: font.unwrap_or_else(|| "Libertinus Serif".into()), leading: 0.85 + leading }
+    Page { width, text_width: (width - left - right).max(72.), text_height: (height - top - bottom).max(72.), size, font: font.unwrap_or_else(|| "Libertinus Serif".into()), leading: 0.85 + leading }
 }
 
 #[cfg(test)]
@@ -185,6 +191,8 @@ mod tests {
         );
         assert_eq!((set.width, set.text_width, set.size, set.font.as_str()), (612., 612. - 144., 12., "New Computer Modern"));
         assert!((set.leading - 1.45).abs() < 0.001);
+        let slides = read("#set page(width: 25.4cm, height: 14.29cm, margin: (x: 1.4cm, top: 1.1cm, bottom: 0.9cm))");
+        assert!((slides.text_height - (14.29 - 2.) * 72. / 2.54).abs() < 0.01);
         assert_eq!(read("#set page(margin: 1cm + 2mm)").text_width, 595.28 - 2. * (72. / 2.54 + 2. * 72. / 25.4));
     }
 }

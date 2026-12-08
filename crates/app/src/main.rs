@@ -45,6 +45,7 @@ fn main() {
 
     Application::new().run(move |cx| {
         dock_icon();
+        option_shift_tab();
         theme::install(cx.window_appearance(), cx);
         cx.text_system().add_fonts(typst_assets::fonts().map(std::borrow::Cow::Borrowed).collect()).ok();
         zoom::load();
@@ -131,3 +132,53 @@ fn dock_icon() {
 
 #[cfg(not(target_os = "macos"))]
 fn dock_icon() {}
+
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn option_shift_tab() {
+    use block::ConcreteBlock;
+    use objc::runtime::{BOOL, Object};
+    use objc::{Encode, Encoding, class, msg_send, sel, sel_impl};
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    unsafe impl Encode for Point {
+        fn encode() -> Encoding {
+            unsafe { Encoding::from_str("{CGPoint=dd}") }
+        }
+    }
+    const KEY_DOWN: u64 = 10;
+    const TAB: u16 = 48;
+    const SHIFT: u64 = 1 << 17;
+    const CONTROL: u64 = 1 << 18;
+    const OPTION: u64 = 1 << 19;
+    const COMMAND: u64 = 1 << 20;
+    let handler = ConcreteBlock::new(|event: *mut Object| -> *mut Object {
+        unsafe {
+            let code: u16 = msg_send![event, keyCode];
+            let flags: u64 = msg_send![event, modifierFlags];
+            if code != TAB || flags & (SHIFT | OPTION) != SHIFT | OPTION || flags & (CONTROL | COMMAND) != 0 {
+                return event;
+            }
+            let tab: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"\t".as_ptr()];
+            let location: Point = msg_send![event, locationInWindow];
+            let timestamp: f64 = msg_send![event, timestamp];
+            let window: isize = msg_send![event, windowNumber];
+            let repeat: BOOL = msg_send![event, isARepeat];
+            let nil: *mut Object = std::ptr::null_mut();
+            let plain: *mut Object = msg_send![class!(NSEvent), keyEventWithType: KEY_DOWN location: location modifierFlags: flags timestamp: timestamp windowNumber: window context: nil characters: tab charactersIgnoringModifiers: tab isARepeat: repeat keyCode: code];
+            if plain.is_null() { event } else { plain }
+        }
+    })
+    .copy();
+    unsafe {
+        let _: *mut Object = msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: 1u64 << KEY_DOWN handler: &*handler];
+    }
+    std::mem::forget(handler);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn option_shift_tab() {}

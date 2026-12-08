@@ -185,13 +185,44 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
     let count = blocks.len();
     let mut shown = vec![];
     let texts: Vec<&str> = blocks.into_iter().map(|block| &source[block]).collect();
-    for (i, (text, imports)) in texts.iter().zip(imported(&texts)).enumerate() {
+    for (i, ((text, imports), start)) in texts.iter().zip(imported(&texts)).zip(numbered(&texts)).enumerate() {
         // The block being written: what's open in it, closed for now.
         let writing = streaming && i + 1 == count;
         let typst = if writing { repair(text) } else { text.to_string() };
-        shown.push(piece(&mut state, format!("{slot}-{i}"), format!("{imports}{typst}"), text, writing, &look));
+        shown.push(piece(&mut state, format!("{slot}-{i}"), format!("{imports}{start}{typst}"), text, writing, &look));
     }
     shown
+}
+
+fn numbered(texts: &[&str]) -> Vec<String> {
+    let item = |line: &str| -> Option<Option<usize>> {
+        if line.starts_with("+ ") || line == "+" {
+            return Some(None);
+        }
+        let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        (digits > 0 && line[digits..].starts_with(". ")).then(|| line[..digits].parse().ok())
+    };
+    let mut count = 0;
+    texts
+        .iter()
+        .map(|text| {
+            let first = text.lines().next().unwrap_or("");
+            let goes_on = item(first).is_some() || first.starts_with([' ', '\t']);
+            if !goes_on {
+                count = 0;
+            }
+            let before = if count > 0 && item(first) == Some(None) { format!("#set enum(start: {})\n", count + 1) } else { String::new() };
+            for line in text.lines() {
+                match item(line) {
+                    Some(Some(n)) => count = n,
+                    Some(None) => count += 1,
+                    None if !line.starts_with([' ', '\t']) && !line.trim().is_empty() => count = 0,
+                    None => {}
+                }
+            }
+            before
+        })
+        .collect()
 }
 
 /// What the blocks before each import, which it has too: a package's, say, for a figure.
@@ -455,7 +486,7 @@ pub fn math(source: &str, root: Option<&str>, size: f32, color: Hsla, scale: f32
         None => {
             if state.asked.insert(key, ()).is_none() {
                 let display = source.strip_prefix('$').and_then(|inner| inner.strip_suffix('$')).is_some_and(|inner| inner.starts_with(char::is_whitespace) && inner.ends_with(char::is_whitespace));
-                let source = match display {
+                let source = match display || !source.starts_with('$') {
                     true => source.to_string(),
                     false => format!("{source}#box(width: 0pt, text(fill: rgb(0, 0, 0, 0))[{BASELINE}])"),
                 };
@@ -467,35 +498,69 @@ pub fn math(source: &str, root: Option<&str>, size: f32, color: Hsla, scale: f32
     }
 }
 
+type Offered = Option<(usize, Vec<tau_protocol::Completion>)>;
+
+enum Work {
+    Check(Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>),
+    Complete(usize, Box<dyn FnOnce(Offered) + Send>),
+}
+
+struct Asked {
+    key: u64,
+    source: String,
+    root: Option<std::path::PathBuf>,
+    work: Work,
+}
+
 /// What Typst finds wrong in `source`, in the background: told to `done`, unless a newer one of
 /// the same `key` is asked before it's begun.
 pub fn check(key: u64, source: String, root: Option<std::path::PathBuf>, done: impl FnOnce(Vec<tau_protocol::Problem>) + Send + 'static) {
-    type Asked = (u64, String, Option<std::path::PathBuf>, Box<dyn FnOnce(Vec<tau_protocol::Problem>) + Send>);
+    checker(Asked { key, source, root, work: Work::Check(Box::new(done)) });
+}
+
+/// What Typst's language support offers to finish what's typed at `at` in `source`, in the
+/// background: told to `done`, unless a newer one of the same `key` is asked before it's begun.
+pub fn complete(key: u64, source: String, at: usize, root: Option<std::path::PathBuf>, done: impl FnOnce(Offered) + Send + 'static) {
+    checker(Asked { key, source, root, work: Work::Complete(at, Box::new(done)) });
+}
+
+fn checker(asked: Asked) {
     static CHECKER: OnceLock<Mutex<Sender<Asked>>> = OnceLock::new();
     let checker = CHECKER.get_or_init(|| {
         let (send, receive) = channel::<Asked>();
         std::thread::spawn(move || {
             let mut world = world::Doc::new();
+            let mut compiled: HashMap<u64, typst_layout::PagedDocument> = HashMap::new();
             let mut waiting: VecDeque<Asked> = VecDeque::new();
+            let same = |a: &Asked, b: &Asked| a.key == b.key && matches!((&a.work, &b.work), (Work::Check(_), Work::Check(_)) | (Work::Complete(..), Work::Complete(..)));
             loop {
                 if waiting.is_empty() {
                     let Ok(asked) = receive.recv() else { return };
                     waiting.push_back(asked);
                 }
                 while let Ok(newer) = receive.try_recv() {
-                    match waiting.iter_mut().find(|asked| asked.0 == newer.0) {
+                    match waiting.iter_mut().find(|asked| same(asked, &newer)) {
                         Some(older) => *older = newer,
                         None => waiting.push_back(newer),
                     }
                 }
-                if let Some((_, source, root, done)) = waiting.pop_front() {
-                    done(world.check(&source, root));
+                let next = waiting.iter().position(|asked| matches!(asked.work, Work::Complete(..))).unwrap_or(0);
+                let Some(Asked { key, source, root, work }) = waiting.remove(next) else { continue };
+                match work {
+                    Work::Check(done) => {
+                        let (problems, document) = world.check(&source, root);
+                        if let Some(document) = document {
+                            compiled.insert(key, document);
+                        }
+                        done(problems);
+                    }
+                    Work::Complete(at, done) => done(world.complete(&source, at, root, compiled.get(&key))),
                 }
             }
         });
         Mutex::new(send)
     });
-    checker.lock().unwrap_or_else(|e| e.into_inner()).send((key, source, root, Box::new(done))).ok();
+    checker.lock().unwrap_or_else(|e| e.into_inner()).send(asked).ok();
 }
 
 /// Below a page's last baseline, in points: room for descenders, which Typst's height
@@ -624,21 +689,46 @@ mod world {
             }
         }
 
-        /// What Typst finds wrong in `source`, compiled as it is, in `root` if it's given one.
-        pub fn check(&mut self, source: &str, root: Option<std::path::PathBuf>) -> Vec<tau_protocol::Problem> {
+        /// What Typst finds wrong in `source`, compiled as it is, in `root` if it's given one;
+        /// and the document, if it compiled.
+        pub fn check(&mut self, source: &str, root: Option<std::path::PathBuf>) -> (Vec<tau_protocol::Problem>, Option<PagedDocument>) {
             self.main = Source::new(id("/main.typ"), source.to_string());
             self.root = root;
             let compiled = typst::compile::<PagedDocument>(&*self);
-            let errors = compiled.output.err().unwrap_or_default();
+            let (document, errors) = match compiled.output {
+                Ok(document) => (Some(document), Default::default()),
+                Err(errors) => (None, errors),
+            };
             let all = errors.iter().map(|e| (e, true)).chain(compiled.warnings.iter().map(|w| (w, false)));
             let main = self.main.id();
-            all.filter_map(|(found, error)| {
-                // What's wrong in a file it imports is where that's imported.
-                let span = std::iter::once(found.span).chain(found.trace.iter().map(|point| typst::syntax::DiagSpan::from(point.span))).find(|span| span.id() == Some(main))?;
-                let range = typst::WorldExt::range(&*self, span)?;
-                Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
-            })
-            .collect()
+            let problems = all
+                .filter_map(|(found, error)| {
+                    // What's wrong in a file it imports is where that's imported.
+                    let span = std::iter::once(found.span).chain(found.trace.iter().map(|point| typst::syntax::DiagSpan::from(point.span))).find(|span| span.id() == Some(main))?;
+                    let range = typst::WorldExt::range(&*self, span)?;
+                    Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
+                })
+                .collect();
+            (problems, document)
+        }
+
+        /// What Typst's language support offers to finish what's typed at `at` in `source`, in
+        /// `root` if it's given one; `compiled`, the document as it last compiled, adds its labels.
+        pub fn complete(&mut self, source: &str, at: usize, root: Option<std::path::PathBuf>, compiled: Option<&PagedDocument>) -> Option<(usize, Vec<tau_protocol::Completion>)> {
+            self.main = Source::new(id("/main.typ"), source.to_string());
+            self.root = root;
+            let at = at.min(source.len());
+            let (from, offered) = typst_ide::autocomplete(&*self, compiled, &self.main, at, false)?;
+            let choices = offered
+                .into_iter()
+                .map(|completion| tau_protocol::Completion {
+                    apply: completion.apply.as_deref().unwrap_or(&completion.label).to_string(),
+                    label: completion.label.to_string(),
+                    detail: completion.detail.map(|detail| detail.to_string()).unwrap_or_default(),
+                    kind: serde_json::to_value(&completion.kind).ok().and_then(|kind| kind.as_str().map(str::to_string)).unwrap_or_default(),
+                })
+                .collect();
+            Some((from, choices))
         }
 
         pub fn typeset_in(&mut self, source: &str, look: &Look, root: Option<std::path::PathBuf>) -> Result<Page, String> {
@@ -830,6 +920,42 @@ mod world {
         (PICTURES.contains(&kind.as_str()) && small).then(|| std::fs::read(found).ok()).flatten()
     }
 
+    impl typst_ide::IdeWorld for Doc {
+        fn upcast(&self) -> &dyn World {
+            self
+        }
+
+        fn files(&self) -> Vec<FileId> {
+            let Some(root) = &self.root else { return vec![] };
+            let mut found = vec![];
+            let mut folders = vec![(root.clone(), 0)];
+            while let Some((folder, depth)) = folders.pop() {
+                let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules") {
+                        continue;
+                    }
+                    if path.is_dir() {
+                        if depth < 3 {
+                            folders.push((path, depth + 1));
+                        }
+                    } else if let Ok(relative) = path.strip_prefix(root)
+                        && let Some(relative) = relative.to_str()
+                        && let Ok(vpath) = VirtualPath::new(format!("/{relative}"))
+                    {
+                        found.push(FileId::new(RootedPath::new(VirtualRoot::Project, vpath)));
+                    }
+                    if found.len() >= 1000 {
+                        return found;
+                    }
+                }
+            }
+            found
+        }
+    }
+
     impl World for Doc {
         fn library(&self) -> &LazyHash<Library> {
             &self.library
@@ -966,10 +1092,33 @@ mod tests {
     }
 
     #[test]
+    fn typst_completes_the_documents_own_names_parameters_and_files() {
+        let complete = |source: &str, root: Option<std::path::PathBuf>| world::Doc::new().complete(source, source.len(), root, None).unwrap_or((0, vec![]));
+        let labels = |source: &str, root: Option<std::path::PathBuf>| complete(source, root).1.into_iter().map(|c| (c.label, c.kind)).collect::<Vec<_>>();
+        let source = "#let slide(title, body) = body\n#sli";
+        assert_eq!(complete(source, None).0, source.len() - 3, "it replaces what's typed of the name");
+        assert!(labels(source, None).iter().any(|(label, _)| label == "slide"), "the document's own function");
+        assert!(labels("#image(\"a.png\", hei", None).iter().any(|(label, kind)| label == "height" && kind == "param"), "a function's parameters");
+        let folder = std::env::temp_dir().join("tau-complete-test");
+        std::fs::create_dir_all(folder.join("figures")).unwrap();
+        std::fs::write(folder.join("figures/wing.png"), b"").unwrap();
+        let source = "#image()";
+        let paths: Vec<String> = world::Doc::new().complete(source, source.len() - 1, Some(folder), None).map(|(_, offered)| offered.into_iter().map(|c| c.label).collect()).unwrap_or_default();
+        assert!(paths.iter().any(|label| label.contains("figures/wing.png")), "files in its folder: {paths:?}");
+    }
+
+    #[test]
     fn blocks_are_between_blank_lines_and_fences_are_whole() {
         let source = "= Mean\n\nOne\ntwo\n\n\n```py\na = 1\n\nb = 2\n```\nafter\n\nlast";
         let texts: Vec<&str> = blocks(source).into_iter().map(|r| &source[r]).collect();
         assert_eq!(texts, ["= Mean", "One\ntwo", "```py\na = 1\n\nb = 2\n```\nafter", "last"]);
+    }
+
+    #[test]
+    fn a_list_split_into_blocks_goes_on_counting() {
+        let source = "+ One\n\n  more of one\n\n+ Two\n  - sub\n\n+ Three\n\nApart\n\n+ Again";
+        let texts: Vec<&str> = blocks(source).into_iter().map(|r| &source[r]).collect();
+        assert_eq!(numbered(&texts), ["", "#set enum(start: 2)\n", "#set enum(start: 3)\n", "", ""]);
     }
 
     #[test]
@@ -1041,12 +1190,12 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
         std::fs::write(dir.join("defs.typ"), "#let name = [Sezai]\n#let broken = (").unwrap();
         let mut doc = world::Doc::new();
         let source = "#import \"defs.typ\": name\n= #name";
-        assert!(!doc.check(source, None).is_empty(), "no folder, nothing to import");
-        let problems = doc.check(source, Some(dir.clone()));
+        assert!(!doc.check(source, None).0.is_empty(), "no folder, nothing to import");
+        let (problems, _) = doc.check(source, Some(dir.clone()));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!((problems[0].from, problems[0].to), (1, source.find("\n").unwrap()), "what's wrong in it is where it's imported");
         std::fs::write(dir.join("defs.typ"), "#let name = [Sezai]").unwrap();
-        assert!(doc.check(source, Some(dir.clone())).is_empty());
+        assert!(doc.check(source, Some(dir.clone())).0.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1055,7 +1204,7 @@ columns: (1.3em, 1fr), inset: (y: 0.2em), fill: (_, y) => band(marks.at(y, defau
     fn a_package_is_fetched_and_typeset() {
         let look = look(500., 1., 1., &crate::theme::dark());
         let source = "#import \"@preview/example:0.1.0\": add\n#add(2, 3)";
-        assert!(world::Doc::new().check(source, None).is_empty());
+        assert!(world::Doc::new().check(source, None).0.is_empty());
         assert!(world::Doc::new().typeset(source, &look).is_ok());
     }
 

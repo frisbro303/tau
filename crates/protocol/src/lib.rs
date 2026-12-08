@@ -121,6 +121,19 @@ pub struct Problem {
     pub error: bool,
 }
 
+/// A way Typst offers to finish what's typed: shown as `label`, put in as `apply` (snippet
+/// syntax: `${}` or `${name}` where what's to be written goes), described by `detail`; `kind`
+/// is what it is (`func`, `param`, `path`, `label`, `symbol`, …).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Completion {
+    pub label: String,
+    pub apply: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Key {
     Up,
@@ -282,6 +295,16 @@ pub enum Msg {
         tag: u64,
         problems: Vec<Problem>,
     },
+    /// An agent's tool has run, and may have changed files: what's shown from one is worth
+    /// reading again now.
+    FilesChanged,
+    /// What Typst offers at the cursor `Complete` gave it: each replaces `from` up to the
+    /// cursor. None, if it offers nothing there.
+    Completed {
+        tag: u64,
+        from: usize,
+        choices: Vec<Completion>,
+    },
     /// The `Wake` of this tag.
     Woke(String),
     /// The time, as `Clock` asked: seconds since 1970 (UTC), and the local zone's minutes
@@ -414,6 +437,16 @@ pub enum Cmd {
     Check {
         tag: u64,
         source: String,
+        #[serde(default)]
+        root: Option<String>,
+    },
+    /// What Typst's language support offers to finish what's typed at `at` in `source`, told
+    /// as `Completed`: the user's own definitions, a function's parameters, files in `root`,
+    /// labels, packages, symbols. A newer one takes the place of one not yet begun.
+    Complete {
+        tag: u64,
+        source: String,
+        at: usize,
         #[serde(default)]
         root: Option<String>,
     },

@@ -176,6 +176,16 @@ struct Picture {
     centred: bool,
 }
 
+impl Picture {
+    /// Drawn `by` times as large: to fit a column narrower than it.
+    fn fitted(&self, by: f32) -> Picture {
+        let mut page = self.page.clone();
+        (page.width, page.height, page.baseline) = (page.width * by, page.height * by, page.baseline.map(|baseline| baseline * by));
+        page.images = std::sync::Arc::new(page.images.iter().map(|(image, tall)| (image.clone(), tall * by)).collect());
+        Picture { room: self.room * by, page, ..self.clone() }
+    }
+}
+
 /// A line as it's to be shown: where it is in the text, what's shown, and how.
 struct Plan {
     start: usize,
@@ -680,7 +690,10 @@ impl Editor {
     /// page's do (until it's as wide as it can be).
     fn scale(&self) -> f32 {
         let fitted = match self.look.page {
-            Some(page) if self.room > px(0.) => (self.room / px(f32::from(page))).clamp(0.6, 1.75),
+            Some(page) if self.room > px(0.) => {
+                let most = self.look.size.map_or(1., |size| (f32::from(tau_protocol::size::BODY) / f32::from(size)).max(1.));
+                (self.room / px(f32::from(page))).clamp(0.6, most)
+            }
             _ => 1.,
         };
         fitted * crate::zoom::get()
@@ -923,11 +936,19 @@ fn layered(under: &Style, over: &Style) -> Style {
     }
 }
 
-/// Each line of `text`, as `marks` say it's shown.
+/// Each line of `text`, as `marks` say it's shown: a line break that a mark shows as something
+/// else doesn't end its line, so the lines it joins wrap as one.
 fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, base: &Base, theme: &Theme) -> Vec<Plan> {
-    let mut starts = vec![0];
-    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
     let ok = |at: usize| at <= text.len() && text.is_char_boundary(at);
+    let mut joins: Vec<Range<usize>> =
+        marks.iter().filter(|mark| matches!(mark.look, Look::Show { .. }) && mark.from < mark.to && ok(mark.from) && ok(mark.to)).map(|mark| mark.from..mark.to).collect();
+    joins.sort_by_key(|range| range.start);
+    let joined = |at: usize| {
+        let ix = joins.partition_point(|range| range.start <= at);
+        ix > 0 && at < joins[ix - 1].end
+    };
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').filter(|(i, _)| !joined(*i)).map(|(i, _)| i + 1));
     let composing = marked.map(|range| Mark {
         from: range.start,
         to: range.end,
@@ -1027,7 +1048,12 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
     plans
         .iter()
         .map(|plan| {
-            let mut line = wrapped(plan, width);
+            let fit = plan.pictures.iter().filter(|picture| picture.room > width).map(|picture| width / picture.room).fold(1f32, f32::min);
+            let pictures: Vec<Picture> = match fit < 1. {
+                true => plan.pictures.iter().map(|picture| picture.fitted(fit)).collect(),
+                false => plan.pictures.clone(),
+            };
+            let mut line = wrapped(plan, if fit < 1. { px(1e6) } else { width });
             let mut hang = px(0.);
             if !line.wrap_boundaries().is_empty() {
                 hang = line.unwrapped_layout.x_for_index(words_begin(&plan.shown)).min(width / 2.);
@@ -1036,11 +1062,14 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
                 }
             }
             let (ascent, descent) = (line.unwrapped_layout.ascent, line.unwrapped_layout.descent);
-            let mut line_height = plan.line_height;
-            if plan.pictures.iter().any(|picture| picture.page.baseline.is_some()) {
-                let tallest = plan.pictures.iter().filter(|picture| picture.page.baseline.is_none()).map(|picture| px(picture.page.height)).fold(plan.plain, Pixels::max);
-                let above = plan.pictures.iter().filter_map(|picture| picture.page.baseline).map(px).fold(px(0.), Pixels::max);
-                let below = plan.pictures.iter().filter_map(|picture| Some(px(picture.page.height - picture.page.baseline?))).fold(px(0.), Pixels::max);
+            let mut line_height = match fit < 1. {
+                true => pictures.iter().map(|picture| px(picture.page.height)).fold(plan.plain, Pixels::max),
+                false => plan.line_height,
+            };
+            if pictures.iter().any(|picture| picture.page.baseline.is_some()) {
+                let tallest = pictures.iter().filter(|picture| picture.page.baseline.is_none()).map(|picture| px(picture.page.height)).fold(plan.plain, Pixels::max);
+                let above = pictures.iter().filter_map(|picture| picture.page.baseline).map(px).fold(px(0.), Pixels::max);
+                let below = pictures.iter().filter_map(|picture| Some(px(picture.page.height - picture.page.baseline?))).fold(px(0.), Pixels::max);
                 line_height = tallest.max(above * 2. - ascent + descent).max(below * 2. + ascent - descent);
             }
             let laid = Shaped {
@@ -1051,7 +1080,7 @@ fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
                 line_height,
                 line,
                 pieces: plan.pieces.clone(),
-                pictures: plan.pictures.clone(),
+                pictures,
                 hang,
             };
             top += laid.height();
@@ -1287,6 +1316,19 @@ mod tests {
         let pieces = &plans[1].pieces;
         assert_eq!([8, 9, 13, 14, 19].map(|at| shown_at(pieces, at)), [0, 0, 4, 4, 9], "the cursor's before what's added at it");
         assert_eq!([0, 4, 9, 11, 18].map(|at| source_at(pieces, at)), [8, 13, 19, 19, 19]);
+    }
+
+    #[test]
+    fn a_line_break_shown_as_a_space_joins_its_lines() {
+        let theme = crate::theme::dark();
+        let base = Base { font: gpui::font("Libertinus Serif"), mono: "Menlo".into(), color: theme.foreground, size: px(15.), line_height: px(24.), scale: 1., space: px(4.), dpi: 1. };
+        let text = "one\n  two\nthree";
+        let space = Look::Show { text: " ".into(), style: Style::default() };
+        let plans = plan(text, &[Mark { from: 3, to: 6, look: space }], None, &base, &theme);
+        assert_eq!(plans.len(), 2);
+        assert_eq!((plans[0].shown.as_ref(), plans[0].start, plans[0].end), ("one two", 0, 9));
+        assert_eq!((plans[1].shown.as_ref(), plans[1].start), ("three", 10));
+        assert_eq!([3, 6, 7].map(|at| shown_at(&plans[0].pieces, at)), [3, 4, 5]);
     }
 
     #[gpui::test]

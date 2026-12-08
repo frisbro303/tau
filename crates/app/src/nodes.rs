@@ -228,6 +228,12 @@ pub fn color(color: Color, theme: &Theme) -> Hsla {
         Color::Pending => theme.tool_pending,
         Color::Passed => theme.tool_success,
         Color::Failed => theme.tool_error,
+        Color::Comment => theme.syntax[0],
+        Color::Keyword => theme.syntax[1],
+        Color::Function => theme.syntax[2],
+        Color::Str => theme.syntax[3],
+        Color::Number => theme.syntax[4],
+        Color::Type => theme.syntax[5],
     }
 }
 

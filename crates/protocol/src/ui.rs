@@ -22,6 +22,13 @@ pub enum Color {
     Pending,
     Passed,
     Failed,
+    /// Code's, as the theme highlights it.
+    Comment,
+    Keyword,
+    Function,
+    Str,
+    Number,
+    Type,
 }
 
 /// What's drawn: gpui's elements, plain. A [`Div`] lays out what's in it as flexbox does, one

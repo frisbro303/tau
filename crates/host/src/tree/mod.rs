@@ -342,12 +342,18 @@ impl Tree {
             Event::Answer(at, answer) => self.answered(at, answer),
             Event::Agent(at, incoming) => {
                 let Some(instance) = self.instances.get_mut(&at) else { return };
+                let mut ran = false;
                 for (id, heard) in instance.agents.receive(incoming) {
+                    ran |= matches!(heard, Heard::ToolResult { .. });
                     let msg = match heard {
                         Heard::Start { plugin, props } => (self.root, Msg::Start { plugin, props }),
                         heard => (at, Msg::Agent(id, heard)),
                     };
                     self.queue.push_back(msg);
+                }
+                if ran {
+                    let others: Vec<Id> = self.instances.keys().copied().filter(|id| *id != at).collect();
+                    self.queue.extend(others.into_iter().map(|id| (id, Msg::FilesChanged)));
                 }
             }
             Event::Woke(at, tag) => self.queue.push_back((at, Msg::Woke(tag))),

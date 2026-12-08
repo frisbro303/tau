@@ -18,6 +18,7 @@ image.workspace = true
 typst.workspace = true
 typst-layout.workspace = true
 typst-render.workspace = true
+typst-ide.workspace = true
 typst-assets.workspace = true
 ureq.workspace = true
 flate2 = "1"
@@ -25,6 +26,7 @@ flate2 = "1"
 # The Dock's icon, set when tau runs without its app bundle.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
+block = "0.1"
 
 [dev-dependencies]
 tau-sdk.workspace = true
