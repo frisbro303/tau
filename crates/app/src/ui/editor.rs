@@ -173,6 +173,7 @@ struct Picture {
     at: usize,
     room: Pixels,
     page: crate::typeset::Page,
+    centred: bool,
 }
 
 /// A line as it's to be shown: where it is in the text, what's shown, and how.
@@ -955,7 +956,9 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
                     let spaces = (room / base.space).ceil().max(1.) as usize;
                     let kept = "\u{a0}".repeat(spaces);
                     pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: kept.len(), kind: Kind::Shown });
-                    pictures.push(Picture { at: shown.len(), room: base.space * spaces as f32, page });
+                    let display = source.strip_prefix('$').and_then(|inner| inner.strip_suffix('$')).is_some_and(|inner| inner.starts_with(char::is_whitespace) && inner.ends_with(char::is_whitespace));
+                    let alone = text[start..mark.from].trim().is_empty() && text[mark.to..end].trim().is_empty();
+                    pictures.push(Picture { at: shown.len(), room: base.space * spaces as f32, page, centred: display && alone });
                     runs.push(base.run(kept.len(), &Style::default(), theme));
                     shown.push_str(&kept);
                 }
@@ -1124,6 +1127,10 @@ impl Element for EditorElement {
         cx: &mut App,
     ) {
         let focus = self.editor.read(cx).focus.clone();
+        let column_width = {
+            let editor = self.editor.read(cx);
+            column(editor.look.width, editor.scale(), bounds.size.width).0
+        };
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         let shown = window.content_mask().bounds;
         let visible = |line: &Shaped| {
@@ -1144,6 +1151,9 @@ impl Element for EditorElement {
                 let Some(place) = line.line.position_for_index(picture.at, line.line_height) else { continue };
                 let (width, height) = (px(picture.page.width), px(picture.page.height));
                 let mut corner = at + place + point((picture.room - width) / 2., (line.line_height - height) / 2.);
+                if picture.centred {
+                    corner.x = at.x + ((column_width - width) / 2.).max(px(0.));
+                }
                 for (image, tall) in picture.page.images.iter() {
                     window.paint_image(Bounds::new(corner, size(width, px(*tall))), Default::default(), image.clone(), 0, false).ok();
                     corner.y += px(*tall);
