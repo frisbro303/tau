@@ -136,3 +136,15 @@ fn the_tool_opens_a_session_of_it() {
     let refused = review.update(Msg::Call { tool: "review".into(), input: json!({}) }, 0);
     assert!(matches!(&refused[0], Cmd::Answer(Err(_))));
 }
+
+#[test]
+fn a_line_ending_in_a_question_mark_is_asked_and_a_comment_can_be_asked_later() {
+    let mut review = toured();
+    let asked = review.update(Msg::Entered { field: SAY.into(), text: "What kind of map is this?".into(), when: When::Next }, 0);
+    assert!(run(&asked).unwrap().contains("What kind of map"));
+    review.update(Msg::Agent(GUIDE, Heard::Done { left: vec![] }), 0);
+    review.update(Msg::Entered { field: SAY.into(), text: "Rename it".into(), when: When::Next }, 0);
+    assert!(!review.notes[1].asked);
+    let later = review.update(Msg::Pressed("ask:1".into()), 0);
+    assert!(review.notes[1].asked && run(&later).unwrap().contains("Rename it"));
+}

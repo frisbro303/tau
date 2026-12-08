@@ -356,7 +356,7 @@ impl Review {
         }
         let (asked, text) = match text.strip_prefix('?') {
             Some(rest) if !rest.trim().is_empty() => (true, rest.trim()),
-            _ => (when == When::Now, text),
+            _ => (when == When::Now || text.ends_with('?'), text),
         };
         self.notes.push(Note { at: self.at, asked, text: text.to_string(), ..Note::default() });
         if asked {
@@ -404,6 +404,14 @@ impl Review {
         }
         if let Some(ix) = what.strip_prefix("drop:").and_then(|ix| ix.parse::<usize>().ok()) {
             return self.drop_note(ix, out);
+        }
+        if let Some(ix) = what.strip_prefix("ask:").and_then(|ix| ix.parse::<usize>().ok()) {
+            if let Some(note) = self.notes.get_mut(ix).filter(|note| !note.asked) {
+                note.asked = true;
+                self.questions.push_back(ix);
+                out.push(Cmd::Save);
+            }
+            return;
         }
         match what {
             "next" => self.move_by(1, out),
@@ -552,9 +560,9 @@ impl Review {
 
     fn footer(&self) -> Node {
         let placeholder = if self.at == self.end() {
-            "A comment on the whole · ⌘↵ asks the guide"
+            "A comment on the whole · end with ? or press ⌘↵ to ask the guide"
         } else {
-            "Comment on this · ⌘↵ asks the guide · ↵ alone goes on"
+            "Comment on this · end with ? or press ⌘↵ to ask the guide · ↵ alone goes on"
         };
         let mut hints = div().row().gap(14).size(12).color(Color::Dim);
         match self.doing {
@@ -664,6 +672,7 @@ impl Review {
                 .border(Color::Border)
                 .child(text("✎").color(Color::Accent))
                 .child(text(note.text.clone()).grow())
+                .child(div().pad(6, 0).round(3).size(12).color(Color::Accent).hover(Color::Surface).press(format!("ask:{ix}")).child(text("ask")))
                 .child(drop())
                 .into();
         }
