@@ -69,7 +69,7 @@ impl<'a> Turn<'a> {
         all
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.setup.tools.as_ref().is_none_or(|tools| tools.iter().any(|tool| tool == name))
     }
 }

@@ -213,3 +213,20 @@ fn events_are_kept_in_utc_and_shown_in_the_computers_zone() {
     let old = read(&mut today, MONDAY + 7, Some(r#"{"date": "2026-12-14", "fixed": [{"start": "09:00", "end": "10:00", "title": "Old"}]}"#));
     assert!(written(&old, MONDAY + 7).unwrap().contains("2026-12-14T14:00:00Z"), "a plan from before, in the computer's zone");
 }
+
+#[test]
+fn the_planner_only_reads_and_writes_its_notes() {
+    let asks = |name: &str, input: serde_json::Value| allowed(name, &input.to_string());
+    for name in ["mail", "calendar", "WebSearch", "WebFetch"] {
+        assert!(asks(name, json!({})).is_ok());
+    }
+    assert!(asks("read", json!({ "path": "~/.tau/planner/notes.md" })).is_ok());
+    assert!(asks("read", json!({ "path": "/Users/someone/.tau/today/2026-12-07.json" })).is_ok());
+    assert!(asks("read", json!({ "path": "~/.ssh/id_ed25519" })).is_err());
+    assert!(asks("read", json!({ "path": "~/.tau/planner/../../.ssh/id_ed25519" })).is_err());
+    assert!(asks("write", json!({ "path": "~/.tau/planner/notes.md" })).is_ok());
+    assert!(asks("edit", json!({ "path": "/Users/someone/.tau/planner/notes.md" })).is_ok());
+    assert!(asks("write", json!({ "path": "~/.tau/planner/2026-12-07.json" })).is_err());
+    assert!(asks("write", json!({ "path": "~/.zshrc" })).is_err());
+    assert!(asks("bash", json!({ "command": "ls" })).is_err());
+}

@@ -20,6 +20,7 @@ pub mod api;
 pub mod agents;
 pub mod inbox;
 pub mod jobs;
+pub mod mac;
 pub mod openai;
 pub mod plugins;
 pub mod provider;

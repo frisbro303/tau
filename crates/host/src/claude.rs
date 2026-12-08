@@ -1,6 +1,7 @@
 //! `claude`: Claude through the Agent SDK, under the user's Claude login: a Node process
-//! of its own (`agent/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off;
-//! the model calls tau's, and the sidecar hands each call back here to run.
+//! of its own (`agent/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off
+//! but its web ones, each allowed here first; the model calls tau's, and the sidecar hands
+//! each call back here to run.
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -12,10 +13,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::Event;
-use crate::provider::{Model, Provider, Turn};
+use crate::provider::{Model, Provider, Turn, Verdict};
 
 /// What Claude Code says of a session it no longer has.
 pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
+
+const WEB: [&str; 2] = ["WebSearch", "WebFetch"];
 
 const STALL: Duration = Duration::from_secs(10 * 60);
 
@@ -117,6 +120,7 @@ impl Claude {
             "model": self.model,
             "system": with.system,
             "tools": with.tools(),
+            "web": WEB.iter().filter(|name| with.has(name)).collect::<Vec<_>>(),
             "resume": self.session,
         });
         let sidecar = match self.start() {
@@ -229,6 +233,30 @@ fn read_turn(
                     return false;
                 }
             }
+            "web_call" => {
+                let (id, name, input) = (s("id"), s("name"), &message["input"]);
+                emit(Event::ToolCall { id: id.clone(), name: name.clone(), summary: crate::tools::describe(&name, input) });
+                pulse.in_tool.store(true, Ordering::SeqCst);
+                let verdict = match () {
+                    _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
+                    _ if !WEB.contains(&name.as_str()) || !with.has(&name) => Verdict::Refuse(format!("there's no tool `{name}` here")),
+                    _ if with.setup.approve => (with.gate)(&id, &name, input),
+                    _ => Verdict::Run,
+                };
+                pulse.beat();
+                pulse.in_tool.store(false, Ordering::SeqCst);
+                let answer = match &verdict {
+                    Verdict::Run => json!({ "type": "web_verdict", "id": id, "allow": true }),
+                    Verdict::Refuse(why) => {
+                        emit(Event::ToolResult { id: id.clone(), output: why.clone(), error: true });
+                        json!({ "type": "web_verdict", "id": id, "allow": false, "why": why })
+                    }
+                };
+                if send(stdin, &answer).is_err() {
+                    return false;
+                }
+            }
+            "web_result" => emit(Event::ToolResult { id: s("id"), output: crate::tools::head(&s("output")), error: message["error"] == true }),
             "usage" => {
                 *written += message["written"].as_u64().unwrap_or(0);
                 emit(Event::Usage { context: message["context"].as_u64().unwrap_or(0), written: *written });

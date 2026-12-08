@@ -24,6 +24,7 @@ const PLANNER: u32 = 1;
 const FOLDER: &str = "~/.tau/planner";
 /// Where the plans were kept when the Planner was called Today: a day not yet moved is read there.
 const BEFORE: &str = "~/.tau/today";
+const TOOLS: [&str; 7] = ["read", "write", "edit", "mail", "calendar", "WebSearch", "WebFetch"];
 /// How often it looks at the time, and how long between the planner's looks through the day.
 const TICK: u64 = 5 * 60 * 1000;
 const EVERY: i64 = 2 * 3600;
@@ -218,7 +219,7 @@ impl App for Today {
     }
 
     fn view(&self) -> View {
-        let agents = if self.able { vec![Agent { id: PLANNER, setup: Setup { instructions: guide::INSTRUCTIONS.into(), tools: None, approve: false } }] } else { vec![] };
+        let agents = if self.able { vec![Agent { id: PLANNER, setup: Setup { instructions: guide::INSTRUCTIONS.into(), tools: Some(TOOLS.map(String::from).to_vec()), approve: true } }] } else { vec![] };
         let blocks = vec![block(0, self.head(), false), block(1, self.fixed(), false), block(2, self.todos(), false)];
         let ui = div().grow().child(Node::Blocks { empty: None });
         View { title: "Planner".into(), ui: Some(ui.into()), blocks, presence: Some(self.presence()), agents, ..View::default() }
@@ -227,6 +228,30 @@ impl App for Today {
     fn save(&self) -> Option<String> {
         Some(json!({ "ran": self.ran.map(|(day, at)| vec![day, at]) }).to_string())
     }
+}
+
+fn allowed(name: &str, input: &str) -> Result<(), String> {
+    let path = serde_json::from_str::<Value>(input).ok().and_then(|input| input["path"].as_str().map(str::to_string)).unwrap_or_default();
+    let within = home_relative(&path);
+    match name {
+        "mail" | "calendar" | "WebSearch" | "WebFetch" => Ok(()),
+        "read" if within.is_some_and(|rest| rest.starts_with("/.tau/planner/") || rest.starts_with("/.tau/today/")) => Ok(()),
+        "read" => Err("the planner reads only ~/.tau/planner and ~/.tau/today".into()),
+        "write" | "edit" if within == Some("/.tau/planner/notes.md") => Ok(()),
+        "write" | "edit" => Err("the planner writes only its notes, ~/.tau/planner/notes.md".into()),
+        _ => Err(format!("the planner only reads: `{name}` isn't for it")),
+    }
+}
+
+fn home_relative(path: &str) -> Option<&str> {
+    if path.contains("..") || path.contains("//") {
+        return None;
+    }
+    if let Some(rest) = path.strip_prefix('~').filter(|rest| rest.starts_with('/')) {
+        return Some(rest);
+    }
+    let user = path.strip_prefix("/Users/")?;
+    user.find('/').map(|at| &user[at..])
 }
 
 /// Where day `day`'s plan is kept.
@@ -537,6 +562,13 @@ impl Today {
                     out.push(Cmd::Agent(PLANNER, Command::SetModel(model)));
                 }
             }
+            Heard::Asks { call, name, input } => out.push(Cmd::Agent(
+                PLANNER,
+                match allowed(&name, &input) {
+                    Ok(()) => Command::Allow { call },
+                    Err(why) => Command::Refuse { call, why },
+                },
+            )),
             Heard::Text(said) if self.running.is_some() => self.said.push_str(&said),
             Heard::Error(why) => self.failed = Some(why),
             Heard::Done { .. } if self.running.take().is_some() => {
@@ -664,7 +696,7 @@ impl Today {
             head = head.child(text(plan.summary.clone()).color(Color::Muted));
         }
         let offset = self.clock.map_or(0, |(_, _, offset)| offset as i64 * 60);
-        let mut when = div().row().gap(6).center().size(12);
+        let mut when = div().row().gap(6).center().size(size::SMALL);
         if self.running.is_some() {
             when = when.child(text("●").color(Color::Accent));
         }
@@ -725,7 +757,7 @@ impl Today {
             let about: Vec<&str> = [todo.why.as_str(), todo.from.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
             let mut what = div().grow().gap(1).child(text(todo.title.clone()).color(if todo.done { Color::Dim } else { Color::Foreground }));
             if !about.is_empty() && !todo.done {
-                what = what.child(text(about.join(" · ")).size(12).color(Color::Dim));
+                what = what.child(text(about.join(" · ")).size(size::SMALL).color(Color::Dim));
             }
             let when: Vec<String> = todo.at.iter().cloned().chain(todo.minutes.map(|minutes| format!("{minutes} min"))).collect();
             let picked = self.picked.as_ref() == Some(&todo.id);
