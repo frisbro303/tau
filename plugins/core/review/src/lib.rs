@@ -7,13 +7,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tau_protocol::{Action, Agent, AgentId, Cmd, Color, Command, Entry, Flags, Grant, Heard, Key, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown, Tool, View, When, div, text};
+use tau_protocol::{Action, Agent, AgentId, Cmd, Color, Command, Flags, Grant, Heard, Key, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown, Tool, View, When, div, text};
 use tau_sdk::{App, block};
 use tour::{Step, Tour};
 
 pub const GUIDE: AgentId = 1;
 pub const SAY: &str = "say";
-pub const WHAT: &str = "what";
 const FAMILY: &str = "opus";
 const TOOLS: [&str; 2] = ["read", "bash"];
 const OUTLINE: u16 = 240;
@@ -79,13 +78,13 @@ pub struct Review {
 
 impl App for Review {
     fn manifest() -> Manifest {
-        let entry = Entry { id: "review".into(), name: "Review code".into(), about: "a guided tour through code or a change, to comment on and ask about".into(), ..Entry::default() };
         let tool = Tool {
             name: "review".into(),
             description: "Open a guided code review in tau's Review session: a guide reads the code, then takes the user through it a step at a \
                           time in an order that makes sense, showing the code with notes and what to look for; at each step the user comments \
-                          and asks the guide questions, and can hand the comments back to a chat. For when the user asks to review code, a \
-                          diff, uncommitted changes, a branch, a commit or a pull request, or to be walked through how some code works."
+                          and asks the guide questions, and can hand the comments back to a chat. Use it whenever the user asks to review \
+                          code, a diff, uncommitted changes, a branch, a commit or a pull request, or to be walked through how some code \
+                          works, instead of reviewing it in the chat yourself; also offer it after you've made a large change."
                 .into(),
             input: json!({
                 "type": "object",
@@ -97,7 +96,7 @@ impl App for Review {
                 "required": ["path", "what"]
             }),
         };
-        Manifest { commands: vec![entry], tools: vec![tool], ..tau_sdk::manifest("review") }
+        Manifest { tools: vec![tool], ..tau_sdk::manifest("review") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -133,7 +132,6 @@ impl App for Review {
                 self.reading.remove(&path);
                 self.files.insert(path, text);
             }
-            Msg::Entered { field, text, .. } if field == WHAT => self.asked_for(&text, &mut out),
             Msg::Entered { field, text, when } if field == SAY => self.said(&text, when, &mut out),
             Msg::Key { key, field } => self.key(key, field.is_some(), &mut out),
             Msg::Pressed(what) | Msg::Owner(Message::Do(what)) => self.pressed(&what, &mut out),
@@ -253,21 +251,6 @@ impl Review {
         self.files.clear();
         self.failed = None;
         self.wants_tour = true;
-    }
-
-    fn asked_for(&mut self, text: &str, out: &mut Vec<Cmd>) {
-        let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
-        let (root, what) = match text.split_once(char::is_whitespace) {
-            Some((first, rest)) if first.starts_with('/') || first.starts_with('~') => (Some(first.trim_end_matches(',').to_string()), rest.trim().to_string()),
-            _ => (None, text.to_string()),
-        };
-        self.root = root;
-        self.what = if what.is_empty() { "the uncommitted changes".into() } else { what };
-        self.restart();
-        out.extend([Cmd::SetField { id: WHAT.into(), text: String::new() }, Cmd::Save]);
     }
 
     fn go(&mut self, out: &mut Vec<Cmd>) {
@@ -498,21 +481,11 @@ impl Review {
 
     fn asking(&self) -> Node {
         let page = div()
-            .width(620)
-            .gap(12)
+            .width(560)
+            .gap(10)
             .pad(0, 40)
             .child(text("Review code").bold().size(22))
-            .child(text(
-                "Say what to review: a folder, then what in it. A guide reads the code, then takes you through it a step at a time; \
-                 at each step you comment, or ask it about what you see.",
-            ).color(Color::Muted))
-            .child(text("~/proj the uncommitted changes · ~/proj the branch feature/x against main · ~/proj how src/parser.rs works").size(12).color(Color::Dim))
-            .child(div().fill(Color::Surface).border(Color::Border).round(6).pad(12, 8).child(Node::Field { id: WHAT.into(), placeholder: "~/folder and what to review".into() }));
-        let page = match (&self.able, &self.failed) {
-            (false, _) => page.child(text("The review needs your models, tau's tools and your files.").color(Color::Danger)),
-            (_, Some(failed)) => page.child(text(failed.clone()).color(Color::Danger)),
-            _ => page,
-        };
+            .child(text("Ask for a review in a chat (\"walk me through my uncommitted changes in ~/proj\"): it opens one here.").color(Color::Muted));
         div().grow().center().child(page).into()
     }
 
