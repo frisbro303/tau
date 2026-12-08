@@ -540,6 +540,23 @@ impl Tutor {
         }
         let marking = self.marking();
         let writing: BTreeSet<String> = self.writer.jobs().iter().map(|job| prepared_key(&job.folder, &job.key)).collect();
+        let mut stale = vec![];
+        for course in &self.courses {
+            let Some(files) = self.listed.get(&course.folder) else { continue };
+            for concept in &course.concepts {
+                let key = prepared_key(&course.folder, &concept.id);
+                let written = self.prepared.get(&key).and_then(|card| card.id.strip_prefix('w')?.parse::<u64>().ok());
+                let edited = files.iter().find(|(name, _)| *name == format!("{}.json", concept.lesson)).map(|(_, modified)| *modified);
+                if let (Some(written), Some(edited)) = (written, edited)
+                    && edited > written
+                {
+                    stale.push(key);
+                }
+            }
+        }
+        for key in stale {
+            self.prepared.remove(&key);
+        }
         let mut asks = vec![];
         for course in &self.courses {
             for concept in course.concepts.iter().filter(|concept| course.seen(concept)) {

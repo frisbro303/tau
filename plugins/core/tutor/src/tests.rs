@@ -696,6 +696,40 @@ fn a_question_is_written_ahead_for_a_concepts_next_review_and_asked_then() {
     assert!(tutor.prepared.is_empty(), "used up");
 }
 
+#[test]
+fn a_question_written_before_its_card_was_changed_is_written_again() {
+    let mut tutor = opened(vec![Grant::Models]);
+    tutor.update(Msg::Pressed(format!("study:{FOLDER}")), 0);
+    tutor.update(Msg::Pressed("on".into()), 0);
+    write(&mut tutor, "commutative");
+    shortcut(&mut tutor, "cmd-enter");
+    shortcut(&mut tutor, "escape");
+    marks(&mut tutor, r#"{"marks": [], "verdict": "No.", "score": 10}"#);
+    tutor.update(Msg::Agent(crate::writer::WRITER, Heard::Text(r#"{"q": "Group operations satisfy $(a b) c = …$", "steps": [], "a": "$a (b c)$", "points": []}"#.into())), 0);
+    tutor.update(Msg::Agent(crate::writer::WRITER, Heard::Done { left: vec![] }), 0);
+    assert_eq!(tutor.prepared.len(), 1);
+    let written = NOON as u64 * 1000;
+    let mut listing: Vec<File> = files().iter().map(|(name, _)| file(name, 1)).collect();
+    listing.iter_mut().filter(|file| file.name == "group.json").for_each(|file| file.modified = written - 60_000);
+    let same = tutor.update(Msg::Listed { path: FOLDER.into(), files: Ok(listing.clone()) }, 0);
+    for cmd in same.into_iter().filter_map(|cmd| if let Cmd::Read(path) = cmd { Some(path) } else { None }) {
+        let name = cmd.rsplit('/').next().unwrap().to_string();
+        let text = files().into_iter().find(|(n, _)| *n == name).unwrap().1;
+        tutor.update(Msg::Read { path: cmd, text: Ok(text) }, 0);
+    }
+    assert_eq!(tutor.prepared.len(), 1, "the card unchanged since: kept");
+    listing.iter_mut().filter(|file| file.name == "group.json").for_each(|file| file.modified = written + 60_000);
+    let changed = tutor.update(Msg::Listed { path: FOLDER.into(), files: Ok(listing) }, 0);
+    let mut out = vec![];
+    for cmd in changed.into_iter().filter_map(|cmd| if let Cmd::Read(path) = cmd { Some(path) } else { None }) {
+        let name = cmd.rsplit('/').next().unwrap().to_string();
+        let text = files().into_iter().find(|(n, _)| *n == name).unwrap().1;
+        out.extend(tutor.update(Msg::Read { path: cmd, text: Ok(text) }, 0));
+    }
+    assert!(!tutor.save().unwrap().contains("(a b) c"), "written before the card changed: dropped");
+    assert!(out.iter().any(|cmd| matches!(cmd, Cmd::Agent(crate::writer::WRITER, Command::Run(_)))), "and written again");
+}
+
 /// Every course in `TUTOR` (`~/.tau/tutor` say), read as the tutor reads it: what's wrong, said.
 #[test]
 #[ignore = "it reads the user's courses"]

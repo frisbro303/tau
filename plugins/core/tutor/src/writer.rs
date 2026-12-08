@@ -20,6 +20,7 @@ Decide how much to change it:
 - After a weak answer, aim at what the grader found missing or wrong: the step skipped, the condition forgotten, the idea it was confused with. Ask it so that exactly that has to be got right this time, without saying what it was. After strong ones, a harder variant is fine, at most a step harder.
 - Keep its kind: a recall card stays a short recall, a problem stays a problem, an explanation stays an explanation.
 - It must be answerable from the slide and what's standard, in a few lines. One question, one task: no "and explain why". It makes sense alone: never refer to the slide, the course, concepts, a source or earlier questions.
+- Ask for exact answers: a closed form, a fraction, an expression in $e$, $pi$ or $Phi$. Never ask for a decimal value or a numerical approximation, nor put one in the answer or the points; arithmetic is not what's being learned. Choose numbers that make a comparison exact where one is needed ($u = e^(-1)$ against $alpha = e^(-3\/2)$, not $u = 0.3$).
 - Be correct. Work the answer and every step yourself; a wrong reference teaches the wrong thing.
 
 Reply with only a JSON object, nothing else:
