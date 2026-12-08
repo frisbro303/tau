@@ -12,7 +12,7 @@ pub use ui::*;
 // - Never rename or remove: add, and deprecate what's replaced.
 // - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
 // - Both sides skip what they can't read: plugins a message, tau a command.
-pub const PROTOCOL: &str = "1.2";
+pub const PROTOCOL: &str = "1.3";
 
 pub fn compatible(theirs: &str) -> bool {
     theirs.split('.').next() == PROTOCOL.split('.').next()
@@ -146,6 +146,7 @@ pub enum Scroll {
     PageUp,
     PageDown,
     End,
+    Top,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

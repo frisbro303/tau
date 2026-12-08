@@ -124,6 +124,10 @@ impl Tau {
                     Scroll::Down => screen.scroll_by(-px(60.)),
                     Scroll::PageUp => screen.scroll_by(page),
                     Scroll::PageDown => screen.scroll_by(-page),
+                    Scroll::Top => {
+                        screen.pinned = false;
+                        screen.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    }
                     Scroll::End => {
                         screen.scroll.scroll_to_bottom();
                         screen.ending = true;
