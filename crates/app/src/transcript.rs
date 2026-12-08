@@ -10,8 +10,8 @@ use gpui::{
 struct Slot {
     top: Pixels,
     height: Pixels,
-    settled: bool,
     growing: bool,
+    laid: bool,
 }
 
 impl Slot {
@@ -71,14 +71,20 @@ impl Layout {
         self.0.borrow_mut().anchor = None;
     }
 
+    /// How tall it's to be kept, not drawn: laid out before and out of view.
     pub fn skipped(&self, ix: usize, from: Pixels, view: Pixels) -> Option<Pixels> {
         let inner = self.0.borrow();
-        let slot = inner.slots.get(ix)?;
+        let slot = inner.slots.get(ix).filter(|slot| slot.laid)?;
         let end = inner.slots.last()?;
         let end = end.top + end.height;
         let near = |top: Pixels, bottom: Pixels| slot.top + slot.height >= top && slot.top <= bottom;
         let shown = view <= px(0.) || near(from - view, from + view * 2.) || near(end - view * 2., end);
-        (slot.settled && !shown).then_some(slot.height)
+        (!slot.growing && !shown).then_some(slot.height)
+    }
+
+    /// How tall it was laid out, if it has been.
+    pub fn laid(&self, ix: usize) -> Option<Pixels> {
+        self.0.borrow().slots.get(ix).filter(|slot| slot.laid).map(|slot| slot.height)
     }
 
     pub fn column(&self, items: Vec<Item>, scroll: &ScrollHandle) -> Column {
@@ -89,7 +95,6 @@ impl Layout {
 pub struct Item {
     pub content: AnyElement,
     pub skipped: bool,
-    pub settled: bool,
     pub growing: bool,
 }
 
@@ -142,7 +147,7 @@ impl Element for Column {
         let slots: Vec<Slot> = places
             .iter()
             .zip(&self.items)
-            .map(|(place, item)| Slot { top: place.top() - bounds.top(), height: place.size.height, settled: item.settled, growing: item.growing })
+            .map(|(place, item)| Slot { top: place.top() - bounds.top(), height: place.size.height, growing: item.growing, laid: true })
             .collect();
         let mut correction = px(0.);
         {
@@ -211,7 +216,7 @@ mod tests {
             let items = self
                 .heights
                 .iter()
-                .map(|height| Item { content: div().flex_none().h(px(*height)).into_any_element(), skipped: false, settled: true, growing: false })
+                .map(|height| Item { content: div().flex_none().h(px(*height)).into_any_element(), skipped: false, growing: false })
                 .collect();
             let column = self.layout.column(items, &self.scroll);
             div().w(px(200.)).h(px(100.)).child(div().id("scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(column))

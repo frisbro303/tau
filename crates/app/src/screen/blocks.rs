@@ -24,23 +24,35 @@ impl Tau {
         let this = &*self;
         let screen = &this.screens[&at];
         let blocks = this.tree.get(at).map(|instance| instance.blocks()).unwrap_or_default();
+        let room = if view > px(0.) { view } else { window.viewport_size().height } * 2.;
+        let guess = |node: &Node| px(estimate(node, width));
+        let mut below = px(0.);
+        let tail = blocks
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(ix, block)| {
+                below += screen.transcript.laid(*ix).unwrap_or_else(|| guess(&block.node));
+                below > room
+            })
+            .map_or(0, |(ix, _)| ix);
         let items = blocks
             .iter()
             .enumerate()
             .map(|(ix, block)| {
                 let busy = block.growing;
-                let skipped = (!busy && !screen.pinned).then(|| screen.transcript.skipped(ix, from, view)).flatten();
-                let (content, settled) = match skipped {
-                    Some(height) => (div().h(height).into_any_element(), true),
+                let unseen = (ix < tail && screen.transcript.laid(ix).is_none()).then(|| guess(&block.node));
+                let skipped = (!busy).then(|| screen.transcript.skipped(ix, from, view).or(unseen)).flatten();
+                let content = match skipped {
+                    Some(height) => div().h(height).into_any_element(),
                     None => {
                         crate::typeset::take_pending();
                         let content = draw(this, &block.node, &mut Place::new(at, screen.slots[&block.id], busy), width, &theme, window, cx);
-                        let waiting = crate::typeset::take_pending();
-                        pending |= waiting;
-                        (content, !waiting && !busy)
+                        pending |= crate::typeset::take_pending();
+                        content
                     }
                 };
-                crate::transcript::Item { content, skipped: skipped.is_some(), settled, growing: busy }
+                crate::transcript::Item { content, skipped: skipped.is_some(), growing: busy }
             })
             .collect();
         let empty = empty.filter(|_| blocks.is_empty()).map(|empty| {
@@ -101,4 +113,26 @@ pub(super) fn placed<'a>(node: &'a Node, children: &mut Vec<String>, blocks: &mu
         Node::Div(div) => div.children.iter().for_each(|child| placed(child, children, blocks)),
         _ => {}
     }
+}
+
+/// How tall a block not yet drawn might be, from how much text is in it.
+fn estimate(node: &Node, width: f32) -> f32 {
+    let zoom = crate::zoom::get();
+    let per_line = (width / (7.5 * zoom)).max(10.);
+    let mut lines = 0.;
+    let mut count = |text: &str| {
+        for line in text.lines() {
+            lines += (line.chars().count() as f32 / per_line).ceil().max(1.);
+        }
+    };
+    fn walk(node: &Node, count: &mut dyn FnMut(&str)) {
+        match node {
+            Node::Text(text) => count(&text.text),
+            Node::Typst { source, .. } => count(source),
+            Node::Div(div) => div.children.iter().for_each(|child| walk(child, count)),
+            _ => count(""),
+        }
+    }
+    walk(node, &mut count);
+    lines * 21. * zoom + 12. * zoom
 }
