@@ -114,17 +114,60 @@ struct Label {
     behind: Option<Hsla>,
 }
 
-fn label(label: Label, ui: &SharedString, window: &mut Window, cx: &mut gpui::App) {
+struct Placed {
+    shaped: gpui::ShapedLine,
+    origin: (f32, f32),
+    width: f32,
+    line: f32,
+    behind: Option<Hsla>,
+}
+
+impl Placed {
+    fn overlaps(&self, other: &Placed) -> bool {
+        let gap = 4.;
+        let (a0, a1) = ((self.origin.0 - gap, self.origin.1), (self.origin.0 + self.width + gap, self.origin.1 + self.line));
+        let (b0, b1) = ((other.origin.0 - gap, other.origin.1), (other.origin.0 + other.width + gap, other.origin.1 + other.line));
+        a0.0 < b1.0 && b0.0 < a1.0 && a0.1 < b1.1 && b0.1 < a1.1
+    }
+}
+
+fn shape(label: Label, ui: &SharedString, window: &mut Window) -> Placed {
     let run = TextRun { len: label.text.len(), font: font(ui.clone()), color: label.color, background_color: None, underline: None, strikethrough: None };
     let shaped = window.text_system().shape_line(label.text, gpui::px(label.size), &[run], None);
     let width = f32::from(shaped.width);
     let line = label.size * 1.3;
     let origin = (label.at.0 - width / 2., label.at.1 - line / 2.);
-    if let Some(behind) = label.behind {
-        let bounds = Bounds::new(point(gpui::px(origin.0 - 4.), gpui::px(origin.1)), size(gpui::px(width + 8.), gpui::px(line)));
-        window.paint_quad(quad(bounds, gpui::px(4.), behind, gpui::px(0.), behind, BorderStyle::Solid));
+    Placed { shaped, origin, width, line, behind: label.behind }
+}
+
+fn place(label: Label, ui: &SharedString, placed: &mut Vec<Placed>, window: &mut Window) {
+    let new = shape(label, ui, window);
+    if !placed.iter().any(|had| had.overlaps(&new)) {
+        placed.push(new);
     }
-    shaped.paint(point(gpui::px(origin.0), gpui::px(origin.1)), gpui::px(line), window, cx).ok();
+}
+
+fn paint_labels(placed: Vec<Placed>, window: &mut Window, cx: &mut gpui::App) {
+    for label in placed {
+        if let Some(behind) = label.behind {
+            let bounds = Bounds::new(point(gpui::px(label.origin.0 - 4.), gpui::px(label.origin.1)), size(gpui::px(label.width + 8.), gpui::px(label.line)));
+            window.paint_quad(quad(bounds, gpui::px(4.), behind, gpui::px(0.), behind, BorderStyle::Solid));
+        }
+        label.shaped.paint(point(gpui::px(label.origin.0), gpui::px(label.origin.1)), gpui::px(label.line), window, cx).ok();
+    }
+}
+
+fn parents(graph: &Graph) -> Vec<Option<usize>> {
+    let areas = &graph.areas;
+    (0..areas.len())
+        .map(|i| {
+            let a = &areas[i];
+            (0..areas.len())
+                .filter(|&j| j != i && (areas[j].r > a.r || (areas[j].r == a.r && j < i)))
+                .filter(|&j| ((areas[j].x - a.x).powi(2) + (areas[j].y - a.y).powi(2)).sqrt() + a.r <= areas[j].r * 1.001 + 1e-3)
+                .min_by(|&p, &q| areas[p].r.total_cmp(&areas[q].r))
+        })
+        .collect()
 }
 
 struct Colors {
@@ -236,33 +279,48 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
                 window.paint_quad(circle(x, y, r + 5., faint(colors.accent, 0.), 2., colors.accent));
             }
         }
-        for (i, (area, c)) in graph.areas.iter().zip(&colors.areas).enumerate() {
+        let frame = graph.frame.filter(|&i| i < graph.areas.len());
+        let up = parents(graph);
+        let mut placed: Vec<Placed> = vec![];
+        if let Some(dot) = focus.map(|i| &graph.dots[i]).filter(|dot| !dot.name.is_empty()) {
+            let (x, y) = fit.at(&view, dot.x, dot.y);
+            let r = (dot.r * s).max(2.5);
+            let size = 13. * zoom;
+            place(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+        }
+        if let Some(i) = marked {
+            let area = &graph.areas[i];
             let (x, y) = fit.at(&view, area.x, area.y);
             let r = area.r * s;
             let size = [17., 14., 12., 11.][usize::from(area.level).min(3)] * zoom;
-            if Some(i) == marked {
-                let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
-                label(Label { text: area.name.clone().into(), at, size: size.max(13. * zoom), color: colors.text, behind: Some(colors.behind) }, &colors.ui, window, cx);
-                continue;
-            }
+            let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
+            place(Label { text: area.name.clone().into(), at, size: size.max(13. * zoom), color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+        }
+        let mut level: Vec<usize> = (0..graph.areas.len()).filter(|&i| Some(i) != marked && up[i] == frame).collect();
+        level.sort_by(|&a, &b| graph.areas[b].r.total_cmp(&graph.areas[a].r));
+        for i in level {
+            let (area, c) = (&graph.areas[i], colors.areas[i]);
+            let (x, y) = fit.at(&view, area.x, area.y);
+            let r = area.r * s;
+            let size = [17., 14., 12., 11.][usize::from(area.level).min(3)] * zoom;
             if r < size * 2.5 {
                 continue;
             }
-            let c = if area.level == 0 { colors.text } else { faint(*c, 0.9) };
+            let c = if area.level == 0 { colors.text } else { faint(c, 0.9) };
             let c = if near.is_empty() { c } else { faint(c, 0.5) };
-            label(Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: None }, &colors.ui, window, cx);
+            place(Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
         }
         for (i, dot) in graph.dots.iter().enumerate() {
             let shown = Some(i) == hover || Some(i) == selected || near.contains(&i) || (focus.is_none() && dot.named);
-            if !shown || dot.name.is_empty() {
+            if !shown || dot.name.is_empty() || Some(i) == focus {
                 continue;
             }
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
-            let size = if Some(i) == focus { 13. } else { 11.5 } * zoom;
-            let color = if Some(i) == focus { colors.text } else { colors.muted };
-            label(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color, behind: Some(colors.behind) }, &colors.ui, window, cx);
+            let size = 11.5 * zoom;
+            place(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.muted, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
         }
+        paint_labels(placed, window, cx);
     });
     listen(graph, key, fit, hitbox, window);
 }

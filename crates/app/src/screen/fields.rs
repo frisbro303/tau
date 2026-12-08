@@ -15,6 +15,7 @@ impl Tau {
         let mut wanted = vec![];
         fields_in(&node, &mut wanted);
         let mut had = vec![];
+        let first = self.screen(at, cx).laid.is_none();
         if let Some(laid) = &self.screen(at, cx).laid {
             fields_in(laid, &mut had);
         }
@@ -43,7 +44,7 @@ impl Tau {
             screen.focus_order.push(id.to_string());
         }
         let now = screen.focus_order.last().cloned();
-        if !self.tree.is_shown(at) || now == before {
+        if !self.tree.is_shown(at) || (now == before && !first) {
             return;
         }
         let root = at == self.tree.root();
