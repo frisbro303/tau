@@ -42,7 +42,7 @@ Reply with only a JSON object, nothing else:
 - score: the number, 0 to 100.
 - uses: the prerequisites used, each by its id as given and scored 0 to 100 on the same scale; [] if none.
 
-Write the notes, verdict and feedback in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x); letters side by side are one name, so write $a b$ for a product. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\."#;
+Write the notes, verdict and feedback in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x); letters side by side are one name, so write $a b$ for a product. A sub- or superscript that's a letter, name or string takes a ( right after it into the script: $f_i(x)$ sets (x) small beside the i, so leave a space before the arguments: $f_i (x)$, $Z_mu (u)$, $x_"max" (t)$; a number or a script in parentheses needs none: $f_1(x)$, $L^(-1)(u, v)$. A prime goes before the subscript, $f'_e (t)$, since $f_e'$ primes the e. A script of more than one symbol goes in parentheses: $p_(u v)$, $e^(-beta t)$. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\."#;
 
 /// What the grader made of the work: its marks, by what they're on, and what it says.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

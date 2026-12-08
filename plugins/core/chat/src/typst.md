@@ -18,3 +18,6 @@ Code goes in `backticks` or ```rust fenced blocks```. To show a fence inside a f
 Math is Typst's, not LaTeX: $x_i^2$ in a line, $ sum_(i=1)^n x_i $ (spaces inside) on its own line.
 - No backslash commands or braces: frac(a, b), sqrt(x), overline(x), alpha, bb(E), RR, sum_(i=1)^n, times, dot, <=, !=, ->, approx, infinity.
 - Letters side by side are one name, and an unknown name is an error: write $a b$ for a product, $dif x$ for dx, and quote words: $"loss"$, $x_"max"$.
+- A sub- or superscript that's a letter, name or "string" takes a ( right after it into the script: $f_i(x)$ sets (x) small beside the i. Leave a space before the arguments: $f_i (x)$, $Z_mu (u)$, $e^x (t)$, $x_"max" (t)$. A number or a script in parentheses needs none: $f_1(x)$, $L^(-1)(u, v)$.
+- A prime goes before the subscript: $f'_e (t)$, since $f_e'$ primes the e.
+- A script of more than one symbol goes in parentheses: $p_(u v)$, $e^(-beta t)$.

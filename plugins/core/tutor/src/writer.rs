@@ -29,7 +29,7 @@ Reply with only a JSON object, nothing else:
 - steps: for a problem, 2 to 5 hints, each one move; otherwise [].
 - points: for a problem or an explanation, 2 to 4 things a full answer must make, each checkable; for a recall question, [].
 
-Write each string in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x), sum_(i=1)^n; letters side by side are one name, so write $a b$ for a product, and quote words in math: $x_"max"$. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\."#;
+Write each string in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x), sum_(i=1)^n; letters side by side are one name, so write $a b$ for a product, and quote words in math: $x_"max"$. A sub- or superscript that's a letter, name or string takes a ( right after it into the script: $f_i(x)$ sets (x) small beside the i, so leave a space before the arguments: $f_i (x)$, $Z_mu (u)$, $x_"max" (t)$; a number or a script in parentheses needs none: $f_1(x)$, $L^(-1)(u, v)$. A prime goes before the subscript, $f'_e (t)$, since $f_e'$ primes the e. A script of more than one symbol goes in parentheses: $p_(u v)$, $e^(-beta t)$. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\."#;
 
 pub fn declared() -> Agent {
     Agent { id: WRITER, setup: Setup { instructions: WRITING.into(), tools: Some(vec![]), approve: false } }
