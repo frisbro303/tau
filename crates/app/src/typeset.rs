@@ -43,7 +43,12 @@ pub struct Page {
     pub zoom_x100: u32,
     pub glyphs: Arc<Vec<Glyph>>,
     pub links: Arc<Vec<Link>>,
+    /// How far down its first line's baseline is, if it marked it.
+    pub baseline: Option<f32>,
 }
+
+/// Put after inline math, unseen and taking no room, to find its baseline by.
+const BASELINE: &str = "tauBaselineMark";
 
 /// A glyph on the page: its box (in pixels from the page's top left), the text it
 /// stands for, and which line it's on (counted down the page).
@@ -449,7 +454,12 @@ pub fn math(source: &str, root: Option<&str>, size: f32, color: Hsla, scale: f32
         Some(Err(_)) => None,
         None => {
             if state.asked.insert(key, ()).is_none() {
-                let job = Job { key, slot: format!("math-{key}"), source: source.to_string(), look, root: root.map(Into::into) };
+                let display = source.strip_prefix('$').and_then(|inner| inner.strip_suffix('$')).is_some_and(|inner| inner.starts_with(char::is_whitespace) && inner.ends_with(char::is_whitespace));
+                let source = match display {
+                    true => source.to_string(),
+                    false => format!("{source}#box(width: 0pt, text(fill: rgb(0, 0, 0, 0))[{BASELINE}])"),
+                };
+                let job = Job { key, slot: format!("math-{key}"), source, look, root: root.map(Into::into) };
                 state.send.get_or_insert_with(start).send(job).ok();
             }
             None
@@ -662,8 +672,8 @@ mod world {
                 images.push((std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])), rows as f32 * zoom / scale));
             }
             let size = page.frame.size();
-            let (mut glyphs, mut links) = (vec![], vec![]);
-            walk(&page.frame, Transform::identity(), &mut glyphs, &mut links);
+            let (mut glyphs, mut links, mut baseline) = (vec![], vec![], None);
+            walk(&page.frame, Transform::identity(), &mut glyphs, &mut links, &mut baseline);
             for g in &mut glyphs {
                 (g.x, g.y, g.w, g.h) = (g.x * zoom, g.y * zoom, g.w * zoom, g.h * zoom);
             }
@@ -677,6 +687,7 @@ mod world {
                 zoom_x100: (zoom * 100.).round() as u32,
                 glyphs: std::sync::Arc::new(in_reading_order(glyphs)),
                 links: std::sync::Arc::new(links),
+                baseline: baseline.map(|y: f64| y as f32 * zoom),
             })
         }
     }
@@ -737,11 +748,14 @@ mod world {
     }
 
     /// The glyphs and links in `frame`, placed by `ts`.
-    fn walk(frame: &Frame, ts: Transform, glyphs: &mut Vec<Glyph>, links: &mut Vec<Link>) {
+    fn walk(frame: &Frame, ts: Transform, glyphs: &mut Vec<Glyph>, links: &mut Vec<Link>, baseline: &mut Option<f64>) {
         for (at, item) in frame.items() {
             let here = ts.pre_concat(Transform::translate(at.x, at.y));
             match item {
-                FrameItem::Group(group) => walk(&group.frame, here.pre_concat(group.transform), glyphs, links),
+                FrameItem::Group(group) => walk(&group.frame, here.pre_concat(group.transform), glyphs, links, baseline),
+                FrameItem::Text(text) if text.text.as_str() == super::BASELINE => {
+                    baseline.get_or_insert(Point::zero().transform(here).y.to_pt());
+                }
                 FrameItem::Text(text) => {
                     let size = text.size.to_pt();
                     let mut x = 0.;

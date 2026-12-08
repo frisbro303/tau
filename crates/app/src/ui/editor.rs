@@ -184,6 +184,7 @@ struct Plan {
     runs: Vec<TextRun>,
     size: Pixels,
     line_height: Pixels,
+    plain: Pixels,
     pieces: Vec<Piece>,
     pictures: Vec<Picture>,
 }
@@ -198,11 +199,49 @@ struct Shaped {
     line: WrappedLine,
     pieces: Vec<Piece>,
     pictures: Vec<Picture>,
+    hang: Pixels,
 }
 
 impl Shaped {
     fn height(&self) -> Pixels {
         self.line_height * (self.line.wrap_boundaries().len() + 1) as f32
+    }
+
+    /// Where what's shown at `at` is drawn: rows after the first moved in by `hang`.
+    fn place(&self, at: usize) -> Option<Point<Pixels>> {
+        let within = self.line.position_for_index(at, self.line_height)?;
+        Some(if within.y >= self.line_height { point(within.x + self.hang, within.y) } else { within })
+    }
+
+    /// What's shown nearest `at`.
+    fn index_for(&self, at: Point<Pixels>) -> usize {
+        let at = if at.y >= self.line_height { point((at.x - self.hang).max(px(0.)), at.y) } else { point(at.x.max(px(0.)), at.y) };
+        self.line.closest_index_for_position(at, self.line_height).unwrap_or_else(|at| at)
+    }
+
+    /// Where the baseline is, down from the top of a row.
+    fn baseline(&self) -> Pixels {
+        let layout = &self.line.unwrapped_layout;
+        (self.line_height - layout.ascent - layout.descent) / 2. + layout.ascent
+    }
+
+    fn paint(&self, at: Point<Pixels>, background: bool, window: &mut Window, cx: &mut App) {
+        let first = Bounds::new(point(px(-1e5), at.y), size(px(2e5), self.line_height));
+        let rest = Bounds::new(point(px(-1e5), at.y + self.line_height), size(px(2e5), px(1e7)));
+        let draw = |at: Point<Pixels>, mask: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+                if background {
+                    self.line.paint_background(at, self.line_height, TextAlign::Left, None, window, cx).ok();
+                } else {
+                    self.line.paint(at, self.line_height, TextAlign::Left, None, window, cx).ok();
+                }
+            });
+        };
+        if self.hang == px(0.) || self.line.wrap_boundaries().is_empty() {
+            return draw(at, Bounds::new(point(px(-1e5), px(-1e7)), size(px(2e5), px(2e7))), window, cx);
+        }
+        draw(at, first, window, cx);
+        draw(point(at.x + self.hang, at.y), rest, window, cx);
     }
 
     /// Where `at` (in the text) is shown, on this line.
@@ -252,7 +291,7 @@ impl Laid {
     /// Where `at` is drawn, in the text's own coordinates, and how tall its line is.
     fn position(&self, at: usize) -> Option<(Point<Pixels>, Pixels)> {
         let line = self.line_of(at)?;
-        let within = line.line.position_for_index(line.shown_at(at), line.line_height)?;
+        let within = line.place(line.shown_at(at))?;
         Some((point(within.x, line.top + within.y), line.line_height))
     }
 
@@ -272,7 +311,7 @@ impl Laid {
         let ix = self.lines.partition_point(|line| line.top <= at.y).saturating_sub(1);
         let Some(line) = self.lines.get(ix) else { return 0 };
         let y = (at.y - line.top).clamp(px(0.), line.height() - px(1.));
-        let within = line.line.closest_index_for_position(point(at.x.max(px(0.)), y), line.line_height).unwrap_or_else(|at| at);
+        let within = line.index_for(point(at.x, y));
         source_at(&line.pieces, within.min(line.line.len())).clamp(line.start, line.end)
     }
 
@@ -972,24 +1011,68 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
     text_piece(at, end, &mut shown, &mut runs, &mut pieces);
     let size = size.map_or(base.size, |size| px(f32::from(size)) * base.scale);
     let tallest = pictures.iter().map(|picture| px(picture.page.height)).fold(px(0.), Pixels::max);
-    let line_height = (base.line_height * (size / base.size)).max(tallest);
-    Plan { start, end, shown: shown.into(), runs, line_height, size, pieces, pictures }
+    let plain = base.line_height * (size / base.size);
+    let line_height = plain.max(tallest);
+    Plan { start, end, shown: shown.into(), runs, line_height, plain, size, pieces, pictures }
 }
 
-/// Each line, shaped and wrapped at `width`, under the one before.
+/// Each line, shaped and wrapped at `width`, under the one before: what wraps hangs in, under
+/// where its words begin (past its indent and its list marker), and math sits on its baseline.
 fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shaped> {
     let mut top = px(0.);
+    let wrapped = |plan: &Plan, width: Pixels| {
+        let shaped = window.text_system().shape_text(plan.shown.clone(), plan.size, &plan.runs, Some(width.max(px(20.))), None);
+        shaped.ok().and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0))).unwrap_or_default()
+    };
     plans
         .iter()
         .map(|plan| {
-            let shaped = window.text_system().shape_text(plan.shown.clone(), plan.size, &plan.runs, Some(width.max(px(20.))), None);
-            let line = shaped.ok().and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0))).unwrap_or_default();
-            let laid =
-                Shaped { start: plan.start, end: plan.end, top, size: plan.size, line_height: plan.line_height, line, pieces: plan.pieces.clone(), pictures: plan.pictures.clone() };
+            let mut line = wrapped(plan, width);
+            let mut hang = px(0.);
+            if !line.wrap_boundaries().is_empty() {
+                hang = line.unwrapped_layout.x_for_index(words_begin(&plan.shown)).min(width / 2.);
+                if hang > px(0.) {
+                    line = wrapped(plan, width - hang);
+                }
+            }
+            let (ascent, descent) = (line.unwrapped_layout.ascent, line.unwrapped_layout.descent);
+            let mut line_height = plan.line_height;
+            if plan.pictures.iter().any(|picture| picture.page.baseline.is_some()) {
+                let tallest = plan.pictures.iter().filter(|picture| picture.page.baseline.is_none()).map(|picture| px(picture.page.height)).fold(plan.plain, Pixels::max);
+                let above = plan.pictures.iter().filter_map(|picture| picture.page.baseline).map(px).fold(px(0.), Pixels::max);
+                let below = plan.pictures.iter().filter_map(|picture| Some(px(picture.page.height - picture.page.baseline?))).fold(px(0.), Pixels::max);
+                line_height = tallest.max(above * 2. - ascent + descent).max(below * 2. + ascent - descent);
+            }
+            let laid = Shaped {
+                start: plan.start,
+                end: plan.end,
+                top,
+                size: plan.size,
+                line_height,
+                line,
+                pieces: plan.pieces.clone(),
+                pictures: plan.pictures.clone(),
+                hang,
+            };
             top += laid.height();
             laid
         })
         .collect()
+}
+
+/// Where a line's words begin, as shown: past its indent and a list marker.
+fn words_begin(shown: &str) -> usize {
+    let indent = shown.len() - shown.trim_start().len();
+    let rest = &shown[indent..];
+    let numbered = rest.find(|c: char| !c.is_ascii_digit()).filter(|&at| at > 0 && rest[at..].starts_with(['.', ')'])).map(|at| at + 1);
+    let marker = ["•", "‣", "–", "-", "+", "*"].iter().find(|marker| rest.starts_with(**marker)).map(|marker| marker.len()).or(numbered);
+    match marker {
+        Some(len) if rest[len..].starts_with(char::is_whitespace) => {
+            let after = &rest[len..];
+            indent + len + (after.len() - after.trim_start().len())
+        }
+        _ => indent,
+    }
 }
 
 /// How wide the text is in `width`, and how far in from its left.
@@ -1078,12 +1161,12 @@ impl Element for EditorElement {
             let (from, to) = (editor.selected.start, editor.selected.end);
             let mut quads = vec![];
             for line in laid.lines.iter().filter(|line| line.start <= to && from <= line.end) {
-                let place = |at: usize| line.line.position_for_index(line.shown_at(at.clamp(line.start, line.end)), line.line_height).unwrap_or_default();
+                let place = |at: usize| line.place(line.shown_at(at.clamp(line.start, line.end))).unwrap_or_default();
                 let (a, b) = (place(from), place(to));
                 let rows = ((b.y - a.y) / line.line_height).round() as usize;
                 for row in 0..=rows {
                     let y = line.top + a.y + line.line_height * row as f32;
-                    let left = if row == 0 { a.x } else { px(0.) };
+                    let left = if row == 0 { a.x } else { line.hang };
                     let right = if row == rows && to <= line.end { b.x } else { width };
                     let corners = (origin + point(left, y), origin + point(right.max(left + px(4.)), y + line.line_height));
                     quads.push(fill(Bounds::from_corners(corners.0, corners.1), theme.selection));
@@ -1139,18 +1222,22 @@ impl Element for EditorElement {
         };
         for line in prepainted.lines.iter().filter(|line| visible(line)) {
             let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
-            line.line.paint_background(at, line.line_height, TextAlign::Left, None, window, cx).ok();
+            line.paint(at, true, window, cx);
         }
         for quad in prepainted.selection.drain(..) {
             window.paint_quad(quad);
         }
         for line in prepainted.lines.iter().filter(|line| visible(line)) {
             let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
-            line.line.paint(at, line.line_height, TextAlign::Left, None, window, cx).ok();
+            line.paint(at, false, window, cx);
             for picture in &line.pictures {
-                let Some(place) = line.line.position_for_index(picture.at, line.line_height) else { continue };
+                let Some(place) = line.place(picture.at) else { continue };
                 let (width, height) = (px(picture.page.width), px(picture.page.height));
-                let mut corner = at + place + point((picture.room - width) / 2., (line.line_height - height) / 2.);
+                let down = match picture.page.baseline {
+                    Some(baseline) => line.baseline() - px(baseline),
+                    None => (line.line_height - height) / 2.,
+                };
+                let mut corner = at + place + point((picture.room - width) / 2., down);
                 if picture.centred {
                     corner.x = at.x + ((column_width - width) / 2.).max(px(0.));
                 }
