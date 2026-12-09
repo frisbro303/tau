@@ -18,6 +18,7 @@ pub mod complete;
 pub mod look;
 mod opening;
 pub mod page;
+mod writing;
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -25,7 +26,7 @@ use std::ops::Range;
 use ai::{Answer, Part};
 use serde_json::{Value, json};
 use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Entry, Flags, Grant, Key, Look, Manifest, Mark, Message, Msg, Node, Problem, Style, To, Tool, View, div, text};
+use tau_protocol::{Cmd, Color, Entry, Flags, Grant, Key, Look, Manifest, Mark, Message, Msg, Node, Problem, Skill, Style, To, Tool, View, div, text};
 use tau_sdk::App;
 use typst_syntax::SyntaxNode;
 
@@ -126,7 +127,8 @@ impl App for Editor {
             }),
         };
         let command = Entry { id: "open".into(), name: "Open a file".into(), about: "in the editor".into(), keys: Some("cmd-o".into()), ..Entry::default() };
-        Manifest { commands: vec![command], tools: vec![open], ..tau_sdk::manifest("editor") }
+        let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
+        Manifest { commands: vec![command], tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
