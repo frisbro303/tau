@@ -58,13 +58,21 @@ impl Tree {
                 }
                 screen(self, cmd)
             }
-            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Edit { .. } | Cmd::Select { .. } | Cmd::Mark { .. } => screen(self, cmd),
+            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Edit { .. } | Cmd::Select { .. } => screen(self, cmd),
+            Cmd::Mark { id, mut marks } => {
+                for mark in &mut marks {
+                    if let tau_protocol::Look::Typeset { root: Some(root), .. } = &mut mark.look {
+                        *root = from_home(root);
+                    }
+                }
+                screen(self, Cmd::Mark { id, marks })
+            }
             Cmd::Check { tag, source, root } => {
-                let root = root.filter(|_| self.has(at, &Grant::Files));
+                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| from_home(&root));
                 screen(self, Cmd::Check { tag, source, root })
             }
             Cmd::Complete { tag, source, at: cursor, root } => {
-                let root = root.filter(|_| self.has(at, &Grant::Files));
+                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| from_home(&root));
                 screen(self, Cmd::Complete { tag, source, at: cursor, root })
             }
             Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
@@ -157,6 +165,13 @@ fn home(path: &str) -> std::path::PathBuf {
     match (path.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => path.into(),
+    }
+}
+
+fn from_home(path: &str) -> String {
+    match path {
+        "~" => std::env::home_dir().map_or(path.into(), |home| home.to_string_lossy().into_owned()),
+        _ => home(path).to_string_lossy().into_owned(),
     }
 }
 
