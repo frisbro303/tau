@@ -100,6 +100,21 @@ fn main() {
                 if typeset::take_dirty() && cx.update(|cx| cx.refresh_windows()).is_err() {
                     break;
                 }
+                let unused = typeset::unused();
+                if !unused.is_empty() {
+                    cx.update(|cx| {
+                        for handle in cx.windows() {
+                            handle
+                                .update(cx, |_, window, _| {
+                                    for image in &unused {
+                                        window.drop_image(image.clone()).ok();
+                                    }
+                                })
+                                .ok();
+                        }
+                    })
+                    .ok();
+                }
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
             }
         })

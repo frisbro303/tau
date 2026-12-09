@@ -115,6 +115,21 @@ struct State {
     current: HashMap<String, u64>,
     parsed: HashMap<String, (String, Vec<std::ops::Range<usize>>)>,
     send: Option<Sender<Job>>,
+    /// Math typeset for an editor, oldest first: only the newest MATHS are kept.
+    maths: VecDeque<u64>,
+    /// Every picture made, till the GPU's copy of it is let go.
+    drawn: Vec<Arc<RenderImage>>,
+}
+
+const MATHS: usize = 1024;
+
+/// The pictures nothing holds any more but this: their copies on the GPU are to be let go
+/// (`Window::drop_image`), or they'd stay there as long as tau runs.
+pub fn unused() -> Vec<Arc<RenderImage>> {
+    let mut state = state();
+    let (unused, kept) = std::mem::take(&mut state.drawn).into_iter().partition(|image| Arc::strong_count(image) == 1);
+    state.drawn = kept;
+    unused
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -433,7 +448,18 @@ fn start() -> Sender<Job> {
             for job in jobs.into_iter().rev() {
                 let done = world.typeset_in(&job.source, &job.look, job.root.clone());
                 let mut state = state();
+                if let Ok(page) = &done {
+                    state.drawn.extend(page.images.iter().map(|(image, _)| image.clone()));
+                }
                 state.asked.remove(&job.key);
+                if job.slot.starts_with("math-") {
+                    state.maths.push_back(job.key);
+                    while state.maths.len() > MATHS {
+                        let Some(oldest) = state.maths.pop_front() else { break };
+                        state.done.remove(&oldest);
+                        state.current.remove(&format!("math-{oldest}"));
+                    }
+                }
                 if let Some(old) = state.current.insert(job.slot, job.key)
                     && old != job.key
                 {
@@ -653,6 +679,10 @@ mod world {
     use typst::{Library, LibraryExt, World};
     use typst_layout::PagedDocument;
 
+    /// Typst's memos of what it's computed, kept for this many compiles unused: left alone, they're
+    /// never let go, and every version of a reply as it comes in adds its own.
+    const EVICT: usize = 30;
+
     use super::{BELOW, Glyph, Link, Look, Page, preamble, tm_theme};
 
     const SYSTEM_FONTS: &[&str] = &["/System/Library/Fonts/HelveticaNeue.ttc", "/System/Library/Fonts/Menlo.ttc"];
@@ -695,6 +725,7 @@ mod world {
             self.main = Source::new(id("/main.typ"), source.to_string());
             self.root = root;
             let compiled = typst::compile::<PagedDocument>(&*self);
+            typst::comemo::evict(EVICT);
             let (document, errors) = match compiled.output {
                 Ok(document) => (Some(document), Default::default()),
                 Err(errors) => (None, errors),
@@ -803,6 +834,7 @@ mod world {
         pub(super) fn compile(&mut self, main: &str) -> Result<PagedDocument, String> {
             self.main = Source::new(id("/main.typ"), main.to_string());
             let compiled = typst::compile::<PagedDocument>(&*self).output;
+            typst::comemo::evict(EVICT);
             compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))
         }
     }
