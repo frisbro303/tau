@@ -38,10 +38,10 @@ struct DeskView: View {
     @EnvironmentObject var tutor: Tutor
     @State private var settings = false
     @State private var browsing: Course?
-
     var body: some View {
-        DeskBody(sync: tutor.sync, settings: $settings, browsing: $browsing)
+        DeskBody(sync: tutor.sync, settings: $settings, browsing: $browsing, writing: $tutor.authoring)
             .sheet(isPresented: $settings) { SettingsView(sync: tutor.sync).environmentObject(tutor) }
+            .fullScreenCover(isPresented: $tutor.authoring) { AuthorView(author: tutor.author).environmentObject(tutor) }
             .sheet(item: Binding(get: { browsing.map { Browsed(course: $0) } }, set: { browsing = $0?.course })) { browsed in
                 SlidesList(course: browsed.course) { id in
                     browsing = nil
@@ -61,6 +61,7 @@ struct DeskBody: View {
     @ObservedObject var sync: Sync
     @Binding var settings: Bool
     @Binding var browsing: Course?
+    @Binding var writing: Bool
     @AppStorage("deskView") private var view = "map"
 
     var body: some View {
@@ -80,6 +81,7 @@ struct DeskBody: View {
                         .buttonStyle(Pill())
                         .disabled(sync.running)
                     }
+                    Button { writing = true } label: { Label("Write", systemImage: "square.and.pencil") }.buttonStyle(Pill())
                     Button { settings = true } label: { Image(systemName: "gearshape") }.buttonStyle(Pill())
                 }
                 today(due: due, fit: fit, unread: unread)

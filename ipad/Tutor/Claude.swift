@@ -24,9 +24,15 @@ enum Claude {
             "system": system,
             "messages": [["role": "user", "content": content]],
         ]
+        let json = try await call(key: key, body: body, timeout: 300)
+        let blocks = json["content"] as? [[String: Any]] ?? []
+        return blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
+    }
+
+    static func call(key: String, body: [String: Any], timeout: TimeInterval) async throws -> [String: Any] {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 300
+        request.timeoutInterval = timeout
         request.setValue(key, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -42,10 +48,7 @@ enum Claude {
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            if status == 200 {
-                let blocks = json?["content"] as? [[String: Any]] ?? []
-                return blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
-            }
+            if status == 200, let json { return json }
             let message = (json?["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
             let transient = status == 429 || status == 529 || status >= 500
             if transient && attempt < 4 {

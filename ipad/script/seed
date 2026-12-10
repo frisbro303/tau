@@ -4,7 +4,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 seed="$here/Seed"
 rm -rf "$seed"
 mkdir -p "$seed/tutor" "$seed/packages"
-rsync -aL --exclude '.*' --exclude '/*/sources/' --exclude '/*/problems.txt' "$HOME/.tau/tutor/" "$seed/tutor/"
+rsync -aL --exclude '.*' --exclude '/*/problems.txt' "$HOME/.tau/tutor/" "$seed/tutor/"
 for root in "$HOME/Library/Caches/typst/packages" "$HOME/Library/Application Support/typst/packages"; do
   [ -d "$root" ] && rsync -a --no-links --ignore-existing --exclude '.*' "$root/" "$seed/packages/"
 done

@@ -101,6 +101,40 @@ impl Doc {
         compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))
     }
 
+    pub fn check(&mut self, source: &str, root: Option<PathBuf>, packages: Option<PathBuf>) -> Vec<String> {
+        self.root = root;
+        self.packages = packages;
+        let look = Look { width: 600., size: 17., ink: "1d1d1f".into(), muted: "6e6e73".into(), accent: "2a5db0".into() };
+        let before = preamble(&look);
+        let skip = before.matches('\n').count();
+        self.main = Source::new(id("/main.typ"), format!("{before}{source}\n"));
+        let compiled = typst::compile::<PagedDocument>(&*self).output;
+        let errors = match compiled {
+            Ok(_) => vec![],
+            Err(errors) => errors
+                .iter()
+                .map(|error| {
+                    let mut said = String::new();
+                    if error.span.id() == Some(self.main.id())
+                        && let Some(range) = typst::WorldExt::range(&*self, error.span)
+                    {
+                        let line = self.main.text()[..range.start].matches('\n').count() + 1;
+                        said.push_str(&format!("line {}: ", line.saturating_sub(skip).max(1)));
+                    } else if let Some(file) = error.span.id() {
+                        said.push_str(&format!("in {}: ", file.vpath().get_without_slash()));
+                    }
+                    said.push_str(&error.message);
+                    for hint in &error.hints {
+                        said.push_str(&format!(" (hint: {})", hint.v));
+                    }
+                    said
+                })
+                .collect(),
+        };
+        typst::comemo::evict(EVICT);
+        errors
+    }
+
     fn package(&self, root: &VirtualRoot, path: &VirtualPath) -> FileResult<Bytes> {
         let VirtualRoot::Package(spec) = root else { return Err(FileError::NotFound(path.get_without_slash().into())) };
         let dir = self
@@ -223,6 +257,31 @@ pub unsafe extern "C" fn tt_typeset(
 }
 
 /// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string. What's returned is null when it
+/// typesets, else freed with `tt_free_string`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tt_check(source: *const c_char, root: *const c_char, packages: *const c_char) -> *mut c_char {
+    let source = unsafe { string(source) }.unwrap_or_default();
+    let root = unsafe { string(root) }.map(PathBuf::from);
+    let packages = unsafe { string(packages) }.map(PathBuf::from);
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| doc().lock().unwrap_or_else(|e| e.into_inner()).check(&source, root, packages)));
+    let errors = done.unwrap_or_else(|_| vec!["Typst panicked".into()]);
+    if errors.is_empty() {
+        return std::ptr::null_mut();
+    }
+    CString::new(errors.join("\n").replace('\0', " ")).unwrap_or_default().into_raw()
+}
+
+/// # Safety
+/// `text` came from `tt_check` and is freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tt_free_string(text: *mut c_char) {
+    if !text.is_null() {
+        drop(unsafe { CString::from_raw(text) });
+    }
+}
+
+/// # Safety
 /// `page` came from `tt_typeset` and is freed once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tt_free(page: TtPage) {
@@ -246,6 +305,14 @@ mod tests {
     fn math_typesets_to_a_png() {
         let page = Doc::default().typeset("= Title\n\nThe mean $overline(x) = 1/n sum_(i=1)^n x_i$.", &look(), None, None, 2.).unwrap();
         assert!(page.png.starts_with(b"\x89PNG") && page.height > 10.);
+    }
+
+    #[test]
+    fn a_check_says_the_line() {
+        let errors = Doc::default().check("fine\n\n#foo(1)", None, None);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].starts_with("line 3: "), "{errors:?}");
+        assert!(Doc::default().check("$x^2$", None, None).is_empty());
     }
 
     #[test]

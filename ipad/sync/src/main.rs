@@ -109,7 +109,7 @@ fn walk(dir: &Path, prefix: &str, depth: usize, skip: &dyn Fn(&str, usize) -> bo
 
 fn manifest() -> Value {
     let mut files = vec![];
-    let skip_course = |name: &str, depth: usize| depth == 1 && (name == "sources" || name == "problems.txt");
+    let skip_course = |name: &str, depth: usize| depth == 1 && name == "problems.txt";
     walk(&tutor(), "tutor", 0, &skip_course, &mut files);
     let mut seen = std::collections::BTreeSet::new();
     for root in package_roots() {
@@ -180,6 +180,61 @@ fn append(path: &str, body: &str) -> Result<usize, String> {
     let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| e.to_string())?;
     out.write_all(adding.as_bytes()).map_err(|e| e.to_string())?;
     Ok(count)
+}
+
+fn content(path: &str) -> Result<PathBuf, String> {
+    let rest = path.strip_prefix("tutor/").filter(|_| safe(path)).ok_or("not a course's file")?;
+    let (course, name) = rest.split_once('/').ok_or("not a course's file")?;
+    if LOGS.contains(&name) || name == "problems.txt" {
+        return Err(format!("{name} isn't written from the iPad"));
+    }
+    let folder = tutor().join(course);
+    let file = folder.join(name);
+    if file.ancestors().take_while(|dir| *dir != tutor()).any(|part| part.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink())) {
+        return Err("a linked path".into());
+    }
+    Ok(file)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unchanged(file: &Path, base: &str) -> Result<(), String> {
+    let now = std::fs::read(file).ok().map(|bytes| digest(&bytes));
+    match (now, base) {
+        (None, "") => Ok(()),
+        (Some(now), base) if now == base => Ok(()),
+        _ => Err("changed on the Mac".into()),
+    }
+}
+
+fn put(path: &str, base: &str, body: &[u8]) -> Result<(), String> {
+    let file = content(path)?;
+    if body.len() as u64 > MOST_FILE {
+        return Err("too big".into());
+    }
+    let _held = appending().lock().unwrap_or_else(|e| e.into_inner());
+    if std::fs::read(&file).ok().is_some_and(|had| had == body) {
+        return Ok(());
+    }
+    unchanged(&file, base)?;
+    let dir = file.parent().ok_or("no folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = file.file_name().ok_or("no name")?.to_string_lossy().to_string();
+    let temporary = dir.join(format!(".{name}.ipad"));
+    std::fs::write(&temporary, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&temporary, &file).map_err(|e| e.to_string())
+}
+
+fn remove(path: &str, base: &str) -> Result<(), String> {
+    let file = content(path)?;
+    let _held = appending().lock().unwrap_or_else(|e| e.into_inner());
+    if !file.exists() {
+        return Ok(());
+    }
+    unchanged(&file, base)?;
+    std::fs::remove_file(&file).map_err(|e| e.to_string())
 }
 
 struct Request {
@@ -281,6 +336,19 @@ fn serve(stream: TcpStream, code: &str) {
                 Err(why) => json("400 Bad Request", json!({ "error": why })),
             }
         }
+        ("POST", "/put") | ("POST", "/remove") => {
+            let path = request.query.get("path").cloned().unwrap_or_default();
+            let base = request.query.get("base").cloned().unwrap_or_default();
+            let done = if request.path == "/put" { put(&path, &base, &request.body) } else { remove(&path, &base) };
+            match done {
+                Ok(()) => {
+                    eprintln!("{path}: {} from the iPad", if request.path == "/put" { "written" } else { "removed" });
+                    json("200 OK", json!({ "ok": true }))
+                }
+                Err(why) if why == "changed on the Mac" => json("409 Conflict", json!({ "error": why })),
+                Err(why) => json("400 Bad Request", json!({ "error": why })),
+            }
+        }
         _ => json("404 Not Found", json!({ "error": "no such thing" })),
     }
 }
@@ -313,6 +381,13 @@ mod tests {
     fn paths_stay_inside() {
         assert!(safe("tutor/groups/course.json"));
         assert!(!safe("tutor/../x") && !safe("/etc/passwd") && !safe("tutor/.hidden") && !safe("tutor//x"));
+    }
+
+    #[test]
+    fn only_course_files_are_written() {
+        assert!(content("tutor/groups/intro.typ").is_ok() && content("tutor/groups/sources/w.txt").is_ok());
+        assert!(content("tutor/groups/reviews.jsonl").is_err() && content("tutor/groups/problems.txt").is_err());
+        assert!(content("tutor/x").is_err() && content("packages/a/b").is_err() && content("tutor/../x/y").is_err());
     }
 
     #[test]

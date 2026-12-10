@@ -35,12 +35,14 @@ final class Tutor: ObservableObject {
     @Published var message: String?
     @Published var grading: String?
     @Published var writing = false
+    @Published var authoring = false
     @Published var tick = Date()
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
     @Published var model: String = UserDefaults.standard.string(forKey: "model") ?? Claude.defaultModel
 
     let canvas = CanvasModel()
     let sync = Sync()
+    let author = Author()
     private var marker: Task<Void, Never>?
     private var writer: Task<Void, Never>?
     private var writingQueue: [(String, String)] = []
@@ -54,6 +56,7 @@ final class Tutor: ObservableObject {
         if saved.read == nil { saved.read = wall - 12 * 3_600_000 }
         reload()
         canvas.changed = { [weak self] in self?.drafted() }
+        author.tutor = self
     }
 
     var wall: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
@@ -665,6 +668,7 @@ final class Tutor: ObservableObject {
     // MARK: syncing
 
     func syncNow() async {
+        guard !author.busy else { return }
         saveDraft()
         if await sync.run() {
             reload()
@@ -676,7 +680,7 @@ final class Tutor: ObservableObject {
         syncSoon?.cancel()
         syncSoon = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 8_000_000_000)
-            guard !Task.isCancelled, let self, self.sync.paired else { return }
+            guard !Task.isCancelled, let self, self.sync.paired, !self.author.busy else { return }
             if await self.sync.run() {
                 let current = self.sheet
                 self.courses = Store.loadCourses(offset: self.offset)
