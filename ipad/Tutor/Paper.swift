@@ -72,6 +72,13 @@ final class PaperView: PKCanvasView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var reshown: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { reshown?() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let used = drawing.strokes.isEmpty ? 0 : drawing.bounds.maxY
@@ -110,7 +117,17 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         canvas.addInteraction(pencil)
+        canvas.reshown = { [weak self] in self?.redraw() }
         pen()
+    }
+
+    private func redraw() {
+        loading = true
+        let drawing = canvas.drawing
+        canvas.drawing = PKDrawing()
+        canvas.drawing = drawing
+        canvas.setNeedsLayout()
+        loading = false
     }
 
     func pen() {
@@ -135,6 +152,7 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
 
     func load(_ drawing: PKDrawing) {
         loading = true
+        canvas.drawing = PKDrawing()
         canvas.drawing = drawing
         canvas.undoManager?.removeAllActions()
         canvas.setContentOffset(.zero, animated: false)

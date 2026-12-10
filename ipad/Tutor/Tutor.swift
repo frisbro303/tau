@@ -365,8 +365,12 @@ final class Tutor: ObservableObject {
             if let course = course(folder), let c = course.concept(concept)?.1, course.seen(c) {
                 sheet?.asking = saved.prepared["\(folder)|\(concept)"]
             }
+            draftSave?.cancel()
             let data = try? Data(contentsOf: Store.draftURL(folder, key))
             canvas.load(data.flatMap { try? PKDrawing(data: $0) } ?? PKDrawing())
+        } else {
+            draftSave?.cancel()
+            canvas.load(PKDrawing())
         }
         message = nil
     }
