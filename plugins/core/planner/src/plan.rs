@@ -61,6 +61,8 @@ pub struct Todo {
     /// The user's own, not the planner's.
     #[serde(default)]
     pub mine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
 /// What the planner answered: the JSON object it ends with, a plan for each day it planned
@@ -138,6 +140,7 @@ impl Plan {
             }
             if let Some(had) = self.todos.iter().find(|had| had.id == todo.id) {
                 (todo.done, todo.mine) = (had.done, had.mine);
+                todo.since = todo.since.or(had.since.clone());
             }
             todos.push(todo);
         }
@@ -212,6 +215,19 @@ impl Plan {
                 self.fixed.sort_by(|a, b| a.start.cmp(&b.start));
             }
         }
+    }
+
+    pub fn carry(&mut self, todos: Vec<Todo>) {
+        let mut brought: Vec<Todo> = vec![];
+        for mut todo in todos {
+            if self.todos.iter().chain(&brought).any(|had| had.id == todo.id) {
+                continue;
+            }
+            (todo.mine, todo.at) = (true, None);
+            brought.push(todo);
+        }
+        brought.append(&mut self.todos);
+        self.todos = brought;
     }
 
     pub fn toggle(&mut self, id: &str) {

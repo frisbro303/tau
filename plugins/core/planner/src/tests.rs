@@ -33,7 +33,7 @@ fn read(today: &mut Today, day: i64, text: Option<&str>) -> Vec<Cmd> {
 
 /// The week's plans read, none there: what comes of the last.
 fn read_week(today: &mut Today) -> Vec<Cmd> {
-    (MONDAY..MONDAY + AHEAD).map(|day| read(today, day, None)).last().unwrap()
+    (MONDAY - BACK..MONDAY + AHEAD).map(|day| read(today, day, None)).last().unwrap()
 }
 
 fn asked(cmds: &[Cmd]) -> Option<String> {
@@ -94,10 +94,14 @@ fn the_user_goes_from_day_to_day() {
     today.update(Msg::Key { field: None, key: Key::Right }, 0);
     assert_eq!(today.showing(), Some(MONDAY + 1));
     assert!(format!("{:?}", today.head()).contains("Tomorrow"));
+    let mut back = vec![];
+    for _ in 0..BACK + 1 {
+        back = today.update(Msg::Pressed("earlier".into()), 0);
+    }
+    assert!(back.contains(&Cmd::Read(path(MONDAY - BACK - 1))), "the day before the one shown, read");
+    today.update(Msg::Pressed("today".into()), 0);
     today.update(Msg::Pressed("earlier".into()), 0);
-    let back = today.update(Msg::Pressed("earlier".into()), 0);
-    assert!(back.contains(&Cmd::Read(path(MONDAY - 2))), "the day before the one shown, read");
-    read(&mut today, MONDAY - 1, Some(r#"{"date": "2026-12-06", "fixed": [{"start": "09:00", "title": "Brunch"}]}"#));
+    today.plans.insert(MONDAY - 1, serde_json::from_str(r#"{"date": "2026-12-06", "fixed": [{"start": "09:00", "title": "Brunch"}]}"#).unwrap());
     assert!(format!("{:?}", today.fixed()).contains("Brunch"));
     today.update(Msg::Key { field: None, key: Key::Char('t') }, 0);
     assert_eq!((today.shown, today.showing()), (None, Some(MONDAY)));
@@ -212,6 +216,33 @@ fn events_are_kept_in_utc_and_shown_in_the_computers_zone() {
     assert!(format!("{:?}", today.fixed()).contains("17:30"));
     let old = read(&mut today, MONDAY + 7, Some(r#"{"date": "2026-12-14", "fixed": [{"start": "09:00", "end": "10:00", "title": "Old"}]}"#));
     assert!(written(&old, MONDAY + 7).unwrap().contains("2026-12-14T14:00:00Z"), "a plan from before, in the computer's zone");
+}
+
+#[test]
+fn whats_not_done_is_brought_on_to_today_before_the_morning_plan() {
+    let mut today = started();
+    today.update(at(8), 0);
+    read(&mut today, MONDAY - 3, Some(r#"{"date": "2026-12-04", "todos": [{"id": "rent", "title": "Pay rent"}]}"#));
+    read(&mut today, MONDAY - 1, Some(r#"{"date": "2026-12-06", "todos": [{"id": "anna", "title": "Reply to Anna", "at": "10:00"}, {"id": "bank", "title": "Call the bank", "done": true}]}"#));
+    for day in (MONDAY - BACK..MONDAY - 3).chain([MONDAY - 2]) {
+        read(&mut today, day, None);
+    }
+    let mut wrote = read(&mut today, MONDAY, Some(r#"{"date": "2026-12-07", "todos": [{"id": "form", "title": "Send the form"}]}"#));
+    assert!(asked(&wrote).is_none(), "not before the week's read");
+    for day in MONDAY + 1..MONDAY + AHEAD {
+        wrote.extend(read(&mut today, day, None));
+    }
+    let morning = asked(&wrote).unwrap();
+    assert!(morning.contains("Pay rent") && morning.contains("\"since\": \"2026-12-04\""), "{morning}");
+    let titles: Vec<&str> = today.plans[&MONDAY].todos.iter().map(|todo| todo.title.as_str()).collect();
+    assert_eq!(titles, ["Pay rent", "Reply to Anna", "Send the form"]);
+    assert!(today.plans[&MONDAY].todos[1].mine && today.plans[&MONDAY].todos[1].at.is_none());
+    assert!(written(&wrote, MONDAY - 1).unwrap().contains("Call the bank") && !written(&wrote, MONDAY - 1).unwrap().contains("Anna"), "what was done stays on its day");
+    answer(&mut today, r#"```json
+{"days": [{"date": "2026-12-07", "todos": [{"id": "form", "title": "Send the form"}]}]}
+```"#);
+    assert_eq!(today.plans[&MONDAY].left(), 3, "planning again keeps them");
+    assert!(format!("{:?}", today.todos()).contains("since Fri 4 Dec"));
 }
 
 #[test]

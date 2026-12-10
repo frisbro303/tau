@@ -36,6 +36,7 @@ const SOON: i64 = 10;
 const DAY: i64 = 86_400;
 /// How many days it plans: today and those after.
 const AHEAD: i64 = 7;
+const BACK: i64 = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Why {
@@ -73,6 +74,7 @@ pub struct Today {
     moving: Vec<Value>,
     /// The to-do picked with the keyboard, by its id.
     picked: Option<String>,
+    carrying: bool,
 }
 
 impl App for Today {
@@ -210,6 +212,7 @@ impl App for Today {
             _ => {}
         }
         self.settle(&mut out);
+        self.carry(&mut out);
         if let Some(why) = self.wanted.filter(|_| self.running.is_none() && self.ready()) {
             self.wanted = None;
             self.run(why, &mut out);
@@ -408,16 +411,45 @@ impl Today {
     }
 
     fn ready(&self) -> bool {
-        self.day.is_some() && self.window().all(|day| self.plans.contains_key(&day))
+        self.day.is_some() && !self.carrying && self.window().all(|day| self.plans.contains_key(&day))
+    }
+
+    fn carry(&mut self, out: &mut Vec<Cmd>) {
+        let Some(today) = self.day.filter(|_| self.carrying) else { return };
+        if !(today - BACK..=today).all(|day| self.plans.contains_key(&day)) {
+            return;
+        }
+        self.carrying = false;
+        let mut brought = vec![];
+        for day in today - BACK..today {
+            let Some(plan) = self.plans.get_mut(&day) else { continue };
+            let (left, done): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.todos).into_iter().partition(|todo| !todo.done);
+            plan.todos = done;
+            if left.is_empty() {
+                continue;
+            }
+            brought.extend(left.into_iter().map(|mut todo| {
+                todo.since.get_or_insert_with(|| iso(day));
+                todo
+            }));
+            self.write(day, out);
+        }
+        if brought.is_empty() {
+            return;
+        }
+        if let Some(plan) = self.plans.get_mut(&today) {
+            plan.carry(brought);
+        }
+        self.write(today, out);
     }
 
     /// A new day: its plan, and those ahead, read.
     fn turn_day(&mut self, out: &mut Vec<Cmd>) {
         let Some(day) = self.wall().map(|wall| wall.div_euclid(DAY)) else { return };
         if self.day != Some(day) {
-            self.day = Some(day);
-            self.plans.retain(|had, _| (day - 7..day + AHEAD).contains(had) || Some(*had) == self.shown);
-            for day in day - 1..day + AHEAD + 1 {
+            (self.day, self.carrying) = (Some(day), true);
+            self.plans.retain(|had, _| (day - BACK..day + AHEAD).contains(had) || Some(*had) == self.shown);
+            for day in day - BACK..day + AHEAD + 1 {
                 self.load(day, out);
             }
         }
@@ -754,7 +786,11 @@ impl Today {
             return section.child(text("Nothing to do.").color(Color::Dim)).into();
         }
         for todo in &plan.todos {
-            let about: Vec<&str> = [todo.why.as_str(), todo.from.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
+            let since = todo.since.as_deref().and_then(day_of).filter(|since| Some(*since) != self.showing()).map(|since| {
+                let (_, month, date) = civil(since);
+                format!("since {} {date} {}", WEEKDAYS[weekday(since)], &MONTHS[month as usize - 1][..3])
+            });
+            let about: Vec<&str> = [todo.why.as_str(), todo.from.as_str()].into_iter().chain(since.as_deref()).filter(|part| !part.is_empty()).collect();
             let mut what = div().grow().gap(1).child(text(todo.title.clone()).color(if todo.done { Color::Dim } else { Color::Foreground }));
             if !about.is_empty() && !todo.done {
                 what = what.child(text(about.join(" · ")).size(size::SMALL).color(Color::Dim));
