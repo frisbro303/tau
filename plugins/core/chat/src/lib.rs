@@ -20,6 +20,7 @@ mod commands;
 mod items;
 mod source;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,9 @@ pub struct Chat {
     titled: bool,
     #[serde(skip)]
     working: bool,
+    /// Whether each item's changed since it was last shown; those past its end are new.
+    #[serde(skip)]
+    stale: RefCell<Vec<bool>>,
     #[serde(skip)]
     stopping: Option<AfterTurn>,
     #[serde(skip)]
@@ -130,7 +134,7 @@ impl App for Chat {
             title: self.title.clone().unwrap_or_default(),
             listed: true,
             ui: Some(self.layout()),
-            blocks: (0..self.items.len()).map(|ix| self.block(ix)).collect(),
+            blocks: self.blocks(),
             presence: Some(Presence { actions: commands::actions(&self.models, &self.model), status: Some(self.status()), ..Presence::default() }),
             agents: agents.into_iter().collect(),
             ..View::default()
@@ -246,14 +250,29 @@ impl Chat {
         }
     }
 
-    fn block(&self, ix: usize) -> Shown {
+    /// Every item a block, its node built only if it's changed since it was last shown.
+    fn blocks(&self) -> Vec<Shown> {
+        let mut stale = self.stale.borrow_mut();
+        let blocks = (0..self.items.len()).map(|ix| self.block(ix, stale.get(ix).is_none_or(|&stale| stale))).collect();
+        *stale = vec![false; self.items.len()];
+        blocks
+    }
+
+    fn block(&self, ix: usize, build: bool) -> Shown {
         let item = &self.items[ix];
         let growing = match item {
             Item::Reply(_) => self.working && ix + 1 == self.items.len(),
             Item::Tool(tool) => tool.output.is_none(),
             _ => false,
         };
-        tau_sdk::block(ix as u64, item.node(ix), growing)
+        Shown { id: ix as u64, growing, node: build.then(|| item.node(ix)) }
+    }
+
+    /// Item `ix`, to be built again when it's next shown.
+    fn touch(&mut self, ix: usize) {
+        if let Some(stale) = self.stale.get_mut().get_mut(ix) {
+            *stale = true;
+        }
     }
 
     fn push(&mut self, item: Item) {
@@ -297,7 +316,10 @@ impl Chat {
 
     fn reply(&mut self, more: String) {
         match self.items.last_mut() {
-            Some(Item::Reply(text)) => text.push_str(&more),
+            Some(Item::Reply(text)) => {
+                text.push_str(&more);
+                self.touch(self.items.len() - 1);
+            }
             _ => self.push(Item::Reply(more)),
         }
     }
@@ -308,6 +330,7 @@ impl Chat {
             && let Item::Tool(tool) = &mut self.items[ix]
         {
             change(tool);
+            self.touch(ix);
         }
     }
 
@@ -317,6 +340,7 @@ impl Chat {
             ("toggle", Some(ix)) => {
                 if let Some(Item::Tool(tool)) = self.items.get_mut(ix) {
                     tool.open = !tool.open;
+                    self.touch(ix);
                 }
             }
             ("send", None) => self.interrupt(AfterTurn::Send, out),
@@ -427,6 +451,7 @@ impl Chat {
                 self.agent(Command::Clear, out);
                 out.push(Cmd::Save);
                 self.items.clear();
+                self.stale.get_mut().clear();
                 (self.usage, self.titled) = (None, false);
                 self.say("Started over.".into(), out);
             }
@@ -692,6 +717,21 @@ mod tests {
         assert!(shown(&hear(&mut chat, Heard::Text("Hel".into()), 0)).contains("growing: true"));
         let more = hear(&mut chat, Heard::Text("lo".into()), 0);
         assert_eq!(view(&more).blocks.iter().filter(|b| b.node.is_some()).map(|b| b.id).collect::<Vec<_>>(), [1], "only what grew");
-        assert!(shown(&done(&mut chat, &[])).contains("growing: false"));
+        let ended = done(&mut chat, &[]);
+        assert!(view(&ended).blocks.iter().all(|b| !b.growing), "it stopped growing");
+    }
+
+    #[test]
+    fn what_hasnt_changed_isnt_built_again() {
+        let mut chat = fresh();
+        send(&mut chat, "go", When::Next);
+        hear(&mut chat, Heard::Text("Hel".into()), 0);
+        assert!(model(&chat).blocks().iter().all(|b| b.node.is_none()), "all shown already");
+        hear(&mut chat, Heard::Text("lo".into()), 0);
+        let blocks = model(&chat).blocks();
+        assert!(blocks.iter().all(|b| b.node.is_none()));
+        chat.update(Msg::Pressed("toggle:0".into()), 0);
+        let cleared = chat.update(Msg::Pressed("x".into()), 0);
+        assert_eq!(view(&cleared).blocks.len(), 2, "every item still a block");
     }
 }

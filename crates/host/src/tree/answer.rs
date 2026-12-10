@@ -1,11 +1,40 @@
 //! What a plugin answered: the world made to match how it is, what it asked for done, and what
 //! comes of it told. What's the screen's is handed out.
 
-use tau_protocol::{Request, To};
+use tau_protocol::{Command, Request, To};
 
 use super::*;
 
 impl Tree {
+    /// Every session's jobs still running, and all of `at`'s own, a section each.
+    pub(super) fn every_job(&self, at: Id) -> String {
+        let mut sections: Vec<(bool, String, Vec<crate::jobs::Job>)> = self
+            .instances
+            .iter()
+            .map(|(&id, instance)| {
+                let mut jobs = instance.agents.all_jobs();
+                if id != at {
+                    jobs.retain(|job| job.ended.is_none());
+                }
+                (id != at, instance.description(), jobs)
+            })
+            .filter(|(_, _, jobs)| !jobs.is_empty())
+            .collect();
+        if sections.is_empty() {
+            return "No background jobs.".into();
+        }
+        sections.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        sections
+            .iter()
+            .map(|(other, title, jobs)| {
+                let head = if *other { title.clone() } else { format!("{title} (this session)") };
+                let lines: Vec<String> = jobs.iter().map(|job| format!("  {}", job.line())).collect();
+                format!("{head}\n{}", lines.join("\n"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
     pub(super) fn answered(&mut self, at: Id, answer: Answer) {
         for skipped in &answer.skipped {
             eprintln!("tau: {} asked for what tau couldn't read: {skipped}", self.instances.get(&at).map_or("?", |instance| instance.plugin()));
@@ -103,6 +132,9 @@ impl Tree {
             }
             Cmd::Copy(_) if !self.has(at, &Grant::Clipboard) => Some(refused("use the clipboard")),
             Cmd::Copy(_) => screen(self, cmd),
+            Cmd::Agent(id, Command::Jobs) => {
+                Some(Msg::Agent(id, Heard::Jobs(self.every_job(at))))
+            }
             Cmd::Agent(id, command) => {
                 let heard = self.instances.get_mut(&at)?.agents.command(id, command);
                 heard.map(|heard| Msg::Agent(id, heard))

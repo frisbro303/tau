@@ -25,6 +25,15 @@ pub struct Job {
     pgid: i32,
     /// How it ended, once it has.
     pub ended: Option<String>,
+    /// It ended, leaving what it started running in its group.
+    left: bool,
+}
+
+impl Job {
+    /// It in a line: id, state, how long, command.
+    pub fn line(&self) -> String {
+        format!("{} [{}] {}s  {}", self.id, self.ended.as_deref().unwrap_or("running"), self.started.elapsed().as_secs(), self.command)
+    }
 }
 
 type Finished = Arc<dyn Fn(&Job) + Send + Sync>;
@@ -82,7 +91,8 @@ impl Jobs {
             .process_group(0)
             .spawn()
             .map_err(|e| format!("couldn't start bash: {e}"))?;
-        let job = Job { id, command: command.to_string(), log: log.clone(), started: Instant::now(), pgid: child.id() as i32, ended: None };
+        let job = Job { id, command: command.to_string(), log: log.clone(), started: Instant::now(), pgid: child.id() as i32, ended: None, left: false };
+        crate::reaper::watch(job.pgid);
         self.all.lock().unwrap_or_else(|e| e.into_inner()).push(job);
         let jobs = self.clone();
         std::thread::spawn(move || {
@@ -97,6 +107,11 @@ impl Jobs {
                 let mut all = jobs.all.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(job) = all.iter_mut().find(|job| job.id == id) else { return };
                 job.ended = Some(how.clone());
+                // What it left running in the background stays watched.
+                job.left = unsafe { libc::kill(-job.pgid, 0) } == 0;
+                if !job.left {
+                    crate::reaper::forget(job.pgid);
+                }
                 job.clone()
             };
             let took = finished.started.elapsed().as_secs();
@@ -128,6 +143,7 @@ impl Jobs {
                     return Ok(format!("Job {} had already finished.", job.id));
                 }
                 unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
+                crate::reaper::forget(job.pgid);
                 Ok(format!("Killed job {}.", job.id))
             }
             other => Err(format!("no action `{other}`: list, output or kill")),
@@ -140,16 +156,17 @@ impl Jobs {
         if jobs.is_empty() {
             return "No background jobs.".into();
         }
-        jobs.iter()
-            .map(|job| format!("{} [{}] {}s  {}", job.id, job.ended.as_deref().unwrap_or("running"), job.started.elapsed().as_secs(), job.command))
-            .collect::<Vec<_>>()
-            .join("\n")
+        jobs.iter().map(Job::line).collect::<Vec<_>>().join("\n")
     }
 
-    /// Those still running, killed: its conversation's closed, or tau quits.
+    /// Those still running, and what those that ended left running, killed: its conversation's
+    /// closed, or tau quits.
     pub fn kill(&self) {
-        for job in self.all().iter().filter(|job| job.ended.is_none()) {
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        for job in all.iter_mut().filter(|job| job.ended.is_none() || job.left) {
             unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
+            crate::reaper::forget(job.pgid);
+            job.left = false;
         }
     }
 }

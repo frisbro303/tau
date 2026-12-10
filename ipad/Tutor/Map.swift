@@ -524,7 +524,6 @@ final class MapBoard: NSObject, UIScrollViewDelegate {
         let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
         double.numberOfTapsRequired = 2
         let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        single.require(toFail: double)
         scroll.addGestureRecognizer(double)
         scroll.addGestureRecognizer(single)
         let watcher = LayoutWatcher()

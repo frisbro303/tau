@@ -90,12 +90,23 @@ impl Tool {
             let shown = Node::Typst { source: source::code(&text, None, "muted"), whole: true };
             tool = tool.child(div().child(shown).children(more));
         }
+        if let Some(path) = self.picture() {
+            tool = tool.child(Node::Typst { source: source::picture(path), whole: true });
+        }
         let fill = match self.output {
             None => Color::Pending,
             Some((_, false)) => Color::Passed,
             Some((_, true)) => Color::Failed,
         };
         tool.gap(4).fill(fill).into()
+    }
+
+    fn picture(&self) -> Option<&str> {
+        let (output, false) = self.output.as_ref()? else { return None };
+        if !self.name.ends_with("read") || !output.ends_with("shown to you.") {
+            return None;
+        }
+        output.rsplit_once(": an image (").map(|(path, _)| path)
     }
 
     fn folded(&self, text: &str, most: usize) -> (String, Option<Text>) {

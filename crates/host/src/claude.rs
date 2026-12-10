@@ -4,6 +4,7 @@
 //! each call back here to run.
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +56,16 @@ struct Sidecar {
     lines: std::io::Lines<BufReader<ChildStdout>>,
 }
 
+/// It goes with its session, and all it started.
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        let pgid = self.child.id() as i32;
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        let _ = self.child.wait();
+        crate::reaper::forget(pgid);
+    }
+}
+
 impl Claude {
     pub fn new(cwd: &Path) -> Self {
         Self { model: String::new(), cwd: cwd.to_path_buf(), process: None, session: None, written: 0 }
@@ -75,8 +86,10 @@ impl Claude {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
+                .process_group(0)
                 .spawn()
                 .map_err(|e| format!("couldn't start node: {e}"))?;
+            crate::reaper::watch(child.id() as i32);
             let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or("no stdin")?));
             let lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
             self.process = Some(Sidecar { child, stdin, lines });

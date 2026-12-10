@@ -34,6 +34,7 @@ pub fn child(id: &str) -> Node {
 }
 
 /// An `App`, run as a plugin: what it shows is told whole but for blocks as they were last told.
+/// A block the app gives without its node (it knows it's unchanged) stays as it was.
 pub struct Runtime<A: App> {
     app: Option<A>,
     name: String,
@@ -56,8 +57,13 @@ impl<A: App> Runtime<A> {
         let mut view = app.view();
         let mut sent = HashMap::with_capacity(view.blocks.len());
         for shown in &mut view.blocks {
-            let Some(node) = shown.node.take() else { continue };
             let was = self.sent.remove(&shown.id);
+            let Some(node) = shown.node.take() else {
+                if let Some((_, node)) = was {
+                    sent.insert(shown.id, (shown.growing, node));
+                }
+                continue;
+            };
             if was.as_ref() != Some(&(shown.growing, node.clone())) {
                 shown.node = Some(node.clone());
             }

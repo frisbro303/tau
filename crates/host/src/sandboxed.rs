@@ -42,7 +42,7 @@ impl Available {
 
     pub fn open(&self) -> Sandboxed {
         let check = (!self.trusted()).then(|| self.fingerprint.clone());
-        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false, skipped: vec![] }
+        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false, skipped: vec![], flags: RefCell::default() }
     }
 
     /// What it says it is: read once from each build, and only once it's allowed.
@@ -182,6 +182,9 @@ pub struct Sandboxed {
     instance: RefCell<Option<Result<Resident, String>>>,
     told: bool,
     skipped: Vec<String>,
+    /// What it was started with, what it saved last in place of what it was given: to start it
+    /// again from, if a call takes too long.
+    flags: RefCell<Option<Flags>>,
 }
 
 impl Sandboxed {
@@ -199,17 +202,28 @@ impl Sandboxed {
     }
 
     fn call<R>(&self, call: impl FnOnce(&mut Resident) -> Result<R, String>) -> Option<R> {
+        self.try_call(call).ok()
+    }
+
+    /// The call's answer; or, if it failed, whether it took too long.
+    fn try_call<R>(&self, call: impl FnOnce(&mut Resident) -> Result<R, String>) -> Result<R, bool> {
         let mut instance = self.instance.borrow_mut();
         let instance = instance.get_or_insert_with(|| self.start());
-        let result = call(instance.as_mut().ok()?);
-        match result {
-            Ok(result) => Some(result),
-            Err(why) => {
-                eprintln!("tau: plugin {}: {why}", self.name);
-                *instance = Err(why);
-                None
-            }
-        }
+        let result = call(instance.as_mut().map_err(|_| false)?);
+        result.map_err(|why| {
+            eprintln!("tau: plugin {}: {why}", self.name);
+            let timed_out = why == crate::plugins::TIMED_OUT;
+            *instance = Err(why);
+            timed_out
+        })
+    }
+
+    /// It took too long: started anew from what it saved last, what's happened since lost.
+    fn restart(&mut self, now: u64) -> Option<String> {
+        let flags = serde_json::to_string(self.flags.borrow().as_ref()?).ok()?;
+        eprintln!("tau: plugin {}: started again from what it saved last", self.name);
+        *self.instance.borrow_mut() = None;
+        self.call(|instance| instance.init(&flags, now))
     }
 
     /// What it is while it's failed: why, told once.
@@ -261,6 +275,7 @@ impl Plugin for Sandboxed {
     }
 
     fn init(&mut self, flags: Flags, now: u64) -> Step {
+        *self.flags.get_mut() = Some(flags.clone());
         let flags = serde_json::to_string(&flags).unwrap_or_default();
         match self.call(|instance| instance.init(&flags, now)) {
             Some(answered) => self.read(&answered),
@@ -270,7 +285,12 @@ impl Plugin for Sandboxed {
 
     fn update(&mut self, msg: Msg, now: u64) -> Step {
         let msg = serde_json::to_string(&msg).unwrap_or_default();
-        match self.call(|instance| instance.update(&msg, now)) {
+        let answered = match self.try_call(|instance| instance.update(&msg, now)) {
+            Ok(answered) => Some(answered),
+            Err(true) => self.restart(now),
+            Err(false) => None,
+        };
+        match answered {
             Some(answered) => self.read(&answered),
             None => self.broken(),
         }
@@ -281,7 +301,13 @@ impl Plugin for Sandboxed {
     }
 
     fn save(&self) -> Option<String> {
-        self.call(Resident::save).flatten()
+        let saved = self.call(Resident::save).flatten();
+        if let Some(flags) = self.flags.borrow_mut().as_mut()
+            && saved.is_some()
+        {
+            flags.saved = saved.clone();
+        }
+        saved
     }
 }
 
@@ -351,6 +377,21 @@ mod tests {
         let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
         assert_eq!(again["items"].as_array().unwrap().len(), 3);
         assert_eq!(inside.name(), "chat");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_that_took_too_long_starts_again_from_what_it_saved_last() {
+        let (dir, plugin) = scratch("restart", &chat());
+        let mut inside = plugin.open();
+        let saved = json!({ "items": [{ "user": "hi" }, { "assistant": "ho" }] });
+        inside.init(Flags { saved: Some(saved.to_string()), ..Flags::default() }, 0);
+        inside.update(Msg::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 0);
+        inside.save().unwrap();
+        inside.update(Msg::Entered { field: "prompt".into(), text: "lost".into(), when: When::Next }, 0);
+        let restarted = inside.restart(0).unwrap();
+        let again = inside.read(&restarted);
+        assert_eq!(again.view.unwrap().blocks.len(), 3, "as it was saved, what came after lost");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

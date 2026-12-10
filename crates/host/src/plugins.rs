@@ -38,6 +38,8 @@ const MEMORY: usize = 1 << 30;
 const TICK: Duration = Duration::from_millis(50);
 
 const ANSWER: Duration = Duration::from_secs(10);
+/// Why a call that took too long was stopped.
+pub const TIMED_OUT: &str = "timed out";
 
 const ANOTHER_TAU: &str = "it was built for another version of tau: relaunch tau, or build it again";
 
@@ -396,7 +398,7 @@ fn store(stop: Arc<AtomicBool>) -> Store<State> {
         if state.stop.load(Ordering::SeqCst) {
             state.why = Some("stopped by the user");
         } else if Instant::now() > state.deadline {
-            state.why = Some("timed out");
+            state.why = Some(TIMED_OUT);
         } else {
             return Ok(UpdateDeadline::Continue(1));
         }

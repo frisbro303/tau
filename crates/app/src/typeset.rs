@@ -693,10 +693,20 @@ mod world {
         fonts: Vec<Font>,
         main: Source,
         theme: (FileId, Bytes),
-        /// The folder what's checked is in, if it's in one.
+        /// The project what's checked is in, if it's in one.
         root: Option<std::path::PathBuf>,
+        /// Where in `root` what's checked is.
+        here: String,
         /// The packages' sources, parsed once: they don't change.
         parsed: std::sync::Mutex<std::collections::HashMap<FileId, Source>>,
+    }
+
+    fn project(folder: Option<std::path::PathBuf>) -> (Option<std::path::PathBuf>, String) {
+        let Some(folder) = folder else { return (None, "/main.typ".into()) };
+        let root = folder.ancestors().find(|dir| dir.join("typst.toml").is_file() || dir.join(".git").exists()).unwrap_or(&folder).to_path_buf();
+        let inside = folder.strip_prefix(&root).ok().and_then(|p| p.to_str()).unwrap_or("");
+        let here = if inside.is_empty() { "/main.typ".to_string() } else { format!("/{inside}/main.typ") };
+        (Some(root), here)
     }
 
     fn id(path: &str) -> FileId {
@@ -715,6 +725,7 @@ mod world {
                 main: Source::new(id("/main.typ"), String::new()),
                 theme: (id("/pi.tmTheme"), Bytes::new(Vec::new())),
                 root: None,
+                here: "/main.typ".into(),
                 parsed: Default::default(),
             }
         }
@@ -722,8 +733,8 @@ mod world {
         /// What Typst finds wrong in `source`, compiled as it is, in `root` if it's given one;
         /// and the document, if it compiled.
         pub fn check(&mut self, source: &str, root: Option<std::path::PathBuf>) -> (Vec<tau_protocol::Problem>, Option<PagedDocument>) {
-            self.main = Source::new(id("/main.typ"), source.to_string());
-            self.root = root;
+            (self.root, self.here) = project(root);
+            self.main = Source::new(id(&self.here), source.to_string());
             let compiled = typst::compile::<PagedDocument>(&*self);
             typst::comemo::evict(EVICT);
             let (document, errors) = match compiled.output {
@@ -746,8 +757,8 @@ mod world {
         /// What Typst's language support offers to finish what's typed at `at` in `source`, in
         /// `root` if it's given one; `compiled`, the document as it last compiled, adds its labels.
         pub fn complete(&mut self, source: &str, at: usize, root: Option<std::path::PathBuf>, compiled: Option<&PagedDocument>) -> Option<(usize, Vec<tau_protocol::Completion>)> {
-            self.main = Source::new(id("/main.typ"), source.to_string());
-            self.root = root;
+            (self.root, self.here) = project(root);
+            self.main = Source::new(id(&self.here), source.to_string());
             let at = at.min(source.len());
             let (from, offered) = typst_ide::autocomplete(&*self, compiled, &self.main, at, false)?;
             let choices = offered
@@ -763,9 +774,9 @@ mod world {
         }
 
         pub fn typeset_in(&mut self, source: &str, look: &Look, root: Option<std::path::PathBuf>) -> Result<Page, String> {
-            self.root = root;
+            (self.root, self.here) = project(root);
             let page = self.typeset(source, look);
-            self.root = None;
+            (self.root, self.here) = (None, "/main.typ".into());
             page
         }
 
@@ -832,7 +843,7 @@ mod world {
         }
 
         pub(super) fn compile(&mut self, main: &str) -> Result<PagedDocument, String> {
-            self.main = Source::new(id("/main.typ"), main.to_string());
+            self.main = Source::new(id(&self.here), main.to_string());
             let compiled = typst::compile::<PagedDocument>(&*self).output;
             typst::comemo::evict(EVICT);
             compiled.map_err(|errors| errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; "))

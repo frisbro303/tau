@@ -48,6 +48,17 @@ pub fn diff(diff: &str, lang: Option<&str>) -> String {
     )
 }
 
+pub fn picture(path: &str) -> String {
+    format!(
+        "#let shown = image({})\n\
+         #layout(room => {{ let natural = measure(shown); let tall = natural.height / natural.width; \
+         image({0}, width: calc.min(room.width, natural.width, {PICTURE_HEIGHT}pt / tall)) }})",
+        string(path)
+    )
+}
+
+const PICTURE_HEIGHT: u32 = 360;
+
 /// `text` as a Typst string literal.
 fn string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);

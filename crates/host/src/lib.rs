@@ -24,6 +24,7 @@ pub mod mac;
 pub mod openai;
 pub mod plugins;
 pub mod provider;
+pub mod reaper;
 pub mod sandboxed;
 pub mod claude;
 pub mod session;
@@ -453,6 +454,25 @@ mod tests {
         assert!(tools::run("jobs", &json!({"action": "output", "id": id}), &dir, &theirs, &no).is_err());
         let told = inbox::render(&mine.take());
         assert!(told.contains(&format!("Background job {id}")) && told.contains("exit code 0"), "{told}");
+    }
+
+    #[test]
+    fn what_a_job_left_running_goes_with_its_conversation() {
+        let jobs = jobs::Jobs::default();
+        let (no, dir) = (AtomicBool::new(false), std::env::temp_dir());
+        let pid = dir.join(format!("tau-left-{}", std::process::id()));
+        let command = format!("sleep 30 & echo $! > {}", pid.display());
+        tools::run("bash", &json!({"command": command, "background": true}), &dir, &jobs, &no).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while jobs.running() > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let left: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        assert_eq!(unsafe { libc::kill(left, 0) }, 0, "still running after its job ended");
+        jobs.kill();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(std::process::Command::new("ps").args(["-p", &left.to_string(), "-o", "stat="]).output().unwrap().stdout.trim_ascii().first().is_none_or(|&s| s == b'Z'), "killed");
+        std::fs::remove_file(pid).ok();
     }
 
     /// An OpenAI-style server: a reply per round, its chunks as server-sent events.

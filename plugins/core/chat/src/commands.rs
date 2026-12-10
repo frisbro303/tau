@@ -3,7 +3,7 @@ use tau_protocol::{Action, Model};
 pub const COMMANDS: &[(&str, &str)] = &[
     ("clear", "Start over: a new conversation"),
     ("copy", "Copy the last reply's Typst source"),
-    ("jobs", "List the background jobs"),
+    ("jobs", "List the background jobs, every session's"),
     ("plugins", "List the plugins, their tools, and what they may do"),
 ];
 

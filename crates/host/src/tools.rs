@@ -346,6 +346,7 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
     let start = Instant::now();
     // While the group has members, its id is still its.
     let pgid = child.id() as i32;
+    crate::reaper::watch(pgid);
     let kill = || unsafe {
         libc::kill(-pgid, libc::SIGKILL);
     };
@@ -365,6 +366,7 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
     };
     // What it left running in the background may hold the pipe open: it goes, and isn't waited for long.
     kill();
+    crate::reaper::forget(pgid);
     all_read.recv_timeout(Duration::from_millis(300)).ok();
     let out = String::from_utf8_lossy(&out.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
     let mut out = tail(&out);

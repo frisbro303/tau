@@ -65,6 +65,11 @@ impl Agents {
         self.agents.values().map(|hosted| hosted.jobs_of.running()).sum()
     }
 
+    /// Every job of its agents', ended or not.
+    pub fn all_jobs(&self) -> Vec<Job> {
+        self.agents.values().flat_map(|hosted| hosted.jobs_of.all()).collect()
+    }
+
     /// The main agent's conversation, to save: as it was saved, till it's taken up.
     pub fn save(&self) -> Value {
         match self.agents.get(&MAIN) {
