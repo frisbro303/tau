@@ -83,12 +83,10 @@ struct DeskBody: View {
                 }
                 today(due: due, fit: fit, unread: unread)
                 ForEach(groups(), id: \.name) { shelf in
-                    let group = (shelf.name, shelf.courses)
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let first = group.1.first, !first.outline.group.isEmpty {
-                            Text(first.outline.group.uppercased()).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                        }
-                        ForEach(group.1, id: \.folder) { course in
+                    if let first = shelf.courses.first, !first.outline.group.isEmpty {
+                        GroupRow(name: first.outline.group, courses: shelf.courses, browsing: $browsing)
+                    } else {
+                        ForEach(shelf.courses, id: \.folder) { course in
                             CourseRow(course: course, browsing: $browsing)
                         }
                     }
@@ -195,6 +193,64 @@ struct CourseRow: View {
                 if next != nil {
                     Button(room ? "Learn" : "One more today") { tutor.study(prefer: course.folder, more: !room) }
                         .buttonStyle(Pill(primary: room))
+                }
+            }
+        }
+        .padding(18)
+        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct GroupRow: View {
+    @EnvironmentObject var tutor: Tutor
+    let name: String
+    let courses: [Course]
+    @Binding var browsing: Course?
+    @AppStorage("openGroups") private var open = ""
+
+    var body: some View {
+        let seen = courses.map(\.conceptsSeen).reduce(0, +)
+        let total = courses.map(\.concepts.count).reduce(0, +)
+        let folders = Set(courses.map(\.folder))
+        let current = tutor.nextCourse(nil).flatMap { folders.contains($0.folder) ? $0 : nil } ?? courses.first { tutor.nextNew($0) != nil }
+        let next = current.flatMap { c in tutor.nextNew(c).map { (c, c.concepts[$0]) } }
+        let expanded = open.split(separator: "\n").contains(Substring(name))
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                var names = open.split(separator: "\n").map(String.init).filter { $0 != name }
+                if !expanded { names.append(name) }
+                open = names.joined(separator: "\n")
+            } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 15, weight: .semibold)).foregroundStyle(.secondary).frame(width: 18)
+                    Text(name).font(.system(size: 21, weight: .semibold, design: .serif)).multilineTextAlignment(.leading)
+                    Spacer()
+                    Text("\(seen) of \(total) · \(courses.count) parts").monospacedDigit().foregroundStyle(.secondary)
+                }
+                .foregroundStyle(Paper.ink)
+            }
+            .buttonStyle(.plain)
+            ProgressView(value: Double(seen), total: Double(max(total, 1))).tint(Color.accentColor.opacity(0.7))
+            if expanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(courses, id: \.folder) { course in
+                        CourseRow(course: course, browsing: $browsing)
+                    }
+                }
+                .padding(.top, 4)
+            } else {
+                HStack {
+                    if case let (course, concept)? = next {
+                        Text("\(course.outline.title) · next: \(concept.heading)").foregroundStyle(.secondary).lineLimit(1)
+                    } else {
+                        Text("All met").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if case let (course, _)? = next {
+                        let room = tutor.roomFor(course)
+                        Button(room ? "Learn" : "One more today") { tutor.study(prefer: course.folder, more: !room) }
+                            .buttonStyle(Pill(primary: room))
+                    }
                 }
             }
         }
