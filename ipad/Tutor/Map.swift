@@ -342,6 +342,8 @@ struct MapInk: @unchecked Sendable {
     let minY: CGFloat
     let size: CGSize
     let colors: [Shade: CGColor]
+    let depths: [Int]
+    let typical: [CGFloat]
 
     init(_ map: CorpusMap) {
         let margin: CGFloat = 30
@@ -355,6 +357,24 @@ struct MapInk: @unchecked Sendable {
         var colors: [Shade: CGColor] = [:]
         for shade in [Shade.remembered, .fading, .slipping, .next, .later] { colors[shade] = UIColor(shade.color).cgColor }
         self.colors = colors
+        let areas = self.areas
+        let groups = areas.filter { $0.level == 0 }
+        var depthOf: [String: Int] = [:]
+        for area in areas where area.level == 1 {
+            depthOf[area.key] = groups.contains { hypot($0.x - area.x, $0.y - area.y) + area.r <= $0.r + 1 } ? 1 : 0
+        }
+        let depths = areas.map { area -> Int in
+            switch area.level {
+            case 0: return 0
+            case 1: return depthOf[area.key] ?? 0
+            default: return (depthOf["c:\(area.folder ?? "")"] ?? 0) + 1
+            }
+        }
+        self.depths = depths
+        typical = (0...(depths.max() ?? 0)).map { depth in
+            let radii = zip(areas, depths).filter { $0.1 == depth }.map { $0.0.r }.sorted()
+            return radii.isEmpty ? 0 : radii[radii.count / 2]
+        }
     }
 
     func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x - minX, y: y - minY) }
@@ -457,30 +477,35 @@ final class MapLabels: UIView {
                 (dot.name as NSString).draw(in: CGRect(x: c.x - 60, y: c.y + r + 3, width: 120, height: 28), withAttributes: attributes)
             }
         }
-        for area in ink.areas {
+        let shown = ink.typical.lastIndex { $0 * k >= MapLabels.room } ?? 0
+        for (area, depth) in zip(ink.areas, ink.depths) where depth <= shown {
             let c = board.screen(area.x, area.y)
             let r = area.r * k
-            let room: CGFloat = area.level == 0 ? 50 : area.level == 1 ? 60 : 44
-            guard r > room, c.x + r > 0, c.x - r < bounds.width, c.y + r > 0, c.y - r < bounds.height else { continue }
+            guard c.x + r > -100, c.x - r < bounds.width + 100, c.y + r > -40, c.y - r < bounds.height + 40 else { continue }
             let font: UIFont
-            switch area.level {
+            switch depth {
             case 0: font = UIFont(descriptor: UIFont.systemFont(ofSize: 15, weight: .semibold).fontDescriptor.withDesign(.serif) ?? UIFont.systemFont(ofSize: 15).fontDescriptor, size: 15)
             case 1: font = UIFont(descriptor: UIFont.systemFont(ofSize: 13, weight: .semibold).fontDescriptor.withDesign(.serif) ?? UIFont.systemFont(ofSize: 13).fontDescriptor, size: 13)
-            default: font = UIFont.systemFont(ofSize: 11)
+            default: font = UIFont.systemFont(ofSize: 11.5)
             }
             let style = NSMutableParagraphStyle()
             style.alignment = .center
+            style.lineBreakMode = .byWordWrapping
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: area.level == 2 ? UIColor.secondaryLabel : ink_, .paragraphStyle: style]
-            let width = min(max(r * 1.6, 110), 2 * r)
+            let width = min(max(r * 1.9, 120), 240)
             let text = area.name as NSString
-            let measured = text.boundingRect(with: CGSize(width: width, height: 60), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil).integral
-            let box = CGRect(x: c.x - measured.width / 2, y: c.y - r - measured.height / 2, width: measured.width, height: min(measured.height, 60))
+            let measured = text.boundingRect(with: CGSize(width: width, height: 54), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil).integral
+            var box = CGRect(x: c.x - measured.width / 2, y: c.y - r - measured.height + 4, width: measured.width, height: min(measured.height, 54))
+            box.origin.x = min(max(box.origin.x, 6), bounds.width - box.width - 6)
+            box.origin.y = max(box.origin.y, 4)
             context.setFillColor(paper.cgColor)
             context.addPath(UIBezierPath(roundedRect: box.insetBy(dx: -6, dy: -2), cornerRadius: 6).cgPath)
             context.fillPath()
             text.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil)
         }
     }
+
+    static let room: CGFloat = 46
 }
 
 final class MapBoard: NSObject, UIScrollViewDelegate {
@@ -566,7 +591,7 @@ final class MapBoard: NSObject, UIScrollViewDelegate {
 
     var fit: CGFloat {
         guard let ink, scroll.bounds.width > 10 else { return 1 }
-        return min(scroll.bounds.width / ink.size.width, scroll.bounds.height / ink.size.height)
+        return min((scroll.bounds.width - 40) / ink.size.width, (scroll.bounds.height - 90) / ink.size.height)
     }
 
     func layout() {
