@@ -61,6 +61,7 @@ struct DeskBody: View {
     @ObservedObject var sync: Sync
     @Binding var settings: Bool
     @Binding var browsing: Course?
+    @AppStorage("deskView") private var view = "map"
 
     var body: some View {
         let (due, fit) = tutor.reviews()
@@ -82,6 +83,20 @@ struct DeskBody: View {
                     Button { settings = true } label: { Image(systemName: "gearshape") }.buttonStyle(Pill())
                 }
                 today(due: due, fit: fit, unread: unread)
+                if !tutor.courses.isEmpty {
+                    Picker("View", selection: $view) {
+                        Text("Map").tag("map")
+                        Text("List").tag("list")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                }
+                if view == "map" && !tutor.courses.isEmpty {
+                    let map = tutor.corpusMap()
+                    MapView(map: map)
+                        .frame(height: 760)
+                    legend(map.tally)
+                } else {
                 ForEach(groups(), id: \.name) { shelf in
                     if let first = shelf.courses.first, !first.outline.group.isEmpty {
                         GroupRow(name: first.outline.group, courses: shelf.courses, browsing: $browsing)
@@ -90,6 +105,7 @@ struct DeskBody: View {
                             CourseRow(course: course, browsing: $browsing)
                         }
                     }
+                }
                 }
                 if tutor.courses.isEmpty {
                     Text("No courses yet. Pair with the Mac in Settings and sync, or build the app with courses in it.")
@@ -102,6 +118,25 @@ struct DeskBody: View {
             .frame(maxWidth: .infinity)
         }
         .foregroundStyle(Paper.ink)
+    }
+
+    func legend(_ tally: [Shade: Int]) -> some View {
+        let names: [(Shade, String)] = [(.remembered, "remembered"), (.fading, "fading"), (.slipping, "slipping"), (.next, "next"), (.later, "later")]
+        return HStack(spacing: 16) {
+            ForEach(names, id: \.1) { shade, name in
+                HStack(spacing: 6) {
+                    if shade.hollow {
+                        Circle().stroke(shade.color, lineWidth: 2).frame(width: 10, height: 10)
+                    } else {
+                        Circle().fill(shade.color).frame(width: 10, height: 10)
+                    }
+                    Text("\(tally[shade] ?? 0) \(name)").font(.callout).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+            }
+            Spacer()
+            Text("Tap to zoom · double-tap for all").font(.callout).foregroundStyle(.tertiary).fixedSize()
+        }
     }
 
     struct Shelf {

@@ -62,6 +62,17 @@ final class Tutor: ObservableObject {
 
     func course(_ folder: String) -> Course? { courses.first { $0.folder == folder } }
 
+    private var mapCache: (String, CorpusMap)?
+
+    func corpusMap() -> CorpusMap {
+        let marking = self.marking
+        let print = "\(today)|\(marking.count)|" + courses.map { "\($0.folder):\($0.reviews.count):\($0.concepts.count)" }.joined(separator: ",")
+        if let mapCache, mapCache.0 == print { return mapCache.1 }
+        let map = CorpusMap.build(courses, today: today)
+        mapCache = (print, map)
+        return map
+    }
+
     func reload() {
         courses = Store.loadCourses(offset: offset)
         resumeMarking()
@@ -174,6 +185,22 @@ final class Tutor: ObservableObject {
         sheet = Sheet(course: prefer, queue: queue, more: more)
         if sheet?.queue.isEmpty == true { refill() }
         step()
+    }
+
+    func learnHere(_ folder: String, _ id: String) {
+        guard let course = course(folder), case let (at, concept)? = course.concept(id) else { return }
+        let marking = self.marking
+        let fresh = lesson(course, at).0
+        let first: [Item]
+        if !fresh.isEmpty {
+            first = fresh.compactMap { i in course.concepts[i].cards.first.map { Item.card(folder, cardKey(course.concepts[i].id, $0.id)) } }
+        } else {
+            first = course.lessonConcepts(concept.lesson)
+                .filter { course.seen($0) && !marking.contains("\(folder)|\($0.id)") }
+                .compactMap { course.pick($0) }
+                .map { Item.card(folder, $0) }
+        }
+        study(prefer: folder, first: first)
     }
 
     func desk() {

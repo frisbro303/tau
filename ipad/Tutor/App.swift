@@ -41,6 +41,11 @@ struct TutorApp: App {
             case "draw": tutor.canvas.demo()
             case "handin": tutor.handIn()
             case "desk": tutor.desk()
+            case let tap where tap.hasPrefix("tap:"):
+                let parts = tap.split(separator: ":").compactMap { Double($0) }
+                if parts.count == 2 { NotificationCenter.default.post(name: .init("mapTap"), object: CGPoint(x: parts[0], y: parts[1])) }
+            case "here":
+                if let course = tutor.courses.first(where: { tutor.nextNew($0) != nil }), let at = tutor.nextNew(course) { tutor.learnHere(course.folder, course.concepts[at].id) }
             case "grade": tutor.grade(3)
             case "mark":
                 if let said = try? String(contentsOfFile: "/tmp/gradertest/said.json", encoding: .utf8) { tutor.demoMark(said) }
