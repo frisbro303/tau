@@ -1,0 +1,12 @@
+#!/bin/bash
+# Builds Tutor and installs it on the iPad, connected by cable or on the same network.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+"$here/script/build"
+device="$(xcrun devicectl list devices 2>/dev/null | awk '/iPad/ && /available|connected/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{36}$/) print $i}' | head -1)"
+if [ -z "$device" ]; then
+  echo "No iPad found: connect it (unlocked, Developer Mode on) and run this again."
+  exit 1
+fi
+xcrun devicectl device install app --device "$device" "$here/build/derived/Build/Products/Release-iphoneos/Tutor.app"
+xcrun devicectl device process launch --device "$device" com.frisbro.tutor || true
