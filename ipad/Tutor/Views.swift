@@ -37,38 +37,24 @@ struct Pill: ButtonStyle {
 struct DeskView: View {
     @EnvironmentObject var tutor: Tutor
     @State private var settings = false
-    @State private var browsing: Course?
+
     var body: some View {
-        DeskBody(sync: tutor.sync, settings: $settings, browsing: $browsing, writing: $tutor.authoring)
+        DeskBody(sync: tutor.sync, settings: $settings, writing: $tutor.authoring)
             .sheet(isPresented: $settings) { SettingsView(sync: tutor.sync).environmentObject(tutor) }
             .fullScreenCover(isPresented: $tutor.authoring) { AuthorView(author: tutor.author).environmentObject(tutor) }
-            .sheet(item: Binding(get: { browsing.map { Browsed(course: $0) } }, set: { browsing = $0?.course })) { browsed in
-                SlidesList(course: browsed.course) { id in
-                    browsing = nil
-                    tutor.browse(browsed.course.folder, id)
-                }
-            }
     }
-}
-
-struct Browsed: Identifiable {
-    let course: Course
-    var id: String { course.folder }
 }
 
 struct DeskBody: View {
     @EnvironmentObject var tutor: Tutor
     @ObservedObject var sync: Sync
     @Binding var settings: Bool
-    @Binding var browsing: Course?
     @Binding var writing: Bool
-    @AppStorage("deskView") private var view = "map"
 
     var body: some View {
         let (due, fit) = tutor.reviews()
         let unread = tutor.unread().count
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Tutor").font(.system(size: 40, weight: .bold, design: .serif))
                     Spacer()
@@ -86,45 +72,28 @@ struct DeskBody: View {
                 }
                 today(due: due, fit: fit, unread: unread)
                 if !tutor.courses.isEmpty {
-                    Picker("View", selection: $view) {
-                        Text("Map").tag("map")
-                        Text("List").tag("list")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
-                }
-                if view == "map" && !tutor.courses.isEmpty {
                     let map = tutor.corpusMap()
                     MapView(map: map)
-                        .frame(height: 760)
+                        .frame(maxHeight: .infinity)
                     legend(map.tally)
-                } else {
-                ForEach(groups(), id: \.name) { shelf in
-                    if let first = shelf.courses.first, !first.outline.group.isEmpty {
-                        GroupRow(name: first.outline.group, courses: shelf.courses, browsing: $browsing)
-                    } else {
-                        ForEach(shelf.courses, id: \.folder) { course in
-                            CourseRow(course: course, browsing: $browsing)
-                        }
-                    }
-                }
                 }
                 if tutor.courses.isEmpty {
                     Text("No courses yet. Pair with the Mac in Settings and sync, or build the app with courses in it.")
                         .foregroundStyle(.secondary)
+                    Spacer()
                 }
-            }
-            .padding(.horizontal, 48)
-            .padding(.vertical, 32)
-            .frame(maxWidth: 820)
-            .frame(maxWidth: .infinity)
         }
+        .padding(.horizontal, 48)
+        .padding(.vertical, 28)
+        .frame(maxWidth: 980)
+        .frame(maxWidth: .infinity)
         .foregroundStyle(Paper.ink)
     }
 
     func legend(_ tally: [Shade: Int]) -> some View {
         let names: [(Shade, String)] = [(.remembered, "remembered"), (.fading, "fading"), (.slipping, "slipping"), (.next, "next"), (.later, "later")]
-        return HStack(spacing: 16) {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 16) {
             ForEach(names, id: \.1) { shade, name in
                 HStack(spacing: 6) {
                     if shade.hollow {
@@ -136,23 +105,9 @@ struct DeskBody: View {
                 }
                 .fixedSize()
             }
-            Spacer()
-            Text("Tap to zoom · double-tap for all").font(.callout).foregroundStyle(.tertiary).fixedSize()
+            }
+            Text("Tap to zoom in · double-tap to see it all · pinch and drag to move").font(.callout).foregroundStyle(.tertiary)
         }
-    }
-
-    struct Shelf {
-        let name: String
-        var courses: [Course]
-    }
-
-    func groups() -> [Shelf] {
-        var out: [Shelf] = []
-        for course in tutor.courses {
-            let key = course.outline.group.isEmpty ? course.folder : course.outline.group
-            if let last = out.indices.last, out[last].name == key, !course.outline.group.isEmpty { out[last].courses.append(course) } else { out.append(Shelf(name: key, courses: [course])) }
-        }
-        return out
     }
 
     @ViewBuilder
@@ -160,11 +115,8 @@ struct DeskBody: View {
         let left = max(0, Int((tutor.left() / 60).rounded()))
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(fit == 0 ? "Nothing due" : "\(fit) \(fit == 1 ? "review" : "reviews") due")
+                Text(left > 0 ? "\(left) min of study left today" : "Done for today")
                     .font(.system(size: 26, weight: .semibold, design: .serif))
-                if due.count > fit {
-                    Text("· \(due.count - fit) more wait").foregroundStyle(.secondary)
-                }
                 if unread > 0 {
                     Text("· \(unread) marked to read").foregroundStyle(.secondary)
                 }
@@ -173,17 +125,10 @@ struct DeskBody: View {
                 Button("Study") { tutor.study() }
                     .buttonStyle(Pill(primary: true))
                     .keyboardShortcut(.return, modifiers: [])
-                if due.count > fit {
-                    Button("Review all \(due.count)") {
-                        tutor.study()
-                        tutor.moreDue()
-                    }
-                    .buttonStyle(Pill())
-                }
                 Spacer()
                 HStack(spacing: 6) {
                     Button { tutor.budget(-5) } label: { Image(systemName: "minus") }.buttonStyle(Pill())
-                    Text("\(tutor.saved.budget) min a day · \(left) left").monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(tutor.saved.budget) min a day").monospacedDigit().foregroundStyle(.secondary)
                     Button { tutor.budget(5) } label: { Image(systemName: "plus") }.buttonStyle(Pill())
                 }
             }
@@ -199,131 +144,6 @@ struct DeskBody: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.07)))
     }
 }
-
-struct CourseRow: View {
-    @EnvironmentObject var tutor: Tutor
-    let course: Course
-    @Binding var browsing: Course?
-
-    var body: some View {
-        let seen = course.conceptsSeen
-        let total = course.concepts.count
-        let next = tutor.nextNew(course).map { course.concepts[$0] }
-        let room = tutor.roomFor(course)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(course.outline.title).font(.system(size: 21, weight: .semibold, design: .serif))
-                Spacer()
-                Text("\(seen) of \(total)").monospacedDigit().foregroundStyle(.secondary)
-            }
-            ProgressView(value: Double(seen), total: Double(max(total, 1))).tint(Color.accentColor.opacity(0.7))
-            HStack {
-                if let next {
-                    Text("Next: \(next.heading)").foregroundStyle(.secondary).lineLimit(1)
-                } else {
-                    Text("All met").foregroundStyle(.secondary)
-                }
-                Spacer()
-                if seen > 0 {
-                    Button("Slides") { browsing = course }.buttonStyle(Pill())
-                }
-                if next != nil {
-                    Button(room ? "Learn" : "One more today") { tutor.study(prefer: course.folder, more: !room) }
-                        .buttonStyle(Pill(primary: room))
-                }
-            }
-        }
-        .padding(18)
-        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct GroupRow: View {
-    @EnvironmentObject var tutor: Tutor
-    let name: String
-    let courses: [Course]
-    @Binding var browsing: Course?
-    @AppStorage("openGroups") private var open = ""
-
-    var body: some View {
-        let seen = courses.map(\.conceptsSeen).reduce(0, +)
-        let total = courses.map(\.concepts.count).reduce(0, +)
-        let folders = Set(courses.map(\.folder))
-        let current = tutor.nextCourse(nil).flatMap { folders.contains($0.folder) ? $0 : nil } ?? courses.first { tutor.nextNew($0) != nil }
-        let next = current.flatMap { c in tutor.nextNew(c).map { (c, c.concepts[$0]) } }
-        let expanded = open.split(separator: "\n").contains(Substring(name))
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                var names = open.split(separator: "\n").map(String.init).filter { $0 != name }
-                if !expanded { names.append(name) }
-                open = names.joined(separator: "\n")
-            } label: {
-                HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 15, weight: .semibold)).foregroundStyle(.secondary).frame(width: 18)
-                    Text(name).font(.system(size: 21, weight: .semibold, design: .serif)).multilineTextAlignment(.leading)
-                    Spacer()
-                    Text("\(seen) of \(total) · \(courses.count) parts").monospacedDigit().foregroundStyle(.secondary)
-                }
-                .foregroundStyle(Paper.ink)
-            }
-            .buttonStyle(.plain)
-            ProgressView(value: Double(seen), total: Double(max(total, 1))).tint(Color.accentColor.opacity(0.7))
-            if expanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(courses, id: \.folder) { course in
-                        CourseRow(course: course, browsing: $browsing)
-                    }
-                }
-                .padding(.top, 4)
-            } else {
-                HStack {
-                    if case let (course, concept)? = next {
-                        Text("\(course.outline.title) · next: \(concept.heading)").foregroundStyle(.secondary).lineLimit(1)
-                    } else {
-                        Text("All met").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if case let (course, _)? = next {
-                        let room = tutor.roomFor(course)
-                        Button(room ? "Learn" : "One more today") { tutor.study(prefer: course.folder, more: !room) }
-                            .buttonStyle(Pill(primary: room))
-                    }
-                }
-            }
-        }
-        .padding(18)
-        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct SlidesList: View {
-    let course: Course
-    let open: (String) -> Void
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(slides(), id: \.id) { concept in
-                    Button {
-                        open(concept.id)
-                    } label: {
-                        Text(concept.heading).foregroundStyle(Paper.ink)
-                    }
-                }
-            }
-            .navigationTitle(course.outline.title)
-        }
-    }
-
-    func slides() -> [Concept] {
-        var out: [Concept] = []
-        let read = Set(course.concepts.filter(course.seen).map(\.lesson))
-        for c in course.concepts where read.contains(c.lesson) && out.last?.lesson != c.lesson { out.append(c) }
-        return out
-    }
-}
-
-// MARK: studying
 
 struct StudyView: View {
     @EnvironmentObject var tutor: Tutor
@@ -699,10 +519,9 @@ struct DonePage: View {
             }
             HStack(spacing: 12) {
                 if due.count > fit {
-                    Button("Review the \(due.count - fit) waiting") { tutor.moreDue() }.buttonStyle(Pill())
-                }
-                if tutor.nextCourse(tutor.sheet?.course) != nil {
-                    Button("One more concept") { tutor.more() }.buttonStyle(Pill())
+                    Button("Keep studying") { tutor.moreDue() }.buttonStyle(Pill())
+                } else if tutor.nextCourse(tutor.sheet?.course) != nil {
+                    Button("Keep studying") { tutor.more() }.buttonStyle(Pill())
                 }
                 Button("Desk") { tutor.desk() }
                     .buttonStyle(Pill(primary: true))
