@@ -57,6 +57,7 @@ final class Tutor: ObservableObject {
         reload()
         canvas.changed = { [weak self] in self?.drafted() }
         author.tutor = self
+        if let key = ProcessInfo.processInfo.environment["TUTOR_API_KEY"]?.trimmed, !key.isEmpty, key != apiKey { setKey(key) }
     }
 
     var wall: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
