@@ -249,152 +249,37 @@ struct CorpusMap {
     }
 }
 
+struct MapPick: Equatable {
+    var area: String?
+    var dot: MapDot?
+
+    static func == (a: MapPick, b: MapPick) -> Bool {
+        a.area == b.area && a.dot?.folder == b.dot?.folder && a.dot?.concept == b.dot?.concept
+    }
+}
+
 struct MapView: View {
     @EnvironmentObject var tutor: Tutor
     let map: CorpusMap
-    @State private var scale: CGFloat = 0
-    @State private var centre = CGPoint.zero
-    @State private var pinch: CGFloat = 1
-    @State private var drag = CGSize.zero
-    @State private var selected: String?
-    @State private var dot: MapDot?
+    @State private var pick = MapPick()
 
     var body: some View {
-        GeometryReader { geo in
-            let size = geo.size
-            let k = max(scale, 0.01) * pinch
-            let c = CGPoint(x: centre.x - drag.width / k, y: centre.y - drag.height / k)
-            ZStack(alignment: .bottom) {
-                Canvas { context, _ in
-                    draw(context, size: size, k: k, c: c)
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    SimultaneousGesture(
-                        DragGesture(minimumDistance: 4).onChanged { drag = $0.translation }.onEnded { _ in
-                            centre = c
-                            drag = .zero
-                        },
-                        MagnificationGesture().onChanged { pinch = $0 }.onEnded { _ in
-                            scale = min(max(scale * pinch, 0.05), 30)
-                            pinch = 1
-                        }
-                    )
-                )
-                .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { _ in fit(size) })
-                .simultaneousGesture(SpatialTapGesture().onEnded { tap($0.location, size: size, k: k, c: c) })
-                bar(size: size)
-            }
-            .onAppear { if scale == 0 { fit(size) } }
-            #if DEBUG
-            .onReceive(NotificationCenter.default.publisher(for: .init("mapTap"))) { note in
-                if let at = note.object as? CGPoint { tap(CGPoint(x: at.x * size.width, y: at.y * size.height), size: size, k: k, c: c) }
-            }
-            #endif
-            .onChange(of: size) { _, new in fit(new) }
+        ZStack(alignment: .bottom) {
+            MapScroll(map: map, pick: $pick, lesson: { folder, concept in tutor.course(folder)?.concept(concept)?.1.lesson })
+            bar
         }
         .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.07)))
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    func screen(_ x: CGFloat, _ y: CGFloat, size: CGSize, k: CGFloat, c: CGPoint) -> CGPoint {
-        CGPoint(x: (x - c.x) * k + size.width / 2, y: (y - c.y) * k + size.height / 2)
-    }
-
-    func draw(_ context: GraphicsContext, size: CGSize, k: CGFloat, c: CGPoint) {
-        for area in map.areas.sorted(by: { $0.level < $1.level }) {
-            let p = screen(area.x, area.y, size: size, k: k, c: c)
-            let r = area.r * k
-            if p.x + r < 0 || p.x - r > size.width || p.y + r < 0 || p.y - r > size.height { continue }
-            let circle = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
-            let chosen = area.key == selected
-            if area.level == 0 { context.fill(circle, with: .color(Color.black.opacity(0.025))) }
-            let ink = chosen ? Shade.next.color : Color.black.opacity(area.level == 2 ? 0.13 : 0.22)
-            context.stroke(circle, with: .color(ink), lineWidth: chosen ? 2 : (area.level == 2 ? 0.8 : 1.2))
-        }
-        for d in map.dots {
-            let p = screen(d.x, d.y, size: size, k: k, c: c)
-            if p.x < -10 || p.x > size.width + 10 || p.y < -10 || p.y > size.height + 10 { continue }
-            let r = max(d.r * k, 2)
-            let circle = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
-            if d.shade.hollow {
-                context.stroke(circle, with: .color(d.shade.color), lineWidth: max(1, r * 0.3))
-            } else {
-                context.fill(circle, with: .color(d.shade.color))
-            }
-            if dot?.folder == d.folder && dot?.concept == d.concept {
-                let ring = Path(ellipseIn: CGRect(x: p.x - r - 4, y: p.y - r - 4, width: 2 * r + 8, height: 2 * r + 8))
-                context.stroke(ring, with: .color(Paper.ink), lineWidth: 1.5)
-            }
-            if k > 3.2 {
-                let label = context.resolve(Text(d.name).font(.system(size: 10)).foregroundColor(.secondary))
-                context.draw(label, at: CGPoint(x: p.x, y: p.y + r + 3), anchor: .top)
-            }
-        }
-        for area in map.areas.sorted(by: { $0.level < $1.level }) {
-            let p = screen(area.x, area.y, size: size, k: k, c: c)
-            let r = area.r * k
-            let room: CGFloat = area.level == 0 ? 50 : area.level == 1 ? 60 : 44
-            guard r > room, p.x + r > 0, p.x - r < size.width, p.y + r > 0, p.y - r < size.height else { continue }
-            let font: Font = area.level == 0 ? .system(size: 15, weight: .semibold, design: .serif) : area.level == 1 ? .system(size: 13, weight: .semibold, design: .serif) : .system(size: 11)
-            let label = context.resolve(Text(area.name).font(font).foregroundColor(area.level == 2 ? .secondary : Paper.ink))
-            let width = min(max(r * 1.6, 110), 2 * r)
-            let measured = label.measure(in: CGSize(width: width, height: 60))
-            let box = CGRect(x: p.x - measured.width / 2, y: p.y - r - measured.height / 2, width: measured.width, height: measured.height)
-            context.fill(Path(roundedRect: box.insetBy(dx: -6, dy: -2), cornerRadius: 6), with: .color(Paper.paper.opacity(0.94)))
-            context.draw(label, in: box)
-        }
-    }
-
-    func fit(_ size: CGSize) {
-        guard size.width > 10, !map.areas.isEmpty || !map.dots.isEmpty else { return }
-        let boxes = map.areas.map { CGRect(x: $0.x - $0.r, y: $0.y - $0.r, width: 2 * $0.r, height: 2 * $0.r) } + map.dots.map { CGRect(x: $0.x - 8, y: $0.y - 8, width: 16, height: 16) }
-        let all = boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
-        show(all, size)
-        selected = nil
-        dot = nil
-    }
-
-    func show(_ box: CGRect, _ size: CGSize) {
-        withAnimation(.easeInOut(duration: 0.35)) {
-            scale = min(min(size.width / box.width, (size.height - 70) / box.height) * 0.94, 5)
-            centre = CGPoint(x: box.midX, y: box.midY + 30 / max(scale, 0.01))
-        }
-    }
-
-    func tap(_ at: CGPoint, size: CGSize, k: CGFloat, c: CGPoint) {
-        let x = (at.x - size.width / 2) / k + c.x
-        let y = (at.y - size.height / 2) / k + c.y
-        if let hit = map.dots.min(by: { hypot($0.x - x, $0.y - y) < hypot($1.x - x, $1.y - y) }), k * CorpusMap.spacing > 22, hypot(hit.x - x, hit.y - y) * k < max(hit.r * k, 2) + min(12, k * CorpusMap.spacing / 2) {
-            dot = hit
-            selected = "s:\(hit.folder)|\(tutor.course(hit.folder)?.concept(hit.concept)?.1.lesson ?? "")"
-            return
-        }
-        dot = nil
-        let containing = map.areas.filter { hypot($0.x - x, $0.y - y) <= $0.r }.sorted { $0.level > $1.level }
-        let current = map.areas.first { $0.key == selected }
-        let pick: MapArea?
-        if let current, containing.contains(where: { $0.key == current.key }) {
-            pick = containing.first { $0.level == current.level + 1 } ?? containing.first
-        } else {
-            pick = containing.last
-        }
-        guard let pick else {
-            fit(size)
-            return
-        }
-        selected = pick.key
-        show(CGRect(x: pick.x - pick.r, y: pick.y - pick.r, width: 2 * pick.r, height: 2 * pick.r), size)
-    }
-
     @ViewBuilder
-    func bar(size: CGSize) -> some View {
-        let area = map.areas.first { $0.key == selected }
-        if dot != nil || area != nil {
+    var bar: some View {
+        let area = map.areas.first { $0.key == pick.area }
+        if pick.dot != nil || area != nil {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let dot {
+                    if let dot = pick.dot {
                         Text(dot.name).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
                         Text(area?.name ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     } else if let area {
@@ -410,6 +295,7 @@ struct MapView: View {
             .padding(.vertical, 10)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
             .padding(12)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -423,5 +309,410 @@ struct MapView: View {
             let room = tutor.roomFor(course)
             Button(room ? "Learn" : "One more today") { tutor.study(prefer: folder, more: !room) }.buttonStyle(Pill(primary: true))
         }
+    }
+}
+
+struct MapScroll: UIViewRepresentable {
+    let map: CorpusMap
+    @Binding var pick: MapPick
+    let lesson: (String, String) -> String?
+
+    func makeCoordinator() -> MapBoard { MapBoard() }
+
+    func makeUIView(context: Context) -> UIView {
+        let board = context.coordinator
+        board.changed = { new in
+            withAnimation(.easeOut(duration: 0.2)) { pick = new }
+        }
+        board.lesson = lesson
+        board.set(map)
+        return board.root
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.lesson = lesson
+        context.coordinator.set(map)
+    }
+}
+
+struct MapInk: @unchecked Sendable {
+    let areas: [MapArea]
+    let dots: [MapDot]
+    let minX: CGFloat
+    let minY: CGFloat
+    let size: CGSize
+    let colors: [Shade: CGColor]
+
+    init(_ map: CorpusMap) {
+        let margin: CGFloat = 30
+        let boxes = map.areas.map { CGRect(x: $0.x - $0.r, y: $0.y - $0.r, width: 2 * $0.r, height: 2 * $0.r) } + map.dots.map { CGRect(x: $0.x - 8, y: $0.y - 8, width: 16, height: 16) }
+        let all = boxes.dropFirst().reduce(boxes.first ?? CGRect(x: 0, y: 0, width: 100, height: 100)) { $0.union($1) }.insetBy(dx: -margin, dy: -margin)
+        areas = map.areas.sorted { $0.level < $1.level }
+        dots = map.dots
+        minX = all.minX
+        minY = all.minY
+        size = all.size
+        var colors: [Shade: CGColor] = [:]
+        for shade in [Shade.remembered, .fading, .slipping, .next, .later] { colors[shade] = UIColor(shade.color).cgColor }
+        self.colors = colors
+    }
+
+    func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x - minX, y: y - minY) }
+}
+
+final class MapTiles: UIView {
+    override class var layerClass: AnyClass { FastTiledLayer.self }
+    var ink: MapInk?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        let tiled = layer as! CATiledLayer
+        tiled.levelsOfDetail = 9
+        tiled.levelsOfDetailBias = 6
+        tiled.tileSize = CGSize(width: 512, height: 512)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let ink, let context = UIGraphicsGetCurrentContext() else { return }
+        let k = max(context.ctm.a / max(contentScaleFactor, 1), 0.01)
+        let pixel = 1 / k
+        for area in ink.areas {
+            let c = ink.point(area.x, area.y)
+            let box = CGRect(x: c.x - area.r, y: c.y - area.r, width: 2 * area.r, height: 2 * area.r)
+            guard box.insetBy(dx: -2, dy: -2).intersects(rect) else { continue }
+            if area.level == 0 {
+                context.setFillColor(UIColor.black.withAlphaComponent(0.025).cgColor)
+                context.fillEllipse(in: box)
+            }
+            context.setStrokeColor(UIColor.black.withAlphaComponent(area.level == 2 ? 0.13 : 0.22).cgColor)
+            context.setLineWidth((area.level == 2 ? 0.8 : 1.2) * pixel)
+            context.strokeEllipse(in: box)
+        }
+        for dot in ink.dots {
+            let c = ink.point(dot.x, dot.y)
+            let r = max(dot.r, 2 * pixel)
+            let box = CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
+            guard box.insetBy(dx: -2, dy: -2).intersects(rect), let color = ink.colors[dot.shade] else { continue }
+            if dot.shade.hollow {
+                let width = max(pixel, r * 0.3)
+                context.setStrokeColor(color)
+                context.setLineWidth(width)
+                context.strokeEllipse(in: box.insetBy(dx: width / 2, dy: width / 2))
+            } else {
+                context.setFillColor(color)
+                context.fillEllipse(in: box)
+            }
+        }
+    }
+}
+
+final class FastTiledLayer: CATiledLayer {
+    override class func fadeDuration() -> CFTimeInterval { 0.08 }
+}
+
+final class MapLabels: UIView {
+    weak var board: MapBoard?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let board, let ink = board.ink, let context = UIGraphicsGetCurrentContext() else { return }
+        let k = board.scroll.zoomScale
+        let paper = UIColor(Paper.paper).withAlphaComponent(0.94)
+        let ink_ = UIColor(Paper.ink)
+        if let key = board.pick.area, let area = ink.areas.first(where: { $0.key == key }) {
+            let c = board.screen(area.x, area.y)
+            let r = area.r * k
+            context.setStrokeColor(UIColor(Shade.next.color).cgColor)
+            context.setLineWidth(2)
+            context.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        }
+        if let dot = board.pick.dot {
+            let c = board.screen(dot.x, dot.y)
+            let r = max(dot.r * k, 2) + 4
+            context.setStrokeColor(ink_.cgColor)
+            context.setLineWidth(1.5)
+            context.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        }
+        if k > 3.2 {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 10), .foregroundColor: UIColor.secondaryLabel, .paragraphStyle: style]
+            for dot in ink.dots {
+                let c = board.screen(dot.x, dot.y)
+                guard bounds.insetBy(dx: -60, dy: -20).contains(c) else { continue }
+                let r = max(dot.r * k, 2)
+                (dot.name as NSString).draw(in: CGRect(x: c.x - 60, y: c.y + r + 3, width: 120, height: 28), withAttributes: attributes)
+            }
+        }
+        for area in ink.areas {
+            let c = board.screen(area.x, area.y)
+            let r = area.r * k
+            let room: CGFloat = area.level == 0 ? 50 : area.level == 1 ? 60 : 44
+            guard r > room, c.x + r > 0, c.x - r < bounds.width, c.y + r > 0, c.y - r < bounds.height else { continue }
+            let font: UIFont
+            switch area.level {
+            case 0: font = UIFont(descriptor: UIFont.systemFont(ofSize: 15, weight: .semibold).fontDescriptor.withDesign(.serif) ?? UIFont.systemFont(ofSize: 15).fontDescriptor, size: 15)
+            case 1: font = UIFont(descriptor: UIFont.systemFont(ofSize: 13, weight: .semibold).fontDescriptor.withDesign(.serif) ?? UIFont.systemFont(ofSize: 13).fontDescriptor, size: 13)
+            default: font = UIFont.systemFont(ofSize: 11)
+            }
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: area.level == 2 ? UIColor.secondaryLabel : ink_, .paragraphStyle: style]
+            let width = min(max(r * 1.6, 110), 2 * r)
+            let text = area.name as NSString
+            let measured = text.boundingRect(with: CGSize(width: width, height: 60), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil).integral
+            let box = CGRect(x: c.x - measured.width / 2, y: c.y - r - measured.height / 2, width: measured.width, height: min(measured.height, 60))
+            context.setFillColor(paper.cgColor)
+            context.addPath(UIBezierPath(roundedRect: box.insetBy(dx: -6, dy: -2), cornerRadius: 6).cgPath)
+            context.fillPath()
+            text.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil)
+        }
+    }
+}
+
+final class MapBoard: NSObject, UIScrollViewDelegate {
+    let root = UIView()
+    let scroll = UIScrollView()
+    let tiles = MapTiles()
+    let labels = MapLabels()
+    var ink: MapInk?
+    var pick = MapPick()
+    var changed: ((MapPick) -> Void)?
+    var lesson: ((String, String) -> String?)?
+    private var signature = ""
+    private var fitted = CGSize.zero
+    private var link: CADisplayLink?
+    private var flight: (from: (CGFloat, CGPoint), to: (CGFloat, CGPoint), start: CFTimeInterval)?
+    static let flightTime: CFTimeInterval = 0.4
+    static let deepest: CGFloat = 40
+
+    override init() {
+        super.init()
+        root.backgroundColor = .clear
+        scroll.delegate = self
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.decelerationRate = .normal
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.bouncesZoom = true
+        scroll.backgroundColor = .clear
+        scroll.addSubview(tiles)
+        root.addSubview(scroll)
+        root.addSubview(labels)
+        labels.board = self
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        for view in [scroll, labels] {
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: root.leadingAnchor), view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                view.topAnchor.constraint(equalTo: root.topAnchor), view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            ])
+        }
+        let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
+        double.numberOfTapsRequired = 2
+        let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        single.require(toFail: double)
+        scroll.addGestureRecognizer(double)
+        scroll.addGestureRecognizer(single)
+        let watcher = LayoutWatcher()
+        watcher.laidOut = { [weak self] in self?.layout() }
+        watcher.isUserInteractionEnabled = false
+        watcher.frame = root.bounds
+        watcher.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.insertSubview(watcher, at: 0)
+        #if DEBUG
+        NotificationCenter.default.addObserver(forName: .init("mapTap"), object: nil, queue: .main) { [weak self] note in
+            guard let self, let at = note.object as? CGPoint else { return }
+            MainActor.assumeIsolated { self.tap(CGPoint(x: at.x * self.root.bounds.width, y: at.y * self.root.bounds.height)) }
+        }
+        #endif
+    }
+
+    func set(_ map: CorpusMap) {
+        let signature = "\(map.areas.count)|" + map.dots.map { "\($0.x),\($0.y),\($0.r),\($0.shade)" }.joined(separator: ";")
+        guard signature != self.signature else { return }
+        let first = self.signature.isEmpty
+        self.signature = signature
+        let ink = MapInk(map)
+        let sameSize = self.ink?.size == ink.size
+        self.ink = ink
+        tiles.ink = ink
+        if !sameSize || first {
+            let scale = scroll.zoomScale
+            scroll.zoomScale = 1
+            tiles.frame = CGRect(origin: .zero, size: ink.size)
+            scroll.contentSize = ink.size
+            scroll.zoomScale = scale
+            fitted = .zero
+            layout()
+        }
+        tiles.layer.contents = nil
+        tiles.setNeedsDisplay()
+        if let key = pick.area, !ink.areas.contains(where: { $0.key == key }) { select(MapPick()) }
+        labels.setNeedsDisplay()
+    }
+
+    var fit: CGFloat {
+        guard let ink, scroll.bounds.width > 10 else { return 1 }
+        return min(scroll.bounds.width / ink.size.width, scroll.bounds.height / ink.size.height)
+    }
+
+    func layout() {
+        guard ink != nil, scroll.bounds.width > 10 else { return }
+        let size = scroll.bounds.size
+        scroll.minimumZoomScale = fit * 0.9
+        scroll.maximumZoomScale = MapBoard.deepest
+        if fitted != size {
+            let wasFitted = fitted == .zero || abs(scroll.zoomScale - fit) < 0.01
+            fitted = size
+            if wasFitted { scroll.zoomScale = fit }
+        }
+        center()
+        labels.setNeedsDisplay()
+    }
+
+    func center() {
+        let content = CGSize(width: (ink?.size.width ?? 0) * scroll.zoomScale, height: (ink?.size.height ?? 0) * scroll.zoomScale)
+        let x = max((scroll.bounds.width - content.width) / 2, 0)
+        let y = max((scroll.bounds.height - content.height) / 2, 0)
+        let bottom: CGFloat = pick.area != nil || pick.dot != nil ? 70 : 0
+        scroll.contentInset = UIEdgeInsets(top: y, left: x, bottom: y + bottom, right: x)
+    }
+
+    func screen(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+        guard let ink else { return .zero }
+        let p = ink.point(x, y)
+        return CGPoint(x: p.x * scroll.zoomScale - scroll.contentOffset.x, y: p.y * scroll.zoomScale - scroll.contentOffset.y)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { tiles }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        center()
+        labels.setNeedsDisplay()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        labels.setNeedsDisplay()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        land()
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        land()
+    }
+
+    private func select(_ new: MapPick) {
+        pick = new
+        changed?(new)
+        labels.setNeedsDisplay()
+    }
+
+    @objc func doubleTapped() {
+        select(MapPick())
+        guard let ink else { return }
+        fly(to: fit, center: CGPoint(x: ink.size.width / 2, y: ink.size.height / 2))
+    }
+
+    @objc func tapped(_ recognizer: UITapGestureRecognizer) {
+        tap(recognizer.location(in: root))
+    }
+
+    func tap(_ point: CGPoint) {
+        guard let ink else { return }
+        let at = root.convert(point, to: tiles)
+        let x = at.x + ink.minX
+        let y = at.y + ink.minY
+        let k = scroll.zoomScale
+        if k * CorpusMap.spacing > 22, let hit = ink.dots.min(by: { hypot($0.x - x, $0.y - y) < hypot($1.x - x, $1.y - y) }), hypot(hit.x - x, hit.y - y) * k < max(hit.r * k, 2) + min(12, k * CorpusMap.spacing / 2) {
+            let lesson = lesson?(hit.folder, hit.concept) ?? ""
+            select(MapPick(area: "s:\(hit.folder)|\(lesson)", dot: hit))
+            return
+        }
+        let containing = ink.areas.filter { hypot($0.x - x, $0.y - y) <= $0.r }.sorted { $0.level > $1.level }
+        let current = ink.areas.first { $0.key == pick.area }
+        let chosen: MapArea?
+        if let current, containing.contains(where: { $0.key == current.key }) {
+            chosen = containing.first { $0.level == current.level + 1 } ?? containing.first
+        } else {
+            chosen = containing.last
+        }
+        guard let chosen else {
+            doubleTapped()
+            return
+        }
+        select(MapPick(area: chosen.key))
+        let box = CGSize(width: 2 * chosen.r, height: 2 * chosen.r)
+        let room = CGSize(width: scroll.bounds.width, height: scroll.bounds.height - 70)
+        let scale = min(min(room.width / box.width, room.height / box.height) * 0.92, max(fit, 5))
+        let c = ink.point(chosen.x, chosen.y)
+        fly(to: scale, center: CGPoint(x: c.x, y: c.y + 35 / scale))
+    }
+
+    private var visibleCenter: CGPoint {
+        let k = scroll.zoomScale
+        return CGPoint(x: (scroll.contentOffset.x + scroll.bounds.width / 2) / k, y: (scroll.contentOffset.y + scroll.bounds.height / 2) / k)
+    }
+
+    private func place(_ scale: CGFloat, _ c: CGPoint) {
+        scroll.zoomScale = scale
+        center()
+        let inset = scroll.contentInset
+        var offset = CGPoint(x: c.x * scale - scroll.bounds.width / 2, y: c.y * scale - scroll.bounds.height / 2)
+        let content = scroll.contentSize
+        offset.x = min(max(offset.x, -inset.left), max(content.width - scroll.bounds.width + inset.right, -inset.left))
+        offset.y = min(max(offset.y, -inset.top), max(content.height - scroll.bounds.height + inset.bottom, -inset.top))
+        scroll.contentOffset = offset
+        labels.setNeedsDisplay()
+    }
+
+    func fly(to scale: CGFloat, center c: CGPoint) {
+        flight = ((scroll.zoomScale, visibleCenter), (scale, c), CACurrentMediaTime())
+        if link == nil {
+            let link = CADisplayLink(target: self, selector: #selector(frame))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+    }
+
+    private func land() {
+        flight = nil
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func frame() {
+        guard let flight else { return land() }
+        let t = min((CACurrentMediaTime() - flight.start) / MapBoard.flightTime, 1)
+        let e = CGFloat(t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2)
+        let scale = exp(log(flight.from.0) + (log(flight.to.0) - log(flight.from.0)) * e)
+        let c = CGPoint(x: flight.from.1.x + (flight.to.1.x - flight.from.1.x) * e, y: flight.from.1.y + (flight.to.1.y - flight.from.1.y) * e)
+        place(scale, c)
+        if t >= 1 { land() }
+    }
+}
+
+final class LayoutWatcher: UIView {
+    var laidOut: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        DispatchQueue.main.async { [weak self] in self?.laidOut?() }
     }
 }
