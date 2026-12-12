@@ -56,9 +56,6 @@ struct TopBar: View {
             .buttonStyle(Pill())
             Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
-            if let grading = tutor.grading {
-                Text(grading).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)

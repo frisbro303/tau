@@ -13,7 +13,6 @@ extension Tutor {
 
     func markAll() async {
         while able, let job = saved.marking.first {
-            grading = "Marking \(saved.marking.count == 1 ? "an answer" : "\(saved.marking.count) answers")…"
             let images = job.pictures.compactMap { try? Data(contentsOf: Store.work.appendingPathComponent($0.file)) }.map { Claude.Image(png: $0) }
             do {
                 let said = try await Claude.ask(key: apiKey, model: model, system: Grader.system, text: job.prompt, images: images)
@@ -26,7 +25,6 @@ extension Tutor {
                 }
             } catch let failure as Claude.Failure where failure.retry {
                 saved.marking[0].error = failure.message
-                grading = "Will mark when Claude can be reached."
                 persist()
                 return
             } catch {
@@ -35,13 +33,11 @@ extension Tutor {
                 } else {
                     saved.marking[0].failures += 1
                     saved.marking[0].error = error.localizedDescription
-                    grading = error.localizedDescription
                     persist()
                     return
                 }
             }
         }
-        grading = nil
     }
 
     func marked(_ job: Job, verdict: Verdict?, error: String?) {

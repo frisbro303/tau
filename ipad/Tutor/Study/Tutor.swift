@@ -13,7 +13,6 @@ final class Tutor: ObservableObject {
     @Published var sheet: Sheet?
     @Published var saved = Saved.load()
     @Published var message: String?
-    @Published var grading: String?
     @Published var authoring = false
     @Published var tick = Date()
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
