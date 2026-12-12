@@ -566,7 +566,8 @@ impl Tutor {
                 }
                 let asked: Vec<&course::Attempt> = course.attempts.iter().filter(|attempt| attempt.card.split('/').next() == Some(concept.id.as_str())).collect();
                 let asked = &asked[asked.len().saturating_sub(6)..];
-                asks.push(grader::Job { folder: course.folder.clone(), key: concept.id.clone(), card: None, answer: String::new(), at: 0, prompt: writer::prompt(concept, asked), needs: vec![] });
+                let needs: Vec<&Concept> = self.needs(&course.folder, &concept.id).iter().filter_map(|(f, c)| Some(self.course(f)?.concept(c)?.1)).collect();
+                asks.push(grader::Job { folder: course.folder.clone(), key: concept.id.clone(), card: None, answer: String::new(), at: 0, prompt: writer::prompt(concept, &needs, asked), needs: vec![] });
             }
         }
         for job in asks {

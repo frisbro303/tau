@@ -12,14 +12,14 @@ pub const WRITER: AgentId = 2;
 
 const WRITING: &str = r#"You write the next review question for one concept in a spaced-repetition course. The learner met the concept on a slide and answered its first question; it comes back for review at growing intervals, and each time it's asked by the question you write now.
 
-You're given the slide, the concept, its question as first written (with its steps, model answer and points), the source passage it rests on, and the questions asked before with how the answers went; for the latest, also what the learner wrote and what the grader said of it.
+You're given the slide, the concept, its question as first written (with its steps, model answer and points), the source passage it rests on, the concepts it builds on that the learner has already learnt (its prerequisites, each with its question and answer), and the questions asked before with how the answers went; for the latest, also what the learner wrote and what the grader said of it.
 
 Decide how much to change it:
 - The aim is that the learner knows the idea, not one answer to one question. Varying a question (another case, other numbers, another function or distribution, the converse, a special case) keeps it from being remembered as a string. Condition on what was asked before: don't ask the same variant twice in a row if there's a natural other one.
 - Make it a different kind of question (another angle: a why instead of a how, a non-example, a consequence) only if the concept really has that other side and it is worth knowing. Many concepts don't: a definition or a fact may be best asked the same way, or nearly. Then keep it close, or the same. Never force novelty, and never drift to a neighbouring concept.
 - After a weak answer, aim at what the grader found missing or wrong: the step skipped, the condition forgotten, the idea it was confused with. Ask it so that exactly that has to be got right this time, without saying what it was. After strong ones, a harder variant is fine, at most a step harder.
 - Keep its kind: a recall card stays a short recall, a problem stays a problem, an explanation stays an explanation.
-- It must be answerable from the slide and what's standard, in a few lines. One question, one task: no "and explain why". It makes sense alone: never refer to the slide, the course, concepts, a source or earlier questions.
+- It must be solvable from what the course corpus has taught the learner, and nothing else: the slide and the prerequisites given. Every definition, result, method and piece of notation the question or its answer uses is one of these teaches; if a variant would need anything else, however standard, don't ask that variant. It's solvable in a few lines. One question, one task: no "and explain why". It makes sense alone: never refer to the slide, the course, concepts, a source or earlier questions.
 - Ask for exact answers: a closed form, a fraction, an expression in $e$, $pi$ or $Phi$. Never ask for a decimal value or a numerical approximation, nor put one in the answer or the points; arithmetic is not what's being learned. Choose numbers that make a comparison exact where one is needed ($u = e^(-1)$ against $alpha = e^(-3\/2)$, not $u = 0.3$).
 - Be correct. Work the answer and every step yourself; a wrong reference teaches the wrong thing.
 
@@ -35,9 +35,9 @@ pub fn declared() -> Agent {
     Agent { id: WRITER, setup: Setup { instructions: WRITING.into(), tools: Some(vec![]), approve: false } }
 }
 
-/// What the writer's asked: the lesson, the question as written, and the questions asked since,
-/// the latest last, with how they went.
-pub fn prompt(concept: &Concept, asked: &[&Attempt]) -> String {
+/// What the writer's asked: the lesson, the question as written, the concepts it builds on that
+/// have been learnt, and the questions asked since, the latest last, with how they went.
+pub fn prompt(concept: &Concept, needs: &[&Concept], asked: &[&Attempt]) -> String {
     let Some(card) = concept.cards.first() else { return String::new() };
     let kind = match card.kind {
         Kind::Recall => "recall",
@@ -56,6 +56,14 @@ pub fn prompt(concept: &Concept, asked: &[&Attempt]) -> String {
     said.push_str("</concept>\n\n");
     if let Some(cite) = card.cite.as_ref().filter(|cite| !cite.quote.trim().is_empty()) {
         said.push_str(&format!("<source_passage>\n{}\n</source_passage>\n\n", cite.quote.trim()));
+    }
+    if !needs.is_empty() {
+        said.push_str("<prerequisites>\n");
+        for need in needs {
+            let Some(card) = need.cards.first() else { continue };
+            said.push_str(&format!("<prerequisite title=\"{}\">\nQ: {}\nA: {}\n</prerequisite>\n", need.title, card.q.trim(), card.a.trim()));
+        }
+        said.push_str("</prerequisites>\n\n");
     }
     if !asked.is_empty() {
         said.push_str("<asked_before>\n");

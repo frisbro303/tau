@@ -295,7 +295,7 @@ struct MapView: View {
                     Text(dot.name).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
                     Text(area?.name ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 } else {
-                    Text(area?.name ?? "Everything").font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
+                    Text(area?.name ?? "The corpus").font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
                     Text(work || area?.level == 2 ? kind : "\(kind) · nothing to do now").font(.callout).foregroundStyle(.secondary)
                 }
             }

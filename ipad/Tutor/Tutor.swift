@@ -714,7 +714,8 @@ final class Tutor: ObservableObject {
             guard let course = course(folder), let c = course.concept(id)?.1 else { continue }
             let asked = Array(course.attempts.filter { conceptOf($0.card) == id }.suffix(6))
             do {
-                let said = try await Claude.ask(key: apiKey, model: model, system: Writer.system, text: Writer.prompt(c, asked))
+                let needs = self.needs(folder, id).compactMap { self.course($0.0)?.concept($0.1)?.1 }
+                let said = try await Claude.ask(key: apiKey, model: model, system: Writer.system, text: Writer.prompt(c, needs: needs, asked))
                 if let card = Writer.read(said, c, at: wall) {
                     saved.prepared["\(folder)|\(id)"] = card
                     persist()
