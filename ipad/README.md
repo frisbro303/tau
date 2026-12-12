@@ -3,9 +3,10 @@
 Tau's Tutor as an iPad app of its own: the same courses, the same FSRS-6 schedule and the same
 grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
 
-- Self-contained. The courses, their progress and the Typst packages they use are built into the
-  app (`Seed/`, from `~/.tau/tutor` at build time); slides and questions are typeset on the iPad by
-  Typst itself (`typeset/`, a Rust static library, the same Typst 0.15.1 as tau).
+- Self-contained, and nothing of anyone's built in: the app ships with no courses and no Typst
+  packages. Courses are written on the iPad (Write) or put in its Files folder; slides and
+  questions are typeset on the iPad by Typst itself (`typeset/`, a Rust static library, the same
+  Typst 0.15.1 as tau), which downloads a Typst Universe package the first time a slide needs it.
 - Marking. With an Anthropic API key (Settings), Claude reads the handwriting: it transcribes it
   to Typst (shown under "Read as", so a misreading can be seen), then marks it as the Mac's grader
   does, a score out of 100 feeding FSRS, and ticks and crosses by line number, drawn in red on the
@@ -26,29 +27,34 @@ grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
   of the shell: files in the tutor folder, `fetch` (pages, PDFs, the Wikipedia API, as text),
   web search, `find` for quotes, and `check`, which reads a course as Tutor does and typesets all
   of it on the iPad (downloading Typst packages it lacks from Typst Universe).
-- iPad only. There's no sync: the iPad keeps its courses, reviews and answers itself. The courses
-  built into the app are copied in only on the first install, while it has none; after that, the
-  iPad's own are never touched by an update.
+- iPad only: there's no sync; the iPad keeps its courses, reviews and answers itself.
 
 ## Scripts
 
 - `script/install`: builds and installs the app on a connected iPad (unlocked, Developer Mode on).
 - `script/build [sim]`: builds the app (Release for the iPad, or Debug for the simulator).
 - `script/build-typeset`: rebuilds the Typst library (`build/TutorTypeset.xcframework`, ~10 min).
-- `script/seed`: copies the courses and packages into `Seed/`.
 
 The Xcode project is generated from `project.yml` by `xcodegen`.
 
 ## Files
 
-- `Tutor/Model.swift`: the format, FSRS-6, the course replay, what's due and groups (ported from
-  `plugins/core/tutor/src/{course,fsrs}.rs`).
-- `Tutor/Tutor.swift`: studying a part of the corpus: reviews and new concepts, the study clock, hand-in, background marking,
-  implied reviews, the writer (from `lib.rs` and `sheet.rs`).
-- `Tutor/Claude.swift`: the Messages API; the grader's and writer's prompts.
-- `Tutor/Paper.swift`: the PencilKit sheet, its pictures for the grader, and marks drawn back on them.
-- `Tutor/Map.swift`: the corpus map (from `corpus.rs`).
-- `Tutor/Author.swift`, `Tutor/AuthorView.swift`: the course writer, its tools and the course check
-  (from `checks.rs`, `course.rs` and `lib.rs`).
-- `Tutor/Stats.swift`: the Stats page.
-- `Tutor/Store.swift`, `Tutor/Views.swift`, `Tutor/Typeset.swift`.
+In `Tutor/`, by folder:
+
+- `App/`: the app, the root view and the button style.
+- `Model/`: the course format, FSRS-6, the course replay, what's due and groups (ported from
+  `plugins/core/tutor/src/{course,fsrs}.rs`); the files on the iPad (`Store`) and the keychain.
+- `Study/`: studying a part of the corpus. `Tutor.swift` holds the state; its extensions are the
+  sheet (`+Studying`: reviews, new lessons, hand-in), drafts, going back through the slides
+  (`+Shelf`), the study clock, background marking and implied reviews (`+Marking`) and the review
+  question writer (`+Writer`), from `lib.rs` and `sheet.rs`; the views are the slide, card,
+  feedback and done pages.
+- `Claude/`: the Messages API; the grader's and writer's prompts.
+- `Paper/`: the PencilKit sheet, its pictures for the grader, and marks drawn back on them.
+- `Corpus/`: the corpus map: its layout (from `corpus.rs`), the SwiftUI view and its bar, and the
+  UIKit board it's drawn on.
+- `Desk/`: the desk and Settings.
+- `Writing/`: the course writer: its chat, its tools (files, fetch), the course check (from
+  `checks.rs`, `course.rs` and `lib.rs`) and the guide (from `guide.rs`).
+- `Typst/`: typesetting through the Rust library, and Typst Universe packages.
+- `Stats/`: the Stats page.

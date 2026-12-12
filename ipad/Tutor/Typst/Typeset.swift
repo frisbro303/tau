@@ -32,8 +32,25 @@ struct Typeset {
     static func render(_ source: String, root: String?, width: CGFloat, size: CGFloat) async -> Result {
         let key = key(source, root: root, width: width, size: size)
         if let hit = cache.object(forKey: key) { return hit.result }
+        var result = await draw(source, root: root, width: width, size: size)
+        for _ in 0..<6 {
+            guard case .failed(let error) = result else { break }
+            let missing = Packages.missing([error])
+            guard !missing.isEmpty else { break }
+            var got = false
+            for (namespace, name, version) in missing {
+                if (try? await Packages.download(namespace, name, version)) != nil { got = true }
+            }
+            guard got else { break }
+            result = await draw(source, root: root, width: width, size: size)
+        }
+        cache.setObject(Box(result), forKey: key)
+        return result
+    }
+
+    private static func draw(_ source: String, root: String?, width: CGFloat, size: CGFloat) async -> Result {
         let scale = await MainActor.run { UIScreen.main.scale }
-        let result: Result = await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             queue.async {
                 let page = source.withCString { src in
                     (root ?? "").withCString { rootPtr in
@@ -59,8 +76,6 @@ struct Typeset {
                 continuation.resume(returning: .page(Page(image: image, width: CGFloat(page.width), height: CGFloat(page.height))))
             }
         }
-        cache.setObject(Box(result), forKey: key)
-        return result
     }
 }
 

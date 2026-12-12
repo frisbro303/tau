@@ -16,52 +16,6 @@ enum Store {
         for dir in [tutor, packages, work, drafts] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        seed()
-    }
-
-    static func seed() {
-        guard let bundled = Bundle.main.url(forResource: "Seed", withExtension: nil) else { return }
-        let stamp = documents.appendingPathComponent(".seeded")
-        let version = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") + "-" + ((try? String(contentsOf: bundled.appendingPathComponent("stamp"), encoding: .utf8)) ?? "")
-        if (try? String(contentsOf: stamp, encoding: .utf8)) == version { return }
-        let fm = FileManager.default
-        let started = ((try? fm.contentsOfDirectory(atPath: tutor.path)) ?? []).contains { !$0.hasPrefix(".") }
-        for (from, to) in [(bundled.appendingPathComponent("tutor"), tutor), (bundled.appendingPathComponent("packages"), packages)] where !(started && to == tutor) {
-            guard let walker = fm.enumerator(at: from, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
-            for case let file as URL in walker {
-                guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
-                let relative = String(file.standardizedFileURL.path.dropFirst(from.standardizedFileURL.path.count + 1))
-                let target = to.appendingPathComponent(relative)
-                try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if logs.contains(file.lastPathComponent) {
-                    let had = (try? String(contentsOf: target, encoding: .utf8)) ?? ""
-                    let theirs = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-                    try? union(had, theirs).write(to: target, atomically: true, encoding: .utf8)
-                } else if !fm.fileExists(atPath: target.path) {
-                    try? fm.copyItem(at: file, to: target)
-                }
-            }
-        }
-        try? version.write(to: stamp, atomically: true, encoding: .utf8)
-    }
-
-    static func lineKey(_ line: Substring) -> String? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any] else { return nil }
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func union(_ mine: String, _ theirs: String) -> String {
-        var seen = Set<String>()
-        var lines: [(Int64, Int, String)] = []
-        for (n, line) in (mine.split(whereSeparator: \.isNewline) + theirs.split(whereSeparator: \.isNewline)).enumerated() {
-            guard let key = lineKey(line), seen.insert(key).inserted else { continue }
-            let at = ((try? JSONSerialization.jsonObject(with: Data(key.utf8))) as? [String: Any]).flatMap { Claude.number($0["at"]) }.map { Int64($0) } ?? 0
-            lines.append((at, n, line.trimmingCharacters(in: .whitespaces)))
-        }
-        lines.sort { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
-        return lines.map { $0.2 + "\n" }.joined()
     }
 
     static func read(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
@@ -190,23 +144,4 @@ struct Returned: Codable, Equatable {
     var verdict: Verdict?
     var error: String?
     var pictures: [Picture] = []
-}
-
-enum Keychain {
-    static func get(_ account: String) -> String? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "tutor", kSecAttrAccount as String: account, kSecReturnData as String: true]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func set(_ account: String, _ value: String?) {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "tutor", kSecAttrAccount as String: account]
-        SecItemDelete(query as CFDictionary)
-        guard let value, !value.isEmpty else { return }
-        var add = query
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
-    }
 }

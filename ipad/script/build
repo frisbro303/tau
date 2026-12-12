@@ -5,7 +5,6 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 cd "$here"
 [ -d build/TutorTypeset.xcframework ] || script/build-typeset
-script/seed
 xcodegen generate --quiet
 if [ "${1:-}" = sim ]; then
   xcodebuild -project Tutor.xcodeproj -scheme Tutor -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived build | grep -E "error|warning: unre|BUILD" || true

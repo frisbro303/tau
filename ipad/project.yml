@@ -15,9 +15,6 @@ targets:
     platform: iOS
     sources:
       - path: Tutor
-      - path: Seed
-        type: folder
-        buildPhase: resources
       - path: Assets.xcassets
     dependencies:
       - framework: build/TutorTypeset.xcframework
