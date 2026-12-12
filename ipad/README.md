@@ -9,12 +9,18 @@ grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
 - Marking. With an Anthropic API key (Settings), Claude reads the handwriting: it transcribes it
   to Typst (shown under "Read as", so a misreading can be seen), then marks it as the Mac's grader
   does, a score out of 100 feeding FSRS, and ticks and crosses by line number, drawn in red on the
-  sheet when the work comes back (ten minutes later, or when the pile's done). The writer prepares
+  sheet when the work comes back (ten minutes later, or when nothing else is left). The writer prepares
   each review's question, as on the Mac. Without a key, cards are turned over and graded 1–4.
   Answers handed in offline are marked once Claude can be reached.
 - The map. The desk shows the corpus graph as on the Mac: groups, courses and slides as nested
   circles, a dot per concept coloured by how well it's remembered. Tap to go in a level, pinch and
-  drag, double-tap to see it all; a slide can be read or learnt from there.
+  drag, double-tap to see it all. Studying starts from the map, at whatever level is picked: the
+  whole cloud, a group, a course or a slide; the sitting then holds only that level's lessons,
+  exercises, reviews and marked work. Due reviews come first, then a new lesson; after that,
+  "Another lesson" if wanted. There's no daily time budget.
+- Stats. Time studied is clocked per slide, card and marked work (an idle stretch counts at most
+  ten minutes) into `study.jsonl`, on the iPad only; the Stats page shows it with cards answered,
+  recall, what's coming due, and memory per course.
 - Writing courses. "Write" on the desk opens a chat with Claude that writes and changes courses as
   tau does on the Mac, by the same guide (`Tutor/Guide.swift`, from `guide.rs`), with tools in place
   of the shell: files in the tutor folder, `fetch` (pages, PDFs, the Wikipedia API, as text),
@@ -44,13 +50,14 @@ The Xcode project is generated from `project.yml` by `xcodegen`.
 
 ## Files
 
-- `Tutor/Model.swift`: the format, FSRS-6, the course replay, pace and groups (ported from
+- `Tutor/Model.swift`: the format, FSRS-6, the course replay, what's due and groups (ported from
   `plugins/core/tutor/src/{course,fsrs,pace}.rs`).
-- `Tutor/Tutor.swift`: studying: the pile, reviews and new concepts, hand-in, background marking,
+- `Tutor/Tutor.swift`: studying a scope of the map: reviews and new concepts, the study clock, hand-in, background marking,
   implied reviews, the writer (from `lib.rs` and `sheet.rs`).
 - `Tutor/Claude.swift`: the Messages API; the grader's and writer's prompts.
 - `Tutor/Paper.swift`: the PencilKit sheet, its pictures for the grader, and marks drawn back on them.
 - `Tutor/Map.swift`: the corpus map (from `corpus.rs`).
 - `Tutor/Author.swift`, `Tutor/AuthorView.swift`: the course writer, its tools and the course check
   (from `checks.rs`, `course.rs` and `lib.rs`).
+- `Tutor/Stats.swift`: the Stats page.
 - `Tutor/Sync.swift`, `Tutor/Store.swift`, `Tutor/Views.swift`, `Tutor/Typeset.swift`.

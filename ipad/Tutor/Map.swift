@@ -273,41 +273,55 @@ struct MapView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    @ViewBuilder
-    var bar: some View {
-        let area = map.areas.first { $0.key == pick.area }
-        if pick.dot != nil || area != nil {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let dot = pick.dot {
-                        Text(dot.name).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
-                        Text(area?.name ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    } else if let area {
-                        Text(area.name).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
-                        Text(area.level == 0 ? "A group of courses" : area.level == 1 ? "A course" : "A slide").font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                actions(area)
-            }
-            .foregroundStyle(Paper.ink)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .padding(12)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+    func scope(_ area: MapArea?) -> Scope {
+        guard let area else { return .all }
+        switch area.level {
+        case 0: return .group(area.name)
+        case 1: return area.folder.map { .course($0) } ?? .all
+        default:
+            if let folder = area.folder, let lesson = area.lesson { return .lesson(folder, lesson) }
+            return .all
         }
     }
 
+    var bar: some View {
+        let area = map.areas.first { $0.key == pick.area }
+        let scope = scope(area)
+        let work = tutor.hasWork(scope)
+        let kind = area.map { $0.level == 0 ? "A group of courses" : $0.level == 1 ? "A course" : "A slide" } ?? "All your courses"
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let dot = pick.dot {
+                    Text(dot.name).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
+                    Text(area?.name ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text(area?.name ?? "Everything").font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(1)
+                    Text(work || area?.level == 2 ? kind : "\(kind) · nothing to do now").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            actions(area, scope, work)
+        }
+        .foregroundStyle(Paper.ink)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(12)
+    }
+
     @ViewBuilder
-    func actions(_ area: MapArea?) -> some View {
+    func actions(_ area: MapArea?, _ scope: Scope, _ work: Bool) -> some View {
         if let area, area.level == 2, let folder = area.folder, let lesson = area.lesson, let course = tutor.course(folder), let first = course.lessonConcepts(lesson).first {
             let fresh = course.lessonConcepts(lesson).contains { !course.seen($0) }
             Button("Read the slide") { tutor.browse(folder, first.id) }.buttonStyle(Pill())
-            Button(fresh ? "Learn it" : "Practise it") { tutor.learnHere(folder, first.id) }.buttonStyle(Pill(primary: true))
-        } else if let area, area.level == 1, let folder = area.folder, let course = tutor.course(folder), tutor.nextNew(course) != nil {
-            let room = tutor.roomFor(course)
-            Button(room ? "Learn" : "One more today") { tutor.study(prefer: folder, more: !room) }.buttonStyle(Pill(primary: true))
+            Button(fresh ? "Learn it" : "Practise it") { tutor.learnHere(folder, first.id) }
+                .buttonStyle(Pill(primary: true))
+                .keyboardShortcut(.return, modifiers: [])
+        } else {
+            Button("Study") { tutor.study(scope) }
+                .buttonStyle(Pill(primary: work))
+                .disabled(!work)
+                .keyboardShortcut(.return, modifiers: [])
         }
     }
 }
@@ -612,7 +626,7 @@ final class MapBoard: NSObject, UIScrollViewDelegate {
         let content = CGSize(width: (ink?.size.width ?? 0) * scroll.zoomScale, height: (ink?.size.height ?? 0) * scroll.zoomScale)
         let x = max((scroll.bounds.width - content.width) / 2, 0)
         let y = max((scroll.bounds.height - content.height) / 2, 0)
-        let bottom: CGFloat = pick.area != nil || pick.dot != nil ? 70 : 0
+        let bottom: CGFloat = 70
         scroll.contentInset = UIEdgeInsets(top: y, left: x, bottom: y + bottom, right: x)
     }
 

@@ -8,6 +8,7 @@ enum Store {
     static let work = documents.appendingPathComponent("work", isDirectory: true)
     static let drafts = documents.appendingPathComponent("drafts", isDirectory: true)
     static let stateFile = documents.appendingPathComponent("state.json")
+    static let studyFile = documents.appendingPathComponent("study.jsonl")
     static let logs: Set<String> = ["reviews.jsonl", "answers.jsonl"]
 
     static func prepare() {
@@ -110,6 +111,22 @@ enum Store {
         return courses
     }
 
+    static func logStudied(_ studied: Studied) {
+        guard let line = jsonLine(studied) else { return }
+        let text = line + "\n"
+        if let handle = try? FileHandle(forWritingTo: studyFile) {
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? text.write(to: studyFile, atomically: true, encoding: .utf8)
+        }
+    }
+
+    static func loadStudied() -> [Studied] {
+        parseLines(read(studyFile) ?? "") { (s: Studied) in s.at }
+    }
+
     static func draftURL(_ folder: String, _ key: String) -> URL {
         let safe = "\(folder)|\(key)".map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? String($0) : "~" }.joined()
         return drafts.appendingPathComponent(safe + ".drawing")
@@ -117,9 +134,6 @@ enum Store {
 }
 
 struct Saved: Codable {
-    var budget: Int = 20
-    var slidesDay: Int64 = 0
-    var slidesCount: Int = 0
     var prepared: [String: Card] = [:]
     var marking: [Job] = []
     var returned: [Returned] = []
@@ -130,9 +144,6 @@ struct Saved: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        budget = (try? c.decodeIfPresent(Int.self, forKey: .budget)) ?? 20
-        slidesDay = (try? c.decodeIfPresent(Int64.self, forKey: .slidesDay)) ?? 0
-        slidesCount = (try? c.decodeIfPresent(Int.self, forKey: .slidesCount)) ?? 0
         prepared = (try? c.decodeIfPresent([String: Card].self, forKey: .prepared)) ?? [:]
         marking = (try? c.decodeIfPresent([Job].self, forKey: .marking)) ?? []
         returned = (try? c.decodeIfPresent([Returned].self, forKey: .returned)) ?? []
@@ -149,6 +160,13 @@ struct Saved: Codable {
         guard let data = try? JSONEncoder().encode(self) else { return }
         try? data.write(to: Store.stateFile, options: .atomic)
     }
+}
+
+struct Studied: Codable, Equatable {
+    var at: Int64
+    var seconds: Double
+    var folder: String
+    var kind: String
 }
 
 struct Job: Codable, Equatable {

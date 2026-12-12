@@ -37,10 +37,12 @@ struct Pill: ButtonStyle {
 struct DeskView: View {
     @EnvironmentObject var tutor: Tutor
     @State private var settings = false
+    @State private var stats = false
 
     var body: some View {
-        DeskBody(sync: tutor.sync, settings: $settings, writing: $tutor.authoring)
+        DeskBody(sync: tutor.sync, settings: $settings, stats: $stats, writing: $tutor.authoring)
             .sheet(isPresented: $settings) { SettingsView(sync: tutor.sync).environmentObject(tutor) }
+            .fullScreenCover(isPresented: $stats) { StatsView().environmentObject(tutor) }
             .fullScreenCover(isPresented: $tutor.authoring) { AuthorView(author: tutor.author).environmentObject(tutor) }
     }
 }
@@ -49,10 +51,10 @@ struct DeskBody: View {
     @EnvironmentObject var tutor: Tutor
     @ObservedObject var sync: Sync
     @Binding var settings: Bool
+    @Binding var stats: Bool
     @Binding var writing: Bool
 
     var body: some View {
-        let (due, fit) = tutor.reviews()
         let unread = tutor.unread().count
         VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .firstTextBaseline) {
@@ -67,15 +69,16 @@ struct DeskBody: View {
                         .buttonStyle(Pill())
                         .disabled(sync.running)
                     }
+                    Button { stats = true } label: { Label("Stats", systemImage: "chart.bar") }.buttonStyle(Pill())
                     Button { writing = true } label: { Label("Write", systemImage: "square.and.pencil") }.buttonStyle(Pill())
                     Button { settings = true } label: { Image(systemName: "gearshape") }.buttonStyle(Pill())
                 }
-                today(due: due, fit: fit, unread: unread)
+                status(unread: unread)
                 if !tutor.courses.isEmpty {
                     let map = tutor.corpusMap()
                     MapView(map: map)
                         .frame(maxHeight: .infinity)
-                    legend(map.tally)
+                    legend()
                 }
                 if tutor.courses.isEmpty {
                     Text("No courses yet. Pair with the Mac in Settings and sync, or build the app with courses in it.")
@@ -90,10 +93,9 @@ struct DeskBody: View {
         .foregroundStyle(Paper.ink)
     }
 
-    func legend(_ tally: [Shade: Int]) -> some View {
+    func legend() -> some View {
         let names: [(Shade, String)] = [(.remembered, "remembered"), (.fading, "fading"), (.slipping, "slipping"), (.next, "next"), (.later, "later")]
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 16) {
+        return HStack(spacing: 16) {
             ForEach(names, id: \.1) { shade, name in
                 HStack(spacing: 6) {
                     if shade.hollow {
@@ -101,47 +103,28 @@ struct DeskBody: View {
                     } else {
                         Circle().fill(shade.color).frame(width: 10, height: 10)
                     }
-                    Text("\(tally[shade] ?? 0) \(name)").font(.callout).foregroundStyle(.secondary)
+                    Text(name).font(.callout).foregroundStyle(.secondary)
                 }
                 .fixedSize()
             }
-            }
-            Text("Tap to zoom in · double-tap to see it all · pinch and drag to move").font(.callout).foregroundStyle(.tertiary)
+            Spacer()
+            Text("Tap to zoom in, double-tap to see it all").font(.callout).foregroundStyle(.tertiary)
         }
     }
 
     @ViewBuilder
-    func today(due: [(folder: String, key: String, seconds: Double)], fit: Int, unread: Int) -> some View {
-        let left = max(0, Int((tutor.left() / 60).rounded()))
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(left > 0 ? "\(left) min of study left today" : "Done for today")
-                    .font(.system(size: 26, weight: .semibold, design: .serif))
-                if unread > 0 {
-                    Text("· \(unread) marked to read").foregroundStyle(.secondary)
-                }
+    func status(unread: Int) -> some View {
+        let lines = [
+            unread > 0 ? "\(unread) marked to read" : nil,
+            tutor.grading,
+            tutor.able ? nil : "No Anthropic key: cards are turned over and graded by you. Add one in Settings to have your handwriting marked.",
+            sync.running ? nil : sync.said,
+        ].compactMap { $0 }
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
             }
-            HStack(spacing: 12) {
-                Button("Study") { tutor.study() }
-                    .buttonStyle(Pill(primary: true))
-                    .keyboardShortcut(.return, modifiers: [])
-                Spacer()
-                HStack(spacing: 6) {
-                    Button { tutor.budget(-5) } label: { Image(systemName: "minus") }.buttonStyle(Pill())
-                    Text("\(tutor.saved.budget) min a day").monospacedDigit().foregroundStyle(.secondary)
-                    Button { tutor.budget(5) } label: { Image(systemName: "plus") }.buttonStyle(Pill())
-                }
-            }
-            if let grading = tutor.grading { Text(grading).font(.callout).foregroundStyle(.secondary) }
-            if !tutor.able {
-                Text("No Anthropic key: cards are turned over and graded by you. Add one in Settings to have your handwriting marked.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            if let said = sync.said, !sync.running { Text(said).font(.callout).foregroundStyle(.secondary) }
         }
-        .padding(22)
-        .background(Color.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.07)))
     }
 }
 
@@ -202,9 +185,6 @@ struct TopBar: View {
             Spacer()
             if let grading = tutor.grading {
                 Text(grading).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
-            if let s = tutor.sheet {
-                Text("\(s.done) done · \(s.queue.count) on the pile").monospacedDigit().font(.callout).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 20)
@@ -511,17 +491,15 @@ struct DonePage: View {
     @EnvironmentObject var tutor: Tutor
 
     var body: some View {
-        let (due, fit) = tutor.reviews()
+        let scope = tutor.sheet?.scope ?? .all
         VStack(spacing: 18) {
             Text("That's all for now.").font(.system(size: 30, weight: .semibold, design: .serif))
             if !tutor.saved.marking.isEmpty {
                 Text("\(tutor.saved.marking.count) still being marked; they'll come back here.").foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
-                if due.count > fit {
-                    Button("Keep studying") { tutor.moreDue() }.buttonStyle(Pill())
-                } else if tutor.nextCourse(tutor.sheet?.course) != nil {
-                    Button("Keep studying") { tutor.more() }.buttonStyle(Pill())
+                if tutor.sheet?.browsing != true, tutor.nextCourse(scope) != nil {
+                    Button("Another lesson") { tutor.more() }.buttonStyle(Pill())
                 }
                 Button("Desk") { tutor.desk() }
                     .buttonStyle(Pill(primary: true))
@@ -602,7 +580,6 @@ struct SettingsView: View {
                 }
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))
-                    Stepper("\(tutor.saved.budget) minutes a day", value: Binding(get: { tutor.saved.budget }, set: { tutor.saved.budget = $0; tutor.persist() }), in: Tutor.budgets, step: 5)
                 }
             }
             .navigationTitle("Settings")

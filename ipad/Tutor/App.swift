@@ -16,8 +16,10 @@ struct TutorApp: App {
                     switch now {
                     case .active:
                         tutor.woke()
+                        tutor.resumed()
                         if tutor.sync.paired, tutor.sheet == nil { Task { await tutor.syncNow() } }
                     case .background:
+                        tutor.paused()
                         tutor.saveDraft()
                         tutor.persist()
                     default:

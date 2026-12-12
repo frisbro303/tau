@@ -8,14 +8,40 @@ enum Item: Equatable, Hashable {
     case feedback(Int64)
 }
 
+enum Scope: Equatable {
+    case all
+    case group(String)
+    case course(String)
+    case lesson(String, String)
+
+    func holds(_ course: Course) -> Bool {
+        switch self {
+        case .all: return true
+        case .group(let group): return course.outline.group == group
+        case .course(let folder), .lesson(let folder, _): return course.folder == folder
+        }
+    }
+
+    func holds(_ course: Course, _ concept: Concept) -> Bool {
+        guard holds(course) else { return false }
+        if case .lesson(_, let lesson) = self { return concept.lesson == lesson }
+        return true
+    }
+
+    func holds(_ course: Course, key: String) -> Bool {
+        guard holds(course) else { return false }
+        if case .lesson(_, let lesson) = self { return course.concept(conceptOf(key))?.1.lesson == lesson }
+        return true
+    }
+}
+
 struct Sheet {
-    var course: String?
+    var scope: Scope = .all
     var queue: [Item] = []
     var current: Item?
     var turned = false
-    var done = 0
+    var lessons = 0
     var more = false
-    var all = false
     var asking: Card?
     var reviewing: Set<String> = []
     var book: String?
@@ -24,7 +50,7 @@ struct Sheet {
 
 @MainActor
 final class Tutor: ObservableObject {
-    static let budgets = 5...180
+    static let idle: Int64 = 10 * 60_000
     static let needsDepth = 2
     static let needsShown = 8
     static let returnAfter: Int64 = 10 * 60_000
@@ -39,6 +65,7 @@ final class Tutor: ObservableObject {
     @Published var tick = Date()
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
     @Published var model: String = UserDefaults.standard.string(forKey: "model") ?? Claude.defaultModel
+    @Published var studied: [Studied] = Store.loadStudied()
 
     let canvas = CanvasModel()
     let sync = Sync()
@@ -48,6 +75,7 @@ final class Tutor: ObservableObject {
     private var writingQueue: [(String, String)] = []
     private var draftSave: Task<Void, Never>?
     private var syncSoon: Task<Void, Never>?
+    private var clock: (at: Int64, active: Int64, folder: String, kind: String)?
 
     var able: Bool { !apiKey.trimmed.isEmpty }
 
@@ -97,32 +125,37 @@ final class Tutor: ObservableObject {
 
     func persist() { saved.save() }
 
-    var pace: Pace { Pace.learned(courses) }
-
-    var slidesToday: Int { saved.slidesDay == today ? saved.slidesCount : 0 }
-
-    func left() -> Double {
-        Double(saved.budget) * 60 - Pace.spent(courses, pace, today, offset, slidesToday)
-    }
-
-    func budget(_ by: Int) {
-        saved.budget = min(max(saved.budget + by, Tutor.budgets.lowerBound), Tutor.budgets.upperBound)
-        persist()
-    }
-
     var marking: Set<String> {
         Set(saved.marking.map { "\($0.folder)|\(conceptOf($0.key))" })
     }
 
-    func reviews() -> ([(folder: String, key: String, seconds: Double)], Int) {
+    func due(_ scope: Scope) -> [(folder: String, key: String)] {
         let marking = self.marking
-        var due = Pace.due(courses, pace, today).filter { !marking.contains("\($0.folder)|\(conceptOf($0.key))") }
-        let fit = Pace.fitting(due, left())
-        let fitting = Set(due[..<fit].map { "\($0.folder)|\(conceptOf($0.key))" })
-        let covers = due[..<fit].map { item in needs(item.folder, conceptOf(item.key)).contains { fitting.contains("\($0.0)|\($0.1)") } }
-        let reordered = zip(due[..<fit], covers).enumerated().sorted { a, b in a.element.1 != b.element.1 ? a.element.1 : a.offset < b.offset }.map { $0.element.0 }
-        due.replaceSubrange(0..<fit, with: reordered)
-        return (due, fit)
+        let due = Schedule.due(courses.filter(scope.holds), today).filter { item in
+            !marking.contains("\(item.folder)|\(conceptOf(item.key))") && (course(item.folder).map { scope.holds($0, key: item.key) } ?? false)
+        }
+        let all = Set(due.map { "\($0.folder)|\(conceptOf($0.key))" })
+        let covers = due.map { item in needs(item.folder, conceptOf(item.key)).contains { all.contains("\($0.0)|\($0.1)") } }
+        return zip(due, covers).enumerated().sorted { a, b in a.element.1 != b.element.1 ? a.element.1 : a.offset < b.offset }.map { $0.element.0 }
+    }
+
+    func learning(_ scope: Scope) -> [Item] {
+        let marking = self.marking
+        var out: [Item] = []
+        for course in courses where scope.holds(course) {
+            for key in course.learning(today) where !marking.contains("\(course.folder)|\(conceptOf(key))") && scope.holds(course, key: key) {
+                out.append(.card(course.folder, key))
+            }
+        }
+        return out
+    }
+
+    func hasWork(_ scope: Scope) -> Bool {
+        if !unread(scope).isEmpty || !learning(scope).isEmpty || nextCourse(scope) != nil { return true }
+        let marking = self.marking
+        return courses.contains { course in
+            scope.holds(course) && course.due(today).contains { !marking.contains("\(course.folder)|\(conceptOf($0.1))") && scope.holds(course, key: $0.1) }
+        }
     }
 
     func needs(_ folder: String, _ concept: String) -> [(String, String)] {
@@ -151,9 +184,9 @@ final class Tutor: ObservableObject {
         saved.marking.contains { job in job.needs.contains { $0.count == 2 && $0[0] == folder && $0[1] == concept } }
     }
 
-    func nextNew(_ course: Course) -> Int? {
+    func nextNew(_ course: Course, _ scope: Scope = .all) -> Int? {
         let marking = self.marking
-        return course.concepts.firstIndex { !course.seen($0) && !$0.cards.isEmpty && !marking.contains("\(course.folder)|\($0.id)") }
+        return course.concepts.firstIndex { scope.holds(course, $0) && !course.seen($0) && !$0.cards.isEmpty && !marking.contains("\(course.folder)|\($0.id)") }
     }
 
     func lesson(_ course: Course, _ at: Int) -> ([Int], Bool) {
@@ -164,29 +197,25 @@ final class Tutor: ObservableObject {
         return (fresh, !course.lessonConcepts(lesson).contains(where: begun))
     }
 
-    func roomFor(_ course: Course) -> Bool {
-        guard let at = nextNew(course) else { return false }
-        let pace = self.pace
-        let (due, fit) = reviews()
-        let reviewing = due.prefix(fit).map(\.seconds).reduce(0, +)
-        let ahead = Pace.ahead(courses, pace, today)
-        let (rest, slide) = lesson(course, at)
-        return Pace.room(left() - reviewing, pace.lesson(course, rest, slide), ahead, Double(saved.budget) * 60)
+    func nextCourse(_ scope: Scope) -> Course? {
+        let open = courses.filter { scope.holds($0) && nextNew($0, scope) != nil }
+        if let c = open.filter({ !$0.reviews.isEmpty }).max(by: { ($0.reviews.last?.at ?? 0) < ($1.reviews.last?.at ?? 0) }) { return c }
+        return open.first
     }
 
-    func nextCourse(_ prefer: String?) -> Course? {
-        func open(_ c: Course) -> Bool { nextNew(c) != nil }
-        if let prefer, let c = course(prefer), open(c) { return c }
-        if let c = courses.filter({ open($0) && !$0.reviews.isEmpty }).max(by: { ($0.reviews.last?.at ?? 0) < ($1.reviews.last?.at ?? 0) }) { return c }
-        return courses.first(where: open)
+    private func newLesson(_ scope: Scope) -> [Item] {
+        guard let course = nextCourse(scope), let at = nextNew(course, scope) else { return [] }
+        let (fresh, slide) = lesson(course, at)
+        var items: [Item] = slide ? [.slide(course.folder, course.concepts[at].id)] : []
+        items += fresh.compactMap { i in course.concepts[i].cards.first.map { Item.card(course.folder, cardKey(course.concepts[i].id, $0.id)) } }
+        return items
     }
 
     // MARK: studying
 
-    func study(prefer: String? = nil, first: [Item] = [], more: Bool = false) {
-        var queue = unread()
-        queue += first
-        sheet = Sheet(course: prefer, queue: queue, more: more)
+    func study(_ scope: Scope = .all, first: [Item] = [], lessons: Int = 0) {
+        clockOut()
+        sheet = Sheet(scope: scope, queue: unread(scope) + first, lessons: lessons)
         if sheet?.queue.isEmpty == true { refill() }
         step()
     }
@@ -204,20 +233,24 @@ final class Tutor: ObservableObject {
                 .compactMap { course.pick($0) }
                 .map { Item.card(folder, $0) }
         }
-        study(prefer: folder, first: first)
+        study(.lesson(folder, concept.lesson), first: first, lessons: fresh.isEmpty ? 0 : 1)
     }
 
     func desk() {
+        clockOut()
         saveDraft()
         sheet = nil
         reload()
     }
 
-    func unread() -> [Item] {
+    func unread(_ scope: Scope = .all) -> [Item] {
         let read = saved.read ?? Int64.max
         let seen = Set(saved.seen)
-        var ats = courses.flatMap(\.attempts).filter { $0.at > read && !seen.contains($0.at) && !$0.feedback.trimmed.isEmpty }.map(\.at)
-        ats += saved.returned.filter { $0.error != nil }.map(\.at)
+        var ats: [Int64] = []
+        for course in courses where scope.holds(course) {
+            ats += course.attempts.filter { $0.at > read && !seen.contains($0.at) && !$0.feedback.trimmed.isEmpty && scope.holds(course, key: $0.card) }.map(\.at)
+        }
+        ats += saved.returned.filter { r in r.error != nil && (course(r.folder).map { scope.holds($0, key: r.key) } ?? false) }.map(\.at)
         return Array(Set(ats)).sorted().map { Item.feedback($0) }
     }
 
@@ -271,34 +304,24 @@ final class Tutor: ObservableObject {
     }
 
     private func refill() {
-        let marking = self.marking
-        let current = sheet?.current
-        var learning: [Item] = []
-        for course in courses {
-            for key in course.learning(today) where !marking.contains("\(course.folder)|\(conceptOf(key))") {
-                let item = Item.card(course.folder, key)
-                if item != current { learning.append(item) }
-            }
-        }
+        guard let s = sheet else { return }
+        let learning = self.learning(s.scope).filter { $0 != s.current }
         if !learning.isEmpty {
             sheet?.queue += learning
             return
         }
-        guard let s = sheet else { return }
-        var lessonItems: [Item] = []
-        if let course = nextCourse(s.course), s.more || roomFor(course), let at = nextNew(course) {
-            let (fresh, slide) = lesson(course, at)
-            if slide { lessonItems.append(.slide(course.folder, course.concepts[at].id)) }
-            lessonItems += fresh.compactMap { i in course.concepts[i].cards.first.map { Item.card(course.folder, cardKey(course.concepts[i].id, $0.id)) } }
+        let reviews = due(s.scope).map { Item.card($0.folder, $0.key) }.filter { $0 != s.current }
+        if !reviews.isEmpty {
+            for case .card(let folder, let key) in reviews { sheet?.reviewing.insert("\(folder)|\(key)") }
+            sheet?.queue += reviews
+            return
         }
-        let (due, fit) = reviews()
-        var take = s.all ? due.count : fit
-        if !lessonItems.isEmpty { take = min(take, 4) }
-        let reviewItems = due.prefix(take).map { Item.card($0.folder, $0.key) }.filter { $0 != current }
-        if !lessonItems.isEmpty { sheet?.more = false }
-        sheet?.queue += lessonItems
-        for case .card(let folder, let key) in reviewItems { sheet?.reviewing.insert("\(folder)|\(key)") }
-        sheet?.queue += reviewItems
+        guard s.lessons == 0 || s.more else { return }
+        let lesson = newLesson(s.scope)
+        guard !lesson.isEmpty else { return }
+        sheet?.lessons += 1
+        sheet?.more = false
+        sheet?.queue += lesson
     }
 
     private func passedOver(_ item: Item, others: Bool) -> Bool? {
@@ -313,20 +336,11 @@ final class Tutor: ObservableObject {
         guard let s = sheet, !s.browsing else { return }
         let last = s.queue.isEmpty
         let now = wall
-        let ready = unread().filter { if case .feedback(let at) = $0 { return last || at + Tutor.returnAfter <= now } else { return false } }
+        let ready = unread(s.scope).filter { if case .feedback(let at) = $0 { return last || at + Tutor.returnAfter <= now } else { return false } }
         let slot = feedbackSlot()
         let fresh = ready.filter { !s.queue.contains($0) && s.current != $0 }
         let at = min(slot, s.queue.count)
         sheet?.queue.insert(contentsOf: fresh, at: at)
-    }
-
-    func moreDue() {
-        guard sheet != nil else { return }
-        sheet?.all = true
-        if sheet?.current == nil {
-            refill()
-            step()
-        }
     }
 
     func more() {
@@ -357,6 +371,7 @@ final class Tutor: ObservableObject {
             if current != nil { break }
         }
         sheet?.current = current
+        clockIn()
         sheet?.book = nil
         sheet?.turned = false
         sheet?.asking = nil
@@ -388,8 +403,6 @@ final class Tutor: ObservableObject {
             if sheet?.queue.isEmpty == true { refill() }
             step()
         case .slide?:
-            if saved.slidesDay == today { saved.slidesCount += 1 } else { (saved.slidesDay, saved.slidesCount) = (today, 1) }
-            persist()
             step()
         case .card?:
             if canGrade { grade(3) } else { handIn() }
@@ -405,7 +418,10 @@ final class Tutor: ObservableObject {
 
     var canGrade: Bool { !able && card() != nil && sheet?.turned == true }
 
-    func turn() { sheet?.turned = true }
+    func turn() {
+        touch()
+        sheet?.turned = true
+    }
 
     func handIn() {
         guard case let (_, concept, card)? = card(), case .card(let folder, let key)? = sheet?.current else { return }
@@ -434,7 +450,6 @@ final class Tutor: ObservableObject {
 
     private func next() {
         persist()
-        sheet?.done += 1
         if sheet?.queue.isEmpty == true { refill() }
         step()
     }
@@ -452,6 +467,7 @@ final class Tutor: ObservableObject {
     // MARK: drafts
 
     private func drafted() {
+        touch()
         draftSave?.cancel()
         draftSave = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -497,6 +513,7 @@ final class Tutor: ObservableObject {
     }
 
     func page(_ by: Int) {
+        touch()
         guard let s = sheet, case let (_, id)? = place(s), case let (_, concept)? = shown() else { return }
         let shelf = self.shelf()
         guard let at = shelf.firstIndex(where: { $0.lesson == concept.lesson }) else { return }
@@ -518,7 +535,46 @@ final class Tutor: ObservableObject {
 
     func browse(_ folder: String, _ id: String) {
         guard course(folder)?.concept(id) != nil else { return }
-        sheet = Sheet(course: folder, current: .slide(folder, id), book: id, browsing: true)
+        clockOut()
+        sheet = Sheet(scope: .course(folder), current: .slide(folder, id), book: id, browsing: true)
+        clockIn()
+    }
+
+    // MARK: the study clock
+
+    private func clockIn() {
+        clockOut()
+        guard let s = sheet else { return }
+        let now = wall
+        switch s.current {
+        case .slide(let folder, _)?: clock = (now, now, folder, "slide")
+        case .card(let folder, _)?: clock = (now, now, folder, "card")
+        case .feedback(let at)?: clock = feedback(at).map { (now, now, $0.folder, "feedback") }
+        case nil: break
+        }
+    }
+
+    func clockOut() {
+        guard let c = clock else { return }
+        clock = nil
+        let seconds = Double(min(wall, c.active + Tutor.idle) - c.at) / 1000
+        guard seconds >= 1 else { return }
+        let studied = Studied(at: c.at, seconds: seconds.rounded(), folder: c.folder, kind: c.kind)
+        Store.logStudied(studied)
+        self.studied.append(studied)
+    }
+
+    private func touch() {
+        guard let c = clock else { return }
+        if wall - c.active > Tutor.idle { clockIn() } else { clock?.active = wall }
+    }
+
+    func paused() {
+        clockOut()
+    }
+
+    func resumed() {
+        if clock == nil, sheet != nil { clockIn() }
     }
 
     // MARK: marking

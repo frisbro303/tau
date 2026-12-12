@@ -439,110 +439,13 @@ final class Course {
     var map: String { outline.group.isEmpty ? folder : outline.group }
 }
 
-struct Pace {
-    static let breakGap: Int64 = 10 * 60_000
-    static let slide = 120.0
-    static let ahead: Int64 = 7
-    static let share = 0.8
-    static let trust = 5.0
-    static let defaults: [Kind: Double] = [.recall: 20, .problem: 240, .write: 180]
-
-    var seconds: [Kind: Double] = Pace.defaults
-
-    func of(_ kind: Kind) -> Double { seconds[kind] ?? 20 }
-
-    static func learned(_ courses: [Course]) -> Pace {
-        var all: [(Int64, Kind)] = []
+enum Schedule {
+    static func due(_ courses: [Course], _ today: Int64) -> [(folder: String, key: String)] {
+        var due: [(Double, String, String)] = []
         for course in courses {
-            for review in course.reviews where review.via == nil {
-                if case let (_, card)? = course.card(review.card) { all.append((review.at, card.kind)) }
-            }
+            for (odds, key) in course.due(today) { due.append((odds, course.folder, key)) }
         }
-        all.sort { $0.0 < $1.0 }
-        var timed: [Kind: (Double, Double)] = [:]
-        if all.count > 1 {
-            for i in 1..<all.count {
-                let gap = all[i].0 - all[i - 1].0
-                if gap >= 1000 && gap < breakGap {
-                    let sum = timed[all[i].1] ?? (0, 0)
-                    timed[all[i].1] = (sum.0 + Double(gap) / 1000, sum.1 + 1)
-                }
-            }
-        }
-        var pace = Pace()
-        for kind in [Kind.recall, .problem, .write] {
-            let (sum, count) = timed[kind] ?? (0, 0)
-            pace.seconds[kind] = (sum + trust * defaults[kind]!) / (count + trust)
-        }
-        return pace
-    }
-
-    func lesson(_ course: Course, _ concepts: [Int], _ slide: Bool) -> Double {
-        let cards = concepts.compactMap { course.concepts[$0].cards.first }.map { of($0.kind) }.reduce(0, +)
-        return slide ? Pace.slide + cards : cards
-    }
-
-    func card(_ course: Course, _ key: String) -> Double {
-        course.card(key).map { of($0.1.kind) } ?? of(.recall)
-    }
-
-    static func spent(_ courses: [Course], _ pace: Pace, _ today: Int64, _ offset: Int, _ slides: Int) -> Double {
-        var done: [(Int64, Double)] = []
-        for course in courses {
-            for review in course.reviews where review.via == nil && day(review.at, offset) == today {
-                done.append((review.at, pace.card(course, review.card)))
-            }
-        }
-        done.sort { $0.0 < $1.0 }
-        var seconds = Double(slides) * slide
-        var before: Int64?
-        for (at, guess) in done {
-            if let was = before, at - was < breakGap { seconds += Double(at - was) / 1000 } else { seconds += guess }
-            before = at
-        }
-        return seconds
-    }
-
-    static func due(_ courses: [Course], _ pace: Pace, _ today: Int64) -> [(folder: String, key: String, seconds: Double)] {
-        var due: [(Double, String, String, Double)] = []
-        for course in courses {
-            for (odds, key) in course.due(today) { due.append((odds, course.folder, key, pace.card(course, key))) }
-        }
-        return due.enumerated().sorted { $0.element.0 == $1.element.0 ? $0.offset < $1.offset : $0.element.0 < $1.element.0 }.map { (folder: $0.element.1, key: $0.element.2, seconds: $0.element.3) }
-    }
-
-    static func fitting(_ due: [(folder: String, key: String, seconds: Double)], _ left: Double) -> Int {
-        var used = 0.0
-        var count = 0
-        for item in due {
-            used += item.seconds
-            if used > left { break }
-            count += 1
-        }
-        return count
-    }
-
-    static func ahead(_ courses: [Course], _ pace: Pace, _ today: Int64) -> Double {
-        let fsrs = Fsrs()
-        var seconds = 0.0
-        for course in courses {
-            for concept in course.concepts {
-                guard let state = course.states[concept.id] else { continue }
-                let each = concept.cards.map { pace.of($0.kind) }.reduce(0, +) / Double(max(concept.cards.count, 1))
-                var due = max(state.dueDay, today + 1)
-                var stability = state.memory.stability
-                while due <= today + ahead {
-                    seconds += each
-                    stability *= 2.5
-                    due += Int64(max(fsrs.interval(stability), 1))
-                }
-            }
-        }
-        return seconds / Double(ahead)
-    }
-
-    static func room(_ left: Double, _ seconds: Double, _ ahead: Double, _ budget: Double) -> Bool {
-        seconds <= left && ahead <= share * budget
+        return due.enumerated().sorted { $0.element.0 == $1.element.0 ? $0.offset < $1.offset : $0.element.0 < $1.element.0 }.map { (folder: $0.element.1, key: $0.element.2) }
     }
 }
 
