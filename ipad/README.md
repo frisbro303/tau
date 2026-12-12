@@ -42,7 +42,7 @@ The Xcode project is generated from `project.yml` by `xcodegen`.
 ## Files
 
 - `Tutor/Model.swift`: the format, FSRS-6, the course replay, what's due and groups (ported from
-  `plugins/core/tutor/src/{course,fsrs,pace}.rs`).
+  `plugins/core/tutor/src/{course,fsrs}.rs`).
 - `Tutor/Tutor.swift`: studying a part of the corpus: reviews and new concepts, the study clock, hand-in, background marking,
   implied reviews, the writer (from `lib.rs` and `sheet.rs`).
 - `Tutor/Claude.swift`: the Messages API; the grader's and writer's prompts.

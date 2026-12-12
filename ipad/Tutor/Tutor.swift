@@ -60,7 +60,6 @@ final class Tutor: ObservableObject {
     @Published var saved = Saved.load()
     @Published var message: String?
     @Published var grading: String?
-    @Published var writing = false
     @Published var authoring = false
     @Published var tick = Date()
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
@@ -703,8 +702,6 @@ final class Tutor: ObservableObject {
     }
 
     private func writeAll() async {
-        writing = true
-        defer { writing = false }
         while able, !writingQueue.isEmpty {
             let (folder, id) = writingQueue.removeFirst()
             guard let course = course(folder), let c = course.concept(id)?.1 else { continue }
