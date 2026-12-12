@@ -26,21 +26,12 @@ grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
   of the shell: files in the tutor folder, `fetch` (pages, PDFs, the Wikipedia API, as text),
   web search, `find` for quotes, and `check`, which reads a course as Tutor does and typesets all
   of it on the iPad (downloading Typst packages it lacks from Typst Universe).
-- Sync. `tutor-sync` on the Mac (`sync/`) serves `~/.tau/tutor` on the local network, advertised
-  by Bonjour and guarded by a code. Course files go both ways: the iPad keeps the sha each file
-  had when last in step (`sync-base.json`), so a file changed on one side only is copied to the
-  other; changed on both, the Mac's is kept and the iPad's saved in `conflicts/` (Files → Tutor).
-  The Mac's server refuses a write over a file changed since. `reviews.jsonl` and
-  `answers.jsonl` go both ways and are merged by union, as PLAN.md says they can be. The iPad's
-  answers reach the Mac as the transcription, in the Mac's format. Sync runs when the app opens,
-  shortly after each review, and from the Sync button.
+- iPad only. There's no sync: the iPad keeps its courses, reviews and answers itself. The courses
+  built into the app are copied in only on the first install, while it has none; after that, the
+  iPad's own are never touched by an update.
 
 ## Scripts
 
-- `script/install-sync`: builds `tutor-sync`, installs it as a LaunchAgent
-  (`~/Library/LaunchAgents/com.frisbro.tutor-sync.plist`, log in `~/.tau/logs`), and prints the code.
-  `~/.tau/bin/tutor-sync code` prints it again. To remove it:
-  `launchctl bootout gui/$(id -u)/com.frisbro.tutor-sync && rm ~/Library/LaunchAgents/com.frisbro.tutor-sync.plist`.
 - `script/install`: builds and installs the app on a connected iPad (unlocked, Developer Mode on).
 - `script/build [sim]`: builds the app (Release for the iPad, or Debug for the simulator).
 - `script/build-typeset`: rebuilds the Typst library (`build/TutorTypeset.xcframework`, ~10 min).
@@ -60,4 +51,4 @@ The Xcode project is generated from `project.yml` by `xcodegen`.
 - `Tutor/Author.swift`, `Tutor/AuthorView.swift`: the course writer, its tools and the course check
   (from `checks.rs`, `course.rs` and `lib.rs`).
 - `Tutor/Stats.swift`: the Stats page.
-- `Tutor/Sync.swift`, `Tutor/Store.swift`, `Tutor/Views.swift`, `Tutor/Typeset.swift`.
+- `Tutor/Store.swift`, `Tutor/Views.swift`, `Tutor/Typeset.swift`.

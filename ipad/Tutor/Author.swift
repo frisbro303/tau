@@ -84,7 +84,6 @@ final class Author: ObservableObject {
             if self.wrote {
                 self.wrote = false
                 self.tutor?.reload()
-                self.tutor?.syncLater()
             }
         }
     }
@@ -227,7 +226,6 @@ final class Author: ObservableObject {
         - In place of problems.txt, call check(course): it reads the course as Tutor will, typesets every slide and every card's question, answer, steps and points, and lists every problem. Call it when you've written a course or changed one, and fix what it finds till it says there are none. Don't write problems.txt.
         - write_file and edit_file refuse a .json file that doesn't parse, and say where.
         - Typst packages on this iPad: \(packages.isEmpty ? "none" : packages). check downloads others from Typst Universe when it meets them, if the iPad is online; prefer these versions.
-        - The iPad syncs courses with the user's Mac, so what you write reaches tau too.
         - Your chat replies are shown as plain text with **bold**, _italic_ and `code`, so keep them to short prose and lists; no headings or tables. Math in a reply is written as plain text.
         - The user writes on an iPad: when you show an outline and wait for them, keep it compact.
 

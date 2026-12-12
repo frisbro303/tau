@@ -17,7 +17,6 @@ struct TutorApp: App {
                     case .active:
                         tutor.woke()
                         tutor.resumed()
-                        if tutor.sync.paired, tutor.sheet == nil { Task { await tutor.syncNow() } }
                     case .background:
                         tutor.paused()
                         tutor.saveDraft()
@@ -60,15 +59,6 @@ struct TutorApp: App {
             case "grade": tutor.grade(3)
             case "mark":
                 if let said = try? String(contentsOfFile: "/tmp/gradertest/said.json", encoding: .utf8) { tutor.demoMark(said) }
-            case "sync":
-                await tutor.syncNow()
-                try? (tutor.sync.said ?? "").write(toFile: "/tmp/tutor-said.txt", atomically: true, encoding: .utf8)
-            case let step where step.hasPrefix("pair:"):
-                let parts = step.split(separator: ":").map(String.init)
-                tutor.sync.pair(service: "", address: "\(parts[1]):\(parts[2])", code: parts[3])
-            case let step where step.hasPrefix("service:"):
-                let parts = step.split(separator: ":").map(String.init)
-                tutor.sync.pair(service: parts[1], address: "", code: parts[2])
             default: break
             }
         }

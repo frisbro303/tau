@@ -39,16 +39,12 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UIRequiresFullScreen: NO
         INFOPLIST_KEY_CFBundleDisplayName: Tutor
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Tutor syncs your courses, reviews and answers with the Mac on your network."
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
     info:
       path: Tutor/Info.plist
       properties:
-        NSBonjourServices: ["_tutorsync._tcp"]
-        NSLocalNetworkUsageDescription: "Tutor syncs your courses, reviews and answers with the Mac on your network."
         NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

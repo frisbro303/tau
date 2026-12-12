@@ -40,8 +40,8 @@ struct DeskView: View {
     @State private var stats = false
 
     var body: some View {
-        DeskBody(sync: tutor.sync, settings: $settings, stats: $stats, writing: $tutor.authoring)
-            .sheet(isPresented: $settings) { SettingsView(sync: tutor.sync).environmentObject(tutor) }
+        DeskBody(settings: $settings, stats: $stats, writing: $tutor.authoring)
+            .sheet(isPresented: $settings) { SettingsView().environmentObject(tutor) }
             .fullScreenCover(isPresented: $stats) { StatsView().environmentObject(tutor) }
             .fullScreenCover(isPresented: $tutor.authoring) { AuthorView(author: tutor.author).environmentObject(tutor) }
     }
@@ -49,7 +49,6 @@ struct DeskView: View {
 
 struct DeskBody: View {
     @EnvironmentObject var tutor: Tutor
-    @ObservedObject var sync: Sync
     @Binding var settings: Bool
     @Binding var stats: Bool
     @Binding var writing: Bool
@@ -60,15 +59,6 @@ struct DeskBody: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Tutor").font(.system(size: 40, weight: .bold, design: .serif))
                     Spacer()
-                    if sync.paired {
-                        Button {
-                            Task { await tutor.syncNow() }
-                        } label: {
-                            Label(sync.running ? "Syncing…" : "Sync", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .buttonStyle(Pill())
-                        .disabled(sync.running)
-                    }
                     Button { stats = true } label: { Label("Stats", systemImage: "chart.bar") }.buttonStyle(Pill())
                     Button { writing = true } label: { Label("Write", systemImage: "square.and.pencil") }.buttonStyle(Pill())
                     Button { settings = true } label: { Image(systemName: "gearshape") }.buttonStyle(Pill())
@@ -81,7 +71,7 @@ struct DeskBody: View {
                     legend()
                 }
                 if tutor.courses.isEmpty {
-                    Text("No courses yet. Pair with the Mac in Settings and sync, or build the app with courses in it.")
+                    Text("No courses yet. Write one with Write.")
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -118,7 +108,6 @@ struct DeskBody: View {
             unread > 0 ? "\(unread) marked to read" : nil,
             tutor.grading,
             tutor.able ? nil : "No Anthropic key: cards are turned over and graded by you. Add one in Settings to have your handwriting marked.",
-            sync.running ? nil : sync.said,
         ].compactMap { $0 }
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
@@ -513,13 +502,9 @@ struct DonePage: View {
 
 struct SettingsView: View {
     @EnvironmentObject var tutor: Tutor
-    @ObservedObject var sync: Sync
     @Environment(\.dismiss) var dismiss
     @State private var key = ""
     @State private var model = ""
-    @State private var code = ""
-    @State private var address = ""
-    @State private var service = ""
 
     var body: some View {
         NavigationStack {
@@ -536,48 +521,6 @@ struct SettingsView: View {
                 } footer: {
                     Text("Claude reads your handwriting, writes it out in Typst, and marks it in red, as on the Mac; it also writes each review's question. The key stays in this iPad's keychain. Without one, cards are turned over and you grade yourself.")
                 }
-                Section {
-                    if sync.found.isEmpty {
-                        Text("Looking for a Mac running tutor-sync…").foregroundStyle(.secondary)
-                    }
-                    ForEach(sync.found) { mac in
-                        Button {
-                            service = mac.name
-                        } label: {
-                            HStack {
-                                Text(mac.name).foregroundStyle(Paper.ink)
-                                Spacer()
-                                if service == mac.name { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                    TextField("Or its address (host or host:port)", text: $address)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Code", text: $code)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .font(.system(.body, design: .monospaced))
-                    Button(sync.running ? "Syncing…" : "Save and sync now") {
-                        sync.pair(service: service, address: address, code: code)
-                        Task { await tutor.syncNow() }
-                    }
-                    .disabled(sync.running || code.trimmed.isEmpty || (service.isEmpty && address.trimmed.isEmpty))
-                    if let said = sync.said { Text(said).font(.callout).foregroundStyle(.secondary) }
-                    if let last = sync.last {
-                        Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened))").font(.callout).foregroundStyle(.secondary)
-                    }
-                    if sync.paired {
-                        Button("Forget this Mac", role: .destructive) {
-                            sync.unpair()
-                            (service, address, code) = ("", "", "")
-                        }
-                    }
-                } header: {
-                    Text("Sync with the Mac")
-                } footer: {
-                    Text("On the Mac, `ipad/script/install-sync` runs tutor-sync and prints the code (`tutor-sync code` shows it again). Courses come from the Mac; reviews and answers go both ways and are merged, so either can be used offline.")
-                }
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))
                 }
@@ -588,7 +531,6 @@ struct SettingsView: View {
                     Button("Done") {
                         tutor.setKey(key)
                         tutor.setModel(model)
-                        if !code.trimmed.isEmpty { sync.pair(service: service, address: address, code: code) }
                         dismiss()
                     }
                 }
@@ -596,10 +538,6 @@ struct SettingsView: View {
             .onAppear {
                 key = tutor.apiKey
                 model = tutor.model
-                code = sync.code
-                address = sync.address
-                service = sync.service
-                sync.browse()
             }
         }
     }

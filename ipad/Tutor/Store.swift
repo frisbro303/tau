@@ -25,8 +25,8 @@ enum Store {
         let version = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") + "-" + ((try? String(contentsOf: bundled.appendingPathComponent("stamp"), encoding: .utf8)) ?? "")
         if (try? String(contentsOf: stamp, encoding: .utf8)) == version { return }
         let fm = FileManager.default
-        let synced = fm.fileExists(atPath: documents.appendingPathComponent("sync-base.json").path)
-        for (from, to) in [(bundled.appendingPathComponent("tutor"), tutor), (bundled.appendingPathComponent("packages"), packages)] where !(synced && to == tutor) {
+        let started = ((try? fm.contentsOfDirectory(atPath: tutor.path)) ?? []).contains { !$0.hasPrefix(".") }
+        for (from, to) in [(bundled.appendingPathComponent("tutor"), tutor), (bundled.appendingPathComponent("packages"), packages)] where !(started && to == tutor) {
             guard let walker = fm.enumerator(at: from, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
             for case let file as URL in walker {
                 guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }

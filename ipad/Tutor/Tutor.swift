@@ -68,13 +68,11 @@ final class Tutor: ObservableObject {
     @Published var studied: [Studied] = Store.loadStudied()
 
     let canvas = CanvasModel()
-    let sync = Sync()
     let author = Author()
     private var marker: Task<Void, Never>?
     private var writer: Task<Void, Never>?
     private var writingQueue: [(String, String)] = []
     private var draftSave: Task<Void, Never>?
-    private var syncSoon: Task<Void, Never>?
     private var clock: (at: Int64, active: Int64, folder: String, kind: String)?
 
     var able: Bool { !apiKey.trimmed.isEmpty }
@@ -461,7 +459,6 @@ final class Tutor: ObservableObject {
         if let line = jsonLine(review) { Store.append(folder, "reviews.jsonl", line) }
         removeDraft(folder, key)
         next()
-        syncLater()
     }
 
     // MARK: drafts
@@ -659,7 +656,6 @@ final class Tutor: ObservableObject {
                 if sheet?.queue.isEmpty == false { step() }
             }
         }
-        syncLater()
     }
 
     private func implied(_ job: Job, _ verdict: Verdict) -> [(String, Review)] {
@@ -723,30 +719,6 @@ final class Tutor: ObservableObject {
             } catch {
                 writingQueue.removeAll()
                 return
-            }
-        }
-    }
-
-    // MARK: syncing
-
-    func syncNow() async {
-        guard !author.busy else { return }
-        saveDraft()
-        if await sync.run() {
-            reload()
-            if sheet == nil { objectWillChange.send() }
-        }
-    }
-
-    func syncLater() {
-        syncSoon?.cancel()
-        syncSoon = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            guard !Task.isCancelled, let self, self.sync.paired, !self.author.busy else { return }
-            if await self.sync.run() {
-                let current = self.sheet
-                self.courses = Store.loadCourses(offset: self.offset)
-                self.sheet = current
             }
         }
     }

@@ -26,15 +26,7 @@
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
 	</dict>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_tutorsync._tcp</string>
-	</array>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Tutor syncs your courses, reviews and answers with the Mac on your network.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>
