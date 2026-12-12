@@ -16,12 +16,14 @@ final class Tutor: ObservableObject {
     @Published var authoring = false
     @Published var tick = Date()
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
+    @Published var localState: String?
     @Published var model: String = UserDefaults.standard.string(forKey: "model") ?? Claude.defaultModel
     @Published var studied: [Studied] = Store.loadStudied()
 
     let canvas = CanvasModel()
     let author = Author()
     var marker: Task<Void, Never>?
+    var localTask: Task<Void, Never>?
     var writer: Task<Void, Never>?
     var writingQueue: [(String, String)] = []
     var draftSave: Task<Void, Never>?

@@ -93,6 +93,8 @@ struct Saved: Codable {
     var returned: [Returned] = []
     var read: Int64?
     var seen: [Int64] = []
+    var localQueue: [Job] = []
+    var localMarks: [String: LocalMark] = [:]
 
     init() {}
 
@@ -103,6 +105,8 @@ struct Saved: Codable {
         returned = (try? c.decodeIfPresent([Returned].self, forKey: .returned)) ?? []
         read = try? c.decodeIfPresent(Int64.self, forKey: .read)
         seen = (try? c.decodeIfPresent([Int64].self, forKey: .seen)) ?? []
+        localQueue = (try? c.decodeIfPresent([Job].self, forKey: .localQueue)) ?? []
+        localMarks = (try? c.decodeIfPresent([String: LocalMark].self, forKey: .localMarks)) ?? [:]
     }
 
     static func load() -> Saved {
@@ -121,6 +125,16 @@ struct Studied: Codable, Equatable {
     var seconds: Double
     var folder: String
     var kind: String
+}
+
+struct LocalMark: Codable, Equatable {
+    var folder: String
+    var key: String
+    var model: String
+    var verdict: Verdict?
+    var error: String?
+    var raw: String?
+    var seconds: Double = 0
 }
 
 struct Job: Codable, Equatable {

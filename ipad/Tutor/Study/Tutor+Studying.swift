@@ -60,10 +60,8 @@ extension Tutor {
 
     func readUpTo(_ at: Int64) {
         saved.seen.append(at)
-        if let returned = saved.returned.first(where: { $0.at == at }) {
-            for picture in returned.pictures { try? FileManager.default.removeItem(at: Store.work.appendingPathComponent(picture.file)) }
-        }
         saved.returned.removeAll { $0.at == at }
+        dropPictures(at)
         let floor: Int64
         if case .feedback(let first)? = unread().first { floor = first - 1 } else { floor = saved.seen.max() ?? at }
         saved.read = max(saved.read ?? floor, floor)
@@ -230,7 +228,9 @@ extension Tutor {
         let prompt = Grader.prompt(concept, card, needs: shown, pictures: pictures.count, lines: lines)
         let asked = sheet?.asking
         let jobKey = asked.map { cardKey(concept.id, $0.id) } ?? key
-        saved.marking.append(Job(folder: folder, key: jobKey, card: card, at: at, prompt: prompt, needs: needs.map { [$0.0, $0.1] }, pictures: pictures))
+        let job = Job(folder: folder, key: jobKey, card: card, at: at, prompt: prompt, needs: needs.map { [$0.0, $0.1] }, pictures: pictures)
+        saved.marking.append(job)
+        queueLocal(job)
         if asked != nil { saved.prepared.removeValue(forKey: "\(folder)|\(concept.id)") }
         removeDraft(folder, key)
         removeDraft(folder, cardKey(concept.id, FIRST))

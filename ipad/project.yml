@@ -9,6 +9,16 @@ settings:
     DEVELOPMENT_TEAM: U9379CAYS9
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
+packages:
+  MLXSwiftLM:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    from: 3.33.0
+  SwiftHuggingFace:
+    url: https://github.com/huggingface/swift-huggingface
+    from: 0.9.0
+  SwiftTransformers:
+    url: https://github.com/huggingface/swift-transformers
+    from: 1.3.0
 targets:
   Tutor:
     type: application
@@ -19,6 +29,16 @@ targets:
     dependencies:
       - framework: build/TutorTypeset.xcframework
         embed: false
+      - package: MLXSwiftLM
+        product: MLXVLM
+      - package: MLXSwiftLM
+        product: MLXLMCommon
+      - package: MLXSwiftLM
+        product: MLXHuggingFace
+      - package: SwiftHuggingFace
+        product: HuggingFace
+      - package: SwiftTransformers
+        product: Tokenizers
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.frisbro.tutor

@@ -20,6 +20,15 @@ struct CourseStat: Identifiable {
     var id: String { folder }
 }
 
+struct Compared: Identifiable {
+    let at: Int64
+    let title: String
+    let claude: Double
+    let local: Double
+    let seconds: Double
+    var id: Int64 { at }
+}
+
 struct Stats {
     var days: [DayStat] = []
     var forecast: [DayStat] = []
@@ -32,6 +41,8 @@ struct Stats {
     var dueToday = 0
     var shades: [Shade: Int] = [:]
     var courses: [CourseStat] = []
+    var compared: [Compared] = []
+    var localFailed = 0
 
     static let span: Int64 = 30
     static let ahead: Int64 = 14
@@ -97,6 +108,18 @@ struct Stats {
             return CourseStat(folder: course.folder, title: course.outline.title, learned: course.conceptsSeen, total: course.concepts.count,
                               minutes: courseMinutes[course.folder] ?? 0, recall: r.map { Double($0.0) / Double(max($0.1, 1)) }, shades: shades)
         }
+        for (at, mark) in tutor.saved.localMarks {
+            guard let at = Int64(at), let course = tutor.course(mark.folder) else { continue }
+            guard let local = mark.verdict?.score else {
+                out.localFailed += 1
+                continue
+            }
+            let claude = course.attempts.first { $0.at == at && $0.card == mark.key }?.score ?? tutor.saved.returned.first { $0.at == at }?.verdict?.score
+            guard let claude else { continue }
+            let title = course.concept(conceptOf(mark.key))?.1.title ?? mark.key
+            out.compared.append(Compared(at: at, title: title, claude: claude, local: local, seconds: mark.seconds))
+        }
+        out.compared.sort { $0.at > $1.at }
         return out
     }
 }

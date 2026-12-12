@@ -7,7 +7,7 @@ cd "$here"
 [ -d build/TutorTypeset.xcframework ] || script/build-typeset
 xcodegen generate --quiet
 if [ "${1:-}" = sim ]; then
-  xcodebuild -project Tutor.xcodeproj -scheme Tutor -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived build | grep -E "error|warning: unre|BUILD" || true
+  xcodebuild -project Tutor.xcodeproj -scheme Tutor -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived -skipMacroValidation -skipPackagePluginValidation build | grep -E "error|warning: unre|BUILD" || true
 else
-  xcodebuild -project Tutor.xcodeproj -scheme Tutor -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/derived -allowProvisioningUpdates build | grep -E "error|BUILD" || true
+  xcodebuild -project Tutor.xcodeproj -scheme Tutor -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/derived -allowProvisioningUpdates -skipMacroValidation -skipPackagePluginValidation build | grep -E "error|BUILD" || true
 fi
