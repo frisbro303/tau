@@ -60,7 +60,7 @@ struct Cite: Codable, Equatable {
 }
 
 enum Kind: String, Codable {
-    case recall, problem, write
+    case recall, problem, write, choose
 }
 
 struct Card: Codable, Equatable {
@@ -71,9 +71,13 @@ struct Card: Codable, Equatable {
     var a: String
     var points: [String] = []
     var cite: Cite?
+    var sheet: String = ""
+    var options: [String] = []
+    var answer: Int?
 
-    init(id: String, kind: Kind, q: String, steps: [String], a: String, points: [String], cite: Cite?) {
+    init(id: String, kind: Kind, q: String, steps: [String], a: String, points: [String], cite: Cite?, sheet: String = "", options: [String] = [], answer: Int? = nil) {
         (self.id, self.kind, self.q, self.steps, self.a, self.points, self.cite) = (id, kind, q, steps, a, points, cite)
+        (self.sheet, self.options, self.answer) = (sheet, options, answer)
     }
 
     init(from decoder: Decoder) throws {
@@ -85,6 +89,9 @@ struct Card: Codable, Equatable {
         a = try c.decode(String.self, forKey: .a)
         points = try c.decodeIfPresent([String].self, forKey: .points) ?? []
         cite = try? c.decodeIfPresent(Cite.self, forKey: .cite)
+        sheet = try c.decodeIfPresent(String.self, forKey: .sheet) ?? ""
+        options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
+        answer = try? c.decodeIfPresent(Int.self, forKey: .answer)
     }
 }
 
@@ -99,12 +106,18 @@ struct Entry: Decodable {
     var cite: Cite?
     var needs: [String]
     var teach: String
+    var sheet: String
+    var options: [String]
+    var answer: Int?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
         teach = try c.decodeIfPresent(String.self, forKey: .teach) ?? ""
+        sheet = try c.decodeIfPresent(String.self, forKey: .sheet) ?? ""
+        options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
+        answer = try? c.decodeIfPresent(Int.self, forKey: .answer)
         kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .recall
         q = try c.decode(String.self, forKey: .q)
         steps = try c.decodeIfPresent([String].self, forKey: .steps) ?? []
@@ -114,7 +127,7 @@ struct Entry: Decodable {
         needs = try c.decodeIfPresent([String].self, forKey: .needs) ?? []
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, kind, q, steps, a, points, cite, needs, teach }
+    enum CodingKeys: String, CodingKey { case id, title, kind, q, steps, a, points, cite, needs, teach, sheet, options, answer }
 }
 
 struct Lesson: Decodable {
@@ -149,7 +162,7 @@ struct Concept {
     static func taught(_ lessonId: String, _ lesson: Lesson, _ slide: String) -> [Concept] {
         lesson.concepts.map { e in
             Concept(id: e.id, title: e.title,
-                    cards: [Card(id: FIRST, kind: e.kind, q: e.q, steps: e.steps, a: e.a, points: e.points, cite: e.cite)],
+                    cards: [Card(id: FIRST, kind: e.kind, q: e.q, steps: e.steps, a: e.a, points: e.points, cite: e.cite, sheet: e.sheet, options: e.options, answer: e.answer)],
                     lesson: lessonId, heading: lesson.title, cites: lesson.cites, slide: slide, needs: e.needs,
                     teach: e.teach, tryFirst: lesson.first)
         }

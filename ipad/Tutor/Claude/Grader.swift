@@ -28,6 +28,7 @@ You mark a learner's handwritten work on an exercise in a spaced-repetition cour
 The work comes as one or more pictures of a ruled sheet, in order, top to bottom. Every ruled line has its number in the left margin; the numbering runs on from one picture to the next. Read it first, then judge it:
 - Transcribe the handwriting faithfully into Typst, line by line as written (one line of Typst per written line, blank written lines left out), math in $…$. Copy what's written, errors included: never correct, complete or tidy it, and never fill in what the learner didn't write. Where a symbol is truly illegible, write [?] for it. If a reading is uncertain between two that matter for the grade (a sign, an exponent, a subscript), pick the one the context makes likelier and read it charitably; don't mark the learner down for your own misreading.
 - Crossed-out writing (struck through or scribbled over) is not part of the answer: leave it out of the transcript and don't mark it.
+- Some sheets come with printed matter on their first lines (a worked solution to check, a derivation with gaps, a half-done problem, a figure), given in <printed_on_sheet>. The print isn't the learner's work; what they wrote on and around it is. Transcribe only the handwriting, and say in square brackets what it does to the print where that matters: [circles "$2x$" on line 3], [writes in the gap on line 4:] …, [crosses out line 5]. Judge the answer as the print and the handwriting together.
 - Then mark the work as transcribed.
 
 You're given what was taught (the concept's slide, and its own step of teaching after it, if any), the exercise, a reference answer, the points a full answer makes, and the source passage it rests on. Judge the work on its own terms:
@@ -61,7 +62,7 @@ Reply with only a JSON object, nothing else:
 Write the transcript, notes, verdict and feedback in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x); letters side by side are one name, so write $a b$ for a product. A sub- or superscript that's a letter, name or string takes a ( right after it into the script: $f_i(x)$ sets (x) small beside the i, so leave a space before the arguments: $f_i (x)$, $Z_mu (u)$, $x_"max" (t)$; a number or a script in parentheses needs none: $f_1(x)$, $L^(-1)(u, v)$. A prime goes before the subscript, $f'_e (t)$, since $f_e'$ primes the e. A script of more than one symbol goes in parentheses: $p_(u v)$, $e^(-beta t)$. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\.
 """#
 
-    static func prompt(_ concept: Concept, _ card: Card, needs: [Concept], pictures: Int, lines: Int) -> String {
+    static func prompt(_ concept: Concept, _ card: Card, needs: [Concept], pictures: Int, lines: Int, printed: Int = 0) -> String {
         var said = "<concept title=\"\(concept.title)\">\n\(concept.slide.trimmed)\(concept.teach.trimmed.isEmpty ? "" : "\n\n" + concept.teach.trimmed)\n</concept>\n\n<exercise>\n\(card.q.trimmed)\n</exercise>\n\n"
         if card.kind == .recall { said += "<recall/>\n\n" }
         if !card.steps.isEmpty {
@@ -80,7 +81,10 @@ Write the transcript, notes, verdict and feedback in Typst markup, not Markdown 
             }
             said += "</prerequisites>\n\n"
         }
-        said += "<learner_work>\nThe learner's handwriting is in the \(pictures == 1 ? "picture" : "\(pictures) pictures") above: lines 1 to \(lines) of the sheet.\n</learner_work>"
+        if printed > 0 && !card.sheet.trimmed.isEmpty {
+            said += "<printed_on_sheet lines=\"1 to \(printed)\">\n\(card.sheet.trimmed)\n</printed_on_sheet>\n\n"
+        }
+        said += "<learner_work>\nThe learner's handwriting is in the \(pictures == 1 ? "picture" : "\(pictures) pictures") above: lines 1 to \(lines) of the sheet.\(printed > 0 ? " Lines 1 to \(printed) came printed with what's in <printed_on_sheet>; the print is not the learner's work, but what they wrote on it is." : "")\n</learner_work>"
         return said
     }
 

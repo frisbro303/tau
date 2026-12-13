@@ -45,4 +45,5 @@ struct Sheet {
     var browsing = false
     var extra = false
     var sinceNew = 0
+    var chosen: Int?
 }
