@@ -39,7 +39,7 @@ struct StatsView: View {
                             .chartXAxis { AxisMarks(values: .stride(by: .day, count: 7)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.day().month(.abbreviated)) } }
                             .frame(height: 160)
                         }
-                        panel("Coming due, the next two weeks") {
+                        panel("Fading, the next two weeks") {
                             Chart(stats.forecast) { d in
                                 BarMark(x: .value("Day", d.date, unit: .day), y: .value("Concepts", d.answered))
                                     .foregroundStyle(Shade.fading.color)
@@ -81,7 +81,7 @@ struct StatsView: View {
             ("\(stats.streak) \(stats.streak == 1 ? "day" : "days")", "in a row"),
             ("\(stats.answered)", "cards in 30 days"),
             (stats.recall.map { "\(Int(($0 * 100).rounded()))%" } ?? "–", "recalled in 30 days"),
-            ("\(stats.dueToday)", "due today"),
+            ("\(stats.dueToday)", "faded"),
         ]
         return HStack(spacing: 12) {
             ForEach(items, id: \.1) { value, caption in

@@ -86,7 +86,7 @@ struct Stats {
                 due[max(state.dueDay, today), default: 0] += 1
             }
         }
-        out.dueToday = due[today] ?? 0
+        out.dueToday = tutor.faded(.all).count
         out.forecast = (today..<(today + ahead)).map { DayStat(day: $0, date: date($0), minutes: 0, answered: due[$0] ?? 0) }
         let map = tutor.corpusMap()
         out.shades = map.tally
