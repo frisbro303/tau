@@ -46,7 +46,7 @@ The Xcode project is generated from `project.yml` by `xcodegen`.
 In `Tutor/`, by folder:
 
 - `App/`: the app, the root view and the button style.
-- `Model/`: the course format, FSRS-6, the course replay, what's due and groups (ported from
+- `Model/`: the course format, FSRS-6, the course replay and groups (ported from
   `plugins/core/tutor/src/{course,fsrs}.rs`); the files on the iPad (`Store`) and the keychain.
 - `Study/`: studying a part of the corpus. `Tutor.swift` holds the state; its extensions are the
   sheet (`+Studying`: reviews, new lessons, hand-in), drafts, going back through the slides
