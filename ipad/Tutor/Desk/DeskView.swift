@@ -71,8 +71,10 @@ struct DeskBody: View {
 
     @ViewBuilder
     func status(unread: Int) -> some View {
+        let faded = tutor.faded(.all).count
         let lines = [
             unread > 0 ? "\(unread) marked to read" : nil,
+            tutor.courses.isEmpty ? nil : faded > 0 ? "\(faded) \(faded == 1 ? "concept has" : "concepts have") faded" : "Everything's fresh",
             tutor.able ? nil : "No Anthropic key: add one in Settings to study.",
         ].compactMap { $0 }
         if !lines.isEmpty {

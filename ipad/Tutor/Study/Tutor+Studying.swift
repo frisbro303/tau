@@ -3,29 +3,26 @@ import PencilKit
 import SwiftUI
 
 extension Tutor {
-    func study(_ scope: Scope = .all, first: [Item] = [], lessons: Int = 0) {
+    func study(_ scope: Scope = .all, first: [Item] = [], extra: Bool = false) {
         guard able else { return }
         clockOut()
-        sheet = Sheet(scope: scope, queue: first, lessons: lessons)
-        if sheet?.queue.isEmpty == true { refill() }
-        scatter(unread(scope))
+        sheet = Sheet(scope: scope, queue: first, extra: extra || faded(scope).isEmpty)
+        if sheet?.queue.isEmpty == true { fill() }
+        sheet?.queue += unread(scope)
         step()
     }
 
     func learnHere(_ folder: String, _ id: String) {
-        guard let course = course(folder), case let (at, concept)? = course.concept(id) else { return }
+        guard let course = course(folder), case let (_, concept)? = course.concept(id) else { return }
+        let scope = Scope.lesson(folder, concept.lesson)
+        let fresh = newWork(scope)
+        if !fresh.isEmpty { return study(scope, first: fresh, extra: true) }
         let marking = self.marking
-        let fresh = lesson(course, at).0
-        let first: [Item]
-        if !fresh.isEmpty {
-            first = fresh.compactMap { i in course.concepts[i].cards.first.map { Item.card(folder, cardKey(course.concepts[i].id, $0.id)) } }
-        } else {
-            first = course.lessonConcepts(concept.lesson)
-                .filter { course.seen($0) && !marking.contains("\(folder)|\($0.id)") }
-                .compactMap { course.pick($0) }
-                .map { Item.card(folder, $0) }
-        }
-        study(.lesson(folder, concept.lesson), first: first, lessons: fresh.isEmpty ? 0 : 1)
+        let first = course.lessonConcepts(concept.lesson)
+            .filter { course.seen($0) && !marking.contains("\(folder)|\($0.id)") }
+            .compactMap { course.pick($0) }
+            .map { Item.card(folder, $0) }
+        study(scope, first: first, extra: true)
     }
 
     func desk() {
@@ -72,83 +69,53 @@ extension Tutor {
         saved.seen.removeAll { $0 <= floor }
     }
 
-    func isNew(_ item: Item) -> Bool {
-        guard case .card(let folder, let key) = item, let course = course(folder), let c = course.concept(conceptOf(key))?.1 else { return false }
-        return !course.seen(c)
-    }
-
-    func scatter(_ items: [Item]) {
-        for item in items {
-            guard let queue = sheet?.queue else { return }
-            let open = queue.indices.filter { !isNew(queue[$0]) } + [queue.count]
-            sheet?.queue.insert(item, at: open.randomElement() ?? queue.count)
+    func fill() {
+        guard let s = sheet, !s.browsing else { return }
+        let busy = Set(([s.current].compactMap { $0 } + s.queue).compactMap { item -> String? in
+            if case .card(let folder, let key) = item { return "\(folder)|\(conceptOf(key))" }
+            return nil
+        })
+        let reviews = faded(s.scope).filter { !busy.contains("\($0.folder)|\(conceptOf($0.key))") }
+        let fresh = newWork(s.scope).filter { item in
+            if case .card(let folder, let key) = item { return !busy.contains("\(folder)|\(conceptOf(key))") }
+            return true
+        }
+        let ready = fresh.contains { if case .card = $0 { return true } else { return false } }
+        if let review = reviews.first, s.sinceNew < ratio || !ready {
+            sheet?.queue.append(.card(review.folder, review.key))
+            sheet?.sinceNew += 1
+        } else if ready, !reviews.isEmpty || s.extra {
+            sheet?.queue += fresh
+            sheet?.sinceNew = 0
         }
     }
 
-    func refill() {
-        guard let s = sheet else { return }
-        let learning = self.learning(s.scope).filter { $0 != s.current }
-        if !learning.isEmpty {
-            sheet?.queue += learning
-            return
-        }
-        let reviews = due(s.scope).map { Item.card($0.folder, $0.key) }.filter { $0 != s.current }
-        if !reviews.isEmpty {
-            for case .card(let folder, let key) in reviews { sheet?.reviewing.insert("\(folder)|\(key)") }
-            sheet?.queue += reviews
-            return
-        }
-        guard s.lessons == 0 || s.more else { return }
-        let lesson = newLesson(s.scope)
-        guard !lesson.isEmpty else { return }
-        sheet?.lessons += 1
-        sheet?.more = false
-        sheet?.queue += lesson
-    }
-
-    func passedOver(_ item: Item, others: Bool) -> Bool? {
-        guard case .card(let folder, let key) = item, let sheet, sheet.reviewing.contains("\(folder)|\(key)") else { return nil }
-        let concept = conceptOf(key)
-        guard let state = course(folder)?.states[concept] else { return nil }
-        if state.dueDay > today { return true }
-        return others && mayBeShown(folder, concept) ? false : nil
+    func retry(_ at: Int64) -> Item? {
+        guard let s = sheet, let returned = feedback(at), returned.error == nil, let score = returned.verdict?.score, score < 50,
+              let course = course(returned.folder), s.scope.holds(course, key: returned.key),
+              let concept = course.concept(conceptOf(returned.key))?.1, course.seen(concept), let key = course.pick(concept) else { return nil }
+        let item = Item.card(returned.folder, key)
+        return s.queue.contains(item) || s.current == item ? nil : item
     }
 
     func returnMarked() {
         guard let s = sheet, !s.browsing else { return }
-        let last = s.queue.isEmpty
         let now = wall
-        let ready = unread(s.scope).filter { if case .feedback(let at) = $0 { return last || at + Tutor.returnAfter <= now } else { return false } }
-        scatter(ready.filter { !s.queue.contains($0) && s.current != $0 })
+        let ready = unread(s.scope).filter { if case .feedback(let at) = $0 { return at + Tutor.returnAfter <= now } else { return false } }
+        sheet?.queue += ready.filter { !s.queue.contains($0) && s.current != $0 }
     }
 
-    func more() {
+    func extra() {
         guard sheet != nil else { return }
-        sheet?.more = true
-        if sheet?.current == nil {
-            refill()
-            step()
-        }
+        sheet?.extra = true
+        if sheet?.current == nil { step() }
     }
 
     func step() {
         returnMarked()
-        var turns = sheet?.queue.count ?? 0
-        var current: Item?
-        while var s = sheet, !s.queue.isEmpty {
-            let item = s.queue.removeFirst()
-            sheet = s
-            let others = turns > 0 && !s.queue.isEmpty
-            switch passedOver(item, others: others) {
-            case true?: continue
-            case false?:
-                turns -= 1
-                sheet?.queue.append(item)
-            case nil:
-                current = item
-            }
-            if current != nil { break }
-        }
+        if sheet?.queue.isEmpty == true { fill() }
+        if let s = sheet, s.queue.isEmpty, !s.browsing { sheet?.queue += unread(s.scope) }
+        let current = sheet?.queue.isEmpty == false ? sheet?.queue.removeFirst() : nil
         sheet?.current = current
         clockIn()
         sheet?.book = nil
@@ -176,9 +143,10 @@ extension Tutor {
         }
         switch s.current {
         case .feedback(let at)?:
+            let again = retry(at)
             readUpTo(at)
             persist()
-            if sheet?.queue.isEmpty == true { refill() }
+            if let again { sheet?.queue.append(again) }
             step()
         case .slide?:
             step()
@@ -219,7 +187,6 @@ extension Tutor {
 
     func next() {
         persist()
-        if sheet?.queue.isEmpty == true { refill() }
         step()
     }
 }

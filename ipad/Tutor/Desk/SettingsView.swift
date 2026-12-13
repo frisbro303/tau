@@ -22,6 +22,13 @@ struct SettingsView: View {
                 } footer: {
                     Text("Claude reads your handwriting, writes it out in Typst, and marks it in red; it also writes each review's question. The key stays in this iPad's keychain. Tutor needs one to study.")
                 }
+                Section {
+                    Stepper("\(tutor.ratio) \(tutor.ratio == 1 ? "review" : "reviews") to one new concept", value: Binding(get: { tutor.ratio }, set: { tutor.setRatio($0) }), in: 1...10)
+                } header: {
+                    Text("Studying")
+                } footer: {
+                    Text("Reviews come from concepts that have faded, least remembered first. When nothing has faded, Tutor says so, and new concepts are there if you want them.")
+                }
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))
                 }

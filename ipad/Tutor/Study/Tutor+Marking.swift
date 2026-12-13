@@ -72,13 +72,7 @@ extension Tutor {
         persist()
         objectWillChange.send()
         prepare()
-        if let s = sheet, s.current == nil, s.queue.isEmpty, !s.browsing {
-            step()
-            if sheet?.current == nil {
-                refill()
-                if sheet?.queue.isEmpty == false { step() }
-            }
-        }
+        if let s = sheet, s.current == nil, s.queue.isEmpty, !s.browsing { step() }
     }
 
     func implied(_ job: Job, _ verdict: Verdict) -> [(String, Review)] {

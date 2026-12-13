@@ -17,11 +17,12 @@ extension Tutor {
                 }
             }
         }
+        let fsrs = Fsrs()
         let horizon = today + 1
         for course in courses {
             for c in course.concepts {
                 let key = "\(course.folder)|\(c.id)"
-                guard let state = course.states[c.id], state.dueDay <= horizon, saved.prepared[key] == nil, !marking.contains(key) else { continue }
+                guard let state = course.states[c.id], fsrs.retrievability(Double(horizon - state.lastDay), state.memory.stability) < Fsrs.retention, saved.prepared[key] == nil, !marking.contains(key) else { continue }
                 if writingQueue.contains(where: { $0.0 == course.folder && $0.1 == c.id }) { continue }
                 writingQueue.append((course.folder, c.id))
             }

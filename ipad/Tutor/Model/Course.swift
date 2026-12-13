@@ -50,20 +50,6 @@ final class Course {
 
     var conceptsSeen: Int { concepts.filter(seen).count }
 
-    func due(_ today: Int64) -> [(Double, String)] {
-        let fsrs = Fsrs()
-        var out: [(Double, String)] = []
-        for concept in concepts {
-            guard let state = states[concept.id], state.dueDay <= today, state.firstDay < today, let key = pick(concept) else { continue }
-            out.append((fsrs.retrievability(Double(today - state.lastDay), state.memory.stability), key))
-        }
-        return out.enumerated().sorted { $0.element.0 == $1.element.0 ? $0.offset < $1.offset : $0.element.0 < $1.element.0 }.map(\.element)
-    }
-
-    func learning(_ today: Int64) -> [String] {
-        concepts.filter { c in states[c.id].map { $0.firstDay == today && $0.dueDay <= today } ?? false }.compactMap(pick)
-    }
-
     func pick(_ concept: Concept) -> String? {
         let keys = concept.cards.map { cardKey(concept.id, $0.id) }
         let last = reviews.last { $0.concept == concept.id && $0.via == nil }
@@ -101,16 +87,6 @@ final class Course {
     }
 
     var map: String { outline.group.isEmpty ? folder : outline.group }
-}
-
-enum Schedule {
-    static func due(_ courses: [Course], _ today: Int64) -> [(folder: String, key: String)] {
-        var due: [(Double, String, String)] = []
-        for course in courses {
-            for (odds, key) in course.due(today) { due.append((odds, course.folder, key)) }
-        }
-        return due.enumerated().sorted { $0.element.0 == $1.element.0 ? $0.offset < $1.offset : $0.element.0 < $1.element.0 }.map { (folder: $0.element.1, key: $0.element.2) }
-    }
 }
 
 enum Corpus {

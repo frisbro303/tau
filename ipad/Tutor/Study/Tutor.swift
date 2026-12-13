@@ -18,6 +18,7 @@ final class Tutor: ObservableObject {
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
     @Published var model: String = UserDefaults.standard.string(forKey: "model") ?? Claude.defaultModel
     @Published var studied: [Studied] = Store.loadStudied()
+    @Published var ratio: Int = min(max(UserDefaults.standard.object(forKey: "reviewsPerNew") as? Int ?? 3, 1), 10)
 
     let canvas = CanvasModel()
     let author = Author()
@@ -75,39 +76,41 @@ final class Tutor: ObservableObject {
         UserDefaults.standard.set(model, forKey: "model")
     }
 
+    func setRatio(_ n: Int) {
+        ratio = min(max(n, 1), 10)
+        UserDefaults.standard.set(ratio, forKey: "reviewsPerNew")
+    }
+
     func persist() { saved.save() }
 
     var marking: Set<String> {
         Set(saved.marking.map { "\($0.folder)|\(conceptOf($0.key))" })
     }
 
-    func due(_ scope: Scope) -> [(folder: String, key: String)] {
-        let marking = self.marking
-        let due = Schedule.due(courses.filter(scope.holds), today).filter { item in
-            !marking.contains("\(item.folder)|\(conceptOf(item.key))") && (course(item.folder).map { scope.holds($0, key: item.key) } ?? false)
-        }
-        let all = Set(due.map { "\($0.folder)|\(conceptOf($0.key))" })
-        let covers = due.map { item in needs(item.folder, conceptOf(item.key)).contains { all.contains("\($0.0)|\($0.1)") } }
-        return zip(due, covers).enumerated().sorted { a, b in a.element.1 != b.element.1 ? a.element.1 : a.offset < b.offset }.map { $0.element.0 }
+    func recall(_ state: ConceptState) -> Double {
+        Fsrs().retrievability(Double(today - state.lastDay), state.memory.stability)
     }
 
-    func learning(_ scope: Scope) -> [Item] {
+    func faded(_ scope: Scope) -> [(folder: String, key: String)] {
         let marking = self.marking
-        var out: [Item] = []
+        let waiting = Set(unread().compactMap { item -> String? in
+            guard case .feedback(let at) = item, let returned = feedback(at) else { return nil }
+            return "\(returned.folder)|\(conceptOf(returned.key))"
+        })
+        var out: [(Double, String, String)] = []
         for course in courses where scope.holds(course) {
-            for key in course.learning(today) where !marking.contains("\(course.folder)|\(conceptOf(key))") && scope.holds(course, key: key) {
-                out.append(.card(course.folder, key))
+            for c in course.concepts where scope.holds(course, c) {
+                let id = "\(course.folder)|\(c.id)"
+                guard let state = course.states[c.id], !marking.contains(id), !waiting.contains(id), let key = course.pick(c) else { continue }
+                let r = recall(state)
+                if r < Fsrs.retention { out.append((r, course.folder, key)) }
             }
         }
-        return out
+        return out.enumerated().sorted { $0.element.0 == $1.element.0 ? $0.offset < $1.offset : $0.element.0 < $1.element.0 }.map { (folder: $0.element.1, key: $0.element.2) }
     }
 
     func hasWork(_ scope: Scope) -> Bool {
-        if !unread(scope).isEmpty || !learning(scope).isEmpty || nextCourse(scope) != nil { return true }
-        let marking = self.marking
-        return courses.contains { course in
-            scope.holds(course) && course.due(today).contains { !marking.contains("\(course.folder)|\(conceptOf($0.1))") && scope.holds(course, key: $0.1) }
-        }
+        !unread(scope).isEmpty || nextCourse(scope) != nil || !faded(scope).isEmpty
     }
 
     func needs(_ folder: String, _ concept: String) -> [(String, String)] {
@@ -132,21 +135,9 @@ final class Tutor: ObservableObject {
         return found.filter { members[$0.0].seen(members[$0.0].concepts[$0.1]) }.prefix(Tutor.needsShown).map { (members[$0.0].folder, members[$0.0].concepts[$0.1].id) }
     }
 
-    func mayBeShown(_ folder: String, _ concept: String) -> Bool {
-        saved.marking.contains { job in job.needs.contains { $0.count == 2 && $0[0] == folder && $0[1] == concept } }
-    }
-
     func nextNew(_ course: Course, _ scope: Scope = .all) -> Int? {
         let marking = self.marking
         return course.concepts.firstIndex { scope.holds(course, $0) && !course.seen($0) && !$0.cards.isEmpty && !marking.contains("\(course.folder)|\($0.id)") }
-    }
-
-    func lesson(_ course: Course, _ at: Int) -> ([Int], Bool) {
-        let marking = self.marking
-        let lesson = course.concepts[at].lesson
-        func begun(_ c: Concept) -> Bool { course.seen(c) || marking.contains("\(course.folder)|\(c.id)") }
-        let fresh = course.concepts.indices.filter { course.concepts[$0].lesson == lesson && !begun(course.concepts[$0]) && !course.concepts[$0].cards.isEmpty }
-        return (fresh, !course.lessonConcepts(lesson).contains(where: begun))
     }
 
     func nextCourse(_ scope: Scope) -> Course? {
@@ -155,11 +146,11 @@ final class Tutor: ObservableObject {
         return open.first
     }
 
-    func newLesson(_ scope: Scope) -> [Item] {
-        guard let course = nextCourse(scope), let at = nextNew(course, scope) else { return [] }
-        let (fresh, slide) = lesson(course, at)
-        var items: [Item] = slide ? [.slide(course.folder, course.concepts[at].id)] : []
-        items += fresh.compactMap { i in course.concepts[i].cards.first.map { Item.card(course.folder, cardKey(course.concepts[i].id, $0.id)) } }
-        return items
+    func newWork(_ scope: Scope) -> [Item] {
+        guard let course = nextCourse(scope), let at = nextNew(course, scope), let card = course.concepts[at].cards.first else { return [] }
+        let c = course.concepts[at]
+        let marking = self.marking
+        let begun = course.lessonConcepts(c.lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
+        return (begun ? [] : [.slide(course.folder, c.id)]) + [.card(course.folder, cardKey(c.id, card.id))]
     }
 }

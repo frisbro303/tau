@@ -39,10 +39,9 @@ struct Sheet {
     var scope: Scope = .all
     var queue: [Item] = []
     var current: Item?
-    var lessons = 0
-    var more = false
     var asking: Card?
-    var reviewing: Set<String> = []
     var book: String?
     var browsing = false
+    var extra = false
+    var sinceNew = 0
 }

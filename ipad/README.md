@@ -10,16 +10,19 @@ grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
 - Marking. With an Anthropic API key (Settings), Claude reads the handwriting: it transcribes it
   to Typst (shown under "Read as", so a misreading can be seen), then marks it as the Mac's grader
   does, a score out of 100 feeding FSRS, and ticks and crosses by line number, drawn in red on the
-  sheet when the work comes back (at a random point in the sitting, at least ten minutes later, or
-  when nothing else is left). The writer prepares each review's question, as on the Mac. Without
+  sheet when the work comes back (at the end of the queue, at least ten minutes later, or when
+  nothing else is left). The writer prepares each review's question, as on the Mac. Without
   a key there's no studying.
   Answers handed in offline are marked once Claude can be reached.
 - The corpus. The desk shows the corpus graph as on the Mac: groups, courses and slides as nested
   circles, a dot per concept coloured by how well it's remembered. Tap to go in a level, pinch and
   drag, double-tap to see it all. Studying starts from the corpus, at whatever level is picked: the
   whole corpus, a group, a course or a slide; the sitting then holds only that level's lessons,
-  exercises, reviews and marked work. Due reviews come first, then a new lesson; after that,
-  "Another lesson" if wanted. There's no daily time budget.
+  exercises, reviews and marked work. Nothing is ever due: a sitting is one queue, filled as
+  you go with reviews of concepts that have faded below 90% recall (least remembered first) and
+  new concepts, in a ratio set in Settings (3 to 1 by default). Marked work joins the end once
+  it's ten minutes old, and a failed concept is retried after its marked work is read. When nothing
+  has faded, the sheet says "Everything's fresh" and new concepts are there if wanted.
 - Stats. Time studied is clocked per slide, card and marked work (an idle stretch counts at most
   ten minutes) into `study.jsonl`, on the iPad only; the Stats page shows it with cards answered,
   recall, what's coming due, and memory per course.
