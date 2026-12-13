@@ -220,7 +220,7 @@ final class Author: ObservableObject {
         }.joined(separator: "\n")
         let packages = Packages.installed().joined(separator: ", ")
         return """
-        You are writing courses for Tutor on the user's iPad, in the Tutor app's course writer. The guide below was written for tau on the Mac; on the iPad these differ, and win where they disagree:
+        You are writing courses for Tutor on the user's iPad, in the Tutor app's course writer. The guide below speaks of a shell (bash, curl, grep, python3), ~/.tau/tutor and problems.txt; here these differ, and win where they disagree:
         - The courses' folder is the iPad's tutor folder, and paths in your tools are relative to it: the guide's ~/.tau/tutor/groups/course.json is groups/course.json here.
         - There's no bash, python, curl or grep. Use your tools: list_files, read_file, write_file, edit_file and delete_file for files; web_search to find sources; fetch(url, save_as) to download a page or PDF as plain text and save it in a course (for a Wikipedia article, fetch the API url the guide gives, and it saves the article's text; its revision id comes back to you for the url in sources.json); find(path, text) in place of grep -F, to check a quote is in a saved source, the way Tutor compares them.
         - In place of problems.txt, call check(course): it reads the course as Tutor will, typesets every slide and every card's question, answer, steps and points, and lists every problem. Call it when you've written a course or changed one, and fix what it finds till it says there are none. Don't write problems.txt.

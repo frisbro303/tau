@@ -88,7 +88,7 @@ struct AuthorView: View {
 
     var intro: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Claude writes courses here as tau does on the Mac: it finds sources, outlines the course for you to accept or change, then writes the slides and cards and checks that they typeset.")
+            Text("Claude writes courses here: it finds sources, outlines the course for you to accept or change, then writes the slides and cards and checks that they typeset.")
             Text("Ask for “a course on Lebesgue integration from the Stanford notes”, “add a slide on Fubini to bobrowski-1-preliminaries”, or “this card is confusing: …”.")
                 .foregroundStyle(.secondary)
         }
