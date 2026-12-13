@@ -76,18 +76,27 @@ extension Tutor {
             return nil
         })
         let reviews = faded(s.scope).filter { !busy.contains("\($0.folder)|\(conceptOf($0.key))") }
-        let fresh = newWork(s.scope).filter { item in
-            if case .card(let folder, let key) = item { return !busy.contains("\(folder)|\(conceptOf(key))") }
-            return true
-        }
-        let ready = fresh.contains { if case .card = $0 { return true } else { return false } }
-        if let review = reviews.first, s.sinceNew < ratio || !ready {
+        let fresh = newWork(s.scope, busy: busy)
+        let ready = !fresh.isEmpty
+        if !reviews.isEmpty, s.sinceNew < ratio || !ready {
+            let here = lessonOf(s.current)
+            let review = reviews.first { lessonOf(.card($0.folder, $0.key)) != here || here == nil } ?? reviews[0]
             sheet?.queue.append(.card(review.folder, review.key))
             sheet?.sinceNew += 1
         } else if ready, !reviews.isEmpty || s.extra {
             sheet?.queue += fresh
-            sheet?.sinceNew = 0
+            if fresh.contains(where: { if case .slide = $0 { return true } else { return false } }) { sheet?.sinceNew = 0 }
         }
+    }
+
+    func lessonOf(_ item: Item?) -> String? {
+        guard case .card(let folder, let key)? = item, let c = course(folder)?.concept(conceptOf(key))?.1 else { return nil }
+        return "\(folder)|\(c.lesson)"
+    }
+
+    func reviewing() -> Bool {
+        guard case .card(let folder, let key)? = sheet?.current, let course = course(folder), let c = course.concept(conceptOf(key))?.1 else { return false }
+        return course.seen(c)
     }
 
     func retry(_ at: Int64) -> Item? {
@@ -148,7 +157,7 @@ extension Tutor {
             persist()
             if let again { sheet?.queue.append(again) }
             step()
-        case .slide?:
+        case .slide?, .attempt?:
             step()
         case .card?:
             handIn()

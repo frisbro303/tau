@@ -18,6 +18,10 @@ struct StudyView: View {
                             if let course = tutor.course(folder), let concept = course.concept(id)?.1 {
                                 SlidePage(course: course, concept: concept, book: false)
                             }
+                        case .attempt(let folder, let id)?:
+                            if let course = tutor.course(folder), let concept = course.concept(id)?.1 {
+                                TryPage(course: course, concept: concept)
+                            }
                         case .card?:
                             if case let (course, concept, card)? = tutor.card() {
                                 CardPage(course: course, concept: concept, card: card)
@@ -62,6 +66,9 @@ struct TopBar: View {
     }
 
     var title: String {
+        if tutor.sheet?.book == nil, tutor.reviewing(), case .card(let folder, _)? = tutor.sheet?.current, let course = tutor.course(folder) {
+            return "\(course.outline.title) · Review"
+        }
         guard case let (course, concept)? = tutor.shown() else {
             if case .feedback? = tutor.sheet?.current { return "Marked work" }
             return ""

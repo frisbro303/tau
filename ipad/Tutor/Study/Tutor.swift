@@ -91,12 +91,16 @@ final class Tutor: ObservableObject {
         Fsrs().retrievability(Double(today - state.lastDay), state.memory.stability)
     }
 
-    func faded(_ scope: Scope) -> [(folder: String, key: String)] {
-        let marking = self.marking
-        let waiting = Set(unread().compactMap { item -> String? in
+    func waiting() -> Set<String> {
+        Set(unread().compactMap { item -> String? in
             guard case .feedback(let at) = item, let returned = feedback(at) else { return nil }
             return "\(returned.folder)|\(conceptOf(returned.key))"
         })
+    }
+
+    func faded(_ scope: Scope) -> [(folder: String, key: String)] {
+        let marking = self.marking
+        let waiting = self.waiting()
         var out: [(Double, String, String)] = []
         for course in courses where scope.holds(course) {
             for c in course.concepts where scope.holds(course, c) {
@@ -146,11 +150,53 @@ final class Tutor: ObservableObject {
         return open.first
     }
 
-    func newWork(_ scope: Scope) -> [Item] {
-        guard let course = nextCourse(scope), let at = nextNew(course, scope), let card = course.concepts[at].cards.first else { return [] }
-        let c = course.concepts[at]
+    func directNeeds(_ course: Course, _ c: Concept) -> [(Course, Concept)] {
+        let members = Corpus.members(courses, course.map)
+        guard let from = members.firstIndex(where: { $0.folder == course.folder }) else { return [] }
+        return c.needs.compactMap { Corpus.resolve(members, from, $0) }.map { (members[$0.0], members[$0.0].concepts[$0.1]) }
+    }
+
+    func passed(_ course: Course, _ c: Concept) -> Bool {
+        guard let last = course.reviews.last(where: { $0.concept == c.id && $0.via == nil }) else { return true }
+        return last.scoreOrGrade >= 50
+    }
+
+    func newWork(_ scope: Scope, busy: Set<String> = []) -> [Item] {
         let marking = self.marking
-        let begun = course.lessonConcepts(c.lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
-        return (begun ? [] : [.slide(course.folder, c.id)]) + [.card(course.folder, cardKey(c.id, card.id))]
+        let waiting = self.waiting()
+        let open = courses.filter { scope.holds($0) && nextNew($0, scope) != nil }
+        let recent = open.filter { !$0.reviews.isEmpty }.sorted { ($0.reviews.last?.at ?? 0) > ($1.reviews.last?.at ?? 0) }
+        let ordered = recent + open.filter { $0.reviews.isEmpty }
+        for course in ordered {
+            candidates: for c in course.concepts where scope.holds(course, c) && !course.seen(c) && !c.cards.isEmpty {
+                let id = "\(course.folder)|\(c.id)"
+                if marking.contains(id) || busy.contains(id) { continue }
+                for (home, need) in directNeeds(course, c) {
+                    let nid = "\(home.folder)|\(need.id)"
+                    if marking.contains(nid) || waiting.contains(nid) || busy.contains(nid) { continue candidates }
+                    guard let state = home.states[need.id] else {
+                        if scope.holds(home, need) { continue candidates }
+                        continue
+                    }
+                    if recall(state) < Fsrs.retention || !passed(home, need) {
+                        guard let key = home.pick(need) else { continue candidates }
+                        return [.card(home.folder, key)]
+                    }
+                }
+                guard let card = c.cards.first else { continue }
+                let begun = course.lessonConcepts(c.lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
+                var items: [Item] = []
+                if !begun && !c.tryFirst.trimmed.isEmpty { items.append(.attempt(course.folder, c.id)) }
+                items.append(.slide(course.folder, c.id))
+                items.append(.card(course.folder, cardKey(c.id, card.id)))
+                return items
+            }
+        }
+        return []
+    }
+
+    func begun(_ course: Course, _ lesson: String) -> Bool {
+        let marking = self.marking
+        return course.lessonConcepts(lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
     }
 }

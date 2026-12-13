@@ -65,7 +65,7 @@ struct CardPage: View {
         HStack(spacing: 10) {
             ToolBar(canvas: tutor.canvas)
             Spacer()
-            if case .card? = tutor.sheet?.current, !tutor.shelf().isEmpty {
+            if case .card? = tutor.sheet?.current, !tutor.reviewing(), !tutor.shelf().isEmpty {
                 Button("Slide") { tutor.page(-1) }.buttonStyle(Pill()).fixedSize().keyboardShortcut("[", modifiers: .command)
             }
             Button("Hand in") { tutor.handIn() }

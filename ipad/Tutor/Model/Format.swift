@@ -98,11 +98,13 @@ struct Entry: Decodable {
     var points: [String]
     var cite: Cite?
     var needs: [String]
+    var teach: String
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
+        teach = try c.decodeIfPresent(String.self, forKey: .teach) ?? ""
         kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .recall
         q = try c.decode(String.self, forKey: .q)
         steps = try c.decodeIfPresent([String].self, forKey: .steps) ?? []
@@ -112,22 +114,24 @@ struct Entry: Decodable {
         needs = try c.decodeIfPresent([String].self, forKey: .needs) ?? []
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, kind, q, steps, a, points, cite, needs }
+    enum CodingKeys: String, CodingKey { case id, title, kind, q, steps, a, points, cite, needs, teach }
 }
 
 struct Lesson: Decodable {
     var title: String
     var cites: [Cite]
     var concepts: [Entry]
+    var first: String
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decode(String.self, forKey: .title)
+        first = try c.decodeIfPresent(String.self, forKey: .first) ?? ""
         cites = (try? c.decodeIfPresent([Cite].self, forKey: .cites)) ?? []
         concepts = try c.decode([Entry].self, forKey: .concepts)
     }
 
-    enum CodingKeys: String, CodingKey { case title, cites, concepts }
+    enum CodingKeys: String, CodingKey { case title, cites, concepts, first = "try" }
 }
 
 struct Concept {
@@ -139,12 +143,15 @@ struct Concept {
     var cites: [Cite]
     var slide: String
     var needs: [String]
+    var teach: String
+    var tryFirst: String
 
     static func taught(_ lessonId: String, _ lesson: Lesson, _ slide: String) -> [Concept] {
         lesson.concepts.map { e in
             Concept(id: e.id, title: e.title,
                     cards: [Card(id: FIRST, kind: e.kind, q: e.q, steps: e.steps, a: e.a, points: e.points, cite: e.cite)],
-                    lesson: lessonId, heading: lesson.title, cites: lesson.cites, slide: slide, needs: e.needs)
+                    lesson: lessonId, heading: lesson.title, cites: lesson.cites, slide: slide, needs: e.needs,
+                    teach: e.teach, tryFirst: lesson.first)
         }
     }
 }

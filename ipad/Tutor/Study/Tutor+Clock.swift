@@ -8,7 +8,7 @@ extension Tutor {
         guard let s = sheet else { return }
         let now = wall
         switch s.current {
-        case .slide(let folder, _)?: clock = (now, now, folder, "slide")
+        case .slide(let folder, _)?, .attempt(let folder, _)?: clock = (now, now, folder, "slide")
         case .card(let folder, _)?: clock = (now, now, folder, "card")
         case .feedback(let at)?: clock = feedback(at).map { (now, now, $0.folder, "feedback") }
         case nil: break

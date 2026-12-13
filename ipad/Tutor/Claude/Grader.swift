@@ -30,7 +30,7 @@ The work comes as one or more pictures of a ruled sheet, in order, top to bottom
 - Crossed-out writing (struck through or scribbled over) is not part of the answer: leave it out of the transcript and don't mark it.
 - Then mark the work as transcribed.
 
-You're given what was taught (the concept's slide), the exercise, a reference answer, the points a full answer makes, and the source passage it rests on. Judge the work on its own terms:
+You're given what was taught (the concept's slide, and its own step of teaching after it, if any), the exercise, a reference answer, the points a full answer makes, and the source passage it rests on. Judge the work on its own terms:
 - The rule above all: is the work a correct answer to the question as it's stated? If it can be read so, it's right, whatever the reference says. The reference is one correct answer, not the only one: a different notation or convention (a normalizing constant written $Z$ or as $1\/K$, $P(x) = f(x)\/Z$ or $P(x) = K f(x)$), an equivalent form, another correct route or other correct wording is as good as the reference's, and is never marked down for differing from it. Only what the question itself asks for can be missing.
 - The points are the substance a full answer makes, not its wording or symbols: a point is made if the work makes it in any equivalent form.
 - Check every step of an argument or computation. Mark the first real error precisely: where it is and why it's wrong.
@@ -62,7 +62,7 @@ Write the transcript, notes, verdict and feedback in Typst markup, not Markdown 
 """#
 
     static func prompt(_ concept: Concept, _ card: Card, needs: [Concept], pictures: Int, lines: Int) -> String {
-        var said = "<concept title=\"\(concept.title)\">\n\(concept.slide.trimmed)\n</concept>\n\n<exercise>\n\(card.q.trimmed)\n</exercise>\n\n"
+        var said = "<concept title=\"\(concept.title)\">\n\(concept.slide.trimmed)\(concept.teach.trimmed.isEmpty ? "" : "\n\n" + concept.teach.trimmed)\n</concept>\n\n<exercise>\n\(card.q.trimmed)\n</exercise>\n\n"
         if card.kind == .recall { said += "<recall/>\n\n" }
         if !card.steps.isEmpty {
             said += "<reference_steps>\n" + card.steps.enumerated().map { "\($0.offset + 1). \($0.element.trimmed)" }.joined(separator: "\n") + "\n</reference_steps>\n\n"
