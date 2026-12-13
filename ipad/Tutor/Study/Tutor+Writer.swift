@@ -66,6 +66,5 @@ extension Tutor {
     func woke() {
         tick = Date()
         resumeMarking()
-        resumeLocal()
     }
 }

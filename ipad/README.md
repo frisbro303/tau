@@ -13,14 +13,6 @@ grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
   sheet when the work comes back (ten minutes later, or when nothing else is left). The writer prepares
   each review's question, as on the Mac. Without a key, cards are turned over and graded 1–4.
   Answers handed in offline are marked once Claude can be reached.
-- On-device marking (trial). Each handed-in answer is also marked on the iPad by Qwen3-VL 4B
-  (4-bit, through MLX Swift, `Tutor/Local/`), with the same grader prompt, beside Claude's mark,
-  for comparison: the marked work shows both, and Stats compares them. Only Claude's mark
-  schedules reviews. The model (about 3 GB) is downloaded from Hugging Face into
-  `Library/Caches` the first time it's needed; it marks while the app is open (the GPU can't be
-  used in the background), one answer at a time, and is unloaded when the queue is empty.
-  Settings turns it off. The build needs Xcode's Metal toolchain
-  (`xcodebuild -downloadComponent MetalToolchain`).
 - The corpus. The desk shows the corpus graph as on the Mac: groups, courses and slides as nested
   circles, a dot per concept coloured by how well it's remembered. Tap to go in a level, pinch and
   drag, double-tap to see it all. Studying starts from the corpus, at whatever level is picked: the
@@ -64,6 +56,5 @@ In `Tutor/`, by folder:
 - `Desk/`: the desk and Settings.
 - `Writing/`: the course writer: its chat, its tools (files, fetch), the course check (from
   `checks.rs`, `course.rs` and `lib.rs`) and the guide (from `guide.rs`).
-- `Local/`: the on-device model.
 - `Typst/`: typesetting through the Rust library, and Typst Universe packages.
 - `Stats/`: the Stats page.

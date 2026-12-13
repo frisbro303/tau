@@ -19,7 +19,6 @@ struct TutorApp: App {
                         tutor.resumed()
                     case .background:
                         tutor.paused()
-                        tutor.pauseLocal()
                         tutor.saveDraft()
                         tutor.persist()
                     default:

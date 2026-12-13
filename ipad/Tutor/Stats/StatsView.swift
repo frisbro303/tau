@@ -63,9 +63,6 @@ struct StatsView: View {
                         }
                     }
                     panel("Courses") { courses(stats) }
-                    if !stats.compared.isEmpty || stats.localFailed > 0 {
-                        panel("Marked on this iPad and by Claude") { compared(stats) }
-                    }
                 }
                 .padding(.horizontal, 48)
                 .padding(.vertical, 28)
@@ -120,46 +117,6 @@ struct StatsView: View {
                     Text(c.recall.map { "\(Int(($0 * 100).rounded()))%" } ?? "–").monospacedDigit()
                 }
                 .font(.callout)
-            }
-        }
-    }
-
-    func compared(_ stats: Stats) -> some View {
-        let pairs = stats.compared
-        let n = Double(max(pairs.count, 1))
-        let gap = pairs.map { abs($0.claude - $0.local) }.reduce(0, +) / n
-        let agree = Double(pairs.filter { ($0.claude >= 50) == ($0.local >= 50) }.count) / n
-        let seconds = pairs.map(\.seconds).reduce(0, +) / n
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("\(pairs.count) answers marked by both\(stats.localFailed > 0 ? ", \(stats.localFailed) the iPad couldn't mark" : ""). The scores differ by \(Int(gap.rounded())) on average; they agree on pass or fail \(Int((agree * 100).rounded()))% of the time; the iPad takes \(Int(seconds.rounded())) s an answer.")
-                .font(.callout)
-            if !pairs.isEmpty {
-                Chart(pairs) { p in
-                    PointMark(x: .value("Claude", p.claude), y: .value("This iPad", p.local))
-                        .foregroundStyle(Shade.next.color)
-                }
-                .chartXScale(domain: 0...100)
-                .chartYScale(domain: 0...100)
-                .chartXAxisLabel("Claude")
-                .chartYAxisLabel("This iPad")
-                .frame(width: 260, height: 220)
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-                    GridRow {
-                        Text("")
-                        Text("Claude")
-                        Text("This iPad")
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    ForEach(pairs.prefix(12)) { p in
-                        GridRow {
-                            Text(p.title).lineLimit(1)
-                            Text("\(Int(p.claude.rounded()))").monospacedDigit()
-                            Text("\(Int(p.local.rounded()))").monospacedDigit()
-                        }
-                        .font(.callout)
-                    }
-                }
             }
         }
     }
