@@ -21,7 +21,6 @@ struct DeskBody: View {
     @Binding var writing: Bool
 
     var body: some View {
-        let unread = tutor.unread().count
         VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Tutor").font(.system(size: 40, weight: .bold, design: .serif))
@@ -30,7 +29,7 @@ struct DeskBody: View {
                     Button { writing = true } label: { Label("Write", systemImage: "square.and.pencil") }.buttonStyle(Pill())
                     Button { settings = true } label: { Image(systemName: "gearshape") }.buttonStyle(Pill())
                 }
-                status(unread: unread)
+                status()
                 if !tutor.courses.isEmpty {
                     let map = tutor.corpusMap()
                     MapView(map: map)
@@ -70,17 +69,9 @@ struct DeskBody: View {
     }
 
     @ViewBuilder
-    func status(unread: Int) -> some View {
-        let faded = tutor.faded(.all).count
-        let lines = [
-            unread > 0 ? "\(unread) marked to read" : nil,
-            tutor.courses.isEmpty ? nil : faded > 0 ? "\(faded) \(faded == 1 ? "concept has" : "concepts have") faded" : "Everything's fresh",
-            tutor.able ? nil : "No Anthropic key: add one in Settings to study.",
-        ].compactMap { $0 }
-        if !lines.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(lines, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
-            }
+    func status() -> some View {
+        if !tutor.able {
+            Text("No Anthropic key: add one in Settings to study.").font(.callout).foregroundStyle(.secondary)
         }
     }
 }
