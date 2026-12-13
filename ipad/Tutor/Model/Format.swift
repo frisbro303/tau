@@ -59,31 +59,21 @@ struct Cite: Codable, Equatable {
     }
 }
 
-enum Kind: String, Codable {
-    case problem
-
-    init(from decoder: Decoder) throws {
-        self = .problem
-    }
-}
-
 struct Card: Codable, Equatable {
     var id: String
-    var kind: Kind = .problem
     var q: String
     var steps: [String] = []
     var a: String
     var points: [String] = []
     var cite: Cite?
 
-    init(id: String, kind: Kind, q: String, steps: [String], a: String, points: [String], cite: Cite?) {
-        (self.id, self.kind, self.q, self.steps, self.a, self.points, self.cite) = (id, kind, q, steps, a, points, cite)
+    init(id: String, q: String, steps: [String], a: String, points: [String], cite: Cite?) {
+        (self.id, self.q, self.steps, self.a, self.points, self.cite) = (id, q, steps, a, points, cite)
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        kind = .problem
         q = try c.decode(String.self, forKey: .q)
         steps = try c.decodeIfPresent([String].self, forKey: .steps) ?? []
         a = try c.decode(String.self, forKey: .a)
@@ -95,7 +85,6 @@ struct Card: Codable, Equatable {
 struct Entry: Decodable {
     var id: String
     var title: String
-    var kind: Kind
     var q: String
     var steps: [String]
     var a: String
@@ -109,7 +98,6 @@ struct Entry: Decodable {
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
         teach = try c.decodeIfPresent(String.self, forKey: .teach) ?? ""
-        kind = .problem
         q = try c.decode(String.self, forKey: .q)
         steps = try c.decodeIfPresent([String].self, forKey: .steps) ?? []
         a = try c.decode(String.self, forKey: .a)
@@ -118,7 +106,7 @@ struct Entry: Decodable {
         needs = try c.decodeIfPresent([String].self, forKey: .needs) ?? []
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, kind, q, steps, a, points, cite, needs, teach }
+    enum CodingKeys: String, CodingKey { case id, title, q, steps, a, points, cite, needs, teach }
 }
 
 struct Lesson: Decodable {
@@ -153,7 +141,7 @@ struct Concept {
     static func taught(_ lessonId: String, _ lesson: Lesson, _ slide: String) -> [Concept] {
         lesson.concepts.map { e in
             Concept(id: e.id, title: e.title,
-                    cards: [Card(id: FIRST, kind: e.kind, q: e.q, steps: e.steps, a: e.a, points: e.points, cite: e.cite)],
+                    cards: [Card(id: FIRST, q: e.q, steps: e.steps, a: e.a, points: e.points, cite: e.cite)],
                     lesson: lessonId, heading: lesson.title, cites: lesson.cites, slide: slide, needs: e.needs,
                     teach: e.teach, tryFirst: lesson.first)
         }

@@ -62,6 +62,6 @@ Write each string in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math
         func text(_ key: String) -> String? { (value[key] as? String)?.trimmed.nonEmpty }
         func list(_ key: String) -> [String] { (value[key] as? [Any] ?? []).compactMap { ($0 as? String)?.trimmed.nonEmpty } }
         guard let q = text("q"), let a = text("a") else { return nil }
-        return Card(id: "w\(at)", kind: first.kind, q: q, steps: list("steps"), a: a, points: list("points"), cite: first.cite)
+        return Card(id: "w\(at)", q: q, steps: list("steps"), a: a, points: list("points"), cite: first.cite)
     }
 }

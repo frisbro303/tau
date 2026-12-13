@@ -150,7 +150,7 @@ enum Checker {
             var cites: [(String, Cite)] = first ? concept.cites.map { ("\(concept.lesson)'s slide", $0) } : []
             for card in concept.cards {
                 let key = cardKey(concept.id, card.id)
-                if card.kind == .problem && card.steps.isEmpty { problems.append("problem \(key) has no steps") }
+                if card.steps.isEmpty { problems.append("problem \(key) has no steps") }
                 if let cite = card.cite { cites.append(("card \(key)", cite)) } else { problems.append("card \(key) cites nothing") }
             }
             for (whose, cite) in cites {

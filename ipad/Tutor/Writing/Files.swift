@@ -12,12 +12,12 @@ enum Files {
 
     static func url(_ path: String, writing: Bool) throws -> URL {
         var path = path.trimmed
-        for prefix in ["~/.tau/tutor/", "tutor/", "./", "/"] where path.hasPrefix(prefix) { path = String(path.dropFirst(prefix.count)) }
+        for prefix in ["tutor/", "./", "/"] where path.hasPrefix(prefix) { path = String(path.dropFirst(prefix.count)) }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !path.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." && !$0.hasPrefix(".") }) else { throw Failure("\(path) isn't a path in the tutor folder") }
         if writing {
             guard parts.count >= 2 else { throw Failure("Files go in a course's folder, like groups/course.json") }
-            if parts.count == 2 && (Store.logs.contains(parts[1]) || parts[1] == "problems.txt") { throw Failure("\(parts[1]) isn't written by you") }
+            if parts.count == 2 && Store.logs.contains(parts[1]) { throw Failure("\(parts[1]) isn't written by you") }
         }
         return Store.tutor.appendingPathComponent(path)
     }
