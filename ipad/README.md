@@ -28,12 +28,8 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   card; a later concept of a begun slide shows only its `teach` (or the whole slide if it has
   none). A new concept waits until the concepts it needs are passed and not faded; one that has
   faded is reviewed first. Reviews show only the course above the card, not the topic, and avoid
-  following a review from the same slide. The writer fades worked steps out of problems as
-  answers get good, and puts them back after a weak one.
-- Formats. Besides the blank ruled sheet: a card's `sheet` is Typst printed on the top lines of the
-  paper to write on (a solution to correct, gaps to fill, a half-done problem, a figure), sent to
-  the grader with the handwriting on it; a `choose` card (options and the index of the right one)
-  is tapped and marked on the spot without Claude (85 right, 20 wrong, retried in the sitting).
+  following a review from the same slide.
+- Cards. Every card is a problem, and you write the solution on the blank ruled sheet.
 - Stats. Time studied is clocked per slide, card and marked work (an idle stretch counts at most
   ten minutes) into `study.jsonl`, on the iPad only; the Stats page shows it with cards answered,
   recall, what's coming due, and memory per course.

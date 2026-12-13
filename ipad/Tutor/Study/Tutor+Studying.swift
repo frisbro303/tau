@@ -129,8 +129,6 @@ extension Tutor {
         clockIn()
         sheet?.book = nil
         sheet?.asking = nil
-        sheet?.chosen = nil
-        canvas.unprint()
         if case .card(let folder, let key)? = current {
             let concept = conceptOf(key)
             if let course = course(folder), let c = course.concept(concept)?.1, course.seen(c) {
@@ -139,10 +137,6 @@ extension Tutor {
             draftSave?.cancel()
             let data = try? Data(contentsOf: Store.draftURL(folder, key))
             canvas.load(data.flatMap { try? PKDrawing(data: $0) } ?? PKDrawing())
-            if case let (_, _, card)? = card(), card.kind != .choose, !card.sheet.trimmed.isEmpty {
-                let root = Store.tutor.appendingPathComponent(folder).path
-                Task { await canvas.print(card.sheet, root: root) }
-            }
         } else {
             draftSave?.cancel()
             canvas.load(PKDrawing())
@@ -166,11 +160,7 @@ extension Tutor {
         case .slide?, .attempt?:
             step()
         case .card?:
-            if card()?.2.kind == .choose {
-                if sheet?.chosen != nil { next() }
-            } else {
-                handIn()
-            }
+            handIn()
         case nil:
             desk()
         }
@@ -182,7 +172,7 @@ extension Tutor {
     }
 
     func handIn() {
-        guard able, case let (_, concept, card)? = card(), card.kind != .choose, case .card(let folder, let key)? = sheet?.current else { return }
+        guard able, case let (_, concept, card)? = card(), case .card(let folder, let key)? = sheet?.current else { return }
         if canvas.empty {
             message = "Write your answer on the sheet first."
             return
@@ -193,7 +183,7 @@ extension Tutor {
         let needs = self.needs(folder, concept.id)
         let shown = needs.compactMap { self.course($0.0)?.concept($0.1)?.1 }
         let lines = pictures.map(\.lines).reduce(0, +)
-        let prompt = Grader.prompt(concept, card, needs: shown, pictures: pictures.count, lines: lines, printed: canvas.printedLines)
+        let prompt = Grader.prompt(concept, card, needs: shown, pictures: pictures.count, lines: lines)
         let asked = sheet?.asking
         let jobKey = asked.map { cardKey(concept.id, $0.id) } ?? key
         saved.marking.append(Job(folder: folder, key: jobKey, card: card, at: at, prompt: prompt, needs: needs.map { [$0.0, $0.1] }, pictures: pictures))
@@ -207,30 +197,5 @@ extension Tutor {
     func next() {
         persist()
         step()
-    }
-
-    func choose(_ i: Int) {
-        guard sheet?.chosen == nil, case let (course, concept, card)? = card(), card.kind == .choose, card.options.indices.contains(i),
-              case .card(let folder, let key)? = sheet?.current else { return }
-        touch()
-        sheet?.chosen = i
-        let right = card.answer == i
-        let score: Double = right ? 85 : 20
-        let at = wall
-        let asked = sheet?.asking
-        let jobKey = asked.map { cardKey(concept.id, $0.id) } ?? key
-        let feedback = (right ? "Right." : "Not this one.") + (card.a.trimmed.isEmpty ? "" : "\n\n" + card.a.trimmed)
-        let attempt = Attempt(card: jobKey, at: at, q: card.q, a: card.a, answer: card.options[i], feedback: feedback, grade: gradeOf(score), score: score)
-        let review = Review(card: jobKey, at: at, grade: gradeOf(score), score: score)
-        if let line = jsonLine(attempt) { Store.append(folder, "answers.jsonl", line) }
-        if let line = jsonLine(review) { Store.append(folder, "reviews.jsonl", line) }
-        course.review(review, offset)
-        course.attempts.append(attempt)
-        readUpTo(at)
-        if asked != nil { saved.prepared.removeValue(forKey: "\(folder)|\(concept.id)") }
-        if !right, let again = course.pick(concept) { sheet?.queue.append(.card(folder, again)) }
-        persist()
-        objectWillChange.send()
-        prepare()
     }
 }

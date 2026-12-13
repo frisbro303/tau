@@ -59,7 +59,6 @@ final class RulingView: UIView {
 
 final class PaperView: PKCanvasView {
     let ruling = RulingView()
-    let printed = UIImageView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -69,8 +68,6 @@ final class PaperView: PKCanvasView {
         alwaysBounceVertical = true
         showsVerticalScrollIndicator = true
         insertSubview(ruling, at: 0)
-        printed.isUserInteractionEnabled = false
-        insertSubview(printed, aboveSubview: ruling)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -94,7 +91,6 @@ final class PaperView: PKCanvasView {
             ruling.setNeedsDisplay()
         }
         sendSubviewToBack(ruling)
-        insertSubview(printed, aboveSubview: ruling)
     }
 }
 

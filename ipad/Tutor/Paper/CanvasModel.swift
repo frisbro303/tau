@@ -15,10 +15,8 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
     @Published var empty = true
     @Published var erasing = false
     @Published var fingers = UserDefaults.standard.bool(forKey: "fingers")
-    @Published var printedLines = 0
     var changed: (() -> Void)?
     private var loading = false
-    private var printing = ""
 
     override init() {
         super.init()
@@ -72,32 +70,6 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
         pen()
     }
 
-    func unprint() {
-        printing = ""
-        printedLines = 0
-        canvas.printed.image = nil
-        canvas.printed.frame = .zero
-    }
-
-    func print(_ source: String, root: String) async {
-        printing = source
-        let width = canvas.bounds.width > 200 ? canvas.bounds.width : UIScreen.main.bounds.width
-        guard case .page(let page) = await Typeset.render(source, root: root, width: width - Paper.margin - 48, size: 18), printing == source else { return }
-        let lines = max(1, Int(ceil((page.height + 16) / Paper.spacing)))
-        let size = CGSize(width: width - Paper.margin - 1, height: CGFloat(lines) * Paper.spacing - 1)
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = true
-        let block = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            Paper.color.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            page.image.draw(in: CGRect(x: 16, y: 8, width: page.width, height: page.height))
-        }
-        canvas.printed.image = block
-        canvas.printed.frame = CGRect(origin: CGPoint(x: Paper.margin + 1, y: Paper.top), size: size)
-        printedLines = lines
-        canvas.setNeedsLayout()
-    }
-
     func clear() {
         canvas.drawing = PKDrawing()
         empty = true
@@ -116,9 +88,7 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
         let drawing = canvas.drawing
         guard !drawing.strokes.isEmpty else { return [] }
         let width = max(canvas.bounds.width, 320)
-        let lines = max(1, printedLines, Int(ceil((drawing.bounds.maxY - Paper.top) / Paper.spacing)))
-        let block = canvas.printed.image
-        let blockFrame = canvas.printed.frame
+        let lines = max(1, Int(ceil((drawing.bounds.maxY - Paper.top) / Paper.spacing)))
         let scale = min(1.6, 1400 / width)
         var out: [Picture] = []
         var start = 0
@@ -138,7 +108,6 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
                 UIColor.white.setFill()
                 context.fill(CGRect(origin: .zero, size: rect.size))
                 Paper.drawRules(in: context.cgContext, width: width, from: start + 1, to: start + count, origin: origin)
-                block?.draw(in: blockFrame.offsetBy(dx: 0, dy: -origin))
                 ink.draw(in: CGRect(origin: .zero, size: rect.size))
             }
             let file = "\(prefix)-\(n).png"

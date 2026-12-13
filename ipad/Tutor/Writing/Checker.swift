@@ -130,8 +130,6 @@ enum Checker {
                 var pieces = [("q", card.q), ("a", card.a)]
                 pieces += card.steps.enumerated().map { ("step \($0.offset + 1)", $0.element) }
                 pieces += card.points.enumerated().map { ("point \($0.offset + 1)", $0.element) }
-                pieces += card.options.enumerated().map { ("option \($0.offset + 1)", $0.element) }
-                pieces.append(("sheet", card.sheet))
                 for (part, source) in pieces where !source.trimmed.isEmpty {
                     for error in await typesets(source, root: root) { problems.append("\(whose), \(part) doesn't typeset: \(error)") }
                 }
@@ -153,12 +151,6 @@ enum Checker {
             for card in concept.cards {
                 let key = cardKey(concept.id, card.id)
                 if card.kind == .problem && card.steps.isEmpty { problems.append("problem \(key) has no steps") }
-                if card.kind == .write && card.a.trimmed.isEmpty && card.points.isEmpty { problems.append("\(key) has nothing to grade by: no answer or points") }
-                if card.kind == .choose {
-                    if card.options.count < 2 { problems.append("choice \(key) needs at least two options") }
-                    if !(card.answer.map { card.options.indices.contains($0) } ?? false) { problems.append("choice \(key) has no answer: the index, from 0, of its right option") }
-                }
-                if card.kind == .recall && !card.sheet.trimmed.isEmpty { problems.append("recall card \(key) has a sheet; only problems and explanations do") }
                 if let cite = card.cite { cites.append(("card \(key)", cite)) } else { problems.append("card \(key) cites nothing") }
             }
             for (whose, cite) in cites {
