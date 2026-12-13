@@ -73,7 +73,7 @@ struct DeskBody: View {
     func status(unread: Int) -> some View {
         let lines = [
             unread > 0 ? "\(unread) marked to read" : nil,
-            tutor.able ? nil : "No Anthropic key: cards are turned over and graded by you. Add one in Settings to have your handwriting marked.",
+            tutor.able ? nil : "No Anthropic key: add one in Settings to study.",
         ].compactMap { $0 }
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: 4) {

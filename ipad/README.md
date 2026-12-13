@@ -10,8 +10,9 @@ grader, with answers written by hand with Apple Pencil on ruled, numbered paper.
 - Marking. With an Anthropic API key (Settings), Claude reads the handwriting: it transcribes it
   to Typst (shown under "Read as", so a misreading can be seen), then marks it as the Mac's grader
   does, a score out of 100 feeding FSRS, and ticks and crosses by line number, drawn in red on the
-  sheet when the work comes back (ten minutes later, or when nothing else is left). The writer prepares
-  each review's question, as on the Mac. Without a key, cards are turned over and graded 1–4.
+  sheet when the work comes back (at a random point in the sitting, at least ten minutes later, or
+  when nothing else is left). The writer prepares each review's question, as on the Mac. Without
+  a key there's no studying.
   Answers handed in offline are marked once Claude can be reached.
 - The corpus. The desk shows the corpus graph as on the Mac: groups, courses and slides as nested
   circles, a dot per concept coloured by how well it's remembered. Tap to go in a level, pinch and

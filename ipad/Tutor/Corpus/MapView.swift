@@ -66,12 +66,13 @@ struct MapView: View {
             let fresh = course.lessonConcepts(lesson).contains { !course.seen($0) }
             Button("Read the slide") { tutor.browse(folder, first.id) }.buttonStyle(Pill())
             Button(fresh ? "Learn it" : "Practise it") { tutor.learnHere(folder, first.id) }
-                .buttonStyle(Pill(primary: true))
+                .buttonStyle(Pill(primary: tutor.able))
+                .disabled(!tutor.able)
                 .keyboardShortcut(.return, modifiers: [])
         } else {
             Button("Study") { tutor.study(scope) }
-                .buttonStyle(Pill(primary: work))
-                .disabled(!work)
+                .buttonStyle(Pill(primary: work && tutor.able))
+                .disabled(!work || !tutor.able)
                 .keyboardShortcut(.return, modifiers: [])
         }
     }

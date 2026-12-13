@@ -14,20 +14,12 @@ struct CardPage: View {
     @State private var questionHeight: CGFloat = 0
 
     var body: some View {
-        let turned = tutor.sheet?.turned == true
         GeometryReader { geo in
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    question(width: min((turned ? geo.size.width * 0.6 : geo.size.width) - 72, 900), cap: geo.size.height * 0.4)
-                    ZStack(alignment: .bottom) {
-                        PaperCanvas(model: tutor.canvas)
-                        tools(turned: turned)
-                    }
-                }
-                .frame(width: turned ? geo.size.width * 0.6 : geo.size.width)
-                if turned {
-                    Divider()
-                    KeyPanel(course: course, card: card, width: geo.size.width * 0.4 - 48)
+            VStack(spacing: 0) {
+                question(width: min(geo.size.width - 72, 900), cap: geo.size.height * 0.4)
+                ZStack(alignment: .bottom) {
+                    PaperCanvas(model: tutor.canvas)
+                    tools()
                 }
             }
         }
@@ -69,19 +61,17 @@ struct CardPage: View {
     }
 
     @ViewBuilder
-    func tools(turned: Bool) -> some View {
+    func tools() -> some View {
         HStack(spacing: 10) {
             ToolBar(canvas: tutor.canvas)
             Spacer()
             if case .card? = tutor.sheet?.current, !tutor.shelf().isEmpty {
                 Button("Slide") { tutor.page(-1) }.buttonStyle(Pill()).fixedSize().keyboardShortcut("[", modifiers: .command)
             }
-            if !turned {
-                Button(tutor.able ? "Hand in" : "Turn over") { tutor.handIn() }
-                    .buttonStyle(Pill(primary: true))
-                    .fixedSize()
-                    .keyboardShortcut(.return, modifiers: .command)
-            }
+            Button("Hand in") { tutor.handIn() }
+                .buttonStyle(Pill(primary: true))
+                .fixedSize()
+                .keyboardShortcut(.return, modifiers: .command)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -109,45 +99,5 @@ struct ToolBar: View {
                 .buttonStyle(Pill())
                 .disabled(canvas.empty)
         }
-    }
-}
-
-struct KeyPanel: View {
-    @EnvironmentObject var tutor: Tutor
-    let course: Course
-    let card: Card
-    let width: CGFloat
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("ANSWER").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                TypstView(source: card.a, root: Store.tutor.appendingPathComponent(course.folder).path, width: width, size: 16)
-                if !card.steps.isEmpty {
-                    Text("STEPS").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    TypstView(source: card.steps.map { "+ \($0)" }.joined(separator: "\n"), width: width, size: 15)
-                }
-                if !card.points.isEmpty {
-                    Text("A FULL ANSWER").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    TypstView(source: card.points.map { "- \($0)" }.joined(separator: "\n"), width: width, size: 15)
-                }
-                if let cite = card.cite {
-                    Text(course.reference(cite)).font(.footnote).foregroundStyle(.secondary)
-                }
-                if tutor.canGrade {
-                    Text("HOW DID IT GO?").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 10)
-                    HStack(spacing: 8) {
-                        ForEach(1...4, id: \.self) { grade in
-                            Button(["Again", "Hard", "Good", "Easy"][grade - 1]) { tutor.grade(grade) }
-                                .buttonStyle(Pill(primary: grade == 3))
-                                .fixedSize()
-                                .keyboardShortcut(KeyEquivalent(Character("\(grade)")), modifiers: [])
-                        }
-                    }
-                }
-            }
-            .padding(24)
-        }
-        .background(Color.white.opacity(0.5))
     }
 }

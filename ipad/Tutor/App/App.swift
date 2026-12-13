@@ -37,7 +37,6 @@ struct TutorApp: App {
             switch step {
             case "study": tutor.study()
             case "on": tutor.on()
-            case "turn": tutor.turn()
             case "back": tutor.page(-1)
             case "draw": tutor.canvas.demo()
             case "handin": tutor.handIn()
@@ -56,7 +55,6 @@ struct TutorApp: App {
                 try? "done".write(toFile: "/tmp/tutor-tool-done.txt", atomically: true, encoding: .utf8)
             case "here":
                 if let course = tutor.courses.first(where: { tutor.nextNew($0) != nil }), let at = tutor.nextNew(course) { tutor.learnHere(course.folder, course.concepts[at].id) }
-            case "grade": tutor.grade(3)
             case "mark":
                 if let said = try? String(contentsOfFile: "/tmp/gradertest/said.json", encoding: .utf8) { tutor.demoMark(said) }
             default: break

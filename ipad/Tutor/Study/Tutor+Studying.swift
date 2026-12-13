@@ -4,9 +4,11 @@ import SwiftUI
 
 extension Tutor {
     func study(_ scope: Scope = .all, first: [Item] = [], lessons: Int = 0) {
+        guard able else { return }
         clockOut()
-        sheet = Sheet(scope: scope, queue: unread(scope) + first, lessons: lessons)
+        sheet = Sheet(scope: scope, queue: first, lessons: lessons)
         if sheet?.queue.isEmpty == true { refill() }
+        scatter(unread(scope))
         step()
     }
 
@@ -70,27 +72,17 @@ extension Tutor {
         saved.seen.removeAll { $0 <= floor }
     }
 
-    func feedbackSlot() -> Int {
-        guard let sheet else { return 0 }
-        var block: (String, String)?
-        switch sheet.current {
-        case .slide(let folder, let id)?:
-            if let c = course(folder)?.concept(id)?.1 { block = (folder, c.lesson) }
-        case .card(let folder, let key)?:
-            if let course = course(folder), let c = course.concept(conceptOf(key))?.1, !course.seen(c) { block = (folder, c.lesson) }
-        default: break
+    func isNew(_ item: Item) -> Bool {
+        guard case .card(let folder, let key) = item, let course = course(folder), let c = course.concept(conceptOf(key))?.1 else { return false }
+        return !course.seen(c)
+    }
+
+    func scatter(_ items: [Item]) {
+        for item in items {
+            guard let queue = sheet?.queue else { return }
+            let open = queue.indices.filter { !isNew(queue[$0]) } + [queue.count]
+            sheet?.queue.insert(item, at: open.randomElement() ?? queue.count)
         }
-        var count = 0
-        for item in sheet.queue {
-            switch item {
-            case .feedback: count += 1; continue
-            case .card(let folder, let key):
-                guard let block, block.0 == folder, let course = course(folder), let c = course.concept(conceptOf(key))?.1, c.lesson == block.1, !course.seen(c) else { return count }
-                count += 1
-            case .slide: return count
-            }
-        }
-        return count
     }
 
     func refill() {
@@ -127,10 +119,7 @@ extension Tutor {
         let last = s.queue.isEmpty
         let now = wall
         let ready = unread(s.scope).filter { if case .feedback(let at) = $0 { return last || at + Tutor.returnAfter <= now } else { return false } }
-        let slot = feedbackSlot()
-        let fresh = ready.filter { !s.queue.contains($0) && s.current != $0 }
-        let at = min(slot, s.queue.count)
-        sheet?.queue.insert(contentsOf: fresh, at: at)
+        scatter(ready.filter { !s.queue.contains($0) && s.current != $0 })
     }
 
     func more() {
@@ -163,7 +152,6 @@ extension Tutor {
         sheet?.current = current
         clockIn()
         sheet?.book = nil
-        sheet?.turned = false
         sheet?.asking = nil
         if case .card(let folder, let key)? = current {
             let concept = conceptOf(key)
@@ -195,7 +183,7 @@ extension Tutor {
         case .slide?:
             step()
         case .card?:
-            if canGrade { grade(3) } else { handIn() }
+            handIn()
         case nil:
             desk()
         }
@@ -206,21 +194,12 @@ extension Tutor {
         return (course, concept, sheet?.asking ?? card)
     }
 
-    var canGrade: Bool { !able && card() != nil && sheet?.turned == true }
-
-    func turn() {
-        touch()
-        sheet?.turned = true
-    }
-
     func handIn() {
-        guard case let (_, concept, card)? = card(), case .card(let folder, let key)? = sheet?.current else { return }
-        if !able && card.kind == .recall { return turn() }
+        guard able, case let (_, concept, card)? = card(), case .card(let folder, let key)? = sheet?.current else { return }
         if canvas.empty {
             message = "Write your answer on the sheet first."
             return
         }
-        if !able { return turn() }
         let at = wall
         let pictures = canvas.pictures(prefix: "\(at)")
         guard !pictures.isEmpty else { return }
@@ -242,14 +221,5 @@ extension Tutor {
         persist()
         if sheet?.queue.isEmpty == true { refill() }
         step()
-    }
-
-    func grade(_ grade: Int) {
-        guard canGrade, case .card(let folder, let key)? = sheet?.current, let course = course(folder) else { return }
-        let review = Review(card: key, at: wall, grade: grade)
-        course.review(review, offset)
-        if let line = jsonLine(review) { Store.append(folder, "reviews.jsonl", line) }
-        removeDraft(folder, key)
-        next()
     }
 }

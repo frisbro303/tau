@@ -39,7 +39,6 @@ struct Sheet {
     var scope: Scope = .all
     var queue: [Item] = []
     var current: Item?
-    var turned = false
     var lessons = 0
     var more = false
     var asking: Card?

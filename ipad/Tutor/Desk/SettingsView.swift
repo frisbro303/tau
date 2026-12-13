@@ -20,7 +20,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Marking")
                 } footer: {
-                    Text("Claude reads your handwriting, writes it out in Typst, and marks it in red; it also writes each review's question. The key stays in this iPad's keychain. Without one, cards are turned over and you grade yourself.")
+                    Text("Claude reads your handwriting, writes it out in Typst, and marks it in red; it also writes each review's question. The key stays in this iPad's keychain. Tutor needs one to study.")
                 }
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))
