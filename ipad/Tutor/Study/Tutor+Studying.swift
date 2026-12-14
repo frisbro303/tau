@@ -157,7 +157,7 @@ extension Tutor {
             persist()
             if let again { sheet?.queue.append(again) }
             step()
-        case .slide?, .attempt?:
+        case .slide?:
             step()
         case .card?:
             handIn()

@@ -18,10 +18,6 @@ struct StudyView: View {
                             if let course = tutor.course(folder), let concept = course.concept(id)?.1 {
                                 SlidePage(course: course, concept: concept, book: false)
                             }
-                        case .attempt(let folder, let id)?:
-                            if let course = tutor.course(folder), let concept = course.concept(id)?.1 {
-                                TryPage(course: course, concept: concept)
-                            }
                         case .card?:
                             if case let (course, concept, card)? = tutor.card() {
                                 CardPage(course: course, concept: concept, card: card)

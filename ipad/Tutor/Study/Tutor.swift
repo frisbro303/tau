@@ -186,7 +186,6 @@ final class Tutor: ObservableObject {
                 guard let card = c.cards.first else { continue }
                 let begun = course.lessonConcepts(c.lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
                 var items: [Item] = []
-                if !begun && !c.tryFirst.trimmed.isEmpty { items.append(.attempt(course.folder, c.id)) }
                 items.append(.slide(course.folder, c.id))
                 items.append(.card(course.folder, cardKey(c.id, card.id)))
                 return items

@@ -15,7 +15,7 @@ extension Tutor {
 
     func place(_ s: Sheet) -> (String, String)? {
         switch s.current {
-        case .slide(let folder, let id)?, .attempt(let folder, let id)?: return (folder, id)
+        case .slide(let folder, let id)?: return (folder, id)
         case .card(let folder, let key)?: return (folder, conceptOf(key))
         default: return nil
         }

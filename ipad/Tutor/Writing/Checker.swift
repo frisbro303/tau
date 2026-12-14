@@ -122,9 +122,6 @@ enum Checker {
             if !concept.teach.trimmed.isEmpty {
                 for error in await typesets(concept.teach, root: root) { problems.append("\(concept.lesson).json, concept \(concept.id), teach doesn't typeset: \(error)") }
             }
-            if concept.id == course.lessonConcepts(concept.lesson).first?.id, !concept.tryFirst.trimmed.isEmpty {
-                for error in await typesets(concept.tryFirst, root: root) { problems.append("\(concept.lesson).json, try doesn't typeset: \(error)") }
-            }
             for card in concept.cards {
                 let whose = "\(concept.lesson).json, concept \(concept.id)"
                 var pieces = [("q", card.q), ("a", card.a)]

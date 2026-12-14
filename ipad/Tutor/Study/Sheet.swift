@@ -6,7 +6,6 @@ enum Item: Equatable, Hashable {
     case slide(String, String)
     case card(String, String)
     case feedback(Int64)
-    case attempt(String, String)
 }
 
 enum Scope: Equatable {

@@ -23,9 +23,8 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   new concepts, in a ratio set in Settings (3 to 1 by default). Marked work joins the end once
   it's ten minutes old, and a failed concept is retried after its marked work is read. When nothing
   has faded, the sheet says "Everything's fresh" and new concepts are there if wanted.
-  A new concept comes as a small step: its slide the first time (after an optional unmarked "try
-  it first" problem, a slide's `try`), then the concept's own `teach` (its worked example) and its
-  card; a later concept of a begun slide shows only its `teach` (or the whole slide if it has
+  A new concept comes as a small step: its slide the first time, then the concept's own `teach`
+  (its worked example) and its card; a later concept of a begun slide shows only its `teach` (or the whole slide if it has
   none). A new concept waits until the concepts it needs are passed and not faded; one that has
   faded is reviewed first. Reviews show only the course above the card, not the topic, and avoid
   following a review from the same slide.
