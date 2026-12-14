@@ -147,7 +147,7 @@ struct CorpusMap {
         return placed
     }
 
-    static func shade(_ course: Course, _ members: [Course], _ at: Int, _ index: Int, _ today: Int64) -> (CGFloat, Shade) {
+    static func shade(_ course: Course, _ members: [Course], _ index: Int, _ today: Int64) -> (CGFloat, Shade) {
         let concept = course.concepts[index]
         if let state = course.states[concept.id] {
             let recall = Fsrs().retrievability(Double(today - state.lastDay), state.memory.stability)
@@ -156,7 +156,7 @@ struct CorpusMap {
             return (CGFloat(size), shade)
         }
         let before = index == 0 || course.seen(course.concepts[index - 1])
-        let needs = concept.needs.compactMap { Corpus.resolve(members, at, $0) }.allSatisfy { members[$0.0].seen(members[$0.0].concepts[$0.1]) }
+        let needs = concept.needs.compactMap { Corpus.resolve(members, from: course, $0) }.allSatisfy { $0.0.seen($0.1) }
         return before && needs ? (4.5, .next) : (3.5, .later)
     }
 
@@ -167,18 +167,16 @@ struct CorpusMap {
         for course in courses {
             var slides: [(String, String, [Int])] = []
             for (i, concept) in course.concepts.enumerated() {
-                if let last = slides.indices.last, slides[last].0 == concept.lesson { slides[last].2.append(i) } else { slides.append((concept.lesson, concept.heading, [i])) }
+                if let last = slides.indices.last, slides[last].0 == concept.lesson { slides[last].2.append(i) } else { slides.append((concept.lesson, course.slide(concept.lesson)?.title ?? concept.lesson, [i])) }
             }
             let shapes = slides.map { sunflower($0.2.count) }
             let radii = shapes.map(\.1)
             var slideOf: [Int: Int] = [:]
             for (s, slide) in slides.enumerated() { for i in slide.2 { slideOf[i] = s } }
             var links: [(Int, Int, CGFloat)] = slides.count > 1 ? (1..<slides.count).map { ($0 - 1, $0, 1) } : []
-            let members = Corpus.members(courses, course.map)
-            let me = members.firstIndex { $0.folder == course.folder } ?? 0
             for (i, concept) in course.concepts.enumerated() {
                 for need in concept.needs {
-                    if let (c, j) = Corpus.resolve(members, me, need), c == me, let a = slideOf[j], let b = slideOf[i], a != b { links.append((a, b, 0.6)) }
+                    if let (home, c) = Corpus.resolve(courses, from: course, need), home === course, let j = course.concepts.firstIndex(where: { $0.id == c.id }), let a = slideOf[j], let b = slideOf[i], a != b { links.append((a, b, 0.6)) }
                 }
             }
             let placed = pack(radii, links)
@@ -238,10 +236,9 @@ struct CorpusMap {
                 map.areas.append(MapArea(x: x + ox, y: y + oy, r: r, name: title, level: 2, key: "s:\(course.folder)|\(lesson)", folder: course.folder, lesson: lesson))
             }
             let members = Corpus.members(courses, course.map)
-            let me = members.firstIndex { $0.folder == course.folder } ?? 0
             for (i, concept) in course.concepts.enumerated() {
                 guard let spot = l.index[i] else { continue }
-                let (r, shade) = shade(course, members, me, i, today)
+                let (r, shade) = shade(course, members, i, today)
                 map.dots.append(MapDot(x: l.spots[spot].0 + ox, y: l.spots[spot].1 + oy, r: r, shade: shade, name: concept.title, folder: course.folder, concept: concept.id))
             }
         }

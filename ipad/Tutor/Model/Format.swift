@@ -125,27 +125,6 @@ struct Lesson: Decodable {
     enum CodingKeys: String, CodingKey { case title, cites, concepts }
 }
 
-struct Concept {
-    var id: String
-    var title: String
-    var cards: [Card]
-    var lesson: String
-    var heading: String
-    var cites: [Cite]
-    var slide: String
-    var needs: [String]
-    var teach: String
-
-    static func taught(_ lessonId: String, _ lesson: Lesson, _ slide: String) -> [Concept] {
-        lesson.concepts.map { e in
-            Concept(id: e.id, title: e.title,
-                    cards: [e.card],
-                    lesson: lessonId, heading: lesson.title, cites: lesson.cites, slide: slide, needs: e.needs,
-                    teach: e.teach)
-        }
-    }
-}
-
 struct Review: Codable, Equatable {
     var card: String
     var at: Int64

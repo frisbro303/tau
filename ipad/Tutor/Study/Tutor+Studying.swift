@@ -12,16 +12,15 @@ extension Tutor {
         step()
     }
 
-    func learnHere(_ folder: String, _ id: String) {
-        guard let course = course(folder), case let (_, concept)? = course.concept(id) else { return }
-        let scope = Scope.lesson(folder, concept.lesson)
-        let fresh = newWork(scope)
+    func learnHere(_ ref: ConceptRef) {
+        guard case let (course, concept)? = self.concept(ref) else { return }
+        let scope = Scope.lesson(course.folder, concept.lesson)
+        let fresh = scheduler.newWork(scope)
         if !fresh.isEmpty { return study(scope, first: fresh, extra: true) }
         let marking = self.marking
         let first = course.lessonConcepts(concept.lesson)
-            .filter { course.seen($0) && !marking.contains("\(folder)|\($0.id)") }
-            .compactMap { course.pick($0) }
-            .map { Item.card(folder, $0) }
+            .filter { course.seen($0) && !marking.contains(course.ref($0)) }
+            .map { Item.card(course.ref($0)) }
         study(scope, first: first, extra: true)
     }
 
@@ -37,16 +36,16 @@ extension Tutor {
         let seen = Set(saved.seen)
         var ats: [Int64] = []
         for course in courses where scope.holds(course) {
-            ats += course.attempts.filter { $0.at > read && !seen.contains($0.at) && !$0.feedback.trimmed.isEmpty && scope.holds(course, key: $0.card) }.map(\.at)
+            ats += course.attempts.filter { $0.at > read && !seen.contains($0.at) && !$0.feedback.trimmed.isEmpty && scope.holds(course, id: conceptOf($0.card)) }.map(\.at)
         }
-        ats += saved.returned.filter { r in r.error != nil && (course(r.folder).map { scope.holds($0, key: r.key) } ?? false) }.map(\.at)
+        ats += saved.returned.filter { r in r.error != nil && (course(r.folder).map { scope.holds($0, id: r.ref.id) } ?? false) }.map(\.at)
         return Array(Set(ats)).sorted().map { Item.feedback($0) }
     }
 
     func feedback(_ at: Int64) -> Returned? {
         if let returned = saved.returned.first(where: { $0.at == at }) { return returned }
         for course in courses {
-            guard let attempt = course.attempts.first(where: { $0.at == at }), case let (_, card)? = course.card(attempt.card) else { continue }
+            guard let attempt = course.attempts.first(where: { $0.at == at }), let card = course.concept(conceptOf(attempt.card))?.card else { continue }
             let varied = attempt.q.map { $0.trimmed != card.q.trimmed } ?? false
             var shown = card
             shown.q = attempt.q ?? card.q
@@ -71,17 +70,15 @@ extension Tutor {
 
     func fill() {
         guard let s = sheet, !s.browsing else { return }
-        let busy = Set(([s.current].compactMap { $0 } + s.queue).compactMap { item -> String? in
-            if case .card(let folder, let key) = item { return "\(folder)|\(conceptOf(key))" }
-            return nil
-        })
-        let reviews = faded(s.scope).filter { !busy.contains("\($0.folder)|\(conceptOf($0.key))") }
-        let fresh = newWork(s.scope, busy: busy)
+        let scheduler = self.scheduler
+        let busy = s.busy
+        let reviews = scheduler.faded(s.scope).filter { !busy.contains($0) }
+        let fresh = scheduler.newWork(s.scope, busy: busy)
         let ready = !fresh.isEmpty
         if !reviews.isEmpty, s.sinceNew < ratio || !ready {
-            let here = lessonOf(s.current)
-            let review = reviews.first { lessonOf(.card($0.folder, $0.key)) != here || here == nil } ?? reviews[0]
-            sheet?.queue.append(.card(review.folder, review.key))
+            let here = s.current?.card.flatMap(lessonOf)
+            let review = reviews.first { here == nil || lessonOf($0) != here } ?? reviews[0]
+            sheet?.queue.append(.card(review))
             sheet?.sinceNew += 1
         } else if ready, !reviews.isEmpty || s.extra {
             sheet?.queue += fresh
@@ -89,21 +86,19 @@ extension Tutor {
         }
     }
 
-    func lessonOf(_ item: Item?) -> String? {
-        guard case .card(let folder, let key)? = item, let c = course(folder)?.concept(conceptOf(key))?.1 else { return nil }
-        return "\(folder)|\(c.lesson)"
+    func lessonOf(_ ref: ConceptRef) -> ConceptRef? {
+        concept(ref).map { ConceptRef(folder: ref.folder, id: $0.1.lesson) }
     }
 
     func reviewing() -> Bool {
-        guard case .card(let folder, let key)? = sheet?.current, let course = course(folder), let c = course.concept(conceptOf(key))?.1 else { return false }
-        return course.seen(c)
+        guard let ref = sheet?.current?.card, case let (course, concept)? = concept(ref) else { return false }
+        return course.seen(concept)
     }
 
     func retry(_ at: Int64) -> Item? {
-        guard let s = sheet, let returned = feedback(at), returned.error == nil, let score = returned.verdict?.score, score < 50,
-              let course = course(returned.folder), s.scope.holds(course, key: returned.key),
-              let concept = course.concept(conceptOf(returned.key))?.1, course.seen(concept), let key = course.pick(concept) else { return nil }
-        let item = Item.card(returned.folder, key)
+        guard let s = sheet, let returned = feedback(at), returned.error == nil, let score = returned.verdict?.score, score < Scheduler.passMark,
+              case let (course, concept)? = concept(returned.ref), s.scope.holds(course, concept), course.seen(concept) else { return nil }
+        let item = Item.card(returned.ref)
         return s.queue.contains(item) || s.current == item ? nil : item
     }
 
@@ -129,13 +124,12 @@ extension Tutor {
         clockIn()
         sheet?.book = nil
         sheet?.asking = nil
-        if case .card(let folder, let key)? = current {
-            let concept = conceptOf(key)
-            if let course = course(folder), let c = course.concept(concept)?.1, course.seen(c) {
-                sheet?.asking = saved.prepared["\(folder)|\(concept)"]
+        if let ref = current?.card {
+            if case let (course, concept)? = concept(ref), course.seen(concept) {
+                sheet?.asking = saved.prepared[ref.key]
             }
             draftSave?.cancel()
-            let data = try? Data(contentsOf: Store.draftURL(folder, key))
+            let data = try? Data(contentsOf: Store.draftURL(ref))
             canvas.load(data.flatMap { try? PKDrawing(data: $0) } ?? PKDrawing())
         } else {
             draftSave?.cancel()
@@ -167,12 +161,13 @@ extension Tutor {
     }
 
     func card() -> (Course, Concept, Card)? {
-        guard case .card(let folder, let key)? = sheet?.current, let course = course(folder), case let (concept, card)? = course.card(key) else { return nil }
-        return (course, concept, sheet?.asking ?? card)
+        guard let ref = sheet?.current?.card, case let (course, concept)? = concept(ref) else { return nil }
+        return (course, concept, sheet?.asking ?? concept.card)
     }
 
     func handIn() {
-        guard able, case let (_, concept, card)? = card(), case .card(let folder, let key)? = sheet?.current else { return }
+        guard able, case let (course, concept, card)? = card() else { return }
+        let ref = course.ref(concept)
         if canvas.empty {
             message = "Write your answer on the sheet first."
             return
@@ -180,16 +175,12 @@ extension Tutor {
         let at = wall
         let pictures = canvas.pictures(prefix: "\(at)")
         guard !pictures.isEmpty else { return }
-        let needs = self.needs(folder, concept.id)
-        let shown = needs.compactMap { self.course($0.0)?.concept($0.1)?.1 }
+        let needs = self.needs(ref)
         let lines = pictures.map(\.lines).reduce(0, +)
-        let prompt = Grader.prompt(concept, card, needs: shown, pictures: pictures.count, lines: lines)
-        let asked = sheet?.asking
-        let jobKey = asked.map { cardKey(concept.id, $0.id) } ?? key
-        saved.marking.append(Job(folder: folder, key: jobKey, card: card, at: at, prompt: prompt, needs: needs.map { [$0.0, $0.1] }, pictures: pictures))
-        if asked != nil { saved.prepared.removeValue(forKey: "\(folder)|\(concept.id)") }
-        removeDraft(folder, key)
-        removeDraft(folder, cardKey(concept.id, FIRST))
+        let prompt = Grader.prompt(concept, slide: slideText(course, concept), card, needs: needs.map(\.1), pictures: pictures.count, lines: lines)
+        saved.marking.append(Job(folder: ref.folder, key: cardKey(concept.id, card.id), card: card, at: at, prompt: prompt, needs: needs.map { [$0.0.folder, $0.1.id] }, pictures: pictures))
+        if sheet?.asking != nil { saved.prepared.removeValue(forKey: ref.key) }
+        removeDraft(ref)
         next()
         resumeMarking()
     }

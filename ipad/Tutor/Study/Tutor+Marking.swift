@@ -48,7 +48,7 @@ extension Tutor {
             let implied = self.implied(job, verdict)
             let used = implied.compactMap { pair -> String? in
                 let (folder, review) = pair
-                guard let c = course(folder)?.concept(review.concept)?.1 else { return nil }
+                guard let c = course(folder)?.concept(review.concept) else { return nil }
                 let s = review.score ?? 0
                 return "\(s >= 50 ? "✓" : "✗") \(c.title) (\(Int(s.rounded())))"
             }
@@ -75,11 +75,12 @@ extension Tutor {
     func implied(_ job: Job, _ verdict: Verdict) -> [(String, Review)] {
         let via = "\(job.folder)/\(job.key)"
         var out: [(String, Review)] = []
+        let needs = job.prerequisites
         for use in verdict.uses {
-            guard use.id.hasPrefix("p"), let n = Int(use.id.dropFirst()), n >= 1, n <= job.needs.count, job.needs[n - 1].count == 2 else { continue }
-            let (folder, concept) = (job.needs[n - 1][0], job.needs[n - 1][1])
-            if out.contains(where: { $0.0 == folder && $0.1.concept == concept }) { continue }
-            out.append((folder, Review(card: cardKey(concept, FIRST), at: job.at, score: use.score, via: via)))
+            guard use.id.hasPrefix("p"), let n = Int(use.id.dropFirst()), n >= 1, n <= needs.count else { continue }
+            let need = needs[n - 1]
+            if out.contains(where: { $0.0 == need.folder && $0.1.concept == need.id }) { continue }
+            out.append((need.folder, Review(card: cardKey(need.id, FIRST), at: job.at, score: use.score, via: via)))
         }
         return out
     }

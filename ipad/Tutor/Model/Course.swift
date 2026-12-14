@@ -1,9 +1,33 @@
 import Foundation
 
+struct ConceptRef: Hashable, Codable {
+    var folder: String
+    var id: String
+
+    var key: String { "\(folder)|\(id)" }
+}
+
+struct Slide {
+    var id: String
+    var title: String
+    var cites: [Cite]
+    var text: String
+}
+
+struct Concept {
+    var id: String
+    var title: String
+    var lesson: String
+    var needs: [String]
+    var teach: String
+    var card: Card
+}
+
 final class Course {
     let folder: String
     var outline: Outline
     var sources: [String: Source] = [:]
+    var slides: [Slide] = []
     var concepts: [Concept] = []
     var reviews: [Review] = []
     var attempts: [Attempt] = []
@@ -13,8 +37,6 @@ final class Course {
         self.folder = folder
         self.outline = outline
     }
-
-    var name: String { folder }
 
     func replay(_ offset: Int) {
         let fsrs = Fsrs()
@@ -33,8 +55,7 @@ final class Course {
                 continue
             }
             let memory = had.map { fsrs.next($0.memory, Int(max(today - $0.lastDay, 0)), rating) } ?? fsrs.first(rating)
-            let firstDay = had?.firstDay ?? today
-            states[concept] = ConceptState(memory: memory, firstDay: firstDay, lastDay: today)
+            states[concept] = ConceptState(memory: memory, firstDay: had?.firstDay ?? today, lastDay: today)
         }
     }
 
@@ -44,36 +65,21 @@ final class Course {
         replay(offset)
     }
 
+    func ref(_ concept: Concept) -> ConceptRef { ConceptRef(folder: folder, id: concept.id) }
+
     func seen(_ concept: Concept) -> Bool { states[concept.id] != nil }
 
     var conceptsSeen: Int { concepts.filter(seen).count }
 
-    func pick(_ concept: Concept) -> String? {
-        let keys = concept.cards.map { cardKey(concept.id, $0.id) }
-        let last = reviews.last { $0.concept == concept.id && $0.via == nil }
-        let level = last?.mark.map { min(max(($0 - 40) / 55, 0), 1) } ?? 0.5
-        let target = level * Double(max(keys.count - 1, 0))
-        func asked(_ key: String) -> Int64 { reviews.last { $0.card == key && $0.via == nil }?.at ?? Int64.min }
-        let candidates = keys.enumerated().filter { keys.count == 1 || last == nil || last!.card != $0.element }
-        return candidates.min { a, b in
-            let (da, db) = (abs(Double(a.offset) - target), abs(Double(b.offset) - target))
-            return da != db ? da < db : asked(a.element) < asked(b.element)
-        }?.element
+    func lastAnswer(_ concept: Concept) -> Review? {
+        reviews.last { $0.concept == concept.id && $0.via == nil }
     }
 
-    func card(_ key: String) -> (Concept, Card)? {
-        let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let concept = concepts.first(where: { $0.id == parts[0] }) else { return nil }
-        guard let card = concept.cards.first(where: { $0.id == parts[1] }) ?? concept.cards.first else { return nil }
-        return (concept, card)
-    }
+    func concept(_ id: String) -> Concept? { concepts.first { $0.id == id } }
+
+    func slide(_ id: String) -> Slide? { slides.first { $0.id == id } }
 
     func lessonConcepts(_ lesson: String) -> [Concept] { concepts.filter { $0.lesson == lesson } }
-
-    func concept(_ id: String) -> (Int, Concept)? {
-        guard let at = concepts.firstIndex(where: { $0.id == id }) else { return nil }
-        return (at, concepts[at])
-    }
 
     func reference(_ cite: Cite) -> String {
         guard let source = sources[cite.source] else { return "\(cite.source), \(cite.at)" }
@@ -92,16 +98,15 @@ enum Corpus {
         courses.filter { $0.outline.group == map || ($0.outline.group.isEmpty && $0.folder == map) }
     }
 
-    static func resolve(_ members: [Course], _ from: Int, _ need: String) -> (Int, Int)? {
+    static func resolve(_ courses: [Course], from course: Course, _ need: String) -> (Course, Concept)? {
         let parts = need.split(separator: "/", maxSplits: 1).map(String.init)
-        var course = from
+        var home: Course? = course
         var id = need
         if parts.count == 2 {
-            guard let at = members.firstIndex(where: { $0.name == parts[0] }) else { return nil }
-            course = at
+            home = members(courses, course.map).first { $0.folder == parts[0] }
             id = parts[1]
         }
-        guard let at = members[course].concepts.firstIndex(where: { $0.id == id }) else { return nil }
-        return (course, at)
+        guard let home, let concept = home.concept(id) else { return nil }
+        return (home, concept)
     }
 }

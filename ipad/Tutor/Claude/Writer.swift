@@ -25,9 +25,9 @@ Reply with only a JSON object, nothing else:
 Write each string in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x), sum_(i=1)^n; letters side by side are one name, so write $a b$ for a product, and quote words in math: $x_"max"$. A sub- or superscript that's a letter, name or string takes a ( right after it into the script: $f_i(x)$ sets (x) small beside the i, so leave a space before the arguments: $f_i (x)$, $Z_mu (u)$, $x_"max" (t)$; a number or a script in parentheses needs none: $f_1(x)$, $L^(-1)(u, v)$. A prime goes before the subscript, $f'_e (t)$, since $f_e'$ primes the e. A script of more than one symbol goes in parentheses: $p_(u v)$, $e^(-beta t)$. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\.
 """#
 
-    static func prompt(_ concept: Concept, needs: [Concept], _ asked: [Attempt]) -> String {
-        guard let card = concept.cards.first else { return "" }
-        var said = "<slide>\n\(concept.slide.trimmed)\n</slide>\n\n" + (concept.teach.trimmed.isEmpty ? "" : "<teach>\n\(concept.teach.trimmed)\n</teach>\n\n") + "<concept title=\"\(concept.title)\">\n"
+    static func prompt(_ concept: Concept, slide: String, needs: [Concept], _ asked: [Attempt]) -> String {
+        let card = concept.card
+        var said = "<slide>\n\(slide.trimmed)\n</slide>\n\n" + (concept.teach.trimmed.isEmpty ? "" : "<teach>\n\(concept.teach.trimmed)\n</teach>\n\n") + "<concept title=\"\(concept.title)\">\n"
         said += "<question>\n\(card.q.trimmed)\n</question>\n"
         if !card.steps.isEmpty { said += "<steps>\n" + card.steps.map { "- \($0.trimmed)" }.joined(separator: "\n") + "\n</steps>\n" }
         said += "<answer>\n\(card.a.trimmed)\n</answer>\n"
@@ -37,8 +37,7 @@ Write each string in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math
         if !needs.isEmpty {
             said += "<prerequisites>\n"
             for need in needs {
-                guard let card = need.cards.first else { continue }
-                said += "<prerequisite title=\"\(need.title)\">\nQ: \(card.q.trimmed)\nA: \(card.a.trimmed)\n</prerequisite>\n"
+                said += "<prerequisite title=\"\(need.title)\">\nQ: \(need.card.q.trimmed)\nA: \(need.card.a.trimmed)\n</prerequisite>\n"
             }
             said += "</prerequisites>\n\n"
         }
@@ -58,10 +57,10 @@ Write each string in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math
     }
 
     static func read(_ said: String, _ concept: Concept, at: Int64) -> Card? {
-        guard let first = concept.cards.first, let value = Claude.object(said) else { return nil }
+        guard let value = Claude.object(said) else { return nil }
         func text(_ key: String) -> String? { (value[key] as? String)?.trimmed.nonEmpty }
         func list(_ key: String) -> [String] { (value[key] as? [Any] ?? []).compactMap { ($0 as? String)?.trimmed.nonEmpty } }
         guard let q = text("q"), let a = text("a") else { return nil }
-        return Card(id: "w\(at)", q: q, steps: list("steps"), a: a, points: list("points"), cite: first.cite)
+        return Card(id: "w\(at)", q: q, steps: list("steps"), a: a, points: list("points"), cite: concept.card.cite)
     }
 }

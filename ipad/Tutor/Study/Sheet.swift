@@ -1,11 +1,14 @@
 import Foundation
-import PencilKit
-import SwiftUI
 
 enum Item: Equatable, Hashable {
-    case slide(String, String)
-    case card(String, String)
+    case slide(ConceptRef)
+    case card(ConceptRef)
     case feedback(Int64)
+
+    var card: ConceptRef? {
+        if case .card(let ref) = self { return ref }
+        return nil
+    }
 }
 
 enum Scope: Equatable {
@@ -28,9 +31,9 @@ enum Scope: Equatable {
         return true
     }
 
-    func holds(_ course: Course, key: String) -> Bool {
+    func holds(_ course: Course, id: String) -> Bool {
         guard holds(course) else { return false }
-        if case .lesson(_, let lesson) = self { return course.concept(conceptOf(key))?.1.lesson == lesson }
+        if case .lesson(_, let lesson) = self { return course.concept(id)?.lesson == lesson }
         return true
     }
 }
@@ -44,4 +47,6 @@ struct Sheet {
     var browsing = false
     var extra = false
     var sinceNew = 0
+
+    var busy: Set<ConceptRef> { Set(([current].compactMap { $0 } + queue).compactMap(\.card)) }
 }

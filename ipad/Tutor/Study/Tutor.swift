@@ -24,7 +24,7 @@ final class Tutor: ObservableObject {
     let author = Author()
     var marker: Task<Void, Never>?
     var writer: Task<Void, Never>?
-    var writingQueue: [(String, String)] = []
+    var writingQueue: [ConceptRef] = []
     var draftSave: Task<Void, Never>?
     var clock: (at: Int64, active: Int64, folder: String, kind: String)?
 
@@ -80,119 +80,37 @@ final class Tutor: ObservableObject {
 
     func persist() { saved.save() }
 
-    var marking: Set<String> {
-        Set(saved.marking.map { "\($0.folder)|\(conceptOf($0.key))" })
-    }
+    var marking: Set<ConceptRef> { Set(saved.marking.map(\.ref)) }
 
-    func recall(_ state: ConceptState) -> Double {
-        Fsrs().retrievability(Double(today - state.lastDay), state.memory.stability)
-    }
-
-    func waiting() -> Set<String> {
-        Set(unread().compactMap { item -> String? in
-            guard case .feedback(let at) = item, let returned = feedback(at) else { return nil }
-            return "\(returned.folder)|\(conceptOf(returned.key))"
+    func waiting() -> Set<ConceptRef> {
+        Set(unread().compactMap { item -> ConceptRef? in
+            guard case .feedback(let at) = item else { return nil }
+            return feedback(at)?.ref
         })
     }
 
-    func faded(_ scope: Scope) -> [(folder: String, key: String)] {
-        let marking = self.marking
-        let waiting = self.waiting()
-        var out: [(Double, String, String)] = []
-        for course in courses where scope.holds(course) {
-            for c in course.concepts where scope.holds(course, c) {
-                let id = "\(course.folder)|\(c.id)"
-                guard let state = course.states[c.id], !marking.contains(id), !waiting.contains(id), let key = course.pick(c) else { continue }
-                let r = recall(state)
-                if r < Fsrs.retention { out.append((r, course.folder, key)) }
-            }
-        }
-        return out.sorted(on: \.0).map { (folder: $0.1, key: $0.2) }
+    var scheduler: Scheduler { Scheduler(courses: courses, today: today, marking: marking, waiting: waiting()) }
+
+    func concept(_ ref: ConceptRef) -> (Course, Concept)? {
+        guard let course = course(ref.folder), let concept = course.concept(ref.id) else { return nil }
+        return (course, concept)
     }
+
+    func faded(_ scope: Scope) -> [ConceptRef] { scheduler.faded(scope) }
 
     func hasWork(_ scope: Scope) -> Bool {
-        !unread(scope).isEmpty || nextCourse(scope) != nil || !faded(scope).isEmpty
+        let scheduler = self.scheduler
+        return !unread(scope).isEmpty || scheduler.nextCourse(scope) != nil || !scheduler.faded(scope).isEmpty
     }
 
-    func needs(_ folder: String, _ concept: String) -> [(String, String)] {
-        guard let course = course(folder) else { return [] }
-        let members = Corpus.members(courses, course.map)
-        guard let from = members.firstIndex(where: { $0.folder == folder }) else { return [] }
-        var found: [(Int, Int)] = []
-        var ring: [(Int, Int)] = members[from].concepts.firstIndex { $0.id == concept }.map { [(from, $0)] } ?? []
-        let start = ring
-        for _ in 0..<Tutor.needsDepth {
-            var next: [(Int, Int)] = []
-            for (c, i) in ring {
-                for need in members[c].concepts[i].needs {
-                    if let at = Corpus.resolve(members, c, need), !found.contains(where: { $0 == at }), !start.contains(where: { $0 == at }) {
-                        found.append(at)
-                        next.append(at)
-                    }
-                }
-            }
-            ring = next
-        }
-        return found.filter { members[$0.0].seen(members[$0.0].concepts[$0.1]) }.prefix(Tutor.needsShown).map { (members[$0.0].folder, members[$0.0].concepts[$0.1].id) }
+    func needs(_ ref: ConceptRef) -> [(Course, Concept)] {
+        Array(scheduler.prerequisites(ref, depth: Tutor.needsDepth).filter { $0.0.seen($0.1) }.prefix(Tutor.needsShown))
     }
 
-    func nextNew(_ course: Course, _ scope: Scope = .all) -> Int? {
-        let marking = self.marking
-        return course.concepts.firstIndex { scope.holds(course, $0) && !course.seen($0) && !$0.cards.isEmpty && !marking.contains("\(course.folder)|\($0.id)") }
-    }
-
-    func nextCourse(_ scope: Scope) -> Course? {
-        let open = courses.filter { scope.holds($0) && nextNew($0, scope) != nil }
-        if let c = open.filter({ !$0.reviews.isEmpty }).max(by: { ($0.reviews.last?.at ?? 0) < ($1.reviews.last?.at ?? 0) }) { return c }
-        return open.first
-    }
-
-    func directNeeds(_ course: Course, _ c: Concept) -> [(Course, Concept)] {
-        let members = Corpus.members(courses, course.map)
-        guard let from = members.firstIndex(where: { $0.folder == course.folder }) else { return [] }
-        return c.needs.compactMap { Corpus.resolve(members, from, $0) }.map { (members[$0.0], members[$0.0].concepts[$0.1]) }
-    }
-
-    func passed(_ course: Course, _ c: Concept) -> Bool {
-        guard let last = course.reviews.last(where: { $0.concept == c.id && $0.via == nil }) else { return true }
-        return (last.mark ?? 0) >= 50
-    }
-
-    func newWork(_ scope: Scope, busy: Set<String> = []) -> [Item] {
-        let marking = self.marking
-        let waiting = self.waiting()
-        let open = courses.filter { scope.holds($0) && nextNew($0, scope) != nil }
-        let recent = open.filter { !$0.reviews.isEmpty }.sorted { ($0.reviews.last?.at ?? 0) > ($1.reviews.last?.at ?? 0) }
-        let ordered = recent + open.filter { $0.reviews.isEmpty }
-        for course in ordered {
-            candidates: for c in course.concepts where scope.holds(course, c) && !course.seen(c) && !c.cards.isEmpty {
-                let id = "\(course.folder)|\(c.id)"
-                if marking.contains(id) || busy.contains(id) { continue }
-                for (home, need) in directNeeds(course, c) {
-                    let nid = "\(home.folder)|\(need.id)"
-                    if marking.contains(nid) || waiting.contains(nid) || busy.contains(nid) { continue candidates }
-                    guard let state = home.states[need.id] else {
-                        if scope.holds(home, need) { continue candidates }
-                        continue
-                    }
-                    if recall(state) < Fsrs.retention || !passed(home, need) {
-                        guard let key = home.pick(need) else { continue candidates }
-                        return [.card(home.folder, key)]
-                    }
-                }
-                guard let card = c.cards.first else { continue }
-                let begun = course.lessonConcepts(c.lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
-                var items: [Item] = []
-                items.append(.slide(course.folder, c.id))
-                items.append(.card(course.folder, cardKey(c.id, card.id)))
-                return items
-            }
-        }
-        return []
-    }
+    func slideText(_ course: Course, _ concept: Concept) -> String { course.slide(concept.lesson)?.text ?? "" }
 
     func begun(_ course: Course, _ lesson: String) -> Bool {
         let marking = self.marking
-        return course.lessonConcepts(lesson).contains { course.seen($0) || marking.contains("\(course.folder)|\($0.id)") }
+        return course.lessonConcepts(lesson).contains { course.seen($0) || marking.contains(course.ref($0)) }
     }
 }

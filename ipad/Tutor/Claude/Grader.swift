@@ -60,8 +60,8 @@ Reply with only a JSON object, nothing else:
 Write the transcript, notes, verdict and feedback in Typst markup, not Markdown or LaTeX: *bold*, _italic_; math as $x^2$, $nabla_x log p(x)$, frac(a, b), sqrt(x); letters side by side are one name, so write $a b$ for a product. A sub- or superscript that's a letter, name or string takes a ( right after it into the script: $f_i(x)$ sets (x) small beside the i, so leave a space before the arguments: $f_i (x)$, $Z_mu (u)$, $x_"max" (t)$; a number or a script in parentheses needs none: $f_1(x)$, $L^(-1)(u, v)$. A prime goes before the subscript, $f'_e (t)$, since $f_e'$ primes the e. A script of more than one symbol goes in parentheses: $p_(u v)$, $e^(-beta t)$. Escape a literal $, #, @, * or _ with a backslash. In JSON a backslash is written \\.
 """#
 
-    static func prompt(_ concept: Concept, _ card: Card, needs: [Concept], pictures: Int, lines: Int) -> String {
-        var said = "<concept title=\"\(concept.title)\">\n\(concept.slide.trimmed)\(concept.teach.trimmed.isEmpty ? "" : "\n\n" + concept.teach.trimmed)\n</concept>\n\n<exercise>\n\(card.q.trimmed)\n</exercise>\n\n"
+    static func prompt(_ concept: Concept, slide: String, _ card: Card, needs: [Concept], pictures: Int, lines: Int) -> String {
+        var said = "<concept title=\"\(concept.title)\">\n\(slide.trimmed)\(concept.teach.trimmed.isEmpty ? "" : "\n\n" + concept.teach.trimmed)\n</concept>\n\n<exercise>\n\(card.q.trimmed)\n</exercise>\n\n"
         if !card.steps.isEmpty {
             said += "<reference_steps>\n" + card.steps.enumerated().map { "\($0.offset + 1). \($0.element.trimmed)" }.joined(separator: "\n") + "\n</reference_steps>\n\n"
         }
@@ -73,8 +73,7 @@ Write the transcript, notes, verdict and feedback in Typst markup, not Markdown 
         if !needs.isEmpty {
             said += "<prerequisites>\n"
             for (at, need) in needs.enumerated() {
-                guard let c = need.cards.first else { continue }
-                said += "<prerequisite id=\"p\(at + 1)\" title=\"\(need.title)\">\nQ: \(c.q.trimmed)\nA: \(c.a.trimmed)\n</prerequisite>\n"
+                said += "<prerequisite id=\"p\(at + 1)\" title=\"\(need.title)\">\nQ: \(need.card.q.trimmed)\nA: \(need.card.a.trimmed)\n</prerequisite>\n"
             }
             said += "</prerequisites>\n\n"
         }

@@ -14,13 +14,13 @@ extension Tutor {
     }
 
     func saveDraft() {
-        guard case .card(let folder, let key)? = sheet?.current else { return }
-        let url = Store.draftURL(folder, key)
+        guard let ref = sheet?.current?.card else { return }
+        let url = Store.draftURL(ref)
         if canvas.empty { try? FileManager.default.removeItem(at: url) } else { try? canvas.canvas.drawing.dataRepresentation().write(to: url, options: .atomic) }
     }
 
-    func removeDraft(_ folder: String, _ key: String) {
+    func removeDraft(_ ref: ConceptRef) {
         draftSave?.cancel()
-        try? FileManager.default.removeItem(at: Store.draftURL(folder, key))
+        try? FileManager.default.removeItem(at: Store.draftURL(ref))
     }
 }

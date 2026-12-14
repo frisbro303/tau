@@ -38,35 +38,13 @@ enum Store {
     }
 
     static func loadCourses(offset: Int) -> [Course] {
-        let fm = FileManager.default
-        let folders = ((try? fm.contentsOfDirectory(atPath: tutor.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
-        var courses: [Course] = []
-        let decoder = JSONDecoder()
-        for folder in folders {
-            let dir = tutor.appendingPathComponent(folder)
-            func text(_ name: String) -> String? { read(dir.appendingPathComponent(name)) }
-            guard let outlineText = text("course.json"), let outline = try? decoder.decode(Outline.self, from: Data(outlineText.utf8)), !outline.removed else { continue }
-            let course = Course(folder: folder, outline: outline)
-            if course.outline.title.isEmpty { course.outline.title = folder }
-            if let sources = text("sources.json").flatMap({ try? decoder.decode([String: Source].self, from: Data($0.utf8)) }) {
-                course.sources = sources
-            }
-            for id in outline.slides {
-                let slide = text("\(id).typ") ?? ""
-                guard let lessonText = text("\(id).json"), let lesson = try? decoder.decode(Lesson.self, from: Data(lessonText.utf8)), !lesson.concepts.isEmpty else { continue }
-                course.concepts += Concept.taught(id, lesson, slide)
-            }
-            course.reviews = parseLines(text("reviews.jsonl") ?? "") { (r: Review) in r.at }
-            course.attempts = parseLines(text("answers.jsonl") ?? "") { (a: Attempt) in a.at }
-            course.replay(offset)
-            courses.append(course)
+        let folders = ((try? FileManager.default.contentsOfDirectory(atPath: tutor.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        var ignored: [String] = []
+        let courses = folders.compactMap { Loader.course($0, offset: offset, problems: &ignored) }.filter { !$0.outline.removed }
+        func key(_ course: Course) -> [String] {
+            course.outline.group.isEmpty ? [course.outline.title, "", course.folder] : [course.outline.group, course.outline.title, course.folder]
         }
-        courses.sort { a, b in
-            let ka = a.outline.group.isEmpty ? (a.outline.title, "", a.folder) : (a.outline.group, a.outline.title, a.folder)
-            let kb = b.outline.group.isEmpty ? (b.outline.title, "", b.folder) : (b.outline.group, b.outline.title, b.folder)
-            return ka < kb
-        }
-        return courses
+        return courses.sorted { key($0).lexicographicallyPrecedes(key($1)) }
     }
 
     static func logStudied(_ studied: Studied) {
@@ -77,8 +55,8 @@ enum Store {
         parseLines(read(studyFile) ?? "") { (s: Studied) in s.at }
     }
 
-    static func draftURL(_ folder: String, _ key: String) -> URL {
-        let safe = "\(folder)|\(key)".map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? String($0) : "~" }.joined()
+    static func draftURL(_ ref: ConceptRef) -> URL {
+        let safe = "\(ref.folder)|\(cardKey(ref.id, FIRST))".map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? String($0) : "~" }.joined()
         return drafts.appendingPathComponent(safe + ".drawing")
     }
 }
@@ -129,6 +107,9 @@ struct Job: Codable, Equatable {
     var pictures: [Picture]
     var failures: Int = 0
     var error: String?
+
+    var ref: ConceptRef { ConceptRef(folder: folder, id: conceptOf(key)) }
+    var prerequisites: [ConceptRef] { needs.compactMap { $0.count == 2 ? ConceptRef(folder: $0[0], id: $0[1]) : nil } }
 }
 
 struct Returned: Codable, Equatable {
@@ -140,4 +121,6 @@ struct Returned: Codable, Equatable {
     var verdict: Verdict?
     var error: String?
     var pictures: [Picture] = []
+
+    var ref: ConceptRef { ConceptRef(folder: folder, id: conceptOf(key)) }
 }

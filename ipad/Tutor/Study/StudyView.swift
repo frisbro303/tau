@@ -14,8 +14,8 @@ struct StudyView: View {
                         SlidePage(course: course, concept: concept, book: true)
                     } else {
                         switch s.current {
-                        case .slide(let folder, let id)?:
-                            if let course = tutor.course(folder), let concept = course.concept(id)?.1 {
+                        case .slide(let ref)?:
+                            if case let (course, concept)? = tutor.concept(ref) {
                                 SlidePage(course: course, concept: concept, book: false)
                             }
                         case .card?:
@@ -62,14 +62,14 @@ struct TopBar: View {
     }
 
     var title: String {
-        if tutor.sheet?.book == nil, tutor.reviewing(), case .card(let folder, _)? = tutor.sheet?.current, let course = tutor.course(folder) {
+        if tutor.sheet?.book == nil, tutor.reviewing(), let ref = tutor.sheet?.current?.card, let course = tutor.course(ref.folder) {
             return "\(course.outline.title) · Review"
         }
         guard case let (course, concept)? = tutor.shown() else {
             if case .feedback? = tutor.sheet?.current { return "Marked work" }
             return ""
         }
-        return "\(course.outline.title) · \(concept.heading)"
+        return "\(course.outline.title) · \(course.slide(concept.lesson)?.title ?? "")"
     }
 }
 
@@ -79,7 +79,7 @@ struct DonePage: View {
     var body: some View {
         let scope = tutor.sheet?.scope ?? .all
         let fresh = tutor.faded(scope).isEmpty
-        let more = tutor.sheet?.browsing != true && tutor.nextCourse(scope) != nil
+        let more = tutor.sheet?.browsing != true && tutor.scheduler.nextCourse(scope) != nil
         VStack(spacing: 18) {
             Text(fresh ? "Everything's fresh." : "That's all for now.").font(.system(size: 30, weight: .semibold, design: .serif))
             if !tutor.saved.marking.isEmpty {

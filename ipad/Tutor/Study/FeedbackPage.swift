@@ -10,7 +10,7 @@ struct FeedbackPage: View {
             let width = min(geo.size.width - 96, 820)
             let root = Store.tutor.appendingPathComponent(returned.folder).path
             let verdict = returned.verdict
-            let concept = tutor.course(returned.folder)?.concept(conceptOf(returned.key))?.1
+            let concept = tutor.concept(returned.ref)?.1
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {

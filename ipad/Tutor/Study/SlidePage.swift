@@ -15,18 +15,19 @@ struct SlidePage: View {
                     VStack(alignment: .leading, spacing: 18) {
                         let root = Store.tutor.appendingPathComponent(course.folder).path
                         let teach = concept.teach.trimmed
+                        let slide = course.slide(concept.lesson)
                         let whole = book || teach.isEmpty || !tutor.begun(course, concept.lesson)
                         if whole {
-                            TypstView(source: concept.slide, root: root, width: width, size: 17)
+                            TypstView(source: slide?.text ?? "", root: root, width: width, size: 17)
                         }
                         if !book && !teach.isEmpty {
                             if whole { Divider() }
                             Text(concept.title).font(.system(size: 22, weight: .semibold, design: .serif))
                             TypstView(source: teach, root: root, width: width, size: 17)
                         }
-                        if whole && !concept.cites.isEmpty {
+                        if whole, let cites = slide?.cites, !cites.isEmpty {
                             Divider()
-                            ForEach(Array(concept.cites.enumerated()), id: \.offset) { _, cite in
+                            ForEach(Array(cites.enumerated()), id: \.offset) { _, cite in
                                 Text(course.reference(cite)).font(.footnote).foregroundStyle(.secondary)
                             }
                         }

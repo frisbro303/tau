@@ -9,7 +9,7 @@ extension Tutor {
         let fm = FileManager.default
         for course in courses {
             for c in course.concepts {
-                let key = "\(course.folder)|\(c.id)"
+                let key = course.ref(c).key
                 guard let card = saved.prepared[key], let written = Int64(card.id.dropFirst()) else { continue }
                 let file = Store.tutor.appendingPathComponent(course.folder).appendingPathComponent("\(c.lesson).json")
                 if let edited = (try? fm.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date, Int64(edited.timeIntervalSince1970 * 1000) > written {
@@ -21,10 +21,9 @@ extension Tutor {
         let horizon = today + 1
         for course in courses {
             for c in course.concepts {
-                let key = "\(course.folder)|\(c.id)"
-                guard let state = course.states[c.id], fsrs.retrievability(Double(horizon - state.lastDay), state.memory.stability) < Fsrs.retention, saved.prepared[key] == nil, !marking.contains(key) else { continue }
-                if writingQueue.contains(where: { $0.0 == course.folder && $0.1 == c.id }) { continue }
-                writingQueue.append((course.folder, c.id))
+                let ref = course.ref(c)
+                guard let state = course.states[c.id], fsrs.retrievability(Double(horizon - state.lastDay), state.memory.stability) < Fsrs.retention, saved.prepared[ref.key] == nil, !marking.contains(ref), !writingQueue.contains(ref) else { continue }
+                writingQueue.append(ref)
             }
         }
         guard writer == nil, !writingQueue.isEmpty else { return }
@@ -36,14 +35,14 @@ extension Tutor {
 
     func writeAll() async {
         while able, !writingQueue.isEmpty {
-            let (folder, id) = writingQueue.removeFirst()
-            guard let course = course(folder), let c = course.concept(id)?.1 else { continue }
-            let asked = Array(course.attempts.filter { conceptOf($0.card) == id }.suffix(6))
+            let ref = writingQueue.removeFirst()
+            guard case let (course, c)? = concept(ref) else { continue }
+            let asked = Array(course.attempts.filter { conceptOf($0.card) == c.id }.suffix(6))
             do {
-                let needs = self.needs(folder, id).compactMap { self.course($0.0)?.concept($0.1)?.1 }
-                let said = try await Claude.ask(key: apiKey, model: model, system: Writer.system, text: Writer.prompt(c, needs: needs, asked))
+                let needs = self.needs(ref).map(\.1)
+                let said = try await Claude.ask(key: apiKey, model: model, system: Writer.system, text: Writer.prompt(c, slide: slideText(course, c), needs: needs, asked))
                 if let card = Writer.read(said, c, at: wall) {
-                    saved.prepared["\(folder)|\(id)"] = card
+                    saved.prepared[ref.key] = card
                     persist()
                 }
             } catch {
