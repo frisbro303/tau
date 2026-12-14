@@ -73,6 +73,7 @@ struct Sheet {
     var browsing = false
     var skipped: Set<ConceptRef> = []
     var reviewNext = false
+    var held: [(item: Item, after: Int)] = []
 
-    var busy: Set<ConceptRef> { skipped.union(([current].compactMap { $0 } + queue).compactMap(\.asked)) }
+    var busy: Set<ConceptRef> { skipped.union(([current].compactMap { $0 } + queue + held.map(\.item)).compactMap(\.asked)) }
 }

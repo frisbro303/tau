@@ -31,7 +31,8 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   following a review from the same slide.
 - Cards. Each concept has two: a problem, which introduces it (you write the solution on the blank
   ruled sheet and Claude marks it), and a recall card (front, back), which reviews it as in Anki:
-  recall, show the answer, grade yourself Again, Hard, Good or Easy (1 to 4). A concept without a
+  recall, show the answer, grade yourself Again, Hard, Good or Easy (1 to 4). Every fifth time a
+  concept comes up it's its problem instead, and Again brings its problem back three items later. A concept without a
   recall card is reviewed with its problem's question and model answer.
 - Stats. Time studied is clocked per slide, card and marked work (an idle stretch counts at most
   ten minutes) into `study.jsonl`, on the iPad only; the Stats page shows it with cards answered,

@@ -20,7 +20,7 @@ extension Tutor {
         let marking = self.marking
         let first = course.lessonConcepts(concept.lesson)
             .filter { course.seen($0) && !marking.contains(course.ref($0)) }
-            .map { Item.recall(course.ref($0)) }
+            .map { scheduler.review(course.ref($0)) }
         study(scope, first: first)
     }
 
@@ -77,7 +77,7 @@ extension Tutor {
         if !reviews.isEmpty, s.reviewNext || fresh.isEmpty {
             let here = s.current?.concept.flatMap(lessonOf)
             let review = reviews.first { here == nil || lessonOf($0) != here } ?? reviews[0]
-            sheet?.queue.append(.recall(review))
+            sheet?.queue.append(scheduler.review(review))
             sheet?.reviewNext = false
         } else {
             sheet?.queue += fresh
@@ -90,8 +90,11 @@ extension Tutor {
     }
 
     func reviewing() -> Bool {
-        if case .recall? = sheet?.current { return true }
-        return false
+        switch sheet?.current {
+        case .recall?: return true
+        case .card(let ref)?: return concept(ref).map { $0.0.seen($0.1) } ?? false
+        default: return false
+        }
     }
 
     func retry(_ at: Int64) -> Item? {
@@ -108,9 +111,18 @@ extension Tutor {
         sheet?.queue += ready.filter { !s.queue.contains($0) && s.current != $0 }
     }
 
+    func release(all: Bool = false) {
+        guard let s = sheet else { return }
+        let held = s.held.map { (item: $0.item, after: all ? 0 : $0.after - 1) }
+        sheet?.queue += held.filter { $0.after <= 0 }.map(\.item)
+        sheet?.held = held.filter { $0.after > 0 }
+    }
+
     func step() {
+        release()
         returnMarked()
         if sheet?.queue.isEmpty == true { fill() }
+        if sheet?.queue.isEmpty == true { release(all: true) }
         if let s = sheet, s.queue.isEmpty, !s.browsing { sheet?.queue += unread(s.scope) }
         let current = sheet?.queue.isEmpty == false ? sheet?.queue.removeFirst() : nil
         sheet?.current = current
@@ -211,6 +223,7 @@ extension Tutor {
         let review = Review(card: cardKey(concept.id, RECALL), at: wall, score: Review.score(forGrade: grade))
         Store.append(course.folder, "reviews.jsonl", review)
         course.review(review, offset)
+        if grade == 1 { sheet?.held.append((.card(course.ref(concept)), Tutor.againAfter)) }
         next()
     }
 

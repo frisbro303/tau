@@ -9,6 +9,7 @@ final class Tutor: ObservableObject {
     static let needsShown = 8
     static let returnAfter: Int64 = 10 * 60_000
     static let easyScore = 95.0
+    static let againAfter = 3
 
     @Published var courses: [Course] = []
     @Published var sheet: Sheet?

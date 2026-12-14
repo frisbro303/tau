@@ -2,6 +2,7 @@ import Foundation
 
 struct Scheduler {
     static let passMark = 50.0
+    static let problemEvery = 5
 
     let courses: [Course]
     let today: Int64
@@ -25,6 +26,12 @@ struct Scheduler {
 
     func passed(_ course: Course, _ concept: Concept) -> Bool {
         (course.lastAnswer(concept).map { $0.mark ?? 0 } ?? Scheduler.passMark) >= Scheduler.passMark
+    }
+
+    func review(_ ref: ConceptRef) -> Item {
+        guard case let (course, concept)? = self.concept(ref) else { return .recall(ref) }
+        let times = course.reviews.filter { $0.concept == concept.id && $0.via == nil }.count
+        return (times + 1) % Scheduler.problemEvery == 0 ? .card(ref) : .recall(ref)
     }
 
     func faded(_ scope: Scope) -> [ConceptRef] {
@@ -90,7 +97,7 @@ struct Scheduler {
                         continue
                     }
                     if !passed(needHome, need) { return [.card(ref)] }
-                    if faded(needHome, need) { return [.recall(ref)] }
+                    if faded(needHome, need) { return [review(ref)] }
                 }
                 let ref = home.ref(concept)
                 return [.slide(ref), .card(ref)]
