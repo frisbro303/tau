@@ -73,12 +73,15 @@ extension Tutor {
         let scheduler = self.scheduler
         let busy = s.busy
         let reviews = scheduler.faded(s.scope).filter { !busy.contains($0) }
-        if !reviews.isEmpty {
+        let fresh = scheduler.newWork(s.scope, busy: busy)
+        if !reviews.isEmpty, s.reviewNext || fresh.isEmpty {
             let here = s.current?.card.flatMap(lessonOf)
             let review = reviews.first { here == nil || lessonOf($0) != here } ?? reviews[0]
             sheet?.queue.append(.card(review))
+            sheet?.reviewNext = false
         } else {
-            sheet?.queue += scheduler.newWork(s.scope, busy: busy)
+            sheet?.queue += fresh
+            sheet?.reviewNext = true
         }
     }
 

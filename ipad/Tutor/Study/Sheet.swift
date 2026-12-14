@@ -57,6 +57,7 @@ struct Sheet {
     var book: String?
     var browsing = false
     var skipped: Set<ConceptRef> = []
+    var reviewNext = false
 
     var busy: Set<ConceptRef> { skipped.union(([current].compactMap { $0 } + queue).compactMap(\.card)) }
 }
