@@ -38,6 +38,17 @@ enum Scope: Equatable {
     }
 }
 
+enum Skip: String, Codable {
+    case easy, bad, later
+}
+
+struct Skipped: Codable {
+    var card: String
+    var at: Int64
+    var q: String
+    var why: Skip
+}
+
 struct Sheet {
     var scope: Scope = .all
     var queue: [Item] = []
@@ -47,6 +58,7 @@ struct Sheet {
     var browsing = false
     var extra = false
     var sinceNew = 0
+    var skipped: Set<ConceptRef> = []
 
-    var busy: Set<ConceptRef> { Set(([current].compactMap { $0 } + queue).compactMap(\.card)) }
+    var busy: Set<ConceptRef> { skipped.union(([current].compactMap { $0 } + queue).compactMap(\.card)) }
 }

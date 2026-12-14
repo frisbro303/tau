@@ -185,6 +185,28 @@ extension Tutor {
         resumeMarking()
     }
 
+    func skip(_ why: Skip) {
+        guard case let (course, concept, card)? = card() else { return }
+        let ref = course.ref(concept)
+        let key = cardKey(concept.id, card.id)
+        let at = wall
+        switch why {
+        case .easy:
+            let review = Review(card: key, at: at, score: Tutor.easyScore)
+            Store.append(ref.folder, "reviews.jsonl", review)
+            course.review(review, offset)
+        case .bad:
+            Store.append(ref.folder, "skipped.jsonl", Skipped(card: key, at: at, q: card.q, why: why))
+            sheet?.skipped.insert(ref)
+        case .later:
+            sheet?.skipped.insert(ref)
+        }
+        if sheet?.asking != nil, why != .later { saved.prepared.removeValue(forKey: ref.key) }
+        if why == .later { saveDraft() } else { removeDraft(ref) }
+        next()
+        if why != .later { prepare() }
+    }
+
     func next() {
         persist()
         step()

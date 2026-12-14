@@ -60,6 +60,16 @@ struct CardPage: View {
             if case .card? = tutor.sheet?.current, !tutor.reviewing(), !tutor.shelf().isEmpty {
                 Button("Slide") { tutor.page(-1) }.buttonStyle(Pill()).fixedSize().keyboardShortcut("[", modifiers: .command)
             }
+            Menu {
+                Button("Too easy") { tutor.skip(.easy) }
+                Button("Bad question") { tutor.skip(.bad) }
+                Button("Not now") { tutor.skip(.later) }
+            } label: {
+                Text("Skip")
+            }
+            .menuStyle(.button)
+            .buttonStyle(Pill())
+            .fixedSize()
             Button("Hand in") { tutor.handIn() }
                 .buttonStyle(Pill(primary: true))
                 .fixedSize()
