@@ -24,6 +24,7 @@ struct Concept {
     var written: Recall?
 
     var recall: Recall { written ?? Recall(front: card.q, back: card.a) }
+    var exercise: Bool { lesson == EXERCISES }
 }
 
 final class Course {

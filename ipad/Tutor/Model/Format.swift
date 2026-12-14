@@ -6,6 +6,7 @@ let ROLLOVER_HOURS: Int64 = 4
 
 let FIRST = "first"
 let RECALL = "recall"
+let EXERCISES = "exercises"
 
 let IMPLIED = 0.5
 

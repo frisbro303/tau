@@ -7,7 +7,7 @@ extension Tutor {
         guard let s = sheet, let place = place(s), case let (course, here)? = concept(place) else { return [] }
         let read = Set(course.concepts.filter { $0.lesson == here.lesson || course.seen($0) }.map(\.lesson))
         var shelf: [Concept] = []
-        for c in course.concepts where read.contains(c.lesson) {
+        for c in course.concepts where read.contains(c.lesson) && !c.exercise {
             if shelf.last?.lesson != c.lesson { shelf.append(c) }
         }
         return shelf

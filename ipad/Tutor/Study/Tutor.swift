@@ -93,7 +93,7 @@ final class Tutor: ObservableObject {
         })
     }
 
-    var scheduler: Scheduler { Scheduler(courses: courses, today: today, marking: marking, waiting: waiting()) }
+    var scheduler: Scheduler { Scheduler(courses: courses, today: today, offset: offset, marking: marking, waiting: waiting()) }
 
     func concept(_ ref: ConceptRef) -> (Course, Concept)? {
         guard let course = course(ref.folder), let concept = course.concept(ref.id) else { return nil }

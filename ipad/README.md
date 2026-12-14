@@ -34,6 +34,9 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   recall, show the answer, grade yourself Again, Hard, Good or Easy (1 to 4). Every fifth time a
   concept comes up it's its problem instead, and Again brings its problem back three items later. A concept without a
   recall card is reviewed with its problem's question and model answer.
+- Chapter problems. A course's exercises.json holds problems that join three or four concepts. One
+  comes up, in place of a new concept, once all it needs is learned and remembered; it's marked
+  like any problem, credits each concept it used, and once passed it's done.
 - Stats. Time studied is clocked per slide, card and marked work (an idle stretch counts at most
   ten minutes) into `study.jsonl`, on the iPad only; the Stats page shows it with cards answered,
   recall, what's coming due, and memory per course.

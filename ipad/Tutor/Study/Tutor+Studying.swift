@@ -19,7 +19,7 @@ extension Tutor {
         if !fresh.isEmpty { return study(scope, first: fresh) }
         let marking = self.marking
         let first = course.lessonConcepts(concept.lesson)
-            .filter { course.seen($0) && !marking.contains(course.ref($0)) }
+            .filter { course.seen($0) && !$0.exercise && !marking.contains(course.ref($0)) }
             .map { scheduler.review(course.ref($0)) }
         study(scope, first: first)
     }

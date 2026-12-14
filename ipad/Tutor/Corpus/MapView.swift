@@ -64,8 +64,10 @@ struct MapView: View {
     func actions(_ area: MapArea?, _ scope: Scope, _ work: Bool) -> some View {
         if let area, area.level == 2, let folder = area.folder, let lesson = area.lesson, let course = tutor.course(folder), let first = course.lessonConcepts(lesson).first {
             let fresh = course.lessonConcepts(lesson).contains { !course.seen($0) }
-            Button("Read the slide") { tutor.browse(course.ref(first)) }.buttonStyle(Pill())
-            Button(fresh ? "Learn it" : "Practise it") { tutor.learnHere(course.ref(first)) }
+            if lesson != EXERCISES {
+                Button("Read the slide") { tutor.browse(course.ref(first)) }.buttonStyle(Pill())
+            }
+            Button(lesson == EXERCISES ? "Solve them" : fresh ? "Learn it" : "Practise it") { tutor.learnHere(course.ref(first)) }
                 .buttonStyle(Pill(primary: tutor.able))
                 .disabled(!tutor.able)
                 .keyboardShortcut(.return, modifiers: [])

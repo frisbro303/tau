@@ -73,14 +73,15 @@ enum Checker {
     static func checked(_ course: Course) -> [String] {
         var problems: [String] = []
         var ids = Set<String>()
-        for slide in course.slides where slide.cites.isEmpty { problems.append("\(slide.id)'s slide cites nothing") }
+        for slide in course.slides where slide.cites.isEmpty && slide.id != EXERCISES { problems.append("\(slide.id)'s slide cites nothing") }
         for concept in course.concepts {
             if !ids.insert(concept.id).inserted { problems.append("two concepts are called \(concept.id)") }
             if concept.id.contains("/") { problems.append("\(concept.id) has a / in its id") }
             let key = cardKey(concept.id, concept.card.id)
             if concept.card.steps.isEmpty { problems.append("problem \(key) has no steps") }
             if concept.card.cite == nil { problems.append("card \(key) cites nothing") }
-            if concept.written == nil { problems.append("\(concept.id) has no recall card (front and back)") }
+            if concept.exercise && concept.needs.count < 2 { problems.append("chapter problem \(concept.id) needs fewer than two concepts") }
+            if concept.written == nil && !concept.exercise { problems.append("\(concept.id) has no recall card (front and back)") }
         }
         for (whose, cite) in cites(course) {
             if course.sources[cite.source] == nil { problems.append("\(whose) cites \(cite.source), which isn't in sources.json") }

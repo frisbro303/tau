@@ -66,6 +66,9 @@ struct TopBar: View {
     }
 
     var title: String {
+        if tutor.sheet?.book == nil, let ref = tutor.sheet?.current?.card, case let (course, concept)? = tutor.concept(ref), concept.exercise {
+            return "\(course.outline.title) · Chapter problem"
+        }
         if tutor.sheet?.book == nil, tutor.reviewing(), let ref = tutor.sheet?.current?.concept, let course = tutor.course(ref.folder) {
             return "\(course.outline.title) · Review"
         }

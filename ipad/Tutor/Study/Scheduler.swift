@@ -6,6 +6,7 @@ struct Scheduler {
 
     let courses: [Course]
     let today: Int64
+    let offset: Int
     let marking: Set<ConceptRef>
     let waiting: Set<ConceptRef>
 
@@ -37,7 +38,7 @@ struct Scheduler {
     func faded(_ scope: Scope) -> [ConceptRef] {
         var out: [(Double, ConceptRef)] = []
         for course in courses where scope.holds(course) {
-            for concept in course.concepts where scope.holds(course, concept) {
+            for concept in course.concepts where scope.holds(course, concept) && !concept.exercise {
                 let ref = course.ref(concept)
                 guard let state = course.states[concept.id], !marking.contains(ref), !waiting.contains(ref) else { continue }
                 let r = recall(state)
@@ -66,11 +67,24 @@ struct Scheduler {
         return found
     }
 
+    func ready(_ course: Course, _ exercise: Concept, held: Set<ConceptRef>) -> Bool {
+        let answers = course.reviews.filter { $0.concept == exercise.id && $0.via == nil }
+        if answers.contains(where: { ($0.mark ?? 0) >= Scheduler.passMark }) { return false }
+        if let last = answers.last, day(last.at, offset) >= today { return false }
+        guard !exercise.needs.isEmpty else { return false }
+        return exercise.needs.allSatisfy { need in
+            guard let (home, concept) = Corpus.resolve(courses, from: course, need) else { return false }
+            return !held.contains(home.ref(concept)) && home.seen(concept) && passed(home, concept) && !faded(home, concept)
+        }
+    }
+
     func open(_ scope: Scope, busy: Set<ConceptRef> = []) -> [(Course, Concept)] {
-        courses.filter(scope.holds).flatMap { course in
+        let held = marking.union(waiting).union(busy)
+        return courses.filter(scope.holds).flatMap { course in
             course.concepts.filter { concept in
                 let ref = course.ref(concept)
-                return scope.holds(course, concept) && !course.seen(concept) && !marking.contains(ref) && !busy.contains(ref)
+                guard scope.holds(course, concept), !marking.contains(ref), !busy.contains(ref) else { return false }
+                return concept.exercise ? ready(course, concept, held: held) : !course.seen(concept)
             }.map { (course, $0) }
         }
     }
@@ -88,6 +102,7 @@ struct Scheduler {
         let held = marking.union(waiting).union(busy)
         let open = self.open(scope, busy: busy)
         for course in courses(scope) {
+            if let (home, exercise) = open.first(where: { $0.0 === course && $0.1.exercise }) { return [.card(home.ref(exercise))] }
             candidates: for (home, concept) in open where home === course {
                 for (needHome, need) in prerequisites(home.ref(concept), depth: 1) {
                     let ref = needHome.ref(need)
