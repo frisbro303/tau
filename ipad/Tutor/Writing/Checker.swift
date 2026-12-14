@@ -49,7 +49,7 @@ enum Checker {
         for concept in course.concepts {
             let whose = "\(concept.lesson).json, concept \(concept.id)"
             let card = concept.card
-            var pieces = [("teach", concept.teach), ("q", card.q), ("a", card.a)]
+            var pieces = [("teach", concept.teach), ("q", card.q), ("a", card.a), ("front", concept.written?.front ?? ""), ("back", concept.written?.back ?? "")]
             pieces += card.steps.enumerated().map { ("step \($0.offset + 1)", $0.element) }
             pieces += card.points.enumerated().map { ("point \($0.offset + 1)", $0.element) }
             for (part, source) in pieces where !source.trimmed.isEmpty {
@@ -80,6 +80,7 @@ enum Checker {
             let key = cardKey(concept.id, concept.card.id)
             if concept.card.steps.isEmpty { problems.append("problem \(key) has no steps") }
             if concept.card.cite == nil { problems.append("card \(key) cites nothing") }
+            if concept.written == nil { problems.append("\(concept.id) has no recall card (front and back)") }
         }
         for (whose, cite) in cites(course) {
             if course.sources[cite.source] == nil { problems.append("\(whose) cites \(cite.source), which isn't in sources.json") }

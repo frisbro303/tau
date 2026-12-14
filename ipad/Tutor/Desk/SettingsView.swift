@@ -20,7 +20,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Marking")
                 } footer: {
-                    Text("Claude reads your handwriting, writes it out in Typst, and marks it in red; it also writes each review's question. The key stays in this iPad's keychain. Tutor needs one to study.")
+                    Text("Claude reads your handwriting, writes it out in Typst, and marks it in red. The key stays in this iPad's keychain. Tutor needs one to study.")
                 }
                 Section {
                     Picker("Review when recall drops below", selection: Binding(get: { tutor.retention }, set: { tutor.setRetention($0) })) {

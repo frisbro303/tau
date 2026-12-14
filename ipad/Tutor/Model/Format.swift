@@ -5,6 +5,7 @@ let DAY: Int64 = 86_400_000
 let ROLLOVER_HOURS: Int64 = 4
 
 let FIRST = "first"
+let RECALL = "recall"
 
 let IMPLIED = 0.5
 
@@ -90,12 +91,18 @@ struct Card: Codable, Equatable {
     }
 }
 
+struct Recall: Equatable {
+    var front: String
+    var back: String
+}
+
 struct Entry: Decodable {
     var id: String
     var title: String
     var needs: [String]
     var teach: String
     var card: Card
+    var recall: Recall?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -105,9 +112,12 @@ struct Entry: Decodable {
         teach = try c.value(.teach, or: "")
         card = try Card(from: decoder)
         card.id = FIRST
+        let front: String = try c.value(.front, or: "")
+        let back: String = try c.value(.back, or: "")
+        recall = front.trimmed.isEmpty || back.trimmed.isEmpty ? nil : Recall(front: front, back: back)
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, needs, teach }
+    enum CodingKeys: String, CodingKey { case id, title, needs, teach, front, back }
 }
 
 struct Lesson: Decodable {

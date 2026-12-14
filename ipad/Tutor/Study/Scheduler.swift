@@ -89,7 +89,8 @@ struct Scheduler {
                         if scope.holds(needHome, need) { continue candidates }
                         continue
                     }
-                    if faded(needHome, need) || !passed(needHome, need) { return [.card(ref)] }
+                    if !passed(needHome, need) { return [.card(ref)] }
+                    if faded(needHome, need) { return [.recall(ref)] }
                 }
                 let ref = home.ref(concept)
                 return [.slide(ref), .card(ref)]

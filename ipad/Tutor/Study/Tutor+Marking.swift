@@ -68,7 +68,6 @@ extension Tutor {
         saved.returned.append(Returned(at: job.at, folder: job.folder, key: job.key, card: job.card, answer: verdict?.transcript ?? "", verdict: verdict, error: error, pictures: job.pictures))
         persist()
         objectWillChange.send()
-        prepare()
         if let s = sheet, s.current == nil, s.queue.isEmpty, !s.browsing { step() }
     }
 

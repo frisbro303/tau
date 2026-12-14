@@ -15,7 +15,7 @@ extension Tutor {
 
     func place(_ s: Sheet) -> ConceptRef? {
         switch s.current {
-        case .slide(let ref)?, .card(let ref)?: return ref
+        case .slide(let ref)?, .card(let ref)?, .recall(let ref)?: return ref
         default: return nil
         }
     }

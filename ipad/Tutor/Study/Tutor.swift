@@ -24,8 +24,6 @@ final class Tutor: ObservableObject {
     let canvas = CanvasModel()
     let author = Author()
     var marker: Task<Void, Never>?
-    var writer: Task<Void, Never>?
-    var writingQueue: [ConceptRef] = []
     var draftSave: Task<Void, Never>?
     var clock: (at: Int64, active: Int64, folder: String, kind: String)?
 
@@ -59,14 +57,12 @@ final class Tutor: ObservableObject {
     func reload() {
         courses = Store.loadCourses(offset: offset)
         resumeMarking()
-        prepare()
     }
 
     func setKey(_ key: String) {
         apiKey = key.trimmed
         Keychain.set("anthropic", apiKey)
         resumeMarking()
-        prepare()
     }
 
     func setModel(_ name: String) {
@@ -78,10 +74,14 @@ final class Tutor: ObservableObject {
         UserDefaults.standard.set(r, forKey: "retention")
         retention = Fsrs.retention
         mapCache = nil
-        prepare()
     }
 
     func persist() { saved.save() }
+
+    func woke() {
+        tick = Date()
+        resumeMarking()
+    }
 
     var marking: Set<ConceptRef> { Set(saved.marking.map(\.ref)) }
 

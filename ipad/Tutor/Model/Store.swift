@@ -62,7 +62,6 @@ enum Store {
 }
 
 struct Saved: Codable {
-    var prepared: [String: Card] = [:]
     var marking: [Job] = []
     var returned: [Returned] = []
     var read: Int64?
@@ -72,7 +71,6 @@ struct Saved: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        prepared = c.lenient(.prepared) ?? [:]
         marking = c.lenient(.marking) ?? []
         returned = c.lenient(.returned) ?? []
         read = c.lenient(.read)

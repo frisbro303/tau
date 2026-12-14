@@ -20,7 +20,7 @@ extension Tutor {
         let marking = self.marking
         let first = course.lessonConcepts(concept.lesson)
             .filter { course.seen($0) && !marking.contains(course.ref($0)) }
-            .map { Item.card(course.ref($0)) }
+            .map { Item.recall(course.ref($0)) }
         study(scope, first: first)
     }
 
@@ -75,9 +75,9 @@ extension Tutor {
         let reviews = scheduler.faded(s.scope).filter { !busy.contains($0) }
         let fresh = scheduler.newWork(s.scope, busy: busy)
         if !reviews.isEmpty, s.reviewNext || fresh.isEmpty {
-            let here = s.current?.card.flatMap(lessonOf)
+            let here = s.current?.concept.flatMap(lessonOf)
             let review = reviews.first { here == nil || lessonOf($0) != here } ?? reviews[0]
-            sheet?.queue.append(.card(review))
+            sheet?.queue.append(.recall(review))
             sheet?.reviewNext = false
         } else {
             sheet?.queue += fresh
@@ -90,8 +90,8 @@ extension Tutor {
     }
 
     func reviewing() -> Bool {
-        guard let ref = sheet?.current?.card, case let (course, concept)? = concept(ref) else { return false }
-        return course.seen(concept)
+        if case .recall? = sheet?.current { return true }
+        return false
     }
 
     func retry(_ at: Int64) -> Item? {
@@ -116,11 +116,8 @@ extension Tutor {
         sheet?.current = current
         clockIn()
         sheet?.book = nil
-        sheet?.asking = nil
+        sheet?.revealed = false
         if let ref = current?.card {
-            if case let (course, concept)? = concept(ref), course.seen(concept) {
-                sheet?.asking = saved.prepared[ref.key]
-            }
             draftSave?.cancel()
             let data = try? Data(contentsOf: Store.draftURL(ref))
             canvas.load(data.flatMap { try? PKDrawing(data: $0) } ?? PKDrawing())
@@ -148,6 +145,8 @@ extension Tutor {
             step()
         case .card?:
             handIn()
+        case .recall?:
+            reveal()
         case nil:
             desk()
         }
@@ -155,7 +154,7 @@ extension Tutor {
 
     func card() -> (Course, Concept, Card)? {
         guard let ref = sheet?.current?.card, case let (course, concept)? = concept(ref) else { return nil }
-        return (course, concept, sheet?.asking ?? concept.card)
+        return (course, concept, concept.card)
     }
 
     func handIn() {
@@ -172,7 +171,6 @@ extension Tutor {
         let lines = pictures.map(\.lines).reduce(0, +)
         let prompt = Grader.prompt(concept, slide: slideText(course, concept), card, needs: needs.map(\.1), pictures: pictures.count, lines: lines)
         saved.marking.append(Job(folder: ref.folder, key: cardKey(concept.id, card.id), card: card, at: at, prompt: prompt, needs: needs.map { [$0.0.folder, $0.1.id] }, pictures: pictures))
-        if sheet?.asking != nil { saved.prepared.removeValue(forKey: ref.key) }
         removeDraft(ref)
         next()
         resumeMarking()
@@ -194,10 +192,26 @@ extension Tutor {
         case .later:
             sheet?.skipped.insert(ref)
         }
-        if sheet?.asking != nil, why != .later { saved.prepared.removeValue(forKey: ref.key) }
         if why == .later { saveDraft() } else { removeDraft(ref) }
         next()
-        if why != .later { prepare() }
+    }
+
+    func recalling() -> (Course, Concept)? {
+        guard case .recall(let ref)? = sheet?.current else { return nil }
+        return concept(ref)
+    }
+
+    func reveal() {
+        guard recalling() != nil else { return }
+        sheet?.revealed = true
+    }
+
+    func grade(_ grade: Int) {
+        guard case let (course, concept)? = recalling(), sheet?.revealed == true else { return }
+        let review = Review(card: cardKey(concept.id, RECALL), at: wall, score: Review.score(forGrade: grade))
+        Store.append(course.folder, "reviews.jsonl", review)
+        course.review(review, offset)
+        next()
     }
 
     func next() {

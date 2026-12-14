@@ -29,7 +29,7 @@ enum Loader {
                 continue
             }
             course.slides.append(Slide(id: id, title: lesson.title, cites: lesson.cites, text: typ))
-            course.concepts += lesson.concepts.map { Concept(id: $0.id, title: $0.title, lesson: id, needs: $0.needs, teach: $0.teach, card: $0.card) }
+            course.concepts += lesson.concepts.map { Concept(id: $0.id, title: $0.title, lesson: id, needs: $0.needs, teach: $0.teach, card: $0.card, written: $0.recall) }
         }
         course.reviews = parseLines(text("reviews.jsonl") ?? "") { (r: Review) in r.at }
         course.attempts = parseLines(text("answers.jsonl") ?? "") { (a: Attempt) in a.at }

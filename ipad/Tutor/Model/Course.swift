@@ -21,6 +21,9 @@ struct Concept {
     var needs: [String]
     var teach: String
     var card: Card
+    var written: Recall?
+
+    var recall: Recall { written ?? Recall(front: card.q, back: card.a) }
 }
 
 final class Course {

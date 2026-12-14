@@ -11,7 +11,7 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
 - Marking. With an Anthropic API key (Settings), Claude reads the handwriting: it transcribes it
   to Typst (shown under "Read as", so a misreading can be seen), then marks it: a score out of 100 feeding FSRS, and ticks and crosses by line number, drawn in red on the
   sheet when the work comes back (at the end of the queue, at least ten minutes later, or when
-  nothing else is left). The writer prepares each review's question. Without
+  nothing else is left). Without
   a key there's no studying.
   Answers handed in offline are marked once Claude can be reached.
 - The corpus. The desk shows the corpus graph: groups, courses and slides as nested
@@ -29,7 +29,10 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   none). A new concept waits until the concepts it needs are passed and not faded; one that has
   faded is reviewed first. Reviews show only the course above the card, not the topic, and avoid
   following a review from the same slide.
-- Cards. Every card is a problem, and you write the solution on the blank ruled sheet.
+- Cards. Each concept has two: a problem, which introduces it (you write the solution on the blank
+  ruled sheet and Claude marks it), and a recall card (front, back), which reviews it as in Anki:
+  recall, show the answer, grade yourself Again, Hard, Good or Easy (1 to 4). A concept without a
+  recall card is reviewed with its problem's question and model answer.
 - Stats. Time studied is clocked per slide, card and marked work (an idle stretch counts at most
   ten minutes) into `study.jsonl`, on the iPad only; the Stats page shows it with cards answered,
   recall, what's coming due, and memory per course.

@@ -3,11 +3,26 @@ import Foundation
 enum Item: Equatable, Hashable {
     case slide(ConceptRef)
     case card(ConceptRef)
+    case recall(ConceptRef)
     case feedback(Int64)
 
     var card: ConceptRef? {
         if case .card(let ref) = self { return ref }
         return nil
+    }
+
+    var concept: ConceptRef? {
+        switch self {
+        case .slide(let ref), .card(let ref), .recall(let ref): return ref
+        case .feedback: return nil
+        }
+    }
+
+    var asked: ConceptRef? {
+        switch self {
+        case .card(let ref), .recall(let ref): return ref
+        default: return nil
+        }
     }
 }
 
@@ -53,11 +68,11 @@ struct Sheet {
     var scope: Scope = .all
     var queue: [Item] = []
     var current: Item?
-    var asking: Card?
+    var revealed = false
     var book: String?
     var browsing = false
     var skipped: Set<ConceptRef> = []
     var reviewNext = false
 
-    var busy: Set<ConceptRef> { skipped.union(([current].compactMap { $0 } + queue).compactMap(\.card)) }
+    var busy: Set<ConceptRef> { skipped.union(([current].compactMap { $0 } + queue).compactMap(\.asked)) }
 }

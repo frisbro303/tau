@@ -22,6 +22,10 @@ struct StudyView: View {
                             if case let (course, concept, card)? = tutor.card() {
                                 CardPage(course: course, concept: concept, card: card)
                             }
+                        case .recall?:
+                            if case let (course, concept)? = tutor.recalling() {
+                                RecallPage(course: course, concept: concept)
+                            }
                         case .feedback(let at)?:
                             if let returned = tutor.feedback(at) {
                                 FeedbackPage(returned: returned)
@@ -62,7 +66,7 @@ struct TopBar: View {
     }
 
     var title: String {
-        if tutor.sheet?.book == nil, tutor.reviewing(), let ref = tutor.sheet?.current?.card, let course = tutor.course(ref.folder) {
+        if tutor.sheet?.book == nil, tutor.reviewing(), let ref = tutor.sheet?.current?.concept, let course = tutor.course(ref.folder) {
             return "\(course.outline.title) · Review"
         }
         guard case let (course, concept)? = tutor.shown() else {
