@@ -29,7 +29,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Studying")
                 } footer: {
-                    Text("A concept has faded when its chance of being recalled drops below the level set here; 85% suits problems, which take longer than flashcards and practise more than one idea at once. Lower means fewer reviews and more forgotten. Faded concepts come first, least remembered first; then new ones.")
+                    Text("A concept has faded when its chance of being recalled drops below the level set here; 75% suits problems, which take longer than flashcards and practise more than one idea at once. Lower means fewer reviews and more forgotten. Faded concepts come first, least remembered first; then new ones.")
                 }
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))

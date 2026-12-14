@@ -19,7 +19,7 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   drag, double-tap to see it all. Studying starts from the corpus, at whatever level is picked: the
   whole corpus, a group, a course or a slide; the sitting then holds only that level's lessons,
   exercises, reviews and marked work. Nothing is ever due: a sitting is one queue, filled as
-  you go: concepts whose recall has fallen below the level set in Settings (85% by default; the
+  you go: concepts whose recall has fallen below the level set in Settings (75% by default; the
   FSRS curve itself is unchanged) come first, least remembered first, then new concepts. Marked work
   joins the end once it's ten minutes old, and a failed concept is retried after its marked work is
   read. A question can be skipped from the … menu by it: too easy (an easy pass), a bad question
