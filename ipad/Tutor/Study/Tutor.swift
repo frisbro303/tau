@@ -19,6 +19,7 @@ final class Tutor: ObservableObject {
     @Published var apiKey: String = Keychain.get("anthropic") ?? ""
     @Published var model: String = UserDefaults.standard.string(forKey: "model") ?? Claude.defaultModel
     @Published var studied: [Studied] = Store.loadStudied()
+    @Published var retention: Double = Fsrs.retention
     @Published var ratio: Int = min(max(UserDefaults.standard.object(forKey: "reviewsPerNew") as? Int ?? 3, 1), 10)
 
     let canvas = CanvasModel()
@@ -77,6 +78,13 @@ final class Tutor: ObservableObject {
     func setRatio(_ n: Int) {
         ratio = min(max(n, 1), 10)
         UserDefaults.standard.set(ratio, forKey: "reviewsPerNew")
+    }
+
+    func setRetention(_ r: Double) {
+        UserDefaults.standard.set(r, forKey: "retention")
+        retention = Fsrs.retention
+        mapCache = nil
+        prepare()
     }
 
     func persist() { saved.save() }

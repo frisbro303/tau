@@ -15,7 +15,12 @@ struct ConceptState: Equatable {
 
 struct Fsrs {
     static let weights: [Double] = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542]
-    static let retention = 0.9
+    static let curve = 0.9
+    static let retentions = [0.9, 0.85, 0.8, 0.75]
+    static var retention: Double {
+        let set = UserDefaults.standard.double(forKey: "retention")
+        return retentions.contains(set) ? set : 0.85
+    }
     static let maxInterval = 36500
 
     let w = Fsrs.weights
@@ -26,7 +31,7 @@ struct Fsrs {
 
     private func lapsed(_ rating: Double) -> Bool { rating < 1.5 }
     private var decay: Double { -w[20] }
-    private var factor: Double { pow(Fsrs.retention, 1 / decay) - 1 }
+    private var factor: Double { pow(Fsrs.curve, 1 / decay) - 1 }
 
     func retrievability(_ days: Double, _ stability: Double) -> Double {
         pow(1 + factor * max(days, 0) / stability, decay)

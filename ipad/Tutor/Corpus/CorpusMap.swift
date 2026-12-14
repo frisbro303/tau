@@ -152,7 +152,7 @@ struct CorpusMap {
         if let state = course.states[concept.id] {
             let recall = Fsrs().retrievability(Double(today - state.lastDay), state.memory.stability)
             let size = 4 + 3 * min(log(1 + max(state.memory.stability, 0)) / log(121), 1)
-            let shade: Shade = recall >= 0.88 ? .remembered : recall >= 0.7 ? .fading : .slipping
+            let shade: Shade = recall >= Fsrs.retention - 0.02 ? .remembered : recall >= Fsrs.retention - 0.2 ? .fading : .slipping
             return (CGFloat(size), shade)
         }
         let before = index == 0 || course.seen(course.concepts[index - 1])
