@@ -19,10 +19,11 @@ plugin of tau on the Mac, since removed; the iPad app is the only Tutor now.)
   drag, double-tap to see it all. Studying starts from the corpus, at whatever level is picked: the
   whole corpus, a group, a course or a slide; the sitting then holds only that level's lessons,
   exercises, reviews and marked work. Nothing is ever due: a sitting is one queue, filled as
-  you go with reviews of concepts that have faded below 90% recall (least remembered first) and
-  new concepts, in a ratio set in Settings (3 to 1 by default). Marked work joins the end once
-  it's ten minutes old, and a failed concept is retried after its marked work is read. When nothing
-  has faded, the sheet says "Everything's fresh" and new concepts are there if wanted.
+  you go: concepts whose recall has fallen below the level set in Settings (85% by default; the
+  FSRS curve itself is unchanged) come first, least remembered first, then new concepts. Marked work
+  joins the end once it's ten minutes old, and a failed concept is retried after its marked work is
+  read. A question can be skipped from the … menu by it: too easy (an easy pass), a bad question
+  (logged to skipped.jsonl for the course writer) or not now.
   A new concept comes as a small step: its slide the first time, then the concept's own `teach`
   (its worked example) and its card; a later concept of a begun slide shows only its `teach` (or the whole slide if it has
   none). A new concept waits until the concepts it needs are passed and not faded; one that has

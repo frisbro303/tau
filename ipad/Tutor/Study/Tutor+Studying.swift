@@ -3,10 +3,10 @@ import PencilKit
 import SwiftUI
 
 extension Tutor {
-    func study(_ scope: Scope = .all, first: [Item] = [], extra: Bool = false) {
+    func study(_ scope: Scope = .all, first: [Item] = []) {
         guard able else { return }
         clockOut()
-        sheet = Sheet(scope: scope, queue: first, extra: extra || faded(scope).isEmpty)
+        sheet = Sheet(scope: scope, queue: first)
         if sheet?.queue.isEmpty == true { fill() }
         sheet?.queue += unread(scope)
         step()
@@ -16,12 +16,12 @@ extension Tutor {
         guard case let (course, concept)? = self.concept(ref) else { return }
         let scope = Scope.lesson(course.folder, concept.lesson)
         let fresh = scheduler.newWork(scope)
-        if !fresh.isEmpty { return study(scope, first: fresh, extra: true) }
+        if !fresh.isEmpty { return study(scope, first: fresh) }
         let marking = self.marking
         let first = course.lessonConcepts(concept.lesson)
             .filter { course.seen($0) && !marking.contains(course.ref($0)) }
             .map { Item.card(course.ref($0)) }
-        study(scope, first: first, extra: true)
+        study(scope, first: first)
     }
 
     func desk() {
@@ -73,16 +73,12 @@ extension Tutor {
         let scheduler = self.scheduler
         let busy = s.busy
         let reviews = scheduler.faded(s.scope).filter { !busy.contains($0) }
-        let fresh = scheduler.newWork(s.scope, busy: busy)
-        let ready = !fresh.isEmpty
-        if !reviews.isEmpty, s.sinceNew < ratio || !ready {
+        if !reviews.isEmpty {
             let here = s.current?.card.flatMap(lessonOf)
             let review = reviews.first { here == nil || lessonOf($0) != here } ?? reviews[0]
             sheet?.queue.append(.card(review))
-            sheet?.sinceNew += 1
-        } else if ready, !reviews.isEmpty || s.extra {
-            sheet?.queue += fresh
-            if fresh.contains(where: { if case .slide = $0 { return true } else { return false } }) { sheet?.sinceNew = 0 }
+        } else {
+            sheet?.queue += scheduler.newWork(s.scope, busy: busy)
         }
     }
 
@@ -107,12 +103,6 @@ extension Tutor {
         let now = wall
         let ready = unread(s.scope).filter { if case .feedback(let at) = $0 { return at + Tutor.returnAfter <= now } else { return false } }
         sheet?.queue += ready.filter { !s.queue.contains($0) && s.current != $0 }
-    }
-
-    func extra() {
-        guard sheet != nil else { return }
-        sheet?.extra = true
-        if sheet?.current == nil { step() }
     }
 
     func step() {

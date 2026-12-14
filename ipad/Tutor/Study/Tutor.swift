@@ -20,7 +20,6 @@ final class Tutor: ObservableObject {
     @Published var model: String = UserDefaults.standard.string(forKey: "model") ?? Claude.defaultModel
     @Published var studied: [Studied] = Store.loadStudied()
     @Published var retention: Double = Fsrs.retention
-    @Published var ratio: Int = min(max(UserDefaults.standard.object(forKey: "reviewsPerNew") as? Int ?? 3, 1), 10)
 
     let canvas = CanvasModel()
     let author = Author()
@@ -73,11 +72,6 @@ final class Tutor: ObservableObject {
     func setModel(_ name: String) {
         model = name.trimmed.isEmpty ? Claude.defaultModel : name.trimmed
         UserDefaults.standard.set(model, forKey: "model")
-    }
-
-    func setRatio(_ n: Int) {
-        ratio = min(max(n, 1), 10)
-        UserDefaults.standard.set(ratio, forKey: "reviewsPerNew")
     }
 
     func setRetention(_ r: Double) {

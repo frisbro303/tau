@@ -79,16 +79,12 @@ struct DonePage: View {
     var body: some View {
         let scope = tutor.sheet?.scope ?? .all
         let fresh = tutor.faded(scope).isEmpty
-        let more = tutor.sheet?.browsing != true && tutor.scheduler.nextCourse(scope) != nil
         VStack(spacing: 18) {
             Text(fresh ? "Everything's fresh." : "That's all for now.").font(.system(size: 30, weight: .semibold, design: .serif))
             if !tutor.saved.marking.isEmpty {
                 Text("\(tutor.saved.marking.count) still being marked; they'll come back here.").foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
-                if more {
-                    Button("Learn something new") { tutor.extra() }.buttonStyle(Pill())
-                }
                 Button("Desk") { tutor.desk() }
                     .buttonStyle(Pill(primary: true))
                     .keyboardShortcut(.return, modifiers: .command)
