@@ -8,6 +8,16 @@ let FIRST = "first"
 
 let IMPLIED = 0.5
 
+extension KeyedDecodingContainer {
+    func value<T: Decodable>(_ key: Key, or fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
+    }
+
+    func lenient<T: Decodable>(_ key: Key) -> T? {
+        (try? decodeIfPresent(T.self, forKey: key)) ?? nil
+    }
+}
+
 struct Outline: Codable, Equatable {
     var title: String
     var about: String = ""
@@ -15,15 +25,13 @@ struct Outline: Codable, Equatable {
     var group: String = ""
     var removed: Bool = false
 
-    init(title: String) { self.title = title }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        about = try c.decodeIfPresent(String.self, forKey: .about) ?? ""
+        title = try c.value(.title, or: "")
+        about = try c.value(.about, or: "")
         slides = try c.decode([String].self, forKey: .slides)
-        group = try c.decodeIfPresent(String.self, forKey: .group) ?? ""
-        removed = try c.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+        group = try c.value(.group, or: "")
+        removed = try c.value(.removed, or: false)
     }
 }
 
@@ -37,12 +45,12 @@ struct Source: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        authors = try c.decodeIfPresent([String].self, forKey: .authors) ?? []
-        year = try? c.decodeIfPresent(Int.self, forKey: .year)
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
-        url = try? c.decodeIfPresent(String.self, forKey: .url)
-        file = try? c.decodeIfPresent(String.self, forKey: .file)
+        title = try c.value(.title, or: "")
+        authors = try c.value(.authors, or: [])
+        year = c.lenient(.year)
+        kind = try c.value(.kind, or: "")
+        url = c.lenient(.url)
+        file = c.lenient(.file)
     }
 }
 
@@ -53,9 +61,9 @@ struct Cite: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
-        at = try c.decodeIfPresent(String.self, forKey: .at) ?? ""
-        quote = try c.decodeIfPresent(String.self, forKey: .quote) ?? ""
+        source = try c.value(.source, or: "")
+        at = try c.value(.at, or: "")
+        quote = try c.value(.quote, or: "")
     }
 }
 
@@ -75,38 +83,31 @@ struct Card: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         q = try c.decode(String.self, forKey: .q)
-        steps = try c.decodeIfPresent([String].self, forKey: .steps) ?? []
+        steps = try c.value(.steps, or: [])
         a = try c.decode(String.self, forKey: .a)
-        points = try c.decodeIfPresent([String].self, forKey: .points) ?? []
-        cite = try? c.decodeIfPresent(Cite.self, forKey: .cite)
+        points = try c.value(.points, or: [])
+        cite = c.lenient(.cite)
     }
 }
 
 struct Entry: Decodable {
     var id: String
     var title: String
-    var q: String
-    var steps: [String]
-    var a: String
-    var points: [String]
-    var cite: Cite?
     var needs: [String]
     var teach: String
+    var card: Card
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
-        teach = try c.decodeIfPresent(String.self, forKey: .teach) ?? ""
-        q = try c.decode(String.self, forKey: .q)
-        steps = try c.decodeIfPresent([String].self, forKey: .steps) ?? []
-        a = try c.decode(String.self, forKey: .a)
-        points = try c.decodeIfPresent([String].self, forKey: .points) ?? []
-        cite = try? c.decodeIfPresent(Cite.self, forKey: .cite)
-        needs = try c.decodeIfPresent([String].self, forKey: .needs) ?? []
+        needs = try c.value(.needs, or: [])
+        teach = try c.value(.teach, or: "")
+        card = try Card(from: decoder)
+        card.id = FIRST
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, q, steps, a, points, cite, needs, teach }
+    enum CodingKeys: String, CodingKey { case id, title, needs, teach }
 }
 
 struct Lesson: Decodable {
@@ -117,7 +118,7 @@ struct Lesson: Decodable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decode(String.self, forKey: .title)
-        cites = (try? c.decodeIfPresent([Cite].self, forKey: .cites)) ?? []
+        cites = c.lenient(.cites) ?? []
         concepts = try c.decode([Entry].self, forKey: .concepts)
     }
 
@@ -138,7 +139,7 @@ struct Concept {
     static func taught(_ lessonId: String, _ lesson: Lesson, _ slide: String) -> [Concept] {
         lesson.concepts.map { e in
             Concept(id: e.id, title: e.title,
-                    cards: [Card(id: FIRST, q: e.q, steps: e.steps, a: e.a, points: e.points, cite: e.cite)],
+                    cards: [e.card],
                     lesson: lessonId, heading: lesson.title, cites: lesson.cites, slide: slide, needs: e.needs,
                     teach: e.teach)
         }
@@ -148,45 +149,31 @@ struct Concept {
 struct Review: Codable, Equatable {
     var card: String
     var at: Int64
-    var grade: Int
     var score: Double?
+    var grade: Int?
     var via: String?
+
+    init(card: String, at: Int64, score: Double, via: String? = nil) {
+        (self.card, self.at, self.score, self.via) = (card, at, score, via)
+    }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(card, forKey: .card)
         try c.encode(at, forKey: .at)
-        try c.encode(grade, forKey: .grade)
         try c.encodeIfPresent(score, forKey: .score)
         try c.encodeIfPresent(via, forKey: .via)
     }
 
-    var rating: Double? {
-        if let score { return Fsrs.rating(score) }
-        return (1...4).contains(grade) ? Double(grade) : nil
+    static func score(forGrade grade: Int) -> Double {
+        [25, 55, 80, 95][min(max(grade, 1), 4) - 1]
     }
 
-    var scoreOrGrade: Double {
-        if let score { return score }
-        switch grade {
-        case 1: return 25
-        case 2: return 55
-        case 3: return 80
-        default: return 95
-        }
-    }
+    var mark: Double? { score ?? grade.map(Review.score(forGrade:)) }
 
-    var concept: String {
-        card.split(separator: "/", maxSplits: 1).first.map(String.init) ?? card
-    }
-}
+    var rating: Double? { mark.map(Fsrs.rating) }
 
-func gradeOf(_ score: Double) -> Int {
-    let r = Fsrs.rating(score)
-    if r < 1.5 { return 1 }
-    if r < 2.5 { return 2 }
-    if r < 3.5 { return 3 }
-    return 4
+    var concept: String { conceptOf(card) }
 }
 
 struct Attempt: Codable, Equatable {
@@ -196,8 +183,22 @@ struct Attempt: Codable, Equatable {
     var a: String?
     var answer: String
     var feedback: String
-    var grade: Int?
     var score: Double?
+
+    init(card: String, at: Int64, q: String?, a: String?, answer: String, feedback: String, score: Double?) {
+        (self.card, self.at, self.q, self.a, self.answer, self.feedback, self.score) = (card, at, q, a, answer, feedback, score)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        card = try c.decode(String.self, forKey: .card)
+        at = try c.decode(Int64.self, forKey: .at)
+        q = c.lenient(.q)
+        a = c.lenient(.a)
+        answer = try c.value(.answer, or: "")
+        feedback = try c.value(.feedback, or: "")
+        score = c.lenient(.score) ?? (c.lenient(.grade) as Int?).map(Review.score(forGrade:))
+    }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -207,9 +208,10 @@ struct Attempt: Codable, Equatable {
         try c.encodeIfPresent(a, forKey: .a)
         try c.encode(answer, forKey: .answer)
         try c.encode(feedback, forKey: .feedback)
-        try c.encode(grade, forKey: .grade)
         try c.encodeIfPresent(score, forKey: .score)
     }
+
+    enum CodingKeys: String, CodingKey { case card, at, q, a, answer, feedback, score, grade }
 }
 
 func day(_ at: Int64, _ offsetMinutes: Int) -> Int64 {
@@ -230,16 +232,22 @@ func jsonLine<T: Encodable>(_ value: T) -> String? {
     return String(data: data, encoding: .utf8)
 }
 
+extension Sequence {
+    func sorted<K: Comparable>(on key: (Element) -> K) -> [Element] {
+        enumerated().sorted { a, b in
+            let (ka, kb) = (key(a.element), key(b.element))
+            return ka == kb ? a.offset < b.offset : ka < kb
+        }.map(\.element)
+    }
+}
+
 func parseLines<T: Decodable & Equatable>(_ text: String, at: (T) -> Int64) -> [T] {
     let decoder = JSONDecoder()
-    var out: [T] = []
-    for line in text.split(whereSeparator: \.isNewline) {
+    let values = text.split(whereSeparator: \.isNewline).compactMap { line -> T? in
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, let value = try? decoder.decode(T.self, from: Data(trimmed.utf8)) else { continue }
-        out.append(value)
+        return trimmed.isEmpty ? nil : try? decoder.decode(T.self, from: Data(trimmed.utf8))
     }
-    out = out.enumerated().sorted { at($0.element) == at($1.element) ? $0.offset < $1.offset : at($0.element) < at($1.element) }.map(\.element)
     var deduped: [T] = []
-    for value in out where deduped.last != value { deduped.append(value) }
+    for value in values.sorted(on: at) where deduped.last != value { deduped.append(value) }
     return deduped
 }

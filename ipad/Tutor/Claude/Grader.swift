@@ -97,7 +97,7 @@ Write the transcript, notes, verdict and feedback in Typst markup, not Markdown 
         if let score = Claude.number(value["score"]) {
             verdict.score = min(max(score, 0), 100)
         } else if let grade = Claude.number(value["grade"]) {
-            verdict.score = Review(card: "", at: 0, grade: Int(grade)).scoreOrGrade
+            verdict.score = Review.score(forGrade: Int(grade))
         }
         verdict.uses = (value["uses"] as? [[String: Any]] ?? []).compactMap { used in
             guard let id = (used["id"] as? String)?.trimmed, let score = Claude.number(used["score"]) else { return nil }

@@ -83,7 +83,7 @@ struct Stats {
         for course in tutor.courses {
             for concept in course.concepts {
                 guard let state = course.states[concept.id] else { continue }
-                due[max(state.dueDay, today), default: 0] += 1
+                due[max(state.fadesOn, today), default: 0] += 1
             }
         }
         out.dueToday = tutor.faded(.all).count

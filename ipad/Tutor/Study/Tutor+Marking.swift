@@ -54,14 +54,11 @@ extension Tutor {
             }
             let usedText = used.isEmpty ? "" : "Also used: " + used.joined(separator: ", ")
             let feedback = [verdict.verdict, verdict.feedback, marks, usedText].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            let grade = gradeOf(score)
-            let attempt = Attempt(card: job.key, at: job.at, q: job.card.q, a: job.card.a, answer: verdict.transcript, feedback: feedback, grade: grade, score: score)
-            let review = Review(card: job.key, at: job.at, grade: grade, score: score)
-            if let line = jsonLine(attempt) { Store.append(job.folder, "answers.jsonl", line) }
-            if let line = jsonLine(review) { Store.append(job.folder, "reviews.jsonl", line) }
-            for (folder, review) in implied {
-                if let line = jsonLine(review) { Store.append(folder, "reviews.jsonl", line) }
-            }
+            let attempt = Attempt(card: job.key, at: job.at, q: job.card.q, a: job.card.a, answer: verdict.transcript, feedback: feedback, score: score)
+            let review = Review(card: job.key, at: job.at, score: score)
+            Store.append(job.folder, "answers.jsonl", attempt)
+            Store.append(job.folder, "reviews.jsonl", review)
+            for (folder, review) in implied { Store.append(folder, "reviews.jsonl", review) }
             if let course = course(job.folder) {
                 course.review(review, offset)
                 course.attempts.append(attempt)
@@ -82,7 +79,7 @@ extension Tutor {
             guard use.id.hasPrefix("p"), let n = Int(use.id.dropFirst()), n >= 1, n <= job.needs.count, job.needs[n - 1].count == 2 else { continue }
             let (folder, concept) = (job.needs[n - 1][0], job.needs[n - 1][1])
             if out.contains(where: { $0.0 == folder && $0.1.concept == concept }) { continue }
-            out.append((folder, Review(card: cardKey(concept, FIRST), at: job.at, grade: gradeOf(use.score), score: use.score, via: via)))
+            out.append((folder, Review(card: cardKey(concept, FIRST), at: job.at, score: use.score, via: via)))
         }
         return out
     }

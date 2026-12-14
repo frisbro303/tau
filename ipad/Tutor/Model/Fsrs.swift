@@ -9,7 +9,8 @@ struct ConceptState: Equatable {
     var memory: Memory
     var firstDay: Int64
     var lastDay: Int64
-    var dueDay: Int64
+
+    var fadesOn: Int64 { lastDay + Int64(Fsrs().interval(memory.stability)) }
 }
 
 struct Fsrs {

@@ -53,17 +53,6 @@ extension Tutor {
         }
     }
 
-    #if DEBUG
-    func demoMark(_ said: String) {
-        guard case let (_, _, card)? = card(), case .card(let folder, let key)? = sheet?.current else { return }
-        let at = wall
-        let job = Job(folder: folder, key: key, card: card, at: at, prompt: "", needs: [], pictures: canvas.pictures(prefix: "\(at)"))
-        removeDraft(folder, key)
-        next()
-        marked(job, verdict: Grader.read(said), error: nil)
-    }
-    #endif
-
     func woke() {
         tick = Date()
         resumeMarking()

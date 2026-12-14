@@ -29,20 +29,18 @@ final class Course {
                 let full = fsrs.next(state.memory, Int(max(today - state.lastDay, 0)), rating)
                 func part(_ was: Double, _ would: Double) -> Double { was + IMPLIED * (would - was) }
                 let memory = Memory(stability: max(part(state.memory.stability, full.stability), 0.001), difficulty: part(state.memory.difficulty, full.difficulty))
-                let due = today + Int64(fsrs.interval(memory.stability))
-                states[concept] = ConceptState(memory: memory, firstDay: state.firstDay, lastDay: today, dueDay: due)
+                states[concept] = ConceptState(memory: memory, firstDay: state.firstDay, lastDay: today)
                 continue
             }
             let memory = had.map { fsrs.next($0.memory, Int(max(today - $0.lastDay, 0)), rating) } ?? fsrs.first(rating)
             let firstDay = had?.firstDay ?? today
-            let due = rating < 1.5 ? today : today + Int64(fsrs.interval(memory.stability))
-            states[concept] = ConceptState(memory: memory, firstDay: firstDay, lastDay: today, dueDay: due)
+            states[concept] = ConceptState(memory: memory, firstDay: firstDay, lastDay: today)
         }
     }
 
     func review(_ review: Review, _ offset: Int) {
         reviews.append(review)
-        reviews = reviews.enumerated().sorted { $0.element.at == $1.element.at ? $0.offset < $1.offset : $0.element.at < $1.element.at }.map(\.element)
+        reviews = reviews.sorted(on: \.at)
         replay(offset)
     }
 
@@ -53,7 +51,7 @@ final class Course {
     func pick(_ concept: Concept) -> String? {
         let keys = concept.cards.map { cardKey(concept.id, $0.id) }
         let last = reviews.last { $0.concept == concept.id && $0.via == nil }
-        let level = last.map { min(max(($0.scoreOrGrade - 40) / 55, 0), 1) } ?? 0.5
+        let level = last?.mark.map { min(max(($0 - 40) / 55, 0), 1) } ?? 0.5
         let target = level * Double(max(keys.count - 1, 0))
         func asked(_ key: String) -> Int64 { reviews.last { $0.card == key && $0.via == nil }?.at ?? Int64.min }
         let candidates = keys.enumerated().filter { keys.count == 1 || last == nil || last!.card != $0.element }

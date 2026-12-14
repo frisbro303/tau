@@ -36,9 +36,6 @@ final class Tutor: ObservableObject {
         reload()
         canvas.changed = { [weak self] in self?.drafted() }
         author.tutor = self
-        #if DEBUG
-        if let key = ProcessInfo.processInfo.environment["TUTOR_API_KEY"]?.trimmed, !key.isEmpty, key != apiKey { setKey(key) }
-        #endif
     }
 
     var wall: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
@@ -110,7 +107,7 @@ final class Tutor: ObservableObject {
                 if r < Fsrs.retention { out.append((r, course.folder, key)) }
             }
         }
-        return out.enumerated().sorted { $0.element.0 == $1.element.0 ? $0.offset < $1.offset : $0.element.0 < $1.element.0 }.map { (folder: $0.element.1, key: $0.element.2) }
+        return out.sorted(on: \.0).map { (folder: $0.1, key: $0.2) }
     }
 
     func hasWork(_ scope: Scope) -> Bool {
@@ -158,7 +155,7 @@ final class Tutor: ObservableObject {
 
     func passed(_ course: Course, _ c: Concept) -> Bool {
         guard let last = course.reviews.last(where: { $0.concept == c.id && $0.via == nil }) else { return true }
-        return last.scoreOrGrade >= 50
+        return (last.mark ?? 0) >= 50
     }
 
     func newWork(_ scope: Scope, busy: Set<String> = []) -> [Item] {

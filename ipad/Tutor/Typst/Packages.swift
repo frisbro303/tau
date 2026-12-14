@@ -31,6 +31,21 @@ enum Packages {
         return out
     }
 
+    static func fetchingMissing<T>(_ run: () async -> T, errors: (T) -> [String]) async -> T {
+        var result = await run()
+        for _ in 0..<6 {
+            let missing = Packages.missing(errors(result))
+            guard !missing.isEmpty else { break }
+            var got = false
+            for (namespace, name, version) in missing {
+                if (try? await Packages.download(namespace, name, version)) != nil { got = true }
+            }
+            guard got else { break }
+            result = await run()
+        }
+        return result
+    }
+
     static func download(_ namespace: String, _ name: String, _ version: String) async throws {
         let dir = Store.packages.appendingPathComponent(namespace).appendingPathComponent(name).appendingPathComponent(version)
         if FileManager.default.fileExists(atPath: dir.path) { return }

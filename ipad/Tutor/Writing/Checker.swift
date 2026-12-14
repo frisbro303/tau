@@ -24,18 +24,7 @@ enum Checker {
     }
 
     static func typesets(_ source: String, root: String) async -> [String] {
-        var errors = await typeset(source, root: root)
-        for _ in 0..<6 {
-            let missing = Packages.missing(errors)
-            guard !missing.isEmpty else { break }
-            var got = false
-            for (namespace, name, version) in missing {
-                if (try? await Packages.download(namespace, name, version)) != nil { got = true }
-            }
-            guard got else { break }
-            errors = await typeset(source, root: root)
-        }
-        return errors
+        await Packages.fetchingMissing({ await typeset(source, root: root) }) { $0 }
     }
 
     static func decoded<T: Decodable>(_ type: T.Type, _ text: String, _ name: String, into problems: inout [String]) -> T? {

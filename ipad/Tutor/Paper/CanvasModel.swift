@@ -121,25 +121,3 @@ final class CanvasModel: NSObject, ObservableObject, PKCanvasViewDelegate, UIPen
         return out
     }
 }
-
-#if DEBUG
-extension CanvasModel {
-    func demo() {
-        var strokes: [PKStroke] = []
-        let ink = PKInk(.pen, color: .black)
-        for line in 1...3 {
-            let base = Paper.top + CGFloat(line) * Paper.spacing - 12
-            var points: [PKStrokePoint] = []
-            for i in 0..<120 {
-                let x = Paper.margin + 20 + CGFloat(i) * 4
-                let y = base - 14 - 10 * sin(CGFloat(i) / 3)
-                points.append(PKStrokePoint(location: CGPoint(x: x, y: y), timeOffset: Double(i) / 100, size: CGSize(width: 2.6, height: 2.6), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
-            }
-            strokes.append(PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: Date())))
-        }
-        canvas.drawing = PKDrawing(strokes: strokes)
-        empty = false
-        _ = pictures(prefix: "demo")
-    }
-}
-#endif

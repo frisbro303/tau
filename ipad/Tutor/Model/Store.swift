@@ -20,8 +20,12 @@ enum Store {
 
     static func read(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
 
-    static func append(_ folder: String, _ name: String, _ line: String) {
-        let file = tutor.appendingPathComponent(folder).appendingPathComponent(name)
+    static func append(_ folder: String, _ name: String, _ value: some Encodable) {
+        appendLine(value, to: tutor.appendingPathComponent(folder).appendingPathComponent(name))
+    }
+
+    static func appendLine(_ value: some Encodable, to file: URL) {
+        guard let line = jsonLine(value) else { return }
         let had = read(file) ?? ""
         let text = (had.isEmpty || had.hasSuffix("\n") ? "" : "\n") + line + "\n"
         if let handle = try? FileHandle(forWritingTo: file) {
@@ -66,15 +70,7 @@ enum Store {
     }
 
     static func logStudied(_ studied: Studied) {
-        guard let line = jsonLine(studied) else { return }
-        let text = line + "\n"
-        if let handle = try? FileHandle(forWritingTo: studyFile) {
-            handle.seekToEndOfFile()
-            handle.write(Data(text.utf8))
-            try? handle.close()
-        } else {
-            try? text.write(to: studyFile, atomically: true, encoding: .utf8)
-        }
+        appendLine(studied, to: studyFile)
     }
 
     static func loadStudied() -> [Studied] {
@@ -98,11 +94,11 @@ struct Saved: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        prepared = (try? c.decodeIfPresent([String: Card].self, forKey: .prepared)) ?? [:]
-        marking = (try? c.decodeIfPresent([Job].self, forKey: .marking)) ?? []
-        returned = (try? c.decodeIfPresent([Returned].self, forKey: .returned)) ?? []
-        read = try? c.decodeIfPresent(Int64.self, forKey: .read)
-        seen = (try? c.decodeIfPresent([Int64].self, forKey: .seen)) ?? []
+        prepared = c.lenient(.prepared) ?? [:]
+        marking = c.lenient(.marking) ?? []
+        returned = c.lenient(.returned) ?? []
+        read = c.lenient(.read)
+        seen = c.lenient(.seen) ?? []
     }
 
     static func load() -> Saved {
