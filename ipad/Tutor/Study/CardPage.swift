@@ -43,6 +43,19 @@ struct CardPage: View {
                     if let message = tutor.message {
                         Text(message).font(.callout).foregroundStyle(Paper.red)
                     }
+                    Menu {
+                        Section("Skip this question") {
+                            Button("Too easy") { tutor.skip(.easy) }
+                            Button("Bad question") { tutor.skip(.bad) }
+                            Button("Not now") { tutor.skip(.later) }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 28)
+                            .contentShape(Rectangle())
+                    }
                 }
                 TypstView(source: card.q, root: Store.tutor.appendingPathComponent(course.folder).path, width: width, size: 18)
             }
@@ -60,16 +73,6 @@ struct CardPage: View {
             if case .card? = tutor.sheet?.current, !tutor.reviewing(), !tutor.shelf().isEmpty {
                 Button("Slide") { tutor.page(-1) }.buttonStyle(Pill()).fixedSize().keyboardShortcut("[", modifiers: .command)
             }
-            Menu {
-                Button("Too easy") { tutor.skip(.easy) }
-                Button("Bad question") { tutor.skip(.bad) }
-                Button("Not now") { tutor.skip(.later) }
-            } label: {
-                Text("Skip")
-            }
-            .menuStyle(.button)
-            .buttonStyle(Pill())
-            .fixedSize()
             Button("Hand in") { tutor.handIn() }
                 .buttonStyle(Pill(primary: true))
                 .fixedSize()
