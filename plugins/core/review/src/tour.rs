@@ -15,6 +15,8 @@ pub struct Tour {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     #[serde(default)]
+    pub part: String,
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub file: String,
@@ -51,6 +53,18 @@ impl Step {
         let (_, ext) = name.rsplit_once('.')?;
         (!ext.is_empty()).then_some(ext)
     }
+}
+
+pub fn parts(steps: &[Step]) -> Vec<(String, std::ops::Range<usize>)> {
+    let mut parts: Vec<(String, std::ops::Range<usize>)> = vec![];
+    for (ix, step) in steps.iter().enumerate() {
+        let name = step.part.trim();
+        match parts.last_mut() {
+            Some((last, range)) if !name.is_empty() && last == name => range.end = ix + 1,
+            _ => parts.push((name.to_string(), ix..ix + 1)),
+        }
+    }
+    parts
 }
 
 pub fn answer(said: &str) -> Option<Tour> {

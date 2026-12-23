@@ -112,8 +112,11 @@ fn the_tour_is_read_from_its_json_and_code_is_shown_by_line() {
     assert_eq!((tour.steps[0].place(), tour.steps[0].lang()), ("src/token.rs:2–3".to_string(), Some("rs")));
     assert_eq!(tour::excerpt("a\nb\nc\nd", Some(2), Some(3)), (2, "b\nc".to_string(), false));
     assert_eq!(tour::excerpt("", Some(5), None), (1, String::new(), false));
-    let typst = code::numbered("x \"y\"", 7, &[7], Some("rs"));
+    let typst = code::numbered("x \"y\"", 7, &[7], Some("rs"), Some("/p/a.rs"));
     assert!(typst.contains("#let first = 7") && typst.contains("#let focus = (7, )") && typst.ends_with(r#"#raw(block: true, lang: "rs", "x \"y\"")"#));
+    assert!(typst.contains(r#"#let file = "/p/a.rs""#) && typst.contains("link("));
+    let diff = code::diff("--- a/a.rs\n+++ b/a.rs\n@@ -3,2 +10,3 @@ fn f\n a\n-b\n+c\n d", Some("rs"), Some("/p/a.rs"));
+    assert!(diff.contains("#let numbers = (none, 10, none, 11, 12, )"), "{diff}");
 }
 
 #[test]
@@ -147,4 +150,15 @@ fn a_line_ending_in_a_question_mark_is_asked_and_a_comment_can_be_asked_later() 
     assert!(!review.notes[1].asked);
     let later = review.update(Msg::Pressed("ask:1".into()), 0);
     assert!(review.notes[1].asked && run(&later).unwrap().contains("Rename it"));
+}
+
+#[test]
+fn steps_are_grouped_into_their_parts_in_order() {
+    let step = |part: &str| Step { part: part.into(), ..Step::default() };
+    let steps = [step("Data"), step("Data"), step(""), step(""), step("Flow"), step("Data")];
+    let names: Vec<(String, std::ops::Range<usize>)> = tour::parts(&steps);
+    assert_eq!(
+        names,
+        vec![("Data".into(), 0..2), ("".into(), 2..3), ("".into(), 3..4), ("Flow".into(), 4..5), ("Data".into(), 5..6)]
+    );
 }

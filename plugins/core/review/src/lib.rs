@@ -84,8 +84,8 @@ impl App for Review {
             description: "Open a guided code review in tau's Review session: a guide reads the code, then takes the user through it a step at a \
                           time in an order that makes sense, showing the code with notes and what to look for; at each step the user comments \
                           and asks the guide questions, and can hand the comments back to a chat. Use it whenever the user asks to review \
-                          code, a diff, uncommitted changes, a branch, a commit or a pull request, or to be walked through how some code \
-                          works, instead of reviewing it in the chat yourself; also offer it after you've made a large change."
+                          code, a diff, uncommitted changes, a branch, a commit or a pull request, instead of reviewing it in the chat \
+                          yourself; also offer it after you've made a large change. To be taught how code works, use `learn` instead."
                 .into(),
             input: json!({
                 "type": "object",
@@ -553,8 +553,28 @@ impl Review {
                 .child(text(marks.join(" ")).color(Color::Accent))
         };
         column = column.child(entry(0, "·".into(), "Overview".into()));
-        for (ix, step) in tour.steps.iter().enumerate() {
-            column = column.child(entry(ix + 1, (ix + 1).to_string(), step.title.clone()));
+        for (name, range) in tour::parts(&tour.steps) {
+            let here = range.contains(&self.at.wrapping_sub(1));
+            if !name.is_empty() {
+                let span = format!("{}–{}", range.start + 1, range.end);
+                column = column.child(
+                    div()
+                        .row()
+                        .gap(8)
+                        .pad(8, 4)
+                        .round(4)
+                        .hover(Color::Background)
+                        .press(format!("go:{}", range.start + 1))
+                        .child(text(name).bold().grow().color(if here { Color::Foreground } else { Color::Muted }))
+                        .child(text(span).color(Color::Dim)),
+                );
+                if !here {
+                    continue;
+                }
+            }
+            for ix in range {
+                column = column.child(entry(ix + 1, (ix + 1).to_string(), tour.steps[ix].title.clone()));
+            }
         }
         column.child(entry(self.end(), "✓".into(), "Your review".into())).into()
     }
@@ -642,7 +662,9 @@ impl Review {
     fn code(&self, step: &Step) -> Node {
         let frame = div().border(Color::Border).round(6).pad(12, 10);
         if let Some(diff) = step.diffed() {
-            return frame.child(Node::Typst { source: code::diff(diff, step.lang()), whole: true }).into();
+            let one_file = diff.lines().filter(|line| line.starts_with("+++ ")).count() <= 1 && !step.file.trim().is_empty();
+            let path = one_file.then(|| self.path(&step.file));
+            return frame.child(Node::Typst { source: code::diff(diff, step.lang(), path.as_deref()), whole: true }).into();
         }
         if step.file.trim().is_empty() {
             return div().into();
@@ -652,7 +674,7 @@ impl Review {
             Some(Err(why)) => text(format!("Couldn't read {}: {why}", step.file)).color(Color::Danger).into(),
             Some(Ok(file)) => {
                 let (first, lines, cut) = tour::excerpt(file, step.from, step.to);
-                let typeset = Node::Typst { source: code::numbered(&lines, first, &step.focus, step.lang()), whole: true };
+                let typeset = Node::Typst { source: code::numbered(&lines, first, &step.focus, step.lang(), Some(&self.path(&step.file))), whole: true };
                 if cut {
                     return frame.gap(6).child(typeset).child(text("⋯ cut here: ask the guide for the rest").size(size::SMALL).color(Color::Dim)).into();
                 }
