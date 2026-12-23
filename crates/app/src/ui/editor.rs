@@ -33,6 +33,12 @@ pub enum EditorEvent {
     Selected(Range<usize>),
     /// One of the keys its owner takes.
     Key(String),
+    /// ⌘-click went to where something's defined, in another file: line from 0, UTF-16 units along.
+    Open {
+        path: String,
+        line: usize,
+        character: usize,
+    },
 }
 
 /// What a key does.
@@ -352,11 +358,24 @@ pub struct Editor {
     room: Pixels,
     keys: Vec<(Keystroke, Act)>,
     marks: Vec<Mark>,
+    highlighter: crate::syntax::Highlighter,
     told: Range<usize>,
+    served: Option<std::path::PathBuf>,
+    sent: u64,
+    sending: Option<gpui::Task<()>>,
+    problems: Vec<super::code::Problem>,
     _intercepting: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if let Some(path) = &self.served {
+            tau_host::lsp::release(path);
+        }
+    }
+}
 
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -408,7 +427,12 @@ impl Editor {
             room: px(0.),
             keys: KEYS.iter().filter_map(|(name, act)| Some((Keystroke::parse(name).ok()?, *act))).collect(),
             marks: vec![],
+            highlighter: crate::syntax::Highlighter::default(),
             told: 0..0,
+            served: None,
+            sent: 0,
+            sending: None,
+            problems: vec![],
             _intercepting: intercepting,
         };
         editor.set_look(look, cx);
@@ -421,6 +445,7 @@ impl Editor {
 
     pub fn set_look(&mut self, look: tau_protocol::Editor, cx: &mut Context<Self>) {
         if self.look != look {
+            self.served = super::code::served(look.language.as_deref(), look.code);
             self.look = look;
             cx.notify();
         }
@@ -599,6 +624,7 @@ impl Editor {
         let at = range.start + text.len();
         (self.selected, self.reversed, self.marked, self.goal, self.reveal) = (at..at, false, None, None, true);
         cx.emit(EditorEvent::Edited { from: range.start, to: range.end, text: text.to_string() });
+        crate::hover::clear();
         self.told(cx);
     }
 
@@ -734,6 +760,9 @@ impl Editor {
         let Some(origin) = self.laid.as_ref().map(|laid| laid.origin) else { return };
         let at = self.index_at(event.position - origin);
         self.goal = None;
+        if event.modifiers.platform && self.served.is_some() {
+            return self.definition(at, cx);
+        }
         if event.modifiers.shift {
             self.dragging = Some((Grain::Char, at..at));
             return self.select_to(at, cx);
@@ -758,7 +787,10 @@ impl Editor {
         }
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging.is_none() {
+            return self.hover(event.position, window, cx);
+        }
         let (Some((grain, first)), Some(origin)) = (self.dragging.clone(), self.laid.as_ref().map(|laid| laid.origin)) else { return };
         let here = self.grain(grain, self.index_at(event.position - origin));
         self.reversed = here.start < first.start;
@@ -769,6 +801,86 @@ impl Editor {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.dragging = None;
+    }
+
+    fn hover_id(&self, cx: &Context<Self>) -> u64 {
+        u64::MAX / 4 + cx.entity_id().as_u64()
+    }
+
+    /// What the word under the mouse is, as its server says.
+    fn hover(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.hover_id(cx);
+        let found = (|| {
+            let path = self.served.as_ref()?;
+            let laid = self.laid.as_ref()?;
+            let at = laid.index_at(position - laid.origin);
+            let word = super::word_at(&self.text, at);
+            let ident = |c: char| c.is_alphanumeric() || c == '_';
+            (!word.is_empty() && self.text[word.clone()].chars().all(ident)).then_some(())?;
+            let (start, height) = laid.position(word.start)?;
+            let (end, _) = laid.position(word.end)?;
+            let right = if end.y == start.y { end.x } else { start.x + height };
+            let hovered = Bounds::from_corners(laid.origin + start, laid.origin + point(right, start.y + height));
+            hovered.contains(&position).then_some(())?;
+            let (line, column, _) = super::code::place(&self.text, word.start);
+            let target = crate::hover::Target { path: path.to_string_lossy().into_owned(), line: line + 1, column, word: self.text[word].to_string(), lang: None };
+            Some((target, hovered))
+        })();
+        crate::hover::over(id, found, window, cx);
+    }
+
+    /// Where what's at `at` is defined: gone to here, or told, to open, if it's in another file.
+    fn definition(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.served.clone() else { return };
+        let (line, _, character) = super::code::place(&self.text, at);
+        let (send, answer) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(tau_host::lsp::definition(&path, line, character));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some((file, line, character)))) = answer.await else { return };
+            this.update(cx, |editor, cx| {
+                if editor.served.as_ref() == Some(&file) {
+                    let at = super::code::offset(&editor.text, line, character);
+                    editor.select(at, at, cx);
+                } else {
+                    cx.emit(EditorEvent::Open { path: file.to_string_lossy().into_owned(), line, character });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Its text to its server, once typing pauses; what the server found, as it is now.
+    fn keep_server(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.served.clone() else {
+            self.problems.clear();
+            return;
+        };
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (&path, &self.text).hash(&mut hasher);
+            hasher.finish()
+        };
+        if hash != self.sent {
+            let first = self.sent == 0;
+            self.sent = hash;
+            let wait = if first { std::time::Duration::ZERO } else { std::time::Duration::from_millis(250) };
+            let path = path.clone();
+            self.sending = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |editor, _| super::code::send(&path, editor.text.clone())).ok();
+            }));
+        }
+        self.problems = super::code::problems(&path, &self.text);
+    }
+
+    /// What's wrong where the cursor is, if the server says something is.
+    fn problem_here(&self) -> Option<&super::code::Problem> {
+        let at = self.cursor();
+        self.problems.iter().filter(|problem| problem.range.start <= at && at <= problem.range.end).min_by_key(|problem| (!problem.error, problem.range.len()))
     }
 }
 
@@ -848,9 +960,14 @@ impl EntityInputHandler for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_server(cx);
+        let id = self.hover_id(cx);
+        let said = self.problem_here().map(|problem| (problem.error, problem.message.clone()));
         let theme = theme(cx);
-        let font = self.look.font.clone().map_or_else(|| theme.ui_font.clone(), SharedString::from);
+        let plain = if self.look.code { theme.mono_font.clone() } else { theme.ui_font.clone() };
+        let font = self.look.font.clone().map_or(plain, SharedString::from);
         div()
+            .id("editor-frame")
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -862,8 +979,33 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(move |hovered, window, cx| {
+                if !hovered {
+                    crate::hover::over(id, None, window, cx);
+                }
+            })
             .child(div().id("editor").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(EditorElement { editor: cx.entity() }))
             .child(super::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
+            .children(said.map(|(error, message)| {
+                let shown: String = message.lines().take(6).collect::<Vec<_>>().join("\n");
+                div()
+                    .absolute()
+                    .bottom(px(8.))
+                    .right(px(16.))
+                    .max_w(relative(0.7))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if error { theme.danger } else { crate::nodes::color(Color::Warning, theme) })
+                    .bg(theme.surface)
+                    .shadow_md()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(crate::zoom::px(13.))
+                    .line_height(crate::zoom::px(18.))
+                    .text_color(theme.foreground)
+                    .child(shown)
+            }))
     }
 }
 
@@ -884,6 +1026,18 @@ struct Prepainted {
     origin: Point<Pixels>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    numbers: Vec<(Point<Pixels>, gpui::ShapedLine, Pixels)>,
+    current: Option<PaintQuad>,
+}
+
+fn gutter(editor: &Editor, window: &Window) -> Pixels {
+    if !editor.look.code {
+        return px(0.);
+    }
+    let digits = (editor.text.matches('\n').count() + 1).to_string().len().max(2);
+    let font = window.text_style().font();
+    let advance = window.text_system().advance(window.text_system().resolve_font(&font), editor.size(), '0').map_or(editor.size() * 0.6, |advance| advance.width);
+    advance * (digits + 2) as f32
 }
 
 /// What a line's text is shown in: the editor's own, as styled.
@@ -1016,7 +1170,8 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
                     let spaces = (room / base.space).ceil().max(1.) as usize;
                     let kept = "\u{a0}".repeat(spaces);
                     pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: kept.len(), kind: Kind::Shown });
-                    let display = source.strip_prefix('$').and_then(|inner| inner.strip_suffix('$')).is_some_and(|inner| inner.starts_with(char::is_whitespace) && inner.ends_with(char::is_whitespace));
+                    let display = text[mark.from..].strip_prefix('$').is_some_and(|inner| inner.starts_with(char::is_whitespace))
+                        && source.strip_suffix('$').is_some_and(|inner| inner.ends_with(char::is_whitespace));
                     let alone = text[start..mark.from].trim().is_empty() && text[mark.to..end].trim().is_empty();
                     pictures.push(Picture { at: shown.len(), room: base.space * spaces as f32, page, centred: display && alone });
                     runs.push(base.run(kept.len(), &Style::default(), theme));
@@ -1130,10 +1285,12 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Rc<Vec<Plan>>) {
+        let syntax = self.editor.update(cx, |editor, _| editor.highlighter.marks(&editor.text, editor.look.language.as_deref()));
         let editor = self.editor.read(cx);
         let theme = theme(cx);
         let style = window.text_style();
         let scale = editor.scale();
+        let inset = gutter(editor, window);
         let font = style.font();
         let space = window.text_system().advance(window.text_system().resolve_font(&font), editor.size(), '\u{a0}').map_or(px(0.), |advance| advance.width);
         let base = Base {
@@ -1146,7 +1303,13 @@ impl Element for EditorElement {
             space,
             dpi: window.scale_factor(),
         };
-        let plans = Rc::new(plan(&editor.text, &editor.marks, editor.marked.as_ref(), &base, theme));
+        let problems = editor.problems.iter().map(|problem| Mark {
+            from: problem.range.start,
+            to: problem.range.end,
+            look: Look::Style(Style { underline: Some(if problem.error { Color::Danger } else { Color::Warning }), wavy: true, ..Style::default() }),
+        });
+        let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).cloned().chain(problems).collect();
+        let plans = Rc::new(plan(&editor.text, &marks, editor.marked.as_ref(), &base, theme));
         let (measured, look) = (plans.clone(), editor.look.width);
         let line_height = base.line_height;
         let mut layout_style = gpui::Style::default();
@@ -1157,7 +1320,7 @@ impl Element for EditorElement {
                 _ => None,
             });
             let Some(width) = width else { return size(px(0.), line_height) };
-            let (column, _) = column(look, scale, width);
+            let column = column(look, scale, width).0 - inset;
             let height = shape(&measured, column, window).last().map_or(line_height, |line| line.top + line.height());
             size(width, height + pad().y * 2. + line_height * MARGIN_LINES)
         });
@@ -1175,7 +1338,9 @@ impl Element for EditorElement {
     ) -> Prepainted {
         let editor = self.editor.read(cx);
         let theme = theme(cx);
+        let inset = gutter(editor, window);
         let (width, left) = column(editor.look.width, editor.scale(), bounds.size.width);
+        let (width, left) = (width - inset, left + inset);
         let room = bounds.size.width - pad().x * 2.;
         if editor.look.page.is_some() && editor.room != room {
             window.request_animation_frame();
@@ -1225,7 +1390,29 @@ impl Element for EditorElement {
                 window.request_animation_frame();
             }
         }
-        Prepainted { lines: laid.lines, origin, cursor, selection }
+        let (mut numbers, mut current) = (vec![], None);
+        if editor.look.code {
+            let at = editor.cursor();
+            let font = window.text_style().font();
+            let mut number = 1 + editor.text[..laid.lines.first().map_or(0, |line| line.start)].matches('\n').count();
+            let mut last = laid.lines.first().map_or(0, |line| line.start);
+            for line in &laid.lines {
+                number += editor.text[last..line.start].matches('\n').count();
+                last = line.start;
+                let here = line.start <= at && at <= line.end;
+                if here {
+                    let top = origin.y + line.top;
+                    current = Some(fill(Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), top + line.height())), theme.active_line));
+                }
+                let label: SharedString = number.to_string().into();
+                let color = if here { theme.accent } else { theme.dim };
+                let run = TextRun { len: label.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+                let shaped = window.text_system().shape_line(label, editor.size(), &[run], None);
+                let x = origin.x - inset + (inset - editor.size()) - shaped.width;
+                numbers.push((point(x, origin.y + line.top), shaped, line.line_height));
+            }
+        }
+        Prepainted { lines: laid.lines, origin, cursor, selection, numbers, current }
     }
 
     fn paint(
@@ -1249,6 +1436,14 @@ impl Element for EditorElement {
             let y = prepainted.origin.y + line.top;
             !(y + line.height() < shown.top() || y > shown.bottom())
         };
+        if let Some(current) = prepainted.current.take() {
+            window.paint_quad(current);
+        }
+        for (at, number, height) in prepainted.numbers.drain(..) {
+            if !(at.y + height < shown.top() || at.y > shown.bottom()) {
+                number.paint(at, height, window, cx).ok();
+            }
+        }
         for line in prepainted.lines.iter().filter(|line| visible(line)) {
             let at = point(prepainted.origin.x, prepainted.origin.y + line.top);
             line.paint(at, true, window, cx);

@@ -86,6 +86,12 @@ impl Tau {
             let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
                 let field = id.clone();
                 let event = match event.clone() {
+                    EditorEvent::Open { path, line, character } => {
+                        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+                        let props = serde_json::json!({ "path": path, "at": { "line": line, "character": character, "n": n }, "show": true });
+                        let root = this.tree.root();
+                        return this.tell(root, Msg::Start { plugin: "editor".into(), props }, window, cx);
+                    }
                     EditorEvent::Edited { from, to, text } => Msg::Edited { field, from, to, text },
                     EditorEvent::Selected(range) => Msg::Selected { field, from: range.start, to: range.end },
                     EditorEvent::Key(keys) => Msg::Key { field: Some(field), key: Key::Shortcut(keys) },

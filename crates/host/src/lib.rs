@@ -8,6 +8,7 @@
 //! - [`tools`]: read, write, edit, bash, jobs, and the plugins': the tools, whichever model runs
 //! - [`plugins`]: WebAssembly plugins, with tools of their own
 //! - [`jobs`]: background jobs
+//! - [`lsp`]: language servers, for what a word in code is
 //! - [`agents`]: a session's agents, each turn on a thread of its own
 //! - [`session`]: saved conversations
 //! - [`tree`]: the tree of plugin instances, kept as their plugins say they are
@@ -20,6 +21,7 @@ pub mod api;
 pub mod agents;
 pub mod inbox;
 pub mod jobs;
+pub mod lsp;
 pub mod mac;
 pub mod openai;
 pub mod plugins;

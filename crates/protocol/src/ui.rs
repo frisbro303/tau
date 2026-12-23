@@ -335,6 +335,10 @@ pub struct Editor {
     /// what they'd do.
     #[serde(default)]
     pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub code: bool,
 }
 
 /// How part of an editor's text looks.

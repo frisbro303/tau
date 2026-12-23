@@ -212,17 +212,39 @@ impl Manager {
                 self.offered = offered;
                 self.start_background();
             }
-            Msg::Start { plugin, props } => {
+            Msg::Start { plugin, mut props } => {
+                let show = props.as_object_mut().and_then(|props| props.remove("show")) == Some(Value::Bool(true));
+                let without_at = |props: &Value| {
+                    let mut props = props.clone();
+                    props.as_object_mut().map(|props| props.remove("at"));
+                    props
+                };
+                let wanted = without_at(&props);
+                let same = self.sessions.iter_mut().find(|session| show && session.plugin == plugin && without_at(&session.props) == wanted && self.order.contains(&session.id));
+                if let Some(session) = same {
+                    if props.get("at").is_some() {
+                        session.props = props;
+                    }
+                    let id = session.id.clone();
+                    return self.show(&id);
+                }
                 let one = self.offered.iter().any(|offered| offered.one && offered.plugin == plugin);
                 let had = self.sessions.iter_mut().find(|session| session.plugin == plugin || self.open.iter().any(|o| o.id == session.id && o.plugin == plugin));
                 if let Some(session) = had.filter(|_| one) {
                     session.props = props;
+                    let id = session.id.clone();
+                    if show {
+                        self.show(&id);
+                    }
                     return;
                 }
                 self.made += 1;
                 let id = format!("s{}", self.made);
                 self.sessions.push(Session { id: id.clone(), plugin, session: None, props });
-                self.order.insert(self.order.len().min(1), id);
+                self.order.insert(self.order.len().min(1), id.clone());
+                if show {
+                    self.show(&id);
+                }
             }
             Msg::Pressed(what) => {
                 if what == "relaunch" {
@@ -716,6 +738,32 @@ mod tests {
         let started = m.view().children.into_iter().find(|child| child.plugin == "editor").unwrap();
         assert_eq!(started.props, json!({ "path": "/a.typ" }));
         assert_eq!((shown(&m), m.order.clone()), (Some("s1".into()), vec!["s1".to_string(), started.id]));
+    }
+
+    #[test]
+    fn a_session_asked_to_be_shown_is_gone_to_and_one_open_on_the_same_is_not_made_again() {
+        let mut m = with(&["a"]);
+        m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.rs", "show": true }) }, 0);
+        let editor = shown(&m).unwrap();
+        assert_ne!(editor, "s1");
+        assert_eq!(m.view().children.iter().find(|child| child.id == editor).unwrap().props, json!({ "path": "/a.rs" }));
+        m.update(Msg::Child { id: editor.clone(), body: Message::Close }, 0);
+        m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/b.rs" }) }, 0);
+        m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/b.rs", "show": true }) }, 0);
+        let editors = m.view().children.iter().filter(|child| child.plugin == "editor").count();
+        assert_eq!(editors, 1, "the closed one is gone, and /b.rs is opened once");
+    }
+
+    #[test]
+    fn going_to_a_place_in_a_file_already_open_tells_its_session_where() {
+        let mut m = with(&["a"]);
+        m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.rs", "show": true }) }, 0);
+        let editor = shown(&m).unwrap();
+        let at = json!({ "path": "/a.rs", "at": { "line": 3, "character": 4, "n": 1 }, "show": true });
+        m.update(Msg::Start { plugin: "editor".into(), props: at }, 0);
+        let editors: Vec<_> = m.view().children.into_iter().filter(|child| child.plugin == "editor").collect();
+        assert_eq!(editors.len(), 1);
+        assert_eq!((editors[0].id.clone(), editors[0].props["at"]["line"].clone()), (editor, json!(3)));
     }
 
     #[test]

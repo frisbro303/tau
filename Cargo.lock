@@ -6675,6 +6675,7 @@ dependencies = [
  "tau-host",
  "tau-protocol",
  "tau-sdk",
+ "two-face",
  "typst",
  "typst-assets",
  "typst-ide",

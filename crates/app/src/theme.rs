@@ -23,6 +23,7 @@ pub struct Theme {
     pub danger: Hsla,
     pub cursor_insert: Hsla,
     pub selection: Hsla,
+    pub active_line: Hsla,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
     /// Behind code blocks and inline code.
@@ -65,6 +66,7 @@ pub fn dark() -> Theme {
         danger: c(0xeb7f80),
         cursor_insert: c(0xa798d7),
         selection: c(0x213b49),
+        active_line: c(0x262a31),
         code_bg: c(0x282c34),
         heading: c(0xdee0e1),
         link: c(0x6aadd0),
@@ -91,6 +93,7 @@ fn light() -> Theme {
         danger: c(0xcd1338),
         cursor_insert: c(0x7556bb),
         selection: c(0xdfe7ec),
+        active_line: c(0xe8e7e7),
         code_bg: c(0xf7f6f6),
         heading: c(0x3b3f41),
         link: c(0x2f7899),

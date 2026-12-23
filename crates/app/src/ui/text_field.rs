@@ -1,8 +1,8 @@
-//! A one-paragraph text field, for prompts: the `:` line, asking the model, and
-//! naming files. It takes the font of where it's placed, wraps at its width
-//! (growing a line at a time, or scrolling to the cursor where its height is
-//! fixed), and tells its owner about Enter, Esc, ↑/↓ and Tab through
-//! [`TextFieldEvent`]s.
+//! A text field, for prompts: the `:` line, asking the model, and naming files.
+//! It takes the font of where it's placed, wraps at its width (growing a line at a
+//! time, or scrolling to the cursor where its height is fixed), and tells its owner
+//! about Enter, Esc, ↑/↓ and Tab through [`TextFieldEvent`]s. Shift-Enter starts a
+//! new line; ↑/↓ move between its lines, and past the first or last go to its owner.
 //!
 //! What's pasted long (more than a few lines, or a lot of text) shows as a marker,
 //! `[pasted 33 lines]`, so the field stays small; [`TextField::expanded`] is the text
@@ -45,6 +45,9 @@ actions!(
         SubmitNow,
         SubmitLater,
         Cancel,
+        Newline,
+        SelectUp,
+        SelectDown,
         Up,
         Down,
         FastUp,
@@ -85,6 +88,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Submit, ctx),
         KeyBinding::new("cmd-enter", SubmitNow, ctx),
         KeyBinding::new("alt-enter", SubmitLater, ctx),
+        KeyBinding::new("shift-enter", Newline, ctx),
+        KeyBinding::new("shift-up", SelectUp, ctx),
+        KeyBinding::new("shift-down", SelectDown, ctx),
         KeyBinding::new("escape", Cancel, ctx),
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
@@ -126,8 +132,8 @@ pub struct TextField {
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
-    /// As last drawn: the text's lines, where its top left was, and how tall a line is.
-    last_layout: Option<(WrappedLine, Point<Pixels>, Pixels)>,
+    /// As last drawn: the text's lines, and where their top left was.
+    last_layout: Option<(Lines, Point<Pixels>)>,
     selecting: bool,
     word_picked: Option<Range<usize>>,
     /// What long pastes are shown as, and what they were.
@@ -189,7 +195,7 @@ impl TextField {
 
     /// `text` as it's put in: as it is, or if it's long, a marker for it.
     fn shown(&mut self, text: &str) -> String {
-        let Some(size) = long(text) else { return text.replace('\n', " ") };
+        let Some(size) = long(text) else { return text.replace("\r\n", "\n") };
         // Two of the same size: told apart.
         let same = self.pastes.iter().filter(|(marker, _)| marker.starts_with(&format!("[pasted {size}"))).count();
         let marker = if same == 0 { format!("[pasted {size}]") } else { format!("[pasted {size} #{}]", same + 1) };
@@ -363,17 +369,30 @@ impl TextField {
     }
 
     fn index_for_mouse(&self, position: Point<Pixels>) -> usize {
-        let Some((line, origin, line_height)) = self.last_layout.as_ref().filter(|_| !self.text.is_empty()) else { return 0 };
-        let rows = line.wrap_boundaries().len() + 1;
-        let local = position - *origin;
-        let local = point(local.x.max(px(0.)), local.y.clamp(px(0.), *line_height * rows as f32 - px(1.)));
-        line.closest_index_for_position(local, *line_height).unwrap_or_else(|at| at).min(self.text.len())
+        let Some((lines, origin)) = self.last_layout.as_ref().filter(|_| !self.text.is_empty()) else { return 0 };
+        lines.closest(position - *origin).min(self.text.len())
     }
 
     /// Where byte `at` is drawn, as of the last time: the top of its line.
     fn position_of(&self, at: usize) -> Option<Point<Pixels>> {
-        let (line, origin, line_height) = self.last_layout.as_ref()?;
-        Some(*origin + line.position_for_index(at, *line_height)?)
+        let (lines, origin) = self.last_layout.as_ref()?;
+        Some(*origin + lines.position(at)?)
+    }
+
+    /// The cursor a row up or down, if there's a row there; else the owner's told.
+    fn row(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
+        let at = self.cursor();
+        let moved = self.last_layout.as_ref().filter(|_| !self.text.is_empty()).and_then(|(lines, _)| {
+            let here = lines.position(at)?;
+            let y = if down { here.y + lines.line_height * 1.5 } else { here.y - lines.line_height * 0.5 };
+            (y >= px(0.) && y < lines.height()).then(|| lines.closest(point(here.x, y)).min(self.text.len()))
+        });
+        match (moved, select) {
+            (Some(to), true) => self.select_to(to, cx),
+            (Some(to), false) => self.move_to(to, cx),
+            (None, true) => self.select_to(if down { self.text.len() } else { 0 }, cx),
+            (None, false) => cx.emit(if down { TextFieldEvent::Down } else { TextFieldEvent::Up }),
+        }
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -448,14 +467,14 @@ impl EntityInputHandler for TextField {
 
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range);
-        let line_height = self.last_layout.as_ref()?.2;
+        let line_height = self.last_layout.as_ref()?.0.line_height;
         let (from, to) = (self.position_of(range.start)?, self.position_of(range.end)?);
         Some(Bounds::from_corners(from, point(if to.y > from.y { from.x } else { to.x }, from.y + line_height)))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        let (line, origin, line_height) = self.last_layout.as_ref()?;
-        let index = line.index_for_position(point - *origin, *line_height).ok()?;
+        let (lines, origin) = self.last_layout.as_ref()?;
+        let index = lines.index(point - *origin)?;
         Some(self.offset_to_utf16(index))
     }
 }
@@ -493,8 +512,11 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &SubmitNow, _, cx| cx.emit(TextFieldEvent::SubmitNow)))
             .on_action(cx.listener(|_, _: &SubmitLater, _, cx| cx.emit(TextFieldEvent::SubmitLater)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(TextFieldEvent::Cancel)))
-            .on_action(cx.listener(|_, _: &Up, _, cx| cx.emit(TextFieldEvent::Up)))
-            .on_action(cx.listener(|_, _: &Down, _, cx| cx.emit(TextFieldEvent::Down)))
+            .on_action(cx.listener(|f, _: &Newline, _, cx| f.type_in("\n", cx)))
+            .on_action(cx.listener(|f, _: &Up, _, cx| f.row(false, false, cx)))
+            .on_action(cx.listener(|f, _: &SelectUp, _, cx| f.row(false, true, cx)))
+            .on_action(cx.listener(|f, _: &SelectDown, _, cx| f.row(true, true, cx)))
+            .on_action(cx.listener(|f, _: &Down, _, cx| f.row(true, false, cx)))
             .on_action(cx.listener(|_, _: &FastUp, _, cx| cx.emit(TextFieldEvent::FastUp)))
             .on_action(cx.listener(|_, _: &FastDown, _, cx| cx.emit(TextFieldEvent::FastDown)))
             .on_action(cx.listener(|_, _: &Complete, _, cx| cx.emit(TextFieldEvent::Complete)))
@@ -512,8 +534,69 @@ struct TextFieldElement {
     field: Entity<TextField>,
 }
 
+/// The text's lines (one per paragraph, each wrapped), each with where it starts in the text
+/// and how far down it's drawn.
+#[derive(Clone)]
+struct Lines {
+    lines: Vec<(usize, WrappedLine, Pixels)>,
+    line_height: Pixels,
+}
+
+impl Lines {
+    fn new(shaped: impl IntoIterator<Item = WrappedLine>, line_height: Pixels) -> Self {
+        let (mut start, mut y, mut lines) = (0, px(0.), vec![]);
+        for line in shaped {
+            let (len, rows) = (line.len(), line.wrap_boundaries().len() + 1);
+            lines.push((start, line, y));
+            start += len + 1;
+            y += line_height * rows as f32;
+        }
+        Self { lines, line_height }
+    }
+
+    fn rows(&self) -> usize {
+        self.lines.iter().map(|(_, line, _)| line.wrap_boundaries().len() + 1).sum::<usize>().max(1)
+    }
+
+    fn height(&self) -> Pixels {
+        self.line_height * self.rows() as f32
+    }
+
+    fn ascent_descent(&self) -> Pixels {
+        self.lines.first().map_or(px(0.), |(_, line, _)| line.unwrapped_layout.ascent + line.unwrapped_layout.descent)
+    }
+
+    /// The line `at` is in.
+    fn holding(&self, at: usize) -> Option<&(usize, WrappedLine, Pixels)> {
+        self.lines.iter().rev().find(|(start, _, _)| *start <= at)
+    }
+
+    /// The line drawn at height `y`, the first or last past them.
+    fn at_height(&self, y: Pixels) -> Option<&(usize, WrappedLine, Pixels)> {
+        self.lines.iter().rev().find(|(_, _, top)| *top <= y).or(self.lines.first())
+    }
+
+    fn position(&self, at: usize) -> Option<Point<Pixels>> {
+        let (start, line, y) = self.holding(at)?;
+        Some(line.position_for_index(at - start, self.line_height)? + point(px(0.), *y))
+    }
+
+    fn closest(&self, local: Point<Pixels>) -> usize {
+        let local = point(local.x.max(px(0.)), local.y.clamp(px(0.), self.height() - px(1.)));
+        let Some((start, line, y)) = self.at_height(local.y) else { return 0 };
+        let rows = line.wrap_boundaries().len() + 1;
+        let inside = point(local.x, (local.y - *y).min(self.line_height * rows as f32 - px(1.)));
+        start + line.closest_index_for_position(inside, self.line_height).unwrap_or_else(|at| at)
+    }
+
+    fn index(&self, local: Point<Pixels>) -> Option<usize> {
+        let (start, line, y) = self.at_height(local.y)?;
+        Some(start + line.index_for_position(local - point(px(0.), *y), self.line_height).ok()?)
+    }
+}
+
 struct Prepainted {
-    line: WrappedLine,
+    lines: Lines,
     /// Where the first line is drawn: up from the top, to keep the cursor in a short field.
     origin: Point<Pixels>,
     cursor: Option<PaintQuad>,
@@ -528,12 +611,12 @@ impl IntoElement for TextFieldElement {
     }
 }
 
-/// What the field shows, in what runs: its text (newlines as spaces, so
-/// it's one paragraph) or the placeholder, with what's being composed underlined.
+/// What the field shows, in what runs: its text or the placeholder, with what's being
+/// composed underlined.
 fn shown(field: &TextField, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>, Pixels) {
     let style = window.text_style();
     let (shown, color) =
-        if field.text.is_empty() { (field.placeholder.clone(), theme(cx).muted_foreground) } else { (field.text.replace('\n', " ").into(), style.color) };
+        if field.text.is_empty() { (field.placeholder.clone(), theme(cx).muted_foreground) } else { (field.text.clone().into(), style.color) };
     let run = TextRun { len: shown.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
     let runs = match field.marked.as_ref().filter(|_| !field.text.is_empty()) {
         Some(marked) => [
@@ -549,8 +632,8 @@ fn shown(field: &TextField, window: &Window, cx: &App) -> (SharedString, Vec<Tex
     (shown, runs, style.font_size.to_pixels(window.rem_size()))
 }
 
-fn shape(shown: SharedString, runs: &[TextRun], font_size: Pixels, width: Pixels, window: &Window) -> WrappedLine {
-    window.text_system().shape_text(shown, font_size, runs, Some(width), None).ok().and_then(|lines| lines.into_iter().next()).unwrap_or_default()
+fn shape(shown: SharedString, runs: &[TextRun], font_size: Pixels, width: Pixels, line_height: Pixels, window: &Window) -> Lines {
+    Lines::new(window.text_system().shape_text(shown, font_size, runs, Some(width), None).ok().into_iter().flatten(), line_height)
 }
 
 impl Element for TextFieldElement {
@@ -575,7 +658,7 @@ impl Element for TextFieldElement {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let rows = width.map_or(1, |width| shape(shown.clone(), &runs, font_size, width, window).wrap_boundaries().len() + 1);
+            let rows = width.map_or(1, |width| shape(shown.clone(), &runs, font_size, width, line_height, window).rows());
             let height = line_height * rows as f32;
             // Where its height is fixed, it scrolls instead.
             let room = match available.height {
@@ -600,13 +683,13 @@ impl Element for TextFieldElement {
         let theme = theme(cx);
         let line_height = window.line_height();
         let (shown, runs, font_size) = shown(field, window, cx);
-        let line = shape(shown, &runs, font_size, bounds.size.width, window);
-        let at = |index: usize| line.position_for_index(index, line_height).unwrap_or_default();
+        let lines = shape(shown, &runs, font_size, bounds.size.width, line_height, window);
+        let at = |index: usize| lines.position(index).unwrap_or_default();
         let cursor = if field.text.is_empty() { point(px(0.), px(0.)) } else { at(field.cursor()) };
         let scroll = (cursor.y + line_height - bounds.size.height).max(px(0.));
         let origin = bounds.origin - point(px(0.), scroll);
         let (cursor, selection) = if field.selected.is_empty() {
-            let glyphs = line.unwrapped_layout.ascent + line.unwrapped_layout.descent;
+            let glyphs = lines.ascent_descent();
             let height = if glyphs > px(0.) { glyphs } else { font_size * 1.2 }.min(line_height);
             let caret = point(cursor.x, cursor.y + (line_height - height) / 2.);
             (Some(fill(Bounds::new(origin + caret, size(px(2.), height)), theme.cursor_insert)), vec![])
@@ -621,7 +704,7 @@ impl Element for TextFieldElement {
             });
             (None, quads.collect())
         };
-        Prepainted { line, origin, cursor, selection }
+        Prepainted { lines, origin, cursor, selection }
     }
 
     fn paint(
@@ -641,14 +724,16 @@ impl Element for TextFieldElement {
             for quad in prepainted.selection.drain(..) {
                 window.paint_quad(quad);
             }
-            prepainted.line.paint(prepainted.origin, line_height, TextAlign::Left, None, window, cx).ok();
+            for (_, line, y) in &prepainted.lines.lines {
+                line.paint(prepainted.origin + point(px(0.), *y), line_height, TextAlign::Left, None, window, cx).ok();
+            }
             if focus.is_focused(window)
                 && let Some(cursor) = prepainted.cursor.take()
             {
                 window.paint_quad(cursor);
             }
         });
-        let layout = (prepainted.line.clone(), prepainted.origin, line_height);
+        let layout = (prepainted.lines.clone(), prepainted.origin);
         self.field.update(cx, |field, _| field.last_layout = Some(layout));
     }
 }

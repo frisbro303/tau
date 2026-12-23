@@ -11,10 +11,12 @@
 //! - [`zoom`]: everything bigger or smaller
 
 mod graph;
+mod hover;
 mod nodes;
 mod packages;
 mod pick;
 mod screen;
+mod syntax;
 mod theme;
 mod transcript;
 mod typeset;
@@ -51,6 +53,7 @@ fn main() {
         zoom::load();
         keymap(cx, &[]);
         screen::intercept(cx);
+        ui::code::listen(cx);
         cx.on_action(|_: &Quit, cx| {
             cx.quit();
         });
