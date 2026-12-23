@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-app="$PWD/target/release/Tau.app"
+app="${TAU_APPS:-/Applications}/Tau.app"
+[ -d "$app" ] || app="$PWD/target/release/Tau.app"
 asked="$HOME/.tau/relaunch"
-[ -x "$app/Contents/MacOS/tau" ] && [ -f "$app/Contents/Info.plist" ] || { echo "$app isn't whole: run script/bundle" >&2; exit 1; }
+[ -x "$app/Contents/MacOS/tau" ] && [ -f "$app/Contents/Info.plist" ] || { echo "$app isn't whole: run script/install" >&2; exit 1; }
 
 if ! pgrep -a -x tau >/dev/null; then
     rm -f "$asked"

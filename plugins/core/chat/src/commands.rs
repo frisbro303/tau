@@ -7,8 +7,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("plugins", "List the plugins, their tools, and what they may do"),
 ];
 
-pub fn actions(models: &[Model], current: &str) -> Vec<Action> {
+pub fn actions(models: &[Model], current: &str, manual: bool, reads_pass: bool) -> Vec<Action> {
     let mut all: Vec<Action> = COMMANDS.iter().map(|(id, name)| Action { id: id.to_string(), name: name.to_string(), about: String::new() }).collect();
+    let mode = if manual { "Leave manual mode: run tools without asking" } else { "Manual mode: ask before each tool call" };
+    all.push(Action { id: "manual".into(), name: mode.into(), about: String::new() });
+    if manual {
+        let reads = if reads_pass { "Manual mode: ask before reads too" } else { "Manual mode: let reads pass without asking" };
+        all.push(Action { id: "reads".into(), name: reads.into(), about: "read, web search, skills, mail, calendar".into() });
+    }
     all.extend(models.iter().filter(|model| model.full() != current && model.id != current).map(|model| Action {
         id: format!("model {}", model.full()),
         name: format!("Switch to {}", if model.name.is_empty() { model.full() } else { model.name.clone() }),
@@ -19,7 +25,7 @@ pub fn actions(models: &[Model], current: &str) -> Vec<Action> {
 
 pub fn parse(id: &str) -> Option<(&'static str, String)> {
     let (name, arg) = id.trim().split_once(' ').unwrap_or((id.trim(), ""));
-    let name = COMMANDS.iter().map(|(name, _)| *name).chain(["model"]).find(|known| *known == name)?;
+    let name = COMMANDS.iter().map(|(name, _)| *name).chain(["model", "manual", "reads"]).find(|known| *known == name)?;
     Some((name, arg.trim().to_string()))
 }
 
@@ -36,11 +42,11 @@ mod tests {
 
     #[test]
     fn its_commands_are_listed_for_taus_but_not_the_model_it_is_on() {
-        let all = actions(&models(), "claude/opus");
+        let all = actions(&models(), "claude/opus", false, false);
         let ids: Vec<&str> = all.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["clear", "copy", "jobs", "plugins", "model claude/sonnet", "model ollama/qwen3:8b"]);
-        assert_eq!(all[4].name, "Switch to sonnet");
-        assert_eq!(parse(ids[4]), Some(("model", "claude/sonnet".into())));
+        assert_eq!(ids, ["clear", "copy", "jobs", "plugins", "manual", "model claude/sonnet", "model ollama/qwen3:8b"]);
+        assert_eq!(all[5].name, "Switch to sonnet");
+        assert_eq!(parse(ids[5]), Some(("model", "claude/sonnet".into())));
         assert_eq!(parse("clear"), Some(("clear", String::new())));
         assert_eq!(parse("clearly"), None);
         assert_eq!(parse("relaunch"), None, "tau's own");

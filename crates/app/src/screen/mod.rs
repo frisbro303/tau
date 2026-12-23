@@ -214,6 +214,7 @@ impl Tau {
             }
         })
         .detach();
+        cx.intercept_keystrokes(|_, _, _| crate::pick::keyed()).detach();
         Self { tree, screens: HashMap::new(), settling: Default::default(), switching: false, watching: false }
     }
 
@@ -372,6 +373,7 @@ impl Tau {
     }
 
     fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::pick::modifiers(event.modifiers, window, cx);
         let root = self.tree.root();
         if (self.switching || self.overlaid(root)) && !event.modifiers.control && !event.modifiers.alt {
             self.switching = false;
@@ -501,6 +503,7 @@ impl Render for Tau {
                 }
             })
             .child(settled(self.settling.clone()))
+            .children(crate::hover::popover(&theme, window))
     }
 }
 

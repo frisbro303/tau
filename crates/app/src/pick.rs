@@ -1,7 +1,7 @@
 //! Selecting text in the typeset replies, as on a web page: drag across it (from one block
 //! into the next, and from reply to reply), double-click a word, triple-click a line,
 //! What's selected is copied as the mouse comes up (⌘C copies it too), and "Copied" shows
-//! there for a moment. Selected with shift held, it goes into the prompt instead, where the
+//! there for a moment. Selected with shift held, or with shift tapped once it is, it goes into the prompt instead, where the
 //! cursor is: a quick way to quote the agent back to itself. A block is a picture, so this is drawn over it:
 //! where its glyphs are ([`Glyph`]s, from the typesetter) says what's under the mouse and
 //! what to highlight. A click on a link opens it, if it's a web page.
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    canvas, fill, point, prelude::*, px, size,
+    ScrollWheelEvent, canvas, fill, point, prelude::*, px, size,
 };
 
 use crate::typeset::{Glyph, Link};
@@ -100,6 +100,44 @@ thread_local! {
     static NOTICE: std::cell::Cell<Option<(std::time::Instant, &'static str)>> = const { std::cell::Cell::new(None) };
     /// What puts text into the prompt: the conversation's.
     static INTO_PROMPT: RefCell<Option<IntoPrompt>> = RefCell::new(None);
+    static SHIFT: std::cell::Cell<(gpui::Modifiers, bool)> = std::cell::Cell::new((gpui::Modifiers::none(), false));
+}
+
+pub fn keyed() {
+    SHIFT.set((SHIFT.get().0, false));
+}
+
+fn tap(was: gpui::Modifiers, tapping: bool, now: gpui::Modifiers) -> (bool, bool) {
+    let shift = gpui::Modifiers { shift: true, ..gpui::Modifiers::none() };
+    (now == shift && was == gpui::Modifiers::none(), tapping && was == shift && now == gpui::Modifiers::none())
+}
+
+pub fn modifiers(now: gpui::Modifiers, window: &mut gpui::Window, cx: &mut App) {
+    let (was, tapping) = SHIFT.get();
+    let (starts, tapped) = tap(was, tapping, now);
+    SHIFT.set((now, starts));
+    if tapped && let Some(what) = put_selected(window, cx) {
+        said(what, window, cx);
+    }
+}
+
+fn put_selected(window: &mut gpui::Window, cx: &mut App) -> Option<&'static str> {
+    let text = selected()?;
+    clear();
+    let put = INTO_PROMPT.with(|p| p.borrow_mut().take())?;
+    put(text, window, cx);
+    INTO_PROMPT.with(|p| *p.borrow_mut() = Some(put));
+    Some("Added to prompt")
+}
+
+fn said(what: &'static str, window: &mut gpui::Window, cx: &mut App) {
+    NOTICE.set(Some((std::time::Instant::now(), what)));
+    window.refresh();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(NOTICE_FOR).await;
+        cx.update(|cx| cx.refresh_windows()).ok();
+    })
+    .detach();
 }
 
 /// What puts text into the prompt.
@@ -232,6 +270,28 @@ fn line(glyphs: &[Glyph], i: usize) -> (usize, usize) {
     (start, end)
 }
 
+/// The word in code at `at` (in the page's pixels), if it's in a line linked to its file:
+/// the word, its line and file, about where in the line it starts, and its box.
+fn code_word(glyphs: &[Glyph], links: &[Link], at: Point<f32>) -> Option<(crate::hover::Target, (f32, f32, f32, f32))> {
+    let inside = |x: f32, y: f32, w: f32, h: f32| at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h;
+    let (link, anchor) = links.iter().filter(|l| inside(l.x, l.y, l.w, l.h)).find_map(|l| Some((l, crate::hover::anchor(&l.url)?)))?;
+    let i = glyphs.iter().position(|g| inside(g.x, g.y, g.w, g.h))?;
+    let (from, to) = word(glyphs, i);
+    let word = text_of(&glyphs[from..to]);
+    if word.is_empty() || !word.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let first = &glyphs[from];
+    let start = links.iter().filter(|l| l.url == link.url).map(|l| l.x).fold(link.x, f32::min);
+    let column = if first.w > 0. { ((first.x - start) / first.w).round().max(0.) as usize } else { 0 };
+    let right = glyphs[to - 1].x + glyphs[to - 1].w;
+    let target = match anchor {
+        crate::hover::Anchor::Line(line, path) => crate::hover::Target { path: path.to_string(), line, column, word, lang: None },
+        crate::hover::Anchor::Word(lang) => crate::hover::Target { path: String::new(), line: 0, column: 0, word, lang: Some(lang.to_string()) },
+    };
+    Some((target, (first.x, first.y, right - first.x, first.h)))
+}
+
 /// What's drawn over block `id`'s picture: the selection, and what makes it.
 pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla) -> impl IntoElement {
     let boxes = links.clone();
@@ -244,8 +304,10 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
         },
         move |bounds, (text, on_links), window, _| {
             window.set_cursor_style(CursorStyle::IBeam, &text);
-            for hitbox in &on_links {
-                window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+            for (link, hitbox) in links.iter().zip(&on_links) {
+                if crate::hover::anchor(&link.url).is_none() {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
             }
             // Where it is, for a drag to find; and what's selected of it, a band a line.
             let chosen = STATE.with(|s| {
@@ -284,10 +346,27 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                         s.anchor = Some((id, from));
                         s.head = (id, to);
                         s.into_prompt = e.modifiers.shift;
+                        keyed();
                         s.dragging = e.click_count == 1;
                         s.down_at = Some(e.position);
                     });
                     window.refresh();
+                });
+            }
+            if links.iter().any(|link| crate::hover::anchor(&link.url).is_some()) {
+                let (glyphs, links, text) = (glyphs.clone(), links.clone(), text.clone());
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || e.pressed_button.is_some() {
+                        return;
+                    }
+                    let on = text.is_hovered(window).then(|| code_word(&glyphs, &links, local(e.position))).flatten();
+                    let on = on.map(|(target, (x, y, w, h))| (target, rect(bounds, x, y, w, h)));
+                    crate::hover::over(id, on, window, cx);
+                });
+                window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, _| {
+                    if phase == DispatchPhase::Bubble && crate::hover::clear() {
+                        window.refresh();
+                    }
                 });
             }
             // Every block hears a drag; the first to does it, for all.
@@ -317,27 +396,15 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 let done = match (chose, into_prompt) {
                     (false, _) => None,
                     (true, false) => copy(cx).then_some("Copied"),
-                    (true, true) => selected().and_then(|text| {
-                        clear();
-                        let put = INTO_PROMPT.with(|p| p.borrow_mut().take())?;
-                        put(text, window, cx);
-                        INTO_PROMPT.with(|p| *p.borrow_mut() = Some(put));
-                        Some("Added to prompt")
-                    }),
+                    (true, true) => put_selected(window, cx),
                 };
                 if let Some(what) = done {
-                    NOTICE.set(Some((std::time::Instant::now(), what)));
-                    window.refresh();
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(NOTICE_FOR).await;
-                        cx.update(|cx| cx.refresh_windows()).ok();
-                    })
-                    .detach();
+                    said(what, window, cx);
                 }
                 if !clicked {
                     return;
                 }
-                let link = links.iter().zip(&on_links).find(|(_, hitbox)| hitbox.is_hovered(window));
+                let link = links.iter().zip(&on_links).filter(|(link, _)| crate::hover::anchor(&link.url).is_none()).find(|(_, hitbox)| hitbox.is_hovered(window));
                 if let Some((link, _)) = link
                     && openable(&link.url)
                 {
@@ -368,6 +435,19 @@ mod tests {
 
     fn g(x: f32, line: u32, text: &str) -> Glyph {
         Glyph { x, y: line as f32 * 20., w: 8., h: 16., text: text.into(), line }
+    }
+
+    #[test]
+    fn a_word_in_linked_code_is_found_with_its_line_and_column() {
+        let glyphs: Vec<Glyph> = "    let foo = 1;".chars().enumerate().map(|(i, c)| g(10. + i as f32 * 8., 1, &c.to_string())).collect();
+        let link = Link { x: 10., y: 20., w: 200., h: 20., url: "tau-code:42:/p/a.rs".into() };
+        let (target, (x, _, w, _)) = code_word(&glyphs, &[link.clone()], point(10. + 9.5 * 8., 25.)).unwrap();
+        assert_eq!((target.line, target.path.as_str(), target.column, target.word.as_str()), (42, "/p/a.rs", 8, "foo"));
+        assert_eq!((x, w), (10. + 8. * 8., 24.));
+        assert!(code_word(&glyphs, &[link.clone()], point(10. + 12.5 * 8., 25.)).is_none(), "not on a word");
+        assert!(code_word(&glyphs, &[Link { url: "https://x".into(), ..link.clone() }], point(10. + 9.5 * 8., 25.)).is_none());
+        let (target, _) = code_word(&glyphs, &[Link { url: "tau-word:rust".into(), ..link }], point(10. + 9.5 * 8., 25.)).unwrap();
+        assert_eq!((target.word.as_str(), target.lang.as_deref()), ("foo", Some("rust")));
     }
 
     #[test]
@@ -405,5 +485,25 @@ mod tests {
         STATE.with(|s| s.borrow_mut().head = (10, 0));
         assert_eq!(selected().as_deref(), Some("fi"), "backwards, the same");
         forget();
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::*;
+
+    #[test]
+    fn shift_pressed_and_let_go_alone_is_a_tap() {
+        let none = gpui::Modifiers::none();
+        let shift = gpui::Modifiers { shift: true, ..none };
+        let both = gpui::Modifiers { shift: true, platform: true, ..none };
+        let (starts, _) = tap(none, false, shift);
+        assert!(starts);
+        assert_eq!(tap(shift, starts, none), (false, true));
+        assert_eq!(tap(shift, false, none), (false, false), "a key was typed while it was held");
+        let (starts, _) = tap(gpui::Modifiers { platform: true, ..none }, false, both);
+        assert!(!starts);
+        assert_eq!(tap(both, false, shift), (false, false), "⌘ let go first");
+        assert_eq!(tap(shift, false, none), (false, false));
     }
 }

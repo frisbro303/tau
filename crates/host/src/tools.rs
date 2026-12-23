@@ -244,9 +244,56 @@ pub fn changes(name: &str, input: &Value, cwd: &Path) -> Option<(PathBuf, String
 
 pub fn diff(path: &Path, before: &str) -> Option<String> {
     let after = std::fs::read_to_string(path).ok().filter(|after| after.len() as u64 <= MAX_DIFFED)?;
-    let lines = similar::TextDiff::from_lines(before, &after);
+    unified(before, &after)
+}
+
+pub fn proposed(name: &str, input: &Value, cwd: &Path) -> Option<String> {
+    let (_, before) = changes(name, input, cwd)?;
+    let after = match name {
+        "write" => input["content"].as_str()?.to_string(),
+        _ => edited(&before, input["edits"].as_array()?).ok()?.0,
+    };
+    (after.len() as u64 <= MAX_DIFFED).then(|| unified(&before, &after)).flatten()
+}
+
+fn unified(before: &str, after: &str) -> Option<String> {
+    let lines = similar::TextDiff::from_lines(before, after);
     let diff = lines.unified_diff().context_radius(3).missing_newline_hint(false).to_string();
     (!diff.is_empty()).then(|| head(&diff))
+}
+
+const MAX_COMPLETIONS: usize = 200;
+
+pub fn complete_shell(line: &str, cwd: &Path) -> (usize, Vec<String>) {
+    let mut from = 0;
+    let mut escaped = false;
+    for (at, c) in line.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            c if c.is_whitespace() || "|;&()<>".contains(c) => from = at + c.len_utf8(),
+            _ => {}
+        }
+    }
+    let word = &line[from..];
+    let before = line[..from].trim_end();
+    let command = (before.is_empty() || before.ends_with(['|', ';', '&', '('])) && !word.contains('/');
+    let unescaped = word.replace("\\", "");
+    let script = if command { "compgen -c -- \"$1\" | sort -u" } else { "compgen -f -- \"$1\" | sort" };
+    let out = Command::new("/bin/bash").arg("-c").arg(script).arg("_").arg(&unescaped).current_dir(cwd).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let listed = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+    let mut options: Vec<String> = listed
+        .lines()
+        .filter(|option| !option.is_empty())
+        .take(MAX_COMPLETIONS)
+        .map(|option| {
+            let dir = !command && resolve(cwd, option).is_dir();
+            let escaped: String = option.chars().flat_map(|c| (c.is_whitespace() || "'\"\\$`!&;|()<>*?[]{}".contains(c)).then_some('\\').into_iter().chain([c])).collect();
+            if dir { format!("{escaped}/") } else { escaped }
+        })
+        .collect();
+    options.dedup();
+    (from, options)
 }
 
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
@@ -293,6 +340,12 @@ fn write(path: &Path, content: &str) -> Result<String, String> {
 
 fn edit(path: &Path, edits: &[Value]) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (out, made) = edited(&text, edits)?;
+    std::fs::write(path, &out).map_err(|e| e.to_string())?;
+    Ok(format!("Made {made} edit{} to {}", if made == 1 { "" } else { "s" }, path.display()))
+}
+
+fn edited(text: &str, edits: &[Value]) -> Result<(String, usize), String> {
     let mut spans = vec![];
     for (i, edit) in edits.iter().enumerate() {
         let old = edit["oldText"].as_str().ok_or(format!("edit {i}: missing `oldText`"))?;
@@ -311,12 +364,11 @@ fn edit(path: &Path, edits: &[Value]) -> Result<String, String> {
     if spans.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err("edits overlap".into());
     }
-    let mut out = text.clone();
+    let mut out = text.to_string();
     for (from, to, new) in spans.iter().rev() {
         out.replace_range(from..to, new);
     }
-    std::fs::write(path, &out).map_err(|e| e.to_string())?;
-    Ok(format!("Made {} edit{} to {}", spans.len(), if spans.len() == 1 { "" } else { "s" }, path.display()))
+    Ok((out, spans.len()))
 }
 
 fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<String, String> {
@@ -423,6 +475,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shell_line_completes_commands_first_then_files() {
+        let dir = scratch("complete");
+        std::fs::create_dir_all(dir.join("some dir")).unwrap();
+        std::fs::write(dir.join("some.txt"), "").unwrap();
+        assert_eq!(complete_shell("cat so", &dir), (4, vec!["some\\ dir/".to_string(), "some.txt".to_string()]));
+        assert_eq!(complete_shell("cat some\\ d", &dir).1, ["some\\ dir/"]);
+        let (from, commands) = complete_shell("ls | gre", &dir);
+        assert_eq!(from, 5);
+        assert!(commands.iter().any(|c| c == "grep"), "{commands:?}");
+        assert!(complete_shell("ech", &dir).1.contains(&"echo".to_string()));
+    }
+
+    #[test]
     fn edits_replace_unique_text_and_refuse_ambiguous() {
         let dir = scratch("edit");
         let file = dir.join("a.txt");
@@ -431,6 +496,18 @@ pub(crate) mod tests {
         assert!(run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "two", "newText": "2"}]}), &dir, &Default::default(), &no).is_err());
         run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "1"}, {"oldText": "three", "newText": "3"}]}), &dir, &Default::default(), &no).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1 two 3 two");
+    }
+
+    #[test]
+    fn an_edit_or_write_shows_its_diff_before_it_is_made() {
+        let dir = scratch("proposed");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        let diff = proposed("edit", &json!({"path": "a.txt", "edits": [{"oldText": "two", "newText": "2"}]}), &dir).unwrap();
+        assert!(diff.contains("-two") && diff.contains("+2"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\ntwo\n");
+        assert!(proposed("write", &json!({"path": "new.txt", "content": "hi\n"}), &dir).unwrap().contains("+hi"));
+        assert!(!dir.join("new.txt").exists());
+        assert_eq!(proposed("bash", &json!({"command": "ls"}), &dir), None);
     }
 
     #[test]

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds Tau.app and installs it, then relaunches tau into it (once no session is working) or
+# opens it. The app is swapped in whole, so a running tau's files are never written over; the
+# one it replaces is kept in ~/.tau/removed/Tau-previous.app.
+#   script/install            into /Applications
+#   TAU_APPS=~/Applications script/install
+#   script/install --now      relaunch at once, stopping what's running
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+apps=${TAU_APPS:-/Applications}
+installed="$apps/Tau.app"
+script/bundle
+
+mkdir -p "$apps" "$HOME/.tau/removed"
+rm -rf "$installed.new"
+ditto target/release/Tau.app "$installed.new"
+codesign --verify "$installed.new"
+if [ -d "$installed" ]; then
+    rm -rf "$HOME/.tau/removed/Tau-previous.app"
+    mv "$installed" "$HOME/.tau/removed/Tau-previous.app"
+fi
+mv "$installed.new" "$installed"
+echo "installed $installed"
+
+if pgrep -a -x tau >/dev/null; then
+    script/relaunch "$@"
+else
+    open "$installed"
+    echo "opened $installed"
+fi

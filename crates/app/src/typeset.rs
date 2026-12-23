@@ -203,10 +203,28 @@ pub fn reply(slot: &str, source: &str, streaming: bool, width: f32, scale: f32, 
     for (i, ((text, imports), start)) in texts.iter().zip(imported(&texts)).zip(numbered(&texts)).enumerate() {
         // The block being written: what's open in it, closed for now.
         let writing = streaming && i + 1 == count;
+        let text = &headings(text);
         let typst = if writing { repair(text) } else { text.to_string() };
         shown.push(piece(&mut state, format!("{slot}-{i}"), format!("{imports}{start}{typst}"), text, writing, &look));
     }
     shown
+}
+
+pub fn headings(text: &str) -> String {
+    let mut fenced = false;
+    text.split_inclusive('\n')
+        .map(|line| {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+            }
+            let hashes = line.len() - line.trim_start_matches('#').len();
+            let rest = &line[hashes..];
+            match !fenced && (1..=6).contains(&hashes) && rest.starts_with(' ') && !rest.trim().is_empty() {
+                true => format!("{}{rest}", "=".repeat(hashes)),
+                false => line.to_string(),
+            }
+        })
+        .collect()
 }
 
 fn numbered(texts: &[&str]) -> Vec<String> {
@@ -637,7 +655,12 @@ fn preamble(look: &Look) -> String {
         } else if look.bare {
             format!("#set page(margin: (x: 0pt, top: 0pt, bottom: {BELOW}pt))")
         } else {
-            format!("#show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)")
+            format!(
+                "#show raw.where(block: true): it => block(width: 100%, fill: {code_bg}, stroke: 0.5pt + {border}, inset: 10pt, radius: 6pt, it)\n\
+                 #show raw: it => {{ show raw.line: line => link(\"{word}\" + if it.lang == none {{ \"\" }} else {{ it.lang }}, line); \
+                 show link: set text(fill: if it.block {{ {fg} }} else {{ {code} }}); it }}",
+                word = crate::hover::WORD,
+            )
         },
     )
 }
@@ -806,6 +829,7 @@ mod world {
             let size = page.frame.size();
             let (mut glyphs, mut links, mut baseline) = (vec![], vec![], None);
             walk(&page.frame, Transform::identity(), &mut glyphs, &mut links, &mut baseline);
+            crate::hover::seen(&links);
             for g in &mut glyphs {
                 (g.x, g.y, g.w, g.h) = (g.x * zoom, g.y * zoom, g.w * zoom, g.h * zoom);
             }
@@ -1069,6 +1093,70 @@ mod tests {
         assert_eq!(text, "Mean", "the heading's glyphs, in order");
         let linked = doc.typeset("see #link(\"https://typst.app\")[Typst]", &look).unwrap();
         assert_eq!(linked.links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["https://typst.app"]);
+    }
+
+    #[test]
+    fn code_lines_linked_to_their_file_keep_their_links_and_text() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let look = Look { bare: true, ..look(800., 1., 1., &theme) };
+        let source = "#let file = \"/p/a.rs\"\n\
+            #let at(n, line) = if n == none { line } else { link(\"tau-code:\" + str(n) + \":\" + file, line) }\n\
+            #show link: set text(fill: tau-theme.foreground)\n\
+            #show raw.where(block: true): it => grid(columns: (auto, 1fr), column-gutter: 0.9em, \
+            ..it.lines.map(line => (str(6 + line.number), at(6 + line.number, line))).flatten())\n\
+            #raw(block: true, lang: \"rs\", \"fn f() {\\n    g(1)\\n}\")";
+        let page = doc.typeset(source, &look).unwrap();
+        let mut urls: Vec<&str> = page.links.iter().map(|l| l.url.as_str()).collect();
+        urls.dedup();
+        assert_eq!(urls, ["tau-code:7:/p/a.rs", "tau-code:8:/p/a.rs", "tau-code:9:/p/a.rs"]);
+        let second: String = page.glyphs.iter().filter(|g| g.line == 2).map(|g| g.text.as_str()).collect();
+        assert_eq!(second, "8    g(1)");
+        let g = page.glyphs.iter().find(|g| g.text == "g").unwrap();
+        let start = page.links.iter().filter(|l| l.url == "tau-code:8:/p/a.rs").map(|l| l.x).fold(f32::MAX, f32::min);
+        assert_eq!(((g.x - start) / g.w).round(), 4.);
+    }
+
+    #[test]
+    fn code_in_a_reply_is_linked_by_its_language_and_keeps_its_text() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let look = look(800., 1., 1., &theme);
+        let page = doc.typeset("Call `parse` here:\n\n```rust\nlet x = parse(s);\n```", &look).unwrap();
+        let mut urls: Vec<&str> = page.links.iter().map(|l| l.url.as_str()).collect();
+        urls.dedup();
+        assert_eq!(urls, ["tau-word:", "tau-word:rust"]);
+        let text: String = page.glyphs.iter().map(|g| g.text.as_str()).collect();
+        assert!(text.contains("let x = parse(s);"), "{text}");
+    }
+
+    #[test]
+    fn a_files_lines_read_are_linked_and_keep_their_indent() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let look = Look { bare: true, ..look(800., 1., 1., &theme) };
+        let source = "#let file = \"/p/a.rs\"\n\
+            #let at(n, line) = if n == none { line } else { link(\"tau-code:\" + str(n) + \":\" + file, line) }\n\
+            #show link: set text(fill: tau-theme.foreground)\n\
+            #let first = 40\n\
+            #show raw.where(block: true): it => stack(..it.lines.map(line => at(first + line.number - 1, line)))\n\
+            #set raw(theme: none)\n\
+            #text(fill: tau-theme.muted, raw(block: true, \"fn f() {\\n    g(1)\\n}\"))";
+        let page = doc.typeset(source, &look).unwrap();
+        let mut urls: Vec<&str> = page.links.iter().map(|l| l.url.as_str()).collect();
+        urls.dedup();
+        assert_eq!(urls, ["tau-code:40:/p/a.rs", "tau-code:41:/p/a.rs", "tau-code:42:/p/a.rs"]);
+        let second: String = page.glyphs.iter().filter(|g| g.line == 2).map(|g| g.text.as_str()).collect();
+        assert_eq!(second, "    g(1)");
+    }
+
+    #[test]
+    fn a_markdown_heading_is_read_as_the_heading_it_meant() {
+        assert_eq!(headings("#### Tail calls (`ce3f44b`)\nText #x"), "==== Tail calls (`ce3f44b`)\nText #x");
+        assert_eq!(headings("```sh\n# a comment\n```\n#let a = 1\n#\n"), "```sh\n# a comment\n```\n#let a = 1\n#\n");
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        assert!(doc.typeset(&headings("## Done\n\nAll *good*."), &look(800., 1., 1., &theme)).is_ok());
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //   { type: "interrupt" }
 //   { type: "models", cwd }: the models the user's login can use
 // Out, on stdout:
-//   { type: "session", session }  { type: "text", text }  { type: "tool_call", id, name, input }
+//   { type: "session", session }  { type: "text", text }  { type: "thinking", text }  { type: "tool_call", id, name, input }
 //   { type: "web_call", id, name, input }: one of Claude Code's web tools, to allow or refuse
 //   { type: "web_result", id, output, error }: what it found
 //   { type: "usage", context, written }  { type: "done", error }  { type: "alive" }: still at it
@@ -128,8 +128,12 @@ async function turn({ prompt, cwd, model, system, tools, web, resume }) {
         if (e.type === "message_start") {
           const u = e.message?.usage ?? {};
           context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+        } else if (e.type === "content_block_start" && ["thinking", "redacted_thinking"].includes(e.content_block?.type)) {
+          emit({ type: "thinking", text: e.content_block.thinking ?? "" });
         } else if (e.type === "content_block_delta" && e.delta?.type === "text_delta") {
           emit({ type: "text", text: e.delta.text });
+        } else if (e.type === "content_block_delta" && e.delta?.type === "thinking_delta") {
+          emit({ type: "thinking", text: e.delta.thinking ?? "" });
         }
       } else if (m.type === "result") {
         emit({ type: "usage", context, written: m.usage?.output_tokens ?? 0 });

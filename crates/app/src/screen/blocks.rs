@@ -55,6 +55,7 @@ impl Tau {
                 crate::transcript::Item { content, skipped: skipped.is_some(), growing: busy }
             })
             .collect();
+        let growing = blocks.iter().any(|block| block.growing);
         let empty = empty.filter(|_| blocks.is_empty()).map(|empty| {
             let empty = draw(this, empty, &mut Place::new(at, screen.slot, false), width, &theme, window, cx);
             div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(empty)
@@ -79,6 +80,41 @@ impl Tau {
                 .text_color(theme.background)
                 .child(what)
         });
+        let below = scroll.max_offset().height - from;
+        let down = (view > px(0.) && below > view / 2.).then(|| {
+            let (fill, ink) = if growing { (theme.accent, theme.background) } else { (theme.surface, theme.muted_foreground) };
+            div()
+                .absolute()
+                .bottom(px(12.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(("down", at))
+                        .size(crate::zoom::px(30.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(fill)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_md()
+                        .cursor_pointer()
+                        .text_color(ink)
+                        .text_size(crate::zoom::px(f32::from(tau_protocol::size::BODY)))
+                        .child("↓")
+                        .on_click(cx.listener(move |this, _, window, _| {
+                            if let Some(screen) = this.screens.get_mut(&at) {
+                                screen.scroll.scroll_to_bottom();
+                                screen.ending = true;
+                            }
+                            window.refresh();
+                        })),
+                )
+        });
         let column = screen.transcript.column(items, &scroll);
         div()
             .relative()
@@ -100,6 +136,7 @@ impl Tau {
             )
             .child(crate::ui::scrollbar::scrollbar(&scroll, theme.muted_foreground))
             .children(empty)
+            .children(down)
             .children(copied)
             .into_any_element()
     }

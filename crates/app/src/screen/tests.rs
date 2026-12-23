@@ -382,3 +382,73 @@ fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(
         cx.run_until_parked();
     }
 }
+
+struct Steady(Script);
+
+impl Plugin for Steady {
+    fn name(&self) -> &str {
+        "steady"
+    }
+
+    fn init(&mut self, _: Flags, _: u64) -> Step {
+        Step { cmds: vec![], view: Some(self.0.shape.lock().unwrap().clone()) }
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Step {
+        self.0.told.lock().unwrap().push(msg);
+        Step { cmds: vec![], view: Some(self.0.shape.lock().unwrap().clone()) }
+    }
+
+    fn save(&self) -> Option<String> {
+        None
+    }
+}
+
+#[gpui::test]
+fn typing_in_a_long_conversation_leaves_where_it_is_scrolled(cx: &mut gpui::TestAppContext) {
+    let script = Script::default();
+    let ui = div().grow().child(Node::Blocks { empty: None }).child(Node::Field { id: "say".into(), placeholder: String::new() }).into();
+    let blocks = (0..300u64)
+        .map(|ix| {
+            let words = "word ".repeat(1 + (ix as usize * 37) % 90);
+            let node: Node = match ix % 3 {
+                0 => div().pad(12, 8).child(text(format!("{ix} {words}"))).into(),
+                1 => Node::Typst { source: format!("= Part {ix}\n\n{words}\n\n- one\n- two\n\n```rust\nfn f() {{}}\n```"), whole: false },
+                _ => div().pad(4, 0).child(Node::Typst { source: format!("$ sum_(i=1)^{ix} x_i $ and {words}"), whole: true }).into(),
+            };
+            tau_sdk::block(ix, node, false)
+        })
+        .collect();
+    *script.shape.lock().unwrap() = Shape { ui: Some(ui), blocks, ..Shape::default() };
+    let steady = script.clone();
+    let (tau, at, cx) = session(move || Box::new(Steady(steady.clone())), false, cx);
+    for _ in 0..5 {
+        cx.run_until_parked();
+        tau.update_in(cx, |_, window, _| window.refresh());
+    }
+    let offset = |tau: &Entity<Tau>, cx: &mut gpui::VisualTestContext| tau.read_with(cx, |tau, _| tau.screens[&at].scroll.offset().y);
+    tau.update_in(cx, |tau, window, _| tau.take_keys(at, window));
+    for place in ["bottom", "middle"] {
+        tau.update_in(cx, |tau, window, _| {
+            let scroll = &tau.screens[&at].scroll;
+            match place {
+                "bottom" => scroll.scroll_to_bottom(),
+                _ => scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().height / 2.)),
+            }
+            window.refresh();
+        });
+        for _ in 0..40 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            tau.update_in(cx, |_, window, _| window.refresh());
+        }
+        let start = offset(&tau, cx);
+        let mut seen = vec![start];
+        for key in ["a", "b", "c", "d", "e", "f"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            seen.push(offset(&tau, cx));
+        }
+        assert!(seen.iter().all(|y| (*y - start).abs() < px(1.)), "{place}: {seen:?}");
+    }
+}

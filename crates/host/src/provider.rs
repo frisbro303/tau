@@ -119,7 +119,12 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
     let verdict = match () {
         _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
         _ if !had => Verdict::Refuse(format!("there's no tool `{name}` here")),
-        _ if turn.setup.approve => (turn.gate)(id, name, input),
+        _ if turn.setup.approve => {
+            if let Some(diff) = tools::proposed(name, input, cwd) {
+                emit(Event::Diff { id: id.into(), diff });
+            }
+            (turn.gate)(id, name, input)
+        }
         _ => Verdict::Run,
     };
     let run = matches!(verdict, Verdict::Run);

@@ -49,9 +49,9 @@ impl Client {
         Self { agent, key: key.to_string(), model: model.to_string(), url: url.to_string() }
     }
 
-    /// Ask once: `on_text` hears the text as it streams. Returns what's been
+    /// Ask once: `on_text` hears the text as it streams, and the thinking, marked `true`. Returns what's been
     /// assembled so far when `cancel` is set (with stop reason `cancelled`).
-    pub fn ask(&self, system: &str, tools: &Value, messages: &[Value], cancel: &AtomicBool, on_text: &mut dyn FnMut(&str)) -> Result<Reply, String> {
+    pub fn ask(&self, system: &str, tools: &Value, messages: &[Value], cancel: &AtomicBool, on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
         let body = json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
@@ -91,6 +91,9 @@ impl Client {
                 "message_start" => reply.usage.0 = tokens_in(&event["message"]["usage"]),
                 "content_block_start" => {
                     let block = &event["content_block"];
+                    if matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")) {
+                        on_text("", true);
+                    }
                     blocks.push(match block["type"].as_str() {
                         Some("text") => Block::Text(block["text"].as_str().unwrap_or_default().to_string()),
                         Some("tool_use") => Block::ToolUse {
@@ -107,10 +110,13 @@ impl Client {
                         (Some(Block::Text(text)), Some("text_delta")) => {
                             let piece = delta["text"].as_str().unwrap_or_default();
                             text.push_str(piece);
-                            on_text(piece);
+                            on_text(piece, false);
                         }
                         (Some(Block::ToolUse { json, .. }), Some("input_json_delta")) => json.push_str(delta["partial_json"].as_str().unwrap_or_default()),
-                        (Some(Block::Other(block)), Some("thinking_delta")) => append(block, "thinking", delta["thinking"].as_str()),
+                        (Some(Block::Other(block)), Some("thinking_delta")) => {
+                            on_text(delta["thinking"].as_str().unwrap_or_default(), true);
+                            append(block, "thinking", delta["thinking"].as_str());
+                        }
                         (Some(Block::Other(block)), Some("signature_delta")) => append(block, "signature", delta["signature"].as_str()),
                         _ => {}
                     }

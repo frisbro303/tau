@@ -32,6 +32,12 @@ struct Hosted {
     cancel: Option<Arc<AtomicBool>>,
     asking: HashMap<String, mpsc::Sender<Verdict>>,
     jobs: usize,
+    cwd: PathBuf,
+    bash: bool,
+    shells: Vec<Arc<AtomicBool>>,
+    shelled: u64,
+    saved: Mutex<Value>,
+    held: Arc<Mutex<Option<Setup>>>,
 }
 
 type Out = Arc<dyn Fn(Incoming) + Send + Sync>;
@@ -73,7 +79,15 @@ impl Agents {
     /// The main agent's conversation, to save: as it was saved, till it's taken up.
     pub fn save(&self) -> Value {
         match self.agents.get(&MAIN) {
-            Some(hosted) => lock(&hosted.agent).save(),
+            Some(hosted) => match hosted.agent.try_lock() {
+                Ok(agent) => {
+                    let saved = agent.save();
+                    *hosted.saved.lock().unwrap_or_else(|e| e.into_inner()) = saved.clone();
+                    saved
+                }
+                Err(std::sync::TryLockError::Poisoned(agent)) => agent.into_inner().save(),
+                Err(std::sync::TryLockError::WouldBlock) => hosted.saved.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            },
             None => self.restoring.clone().unwrap_or_default(),
         }
     }
@@ -89,6 +103,32 @@ impl Agents {
                 if let Some(cancel) = &hosted.cancel {
                     cancel.store(true, Ordering::SeqCst);
                 }
+                for shell in hosted.shells.drain(..) {
+                    shell.store(true, Ordering::SeqCst);
+                }
+            }
+            Command::Shell(_) if !hosted.bash => return Some(Heard::Error("this agent may not run bash".into())),
+            Command::CompleteShell(_) if !hosted.bash => {}
+            Command::CompleteShell(line) => {
+                let (cwd, send) = (hosted.cwd.clone(), self.send.clone());
+                std::thread::spawn(move || {
+                    let (from, options) = crate::tools::complete_shell(&line, &cwd);
+                    send(Incoming(id, From::Said(Event::ShellCompleted { line, from, options })));
+                });
+            }
+            Command::Shell(command) => {
+                hosted.shelled += 1;
+                let call = format!("shell-{}", hosted.shelled);
+                let cancel = Arc::new(AtomicBool::new(false));
+                hosted.shells.retain(|shell| Arc::strong_count(shell) > 1);
+                hosted.shells.push(cancel.clone());
+                let (cwd, jobs, send) = (hosted.cwd.clone(), hosted.jobs_of.clone(), self.send.clone());
+                std::thread::spawn(move || {
+                    send(Incoming(id, From::Said(Event::ToolCall { id: call.clone(), name: "bash".into(), summary: command.clone() })));
+                    let ran = crate::tools::run("bash", &serde_json::json!({ "command": command }), &cwd, &jobs, &cancel);
+                    let (output, error) = ran.map_or_else(|why| (why, true), |out| (out, false));
+                    send(Incoming(id, From::Said(Event::ToolResult { id: call, output, error })));
+                });
             }
             Command::Steer(text) => hosted.inbox.steer(text),
             Command::Withdraw(text) => return hosted.inbox.withdraw(&text).then_some(Heard::Withdrawn(text)),
@@ -130,9 +170,15 @@ impl Agents {
     /// Agent `id`, set up: made, or (declared again, changed) set up anew.
     pub fn create(&mut self, id: AgentId, setup: Setup) -> Heard {
         // Asked for again, by a plugin reloaded: it's the same agent, set up anew.
-        if let Some(hosted) = self.agents.get(&id) {
+        let bash = setup.tools.as_ref().is_none_or(|tools| tools.iter().any(|tool| tool == "bash"));
+        if let Some(hosted) = self.agents.get_mut(&id) {
+            hosted.bash = bash;
             let agent = hosted.agent.clone();
-            lock(&agent).set_up(setup);
+            match agent.try_lock() {
+                Ok(mut agent) => agent.set_up(setup),
+                Err(std::sync::TryLockError::Poisoned(agent)) => agent.into_inner().set_up(setup),
+                Err(std::sync::TryLockError::WouldBlock) => *hosted.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(setup),
+            }
             let model = hosted.model.clone();
             self.list_models(id, agent, None);
             return Heard::Created { model };
@@ -153,9 +199,10 @@ impl Agents {
         let model = wanted.clone().unwrap_or_else(|| agent.model());
         let send = self.send.clone();
         agent.on_job_finished(move |job| send(Incoming(id, From::Finished(job.clone()))));
-        let (inbox, jobs_of) = (agent.inbox(), agent.jobs());
+        let (inbox, jobs_of, cwd, saved) = (agent.inbox(), agent.jobs(), agent.cwd.clone(), Mutex::new(agent.save()));
         let agent = Arc::new(Mutex::new(agent));
-        self.agents.insert(id, Hosted { agent: agent.clone(), model: model.clone(), inbox, jobs_of, cancel: None, asking: HashMap::new(), jobs: 0 });
+        let hosted = Hosted { agent: agent.clone(), model: model.clone(), inbox, jobs_of, cancel: None, asking: HashMap::new(), jobs: 0, cwd, bash, shells: vec![], shelled: 0, saved, held: Arc::default() };
+        self.agents.insert(id, hosted);
         self.list_models(id, agent, wanted);
         Heard::Created { model }
     }
@@ -175,7 +222,7 @@ impl Agents {
 
     fn start_turn(&mut self, id: AgentId, prompt: String) {
         let Some(hosted) = self.agents.get_mut(&id) else { return };
-        let agent = hosted.agent.clone();
+        let (agent, held) = (hosted.agent.clone(), hosted.held.clone());
         if id == MAIN {
             remember_model(&hosted.model);
         }
@@ -184,6 +231,9 @@ impl Agents {
         let send = self.send.clone();
         std::thread::spawn(move || {
             let mut agent = lock(&agent);
+            if let Some(setup) = held.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                agent.set_up(setup);
+            }
             let asking = send.clone();
             let stopped = cancel.clone();
             let gate = move |call: &str, name: &str, input: &Value| {
@@ -264,5 +314,18 @@ mod tests {
         agents.create(MAIN, setup);
         assert!(Arc::ptr_eq(&first, &agents.agents[&MAIN].agent));
         assert_eq!(agents.agents.len(), 1);
+    }
+
+    #[test]
+    fn set_up_again_while_a_turn_holds_it_waits_for_the_next_turn_not_the_window() {
+        let mut agents = Agents::new(None, None, |_| {});
+        agents.create(MAIN, Setup { tools: Some(vec![]), ..Default::default() });
+        let agent = agents.agents[&MAIN].agent.clone();
+        let turn = lock(&agent);
+        let started = std::time::Instant::now();
+        agents.create(MAIN, Setup { tools: Some(vec![]), approve: true, ..Default::default() });
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(agents.agents[&MAIN].held.lock().unwrap().as_ref().map(|setup| setup.approve), Some(true));
+        drop(turn);
     }
 }

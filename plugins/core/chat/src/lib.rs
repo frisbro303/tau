@@ -34,11 +34,14 @@ use tau_sdk::App;
 
 use items::{Item, Tool};
 
-const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, ⌘⇧P for commands)";
+const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, ⇧Enter new line, !command to run it yourself, ⌘⇧P for commands)";
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
+const ASKING_PLACEHOLDER: &str = "Enter or y: allow · n, or type why then Enter: refuse · Esc: stop";
 
 /// The prompt's field.
 const PROMPT: &str = "prompt";
+
+const SHELL: &str = "shell-";
 
 pub const TYPST: &str = include_str!("typst.md");
 
@@ -104,6 +107,24 @@ pub struct Chat {
     /// The model its opener wants it on (a family, "opus"), till the models are known.
     #[serde(skip)]
     wanted: Option<String>,
+    #[serde(skip)]
+    shelled: Vec<String>,
+    #[serde(skip)]
+    completions: Option<Completions>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    manual: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reads_pass: bool,
+    #[serde(skip)]
+    asking: VecDeque<(String, String)>,
+    #[serde(skip)]
+    thinking: bool,
+}
+
+struct Completions {
+    base: String,
+    options: Vec<String>,
+    picked: Option<usize>,
 }
 
 impl App for Chat {
@@ -129,13 +150,13 @@ impl App for Chat {
 
     fn view(&self) -> View {
         let has = |grant: &Grant| self.granted.contains(grant);
-        let agents = (has(&Grant::Models) && has(&Grant::Tools)).then(|| Agent { id: MAIN, setup: Setup { instructions: instructions(), ..Setup::default() } });
+        let agents = (has(&Grant::Models) && has(&Grant::Tools)).then(|| Agent { id: MAIN, setup: Setup { instructions: instructions(), approve: true, ..Setup::default() } });
         View {
             title: self.title.clone().unwrap_or_default(),
             listed: true,
             ui: Some(self.layout()),
             blocks: self.blocks(),
-            presence: Some(Presence { actions: commands::actions(&self.models, &self.model), status: Some(self.status()), ..Presence::default() }),
+            presence: Some(Presence { actions: commands::actions(&self.models, &self.model, self.manual, self.reads_pass), status: Some(self.status()), ..Presence::default() }),
             agents: agents.into_iter().collect(),
             ..View::default()
         }
@@ -151,7 +172,12 @@ impl Chat {
     fn handle(&mut self, msg: Msg, out: &mut Vec<Cmd>) {
         match msg {
             Msg::Entered { text, when, .. } => self.entered(text, when, out),
-            Msg::Typed { text, .. } => self.typed = text,
+            Msg::Typed { text, .. } => {
+                if text != self.typed {
+                    self.completions = None;
+                }
+                self.typed = text;
+            }
             Msg::Key { key, .. } => self.key(key, out),
             Msg::Pressed(what) => self.pressed(&what, out),
             Msg::Plugins(report) => self.say(report, out),
@@ -192,6 +218,11 @@ impl Chat {
     }
 
     fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) {
+        self.thinking = match &heard {
+            Heard::Thinking(_) => true,
+            Heard::Text(_) | Heard::ToolCall { .. } | Heard::Done { .. } | Heard::Error(_) => false,
+            _ => self.thinking,
+        };
         match heard {
             Heard::Created { model } => self.model = model,
             Heard::Models { models, current } => {
@@ -219,8 +250,13 @@ impl Chat {
                     self.start_turn(String::new(), out);
                 }
             }
-            Heard::Asks { call, name, .. } => self.agent(Command::Refuse { call, why: format!("nothing here answers `{name}`") }, out),
+            Heard::Asks { call, name, .. } if self.manual && !(self.reads_pass && reading(&name)) => {
+                self.asking.push_back((call, name));
+                out.push(Cmd::Scroll(Scroll::End));
+            }
+            Heard::Asks { call, .. } => self.agent(Command::Allow { call }, out),
             Heard::Text(text) => self.reply(text),
+            Heard::Thinking(more) => self.think(more),
             Heard::Steered(said) => {
                 for text in said {
                     if let Some(ix) = self.queued.iter().position(|q| *q == text) {
@@ -229,10 +265,23 @@ impl Chat {
                     self.user(text);
                 }
             }
-            Heard::ToolCall { id, name, summary } => self.push(Item::Tool(Tool { id, name, summary, output: None, diff: None, open: false, started: self.now, took: None })),
+            Heard::ToolCall { id, name, summary } => {
+                let name = if id.starts_with(SHELL) { "!".into() } else { name };
+                self.push(Item::Tool(Tool { id, name, summary, output: None, diff: None, open: false, started: self.now, took: None }));
+            }
             Heard::ToolResult { id, output, error } => {
                 let now = self.now;
-                self.change_tool(&id, |tool| (tool.output, tool.took) = (Some((output, error)), Some(now.saturating_sub(tool.started))));
+                let mut ran = None;
+                self.change_tool(&id, |tool| {
+                    ran = Some(tool.summary.clone());
+                    (tool.output, tool.took) = (Some((output.clone(), error)), Some(now.saturating_sub(tool.started)));
+                    if error {
+                        tool.diff = None;
+                    }
+                });
+                if let Some(command) = ran.filter(|_| id.starts_with(SHELL)) {
+                    self.shelled.push(format!("<user-shell>\n$ {command}\n{output}\n</user-shell>"));
+                }
             }
             Heard::Diff { id, diff } => self.change_tool(&id, |tool| tool.diff = Some(diff)),
             Heard::Described(description) => {
@@ -246,6 +295,7 @@ impl Chat {
             Heard::Usage { context, written } => self.usage = Some((context, written)),
             Heard::Error(message) => self.push(Item::Error(message)),
             Heard::Done { left } => self.turn_ended(left, out),
+            Heard::ShellCompleted { line, from, options } => self.completed(line, from, options, out),
             Heard::Start { .. } => {}
         }
     }
@@ -262,6 +312,7 @@ impl Chat {
         let item = &self.items[ix];
         let growing = match item {
             Item::Reply(_) => self.working && ix + 1 == self.items.len(),
+            Item::Thought { .. } => self.thinking && ix + 1 == self.items.len(),
             Item::Tool(tool) => tool.output.is_none(),
             _ => false,
         };
@@ -291,7 +342,15 @@ impl Chat {
 
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         let scroll = match key {
+            Key::Escape if !self.working && self.shelling() => return self.agent(Command::Cancel, out),
             Key::Escape => return self.interrupt(AfterTurn::GiveBack, out),
+            Key::Tab | Key::BackTab if self.completions.is_some() => return self.step(key == Key::Tab, out),
+            Key::Tab => {
+                if let Some(line) = self.typed.trim_start().strip_prefix('!') {
+                    self.agent(Command::CompleteShell(line.to_string()), out);
+                }
+                return;
+            }
             Key::Up => Scroll::Up,
             Key::Down => Scroll::Down,
             Key::FastUp => Scroll::PageUp,
@@ -303,7 +362,84 @@ impl Chat {
 
     fn entered(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
         self.set_field(String::new(), out);
-        self.submit(text.trim().to_string(), when, out);
+        match text.trim().strip_prefix('!').map(str::trim) {
+            Some("") => {}
+            Some(command) => {
+                self.agent(Command::Shell(command.to_string()), out);
+                out.push(Cmd::Scroll(Scroll::End));
+            }
+            None if !self.asking.is_empty() && when != When::Later => {
+                let refused = match text.trim() {
+                    "" | "y" | "Y" | "yes" | "Yes" => None,
+                    "n" | "N" | "no" | "No" => Some("The user refused this call.".to_string()),
+                    why => Some(format!("The user refused this call: {why}")),
+                };
+                self.answer(refused, out);
+            }
+            None => self.submit(text.trim().to_string(), when, out),
+        }
+    }
+
+    fn answer(&mut self, refused: Option<String>, out: &mut Vec<Cmd>) {
+        let Some((call, _)) = self.asking.pop_front() else { return };
+        let command = match refused {
+            None => Command::Allow { call },
+            Some(why) => Command::Refuse { call, why },
+        };
+        self.agent(command, out);
+    }
+
+    fn set_manual(&mut self, manual: bool, out: &mut Vec<Cmd>) {
+        self.manual = manual;
+        if !manual {
+            for (call, _) in std::mem::take(&mut self.asking) {
+                self.agent(Command::Allow { call }, out);
+            }
+        }
+        let note = if manual { "Manual mode: each tool call waits for you." } else { "Out of manual mode: tools run without asking." };
+        self.say(note.into(), out);
+        if !self.working {
+            out.push(Cmd::Save);
+        }
+    }
+
+    fn completed(&mut self, line: String, from: usize, options: Vec<String>, out: &mut Vec<Cmd>) {
+        let Some(head) = self.typed.strip_suffix(&line).filter(|head| head.trim_start() == "!") else { return };
+        let (base, word) = line.split_at(from.min(line.len()));
+        let base = format!("{head}{base}");
+        self.completions = None;
+        match &options[..] {
+            [] => {}
+            [only] => {
+                let space = if only.ends_with('/') { "" } else { " " };
+                self.set_field(format!("{base}{only}{space}"), out);
+            }
+            _ => {
+                let common = common_prefix(&options);
+                if common.len() > word.len() {
+                    self.set_field(format!("{base}{common}"), out);
+                }
+                self.completions = Some(Completions { base, options, picked: None });
+            }
+        }
+    }
+
+    fn step(&mut self, forward: bool, out: &mut Vec<Cmd>) {
+        let Some(completions) = &mut self.completions else { return };
+        let count = completions.options.len();
+        let picked = match (completions.picked, forward) {
+            (None, true) => 0,
+            (None, false) => count - 1,
+            (Some(ix), true) => (ix + 1) % count,
+            (Some(ix), false) => (ix + count - 1) % count,
+        };
+        completions.picked = Some(picked);
+        let text = format!("{}{}", completions.base, completions.options[picked]);
+        self.set_field(text, out);
+    }
+
+    fn shelling(&self) -> bool {
+        self.items.iter().any(|item| matches!(item, Item::Tool(tool) if tool.id.starts_with(SHELL) && tool.output.is_none()))
     }
 
     fn user(&mut self, text: String) {
@@ -324,6 +460,19 @@ impl Chat {
         }
     }
 
+    fn think(&mut self, more: String) {
+        if more.is_empty() {
+            return;
+        }
+        match self.items.last_mut() {
+            Some(Item::Thought { text, .. }) => {
+                text.push_str(&more);
+                self.touch(self.items.len() - 1);
+            }
+            _ => self.push(Item::Thought { text: more, open: false }),
+        }
+    }
+
     fn change_tool(&mut self, id: &str, change: impl FnOnce(&mut Tool)) {
         let found = self.items.iter().rposition(|item| matches!(item, Item::Tool(tool) if tool.id == id));
         if let Some(ix) = found
@@ -335,13 +484,25 @@ impl Chat {
     }
 
     fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
+        if let Some((ix, k)) = what.strip_prefix("open:").and_then(|rest| rest.split_once(':')) {
+            let path = match (self.items.get(ix.parse().unwrap_or(usize::MAX)), k.parse::<usize>()) {
+                (Some(Item::Tool(tool)), Ok(k)) => tool.opens().into_iter().nth(k),
+                _ => None,
+            };
+            if let Some(path) = path {
+                out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": path, "show": true }) });
+            }
+            return;
+        }
         let (what, ix) = what.split_once(':').unwrap_or((what, ""));
         match (what, ix.parse::<usize>().ok()) {
             ("toggle", Some(ix)) => {
-                if let Some(Item::Tool(tool)) = self.items.get_mut(ix) {
-                    tool.open = !tool.open;
-                    self.touch(ix);
+                match self.items.get_mut(ix) {
+                    Some(Item::Tool(tool)) => tool.open = !tool.open,
+                    Some(Item::Thought { open, .. }) => *open = !*open,
+                    _ => return,
                 }
+                self.touch(ix);
             }
             ("send", None) => self.interrupt(AfterTurn::Send, out),
             // It goes first, and the turn's interrupted for it.
@@ -357,6 +518,15 @@ impl Chat {
                 }
             }
             ("drop", Some(ix)) => drop(self.followups.remove(ix)),
+            ("allow", None) => self.answer(None, out),
+            ("refuse", None) => {
+                let why = match self.typed.trim() {
+                    "" => "The user refused this call.".to_string(),
+                    typed => format!("The user refused this call: {typed}"),
+                };
+                self.set_field(String::new(), out);
+                self.answer(Some(why), out);
+            }
             _ => {}
         }
     }
@@ -366,6 +536,7 @@ impl Chat {
         // The mathematical tau, as on the icon.
         let empty = text("\u{1D70F}").color(Color::Dim).size(44).into();
         let placeholder = match (self.working, &self.context) {
+            (true, _) if !self.asking.is_empty() => ASKING_PLACEHOLDER,
             (true, _) => WORKING_PLACEHOLDER,
             (false, Some(_)) => "Ask about it: it's been told what you're looking at",
             (false, None) => IDLE_PLACEHOLDER,
@@ -375,9 +546,44 @@ impl Chat {
             .pad(16, 12)
             .gap(8)
             .rule(if self.working { Color::Accent } else { Color::Border })
+            .children(self.asked())
             .children(self.waiting())
+            .children(self.completion_list())
             .child(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
         div().grow().child(Node::Blocks { empty: Some(Box::new(empty)) }).child(footer).into()
+    }
+
+    fn completion_list(&self) -> Option<Div> {
+        let completions = self.completions.as_ref()?;
+        let start = completions.picked.map_or(0, |ix| ix / MOST_LISTED * MOST_LISTED);
+        let shown: Vec<&str> = completions.options.iter().skip(start).take(MOST_LISTED).map(|option| shown_name(option)).collect();
+        let more = completions.options.len() - start - shown.len();
+        let picked = completions.picked.map(|ix| ix - start);
+        Some(div().size(size::SMALL).child(Node::Typst { source: source::choices(&shown, picked, more), whole: true }))
+    }
+
+    fn asked(&self) -> Option<Div> {
+        let (call, name) = self.asking.front()?;
+        let summary = self.items.iter().rev().find_map(|item| match item {
+            Item::Tool(tool) if tool.id == *call => Some(tool.summary.clone()),
+            _ => None,
+        });
+        let more = match self.asking.len() - 1 {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        let button = |label: &str, press: &str| div().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
+        Some(
+            div()
+                .row()
+                .gap(12)
+                .center()
+                .size(size::SMALL)
+                .child(text(format!("run {name}?{more}")).color(Color::Accent).width(120))
+                .child(text(summary.unwrap_or_default()).color(Color::Muted).grow())
+                .child(button("allow", "allow"))
+                .child(button("refuse", "refuse")),
+        )
     }
 
     /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
@@ -403,11 +609,13 @@ impl Chat {
         let jobs = (self.jobs > 0).then(|| text(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" })).color(Color::Accent).into());
         let status: Option<Node> = match (self.working, self.usage) {
             (true, _) if self.stopping.is_some() => Some(text("stopping…").into()),
+            (true, _) if self.thinking => Some(div().row().child(text("thinking… ")).child(Node::Clock { since: self.turn_started }).into()),
             (true, _) => Some(div().row().child(text("working… ")).child(Node::Clock { since: self.turn_started }).into()),
             (false, Some((context, written))) => Some(text(format!("context {} · written {}", tokens(context), tokens(written))).into()),
             (false, None) => None,
         };
-        div().row().gap(12).size(size::SMALL).color(Color::Dim).children([jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
+        let manual = self.manual.then(|| text(if self.reads_pass { "manual · reads pass" } else { "manual" }).color(Color::Accent).into());
+        div().row().gap(12).size(size::SMALL).color(Color::Dim).children([manual, jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
     }
 
     fn submit(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
@@ -465,6 +673,15 @@ impl Chat {
             "jobs" => self.agent(Command::Jobs, out),
             "plugins" => out.push(Cmd::ListPlugins),
             "model" => self.agent(Command::SetModel(arg), out),
+            "manual" => self.set_manual(!self.manual, out),
+            "reads" => {
+                self.reads_pass = !self.reads_pass;
+                let note = if self.reads_pass { "Reads pass without asking; commands and edits still wait for you." } else { "Reads wait for you too." };
+                self.say(note.into(), out);
+                if !self.working {
+                    out.push(Cmd::Save);
+                }
+            }
             _ => {}
         }
     }
@@ -477,6 +694,11 @@ impl Chat {
             self.user(prompt.clone());
             out.push(Cmd::Scroll(Scroll::End));
         }
+        let shelled = std::mem::take(&mut self.shelled);
+        let prompt = match shelled.is_empty() {
+            true => prompt,
+            false => format!("Commands I ran in the shell myself, and what they printed:\n{}\n\n{prompt}", shelled.join("\n")).trim_end().to_string(),
+        };
         let prompt = match self.context.take() {
             Some(context) if !prompt.is_empty() => format!("<context>\n{context}\n</context>\n\n{prompt}"),
             context => {
@@ -491,6 +713,7 @@ impl Chat {
         let stopped = self.stopping.take();
         self.working = false;
         self.queued.clear();
+        self.asking.clear();
         if stopped == Some(AfterTurn::GiveBack) {
             self.push(Item::Note("Stopped.".into()));
             // Everything waiting goes back in the prompt, steers and follow-ups alike.
@@ -516,6 +739,30 @@ impl Chat {
 }
 
 tau_sdk::app!(Chat);
+
+const MOST_LISTED: usize = 60;
+
+fn reading(tool: &str) -> bool {
+    let tool = tool.rsplit("__").next().unwrap_or(tool);
+    matches!(tool, "read" | "WebSearch" | "WebFetch" | "skill" | "jobs" | "mail" | "calendar")
+}
+
+fn common_prefix(options: &[String]) -> String {
+    let first = &options[0];
+    let mut len = first.len();
+    for option in &options[1..] {
+        len = first.char_indices().zip(option.chars()).find(|((_, a), b)| a != b).map_or(len.min(option.len()), |((at, _), _)| at.min(len));
+    }
+    first[..len].to_string()
+}
+
+fn shown_name(option: &str) -> &str {
+    let trimmed = option.strip_suffix('/').unwrap_or(option);
+    match trimmed.rfind('/') {
+        Some(at) => &option[at + 1..],
+        None => option,
+    }
+}
 
 /// A count of tokens, short: 850, 12.3k, 1.2M.
 fn tokens(n: u64) -> String {
@@ -690,11 +937,102 @@ mod tests {
     }
 
     #[test]
-    fn a_call_it_wasnt_given_is_refused() {
+    fn thinking_shows_in_the_status_and_folds_into_a_row_that_opens() {
+        let mut chat = fresh();
+        send(&mut chat, "go", When::Next);
+        let started = hear(&mut chat, Heard::Thinking(String::new()), 0);
+        assert!(format!("{:?}", view(&started).presence).contains("thinking… "));
+        hear(&mut chat, Heard::Thinking("First this.\n".into()), 0);
+        let more = hear(&mut chat, Heard::Thinking("Then that.".into()), 0);
+        assert!(shown(&more).contains("First this. …") && !shown(&more).contains("Then that."));
+        let open = chat.update(Msg::Pressed("toggle:1".into()), 0);
+        assert!(shown(&open).contains("Then that."));
+        let replied = hear(&mut chat, Heard::Text("Done.".into()), 0);
+        assert!(format!("{:?}", view(&replied).presence).contains("working… "));
+        assert!(model(&chat).save().unwrap().contains("\"thinking\":\"First this.\\nThen that.\""));
+    }
+
+    #[test]
+    fn a_save_waits_for_the_turn_when_manual_mode_changes_mid_turn() {
+        let mut chat = fresh();
+        send(&mut chat, "go", When::Next);
+        let toggled = chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        assert!(!toggled.cmds.contains(&Cmd::Save));
+    }
+
+    #[test]
+    fn a_file_a_tool_changed_or_read_opens_in_the_editor_when_pressed() {
+        let mut chat = fresh();
+        send(&mut chat, "go", When::Next);
+        let edit = hear(&mut chat, Heard::ToolCall { id: "e".into(), name: "edit".into(), summary: "/d/main.rs".into() }, 0);
+        let read = hear(&mut chat, Heard::ToolCall { id: "r".into(), name: "read".into(), summary: "/d/a.txt :3+10".into() }, 0);
+        let bash = hear(&mut chat, Heard::ToolCall { id: "b".into(), name: "bash".into(), summary: "ls".into() }, 0);
+        assert!(shown(&edit).contains("open:1:0") && shown(&read).contains("open:2:0") && !shown(&bash).contains("open:"));
+        let cat = "cd ~/p && cat src/a.rs \"b c.md\" | head -n 20; sed -n '1,40p' /x/y.rs 2>&1 && tail -f log/*.txt";
+        let catted = hear(&mut chat, Heard::ToolCall { id: "c".into(), name: "bash".into(), summary: cat.into() }, 0);
+        assert!(shown(&catted).contains("open a.rs") && shown(&catted).contains("open:4:2"));
+        let opened = chat.update(Msg::Pressed("open:4:1".into()), 0);
+        assert!(opened.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "~/p/b c.md", "show": true }) }));
+        let tool = |summary: &str| items::Tool { id: String::new(), name: "bash".into(), summary: summary.into(), output: None, diff: None, open: false, started: 0, took: None };
+        assert_eq!(tool(cat).opens(), ["~/p/src/a.rs", "~/p/b c.md", "/x/y.rs"]);
+        assert!(tool("cat notes.txt").opens().is_empty(), "where it is isn't known");
+        assert_eq!(tool("cd /a && cd b && head -20 c.rs > /tmp/o").opens(), ["/a/b/c.rs"]);
+        let pressed = chat.update(Msg::Pressed("open:2:0".into()), 0);
+        assert!(pressed.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.txt", "show": true }) }));
+    }
+
+    #[test]
+    fn in_manual_mode_y_allows_n_refuses_and_reads_can_pass() {
+        let mut chat = fresh();
+        chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        send(&mut chat, "go", When::Next);
+        let asks = |call: &str, name: &str| Heard::Asks { call: call.into(), name: name.into(), input: "{}".into() };
+        hear(&mut chat, asks("a", "bash"), 0);
+        assert!(send(&mut chat, "y", When::Next).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "a")));
+        hear(&mut chat, asks("b", "bash"), 0);
+        let no = send(&mut chat, "n", When::Next);
+        assert!(no.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Refuse { call, why }) if call == "b" && why == "The user refused this call.")));
+        assert!(!hear(&mut chat, asks("c", "read"), 0).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))), "reads wait too, at first");
+        send(&mut chat, "", When::Next);
+        chat.update(Msg::Owner(Message::Do("reads".into())), 0);
+        assert!(hear(&mut chat, asks("d", "mcp__tau__read"), 0).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "d")));
+        assert!(!hear(&mut chat, asks("e", "edit"), 0).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))), "edits still wait");
+    }
+
+    #[test]
+    fn out_of_manual_mode_every_call_is_allowed_at_once() {
         let mut chat = fresh();
         send(&mut chat, "write", When::Next);
-        let asks = Heard::Asks { call: "c".into(), name: "look".into(), input: "{}".into() };
-        assert!(matches!(&hear(&mut chat, asks, 0).cmds[..], [Cmd::Agent(_, Command::Refuse { .. }), ..]));
+        let asks = Heard::Asks { call: "c".into(), name: "bash".into(), input: "{}".into() };
+        assert!(matches!(&hear(&mut chat, asks, 0).cmds[..], [Cmd::Agent(_, Command::Allow { .. })]));
+    }
+
+    #[test]
+    fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
+        let mut chat = fresh();
+        chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        send(&mut chat, "go", When::Next);
+        let asks = |call: &str| Heard::Asks { call: call.into(), name: "bash".into(), input: "{}".into() };
+        hear(&mut chat, Heard::ToolCall { id: "a".into(), name: "bash".into(), summary: "rm -rf build".into() }, 0);
+        let asked = hear(&mut chat, asks("a"), 0);
+        assert!(!asked.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))));
+        let footer = format!("{:?}", view(&asked).ui);
+        assert!(footer.contains("rm -rf build") && footer.contains(ASKING_PLACEHOLDER));
+        let allowed = send(&mut chat, "", When::Next);
+        assert!(allowed.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "a")));
+        hear(&mut chat, Heard::ToolCall { id: "b".into(), name: "edit".into(), summary: "a.rs".into() }, 0);
+        let proposed = hear(&mut chat, Heard::Diff { id: "b".into(), diff: "@@ -1 +1 @@\n-old line\n+new line".into() }, 0);
+        assert!(shown(&proposed).contains("new line"));
+        hear(&mut chat, asks("b"), 0);
+        let refused = send(&mut chat, "not that folder", When::Next);
+        assert!(refused.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Refuse { call, why }) if call == "b" && why.contains("not that folder"))));
+        assert!(!refused.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Steer(_)))));
+        let undone = hear(&mut chat, Heard::ToolResult { id: "b".into(), output: "refused".into(), error: true }, 0);
+        assert!(!shown(&undone).contains("new line"));
+        hear(&mut chat, asks("c"), 0);
+        assert!(model(&chat).save().unwrap_or_default().contains("\"manual\":true"));
+        let left = chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        assert!(left.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "c")));
     }
 
     #[test]
@@ -708,6 +1046,50 @@ mod tests {
         assert!(shown(&result).contains("2.5s") && shown(&result).contains("12 more lines"));
         let open = chat.update(Msg::Pressed("toggle:1".into()), 4000);
         assert!(!shown(&open).contains("more lines"));
+    }
+
+    #[test]
+    fn a_bang_runs_a_command_and_the_model_hears_it_with_the_next_message() {
+        let mut chat = fresh();
+        let ran = send(&mut chat, "!ls -a", When::Next);
+        assert!(ran.cmds.contains(&agent(Command::Shell("ls -a".into()))) && started(&ran).is_none());
+        hear(&mut chat, Heard::ToolCall { id: "shell-1".into(), name: "bash".into(), summary: "ls -a".into() }, 0);
+        let escaped = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::Escape }, 0);
+        assert_eq!(escaped.cmds, [agent(Command::Cancel)], "Esc stops it");
+        let result = hear(&mut chat, Heard::ToolResult { id: "shell-1".into(), output: ".\n..".into(), error: false }, 0);
+        assert!(shown(&result).contains("ls -a"));
+        let next = send(&mut chat, "what's here?", When::Next);
+        let prompt = started(&next).unwrap();
+        assert!(prompt.contains("$ ls -a\n.\n..") && prompt.ends_with("what's here?"), "{prompt}");
+        assert!(!started(&send(&mut chat, "again", When::Next)).unwrap_or_default().contains("ls -a"));
+    }
+
+    #[test]
+    fn tab_completes_a_command_as_a_shell_would() {
+        let mut chat = fresh();
+        let type_in = |chat: &mut Running, text: &str| chat.update(Msg::Typed { field: PROMPT.into(), text: text.into() }, 0);
+        let tab = |chat: &mut Running| chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::Tab }, 0);
+        type_in(&mut chat, "!ls Doc");
+        assert!(tab(&mut chat).cmds.contains(&agent(Command::CompleteShell("ls Doc".into()))));
+        let options = vec!["Documents/".to_string(), "Docs.txt".to_string()];
+        let many = hear(&mut chat, Heard::ShellCompleted { line: "ls Doc".into(), from: 3, options }, 0);
+        assert!(!many.cmds.iter().any(|c| matches!(c, Cmd::SetField { .. })), "nothing more in common than what's typed");
+        assert!(format!("{:?}", view(&many).ui).contains("Docs.txt"));
+        let first = tab(&mut chat);
+        assert!(first.cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Documents/".into() }), "Tab again steps through them");
+        assert!(tab(&mut chat).cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Docs.txt".into() }));
+        assert!(tab(&mut chat).cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Documents/".into() }), "round again");
+        let back = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
+        assert!(back.cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Docs.txt".into() }), "⇧Tab steps back");
+        assert!(format!("{:?}", view(&back).ui).contains("Documents/"), "the list stays while stepping");
+        type_in(&mut chat, "!ls Docu");
+        assert!(!format!("{:?}", view(&type_in(&mut chat, "!ls Docu")).ui).contains("Docs.txt"), "typing clears the list");
+        let one = hear(&mut chat, Heard::ShellCompleted { line: "ls Docu".into(), from: 3, options: vec!["Documents/".into()] }, 0);
+        assert!(one.cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Documents/".into() }));
+        let stale = hear(&mut chat, Heard::ShellCompleted { line: "ls Doc".into(), from: 3, options: vec!["Docs.txt".into()] }, 0);
+        assert!(!stale.cmds.iter().any(|c| matches!(c, Cmd::SetField { .. })), "an answer to what's no longer typed is dropped");
+        assert_eq!(common_prefix(&["cargo".into(), "cargo-clippy".into(), "carl".into()]), "car");
+        assert_eq!(shown_name("src/ui/"), "ui/");
     }
 
     #[test]

@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline. Typst packages (`@preview/…`) are downloaded on first use into the cache the `typst` command uses.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (for Typst documents), the Planner (your day, planned from your mail and calendar in the background; ⌘D), and Review (a guided tour through code or a change, a step at a time, where you comment and ask) ship with tau.
+- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (a plain text editor for Typst and code), the Planner (your day, planned from your mail and calendar in the background; ⌘D), Review (a guided tour through code or a change, a step at a time, where you comment and ask), and Learn (a teacher that takes you through a codebase one idea at a time, asking a question after each) ship with tau.
 
 ## Quick start
 
@@ -31,7 +31,7 @@ To use Claude instead, install the Agent SDK sidecar once with `(cd agent && npm
 | `ANTHROPIC_API_KEY=…` | Enable the `anthropic` provider |
 | `TAU_DEBUG=1` | Log sidecar traffic to stderr |
 
-You can add other OpenAI-compatible servers under `"providers"` in `~/.tau/settings.json`. To build the app bundle, run `script/bundle`, which writes `target/release/Tau.app`.
+You can add other OpenAI-compatible servers under `"providers"` in `~/.tau/settings.json`. To install tau, run `script/install`: it builds `Tau.app` (`script/bundle`, which writes `target/release/Tau.app`), swaps it into `/Applications` (or `$TAU_APPS`) whole, keeping the one it replaces in `~/.tau/removed/Tau-previous.app`, and relaunches a running tau into it or opens it.
 
 ## Keys
 
@@ -64,9 +64,10 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | Core | |
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
-| `editor` | A Typst editor, as in the Sezai app: the text styled as it'll be typeset, Typst's errors underlined, saved as you type; packages and files next to it can be imported. On your models it suggests grammar and style fixes as you pause and rewrites the selection as you ask (⌘K). The model opens files in it with `editor_open` |
+| `editor` | A plain text editor for Typst and code: monospaced, line numbers, the syntax coloured by its language, saved as you type and following changes on disk; ⌘O opens a file, ⌘F finds, ⌘L goes to a line. Where there's a language server (rust-analyzer, tinymist, clangd, pyright, …) it's kept in step with what you type: problems are underlined, with the message at the cursor, a word's hover shows as the mouse rests on it, and ⌘-click goes to its definition. The model opens files in it with `editor_open` |
 | `planner` | Your days, today and the week ahead, one at a time (← →): what's at a set time (meetings, appointments) and what to do (mail to answer, say), planned by an agent that reads your mail and calendar, only reading. It runs in the background from the start, on its own: it plans each morning from six and looks again every two hours. Any chat adds to it (`planner_add`) and tells its planner what you say (`planner_tell`), such as an answer to its question |
-| `review` | A guided code review. A guide on Opus reads the code or the change (uncommitted work, a branch, a commit) with read-only tools, then lays out a tour: steps in the order that makes it easiest to understand, each a note, the code (the file's lines, numbered, or the diff) and what to look for. ↵ comments on a step; a line ending in `?`, or ⌘↵, asks the guide about it (a comment can be asked later too), ↵ alone goes on, ⇥ ⇧⇥ step; the outline shows where your comments are. At the end your comments are copied as Markdown or handed to a chat to fix. Started by a chat, which calls `review` when you ask it to review or walk you through code |
+| `review` | A guided code review. A guide on Opus reads the code or the change (uncommitted work, a branch, a commit) with read-only tools, then lays out a tour of small steps, each one point to judge, grouped into parts and in the order that makes it easiest to understand: each a note, the code (the file's lines, numbered, or the diff) and what to look for. ↵ comments on a step; a line ending in `?`, or ⌘↵, asks the guide about it (a comment can be asked later too), ↵ alone goes on, ⇥ ⇧⇥ step; the outline shows where your comments are. At the end your comments are copied as Markdown or handed to a chat to fix. Started by a chat, which calls `review` when you ask it to review code |
+| `learn` | Teaches a codebase. A teacher on Opus reads the code with read-only tools, then plans a lesson of small ideas, each building on the ones before, grouped into parts. Each idea shows a short explanation, the few lines of code it's about, an example, and one question. ↵ hands in your answer: the teacher marks it, and when it's not right explains that bit again and asks a new question, until you've got it (or you show the answer); only then does ⇥ go on. ⌘↵ or a leading `?` asks the teacher anything instead. The outline marks each idea understood at once, after another try, or shown; at the end, questions mixing ideas, the shaky ones first. Started by a chat, which calls `learn` when you ask to be taught how code works |
 
 ## Writing plugins
 
@@ -77,7 +78,7 @@ rustup target add wasm32-unknown-unknown
 script/plugin chat            # build plugins/core/chat into ~/.tau/plugins/, in place of the shipped one
 ```
 
-Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. From a shell, or an agent's turn, `script/relaunch` asks tau to relaunch the same way: once no session is working, the open ones reopened. `script/relaunch --now` kills it and opens it again, for a tau that's stuck or older than the script.
+Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. From a shell, or an agent's turn, `script/install` installs a new build and relaunches into it; `script/relaunch` only asks tau to relaunch the same way: once no session is working, the open ones reopened. `script/relaunch --now` kills it and opens it again, for a tau that's stuck or older than the script.
 
 ## Tests
 

@@ -153,7 +153,10 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
                 .id(("press", place.pressed()))
                 .cursor_pointer()
                 .when_some(node.hover, |d, hover| d.hover(|style| style.bg(color(hover, theme))))
-                .on_click(cx.listener(move |this, _, window, cx| this.press(at, press.clone(), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.press(at, press.clone(), window, cx)
+                }))
                 .into_any_element()
         }
         None => boxed.into_any_element(),

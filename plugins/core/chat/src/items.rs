@@ -12,6 +12,7 @@ pub enum Item {
     User(String),
     /// What the model said, in Typst.
     Reply(String),
+    Thought { text: String, open: bool },
     Tool(Tool),
     Error(String),
     Note(String),
@@ -38,6 +39,18 @@ impl Item {
             Item::Error(text) => line(said(text).color(Color::Danger).into()),
             Item::Note(text) => line(said(text).color(Color::Dim).size(size::SMALL).into()),
             Item::Tool(tool) => tool.node(ix),
+            Item::Thought { text, open } => {
+                let shown = if *open { text.trim().to_string() } else { first_line(text.trim()) };
+                div()
+                    .row()
+                    .gap(8)
+                    .pad(4, 0)
+                    .size(size::SMALL)
+                    .press(format!("toggle:{ix}"))
+                    .child(said("thought").color(Color::Dim).width(66))
+                    .child(said(&shown).color(Color::Muted).grow())
+                    .into()
+            }
         }
     }
 
@@ -45,6 +58,7 @@ impl Item {
         match self {
             Item::User(text) => json!({ "user": text }),
             Item::Reply(text) => json!({ "assistant": text }),
+            Item::Thought { text, .. } => json!({ "thinking": text }),
             Item::Tool(Tool { id, name, summary, output, diff, took, .. }) => {
                 json!({ "tool": name, "id": id, "summary": summary, "output": output, "diff": diff, "took_ms": took })
             }
@@ -64,6 +78,7 @@ impl Item {
         text("user")
             .map(Item::User)
             .or_else(|| text("assistant").map(Item::Reply))
+            .or_else(|| text("thinking").map(|text| Item::Thought { text, open: false }))
             .or_else(|| text("error").map(Item::Error))
             .or_else(|| text("note").map(Item::Note))
     }
@@ -76,18 +91,30 @@ impl Tool {
             Some(took) => said(&elapsed(took, true)).color(Color::Dim).width(66).into(),
             None => div().color(Color::Dim).child(Node::Clock { since: self.started }).into(),
         };
-        let lang = (self.name == "bash").then_some("bash");
+        let lang = matches!(self.name.as_str(), "bash" | "!").then_some("bash");
         let command = Node::Typst { source: source::headed(&self.name, &source::code(&command, lang, "accent")), whole: true };
-        let head = div().row().gap(8).child(command).child(clock);
+        let opens = self.opens();
+        let label = |path: &str| match opens.len() {
+            1 => "open".to_string(),
+            _ => format!("open {}", path.rsplit('/').next().unwrap_or(path)),
+        };
+        let open = opens.iter().enumerate().map(|(k, path)| div().child(said(&label(path))).press(format!("open:{ix}:{k}")).pad(6, 0).round(3).color(Color::Accent).hover(Color::User));
+        let head = div().row().gap(8).child(command).children(open).child(clock);
         let mut tool = div().pad(12, 8).mono().press(format!("toggle:{ix}")).child(head);
         if let Some(diff) = &self.diff {
             let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str());
             let (text, more) = self.folded(diff, FOLDED_DIFF);
-            let shown = Node::Typst { source: source::diff(&text, lang), whole: true };
+            let path = self.file().map(|(path, _)| path);
+            let shown = Node::Typst { source: source::diff(&text, lang, path), whole: true };
             tool = tool.child(div().fill(Color::Background).pad(8, 4).round(3).child(shown).children(more));
         } else if let Some((output, _)) = self.output.as_ref().filter(|(out, _)| !out.is_empty()) {
             let (text, more) = self.folded(output, FOLDED_LINES);
-            let shown = Node::Typst { source: source::code(&text, None, "muted"), whole: true };
+            let error = matches!(self.output, Some((_, true)));
+            let source = match self.file().filter(|_| self.name.ends_with("read") && self.picture().is_none()) {
+                Some((path, first)) => source::file_lines(&text, "muted", path, first, language(&[path.to_string()])),
+                None => source::code(&text, self.opens_shown().filter(|_| !error).as_deref().and_then(|paths| language(paths)), "muted"),
+            };
+            let shown = Node::Typst { source, whole: true };
             tool = tool.child(div().child(shown).children(more));
         }
         if let Some(path) = self.picture() {
@@ -99,6 +126,38 @@ impl Tool {
             Some((_, true)) => Color::Failed,
         };
         tool.gap(4).fill(fill).into()
+    }
+
+    fn opens_shown(&self) -> Option<Vec<String>> {
+        let name = self.name.to_ascii_lowercase();
+        (matches!(name.as_str(), "bash" | "!") || name.ends_with("__bash")).then(|| self.opens()).filter(|paths| !paths.is_empty())
+    }
+
+    pub fn opens(&self) -> Vec<String> {
+        let name = self.name.to_ascii_lowercase();
+        if matches!(name.as_str(), "bash" | "!") || name.ends_with("__bash") {
+            return shown_files(&self.summary);
+        }
+        if !["read", "edit", "write"].iter().any(|tool| name.ends_with(tool)) {
+            return vec![];
+        }
+        let path = self.summary.rsplit_once(" :").map_or(self.summary.as_str(), |(path, _)| path).trim();
+        (path.starts_with('/') || path.starts_with("~/")).then(|| path.to_string()).into_iter().collect()
+    }
+
+    /// The file the call showed or changed, and its first line shown.
+    fn file(&self) -> Option<(&str, usize)> {
+        if matches!(self.output, Some((_, true))) {
+            return None;
+        }
+        let name = self.name.to_ascii_lowercase();
+        if name.ends_with("read") {
+            return Some(match self.summary.rsplit_once(" :") {
+                Some((path, at)) => (path, at.split('+').next().and_then(|from| from.parse().ok()).unwrap_or(1)),
+                None => (self.summary.as_str(), 1),
+            });
+        }
+        (name.ends_with("edit") || name.ends_with("write")).then_some((self.summary.as_str(), 1))
     }
 
     fn picture(&self) -> Option<&str> {
@@ -117,6 +176,97 @@ impl Tool {
         let more = format!("… {} more lines (click to show)", lines.len() - most);
         (lines[..most].join("\n"), Some(said(&more).color(Color::Dim)))
     }
+}
+
+const MOST_OPENED: usize = 4;
+
+fn extension(path: &str) -> Option<&str> {
+    std::path::Path::new(path).extension().and_then(|e| e.to_str()).filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn language(paths: &[String]) -> Option<&str> {
+    let first = extension(paths.first()?)?;
+    paths.iter().all(|path| extension(path) == Some(first)).then_some(first).filter(|e| !matches!(*e, "txt" | "log" | "csv"))
+}
+
+fn words(command: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote, mut any) = (vec![], String::new(), None, false);
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') => word.extend(chars.next()),
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => (quote, any) = (Some(c), true),
+            (None, '\\') => word.extend(chars.next()),
+            (None, c) if c.is_whitespace() => {
+                if any || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+fn shown_files(command: &str) -> Vec<String> {
+    let mut dir: Option<String> = None;
+    let mut found: Vec<String> = vec![];
+    let parts = command.split(['\n', ';', '|', '&']).filter(|part| !part.trim().is_empty());
+    for part in parts {
+        let words = words(part.trim());
+        let Some(first) = words.first() else { continue };
+        let args = &words[1..];
+        if first == "cd" {
+            let to = args.first().map_or("~", String::as_str);
+            dir = match to {
+                _ if to.starts_with('/') || to == "~" || to.starts_with("~/") => Some(to.to_string()),
+                _ => dir.map(|dir| format!("{}/{to}", dir.trim_end_matches('/'))),
+            };
+            continue;
+        }
+        let program = first.rsplit('/').next().unwrap_or(first);
+        if !matches!(program, "cat" | "head" | "tail" | "less" | "more" | "bat" | "nl" | "sed") {
+            continue;
+        }
+        let mut script = program == "sed" && !args.iter().any(|arg| arg == "-e" || arg == "-f");
+        let mut skip = false;
+        for arg in args {
+            if std::mem::take(&mut skip) {
+                continue;
+            }
+            let redirect = arg.trim_start_matches(|c: char| c.is_ascii_digit());
+            let takes = match program {
+                "head" | "tail" => matches!(arg.as_str(), "-n" | "-c"),
+                "sed" => matches!(arg.as_str(), "-e" | "-f"),
+                _ => false,
+            };
+            match arg.as_str() {
+                _ if takes => skip = true,
+                _ if redirect.starts_with(['>', '<']) => skip = redirect.trim_matches(['>', '<', '&']).is_empty(),
+                _ if arg.starts_with('-') || arg.starts_with('+') => {}
+                _ if std::mem::take(&mut script) => {}
+                _ if arg.contains(['*', '?', '$', '`']) => {}
+                _ => {
+                    let path = match (arg.starts_with('/') || arg.starts_with("~/"), &dir) {
+                        (true, _) => Some(arg.clone()),
+                        (false, Some(dir)) => Some(format!("{}/{}", dir.trim_end_matches('/'), arg.trim_start_matches("./"))),
+                        (false, None) => None,
+                    };
+                    if let Some(path) = path.filter(|path| !found.contains(path)) {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+    }
+    found.truncate(MOST_OPENED);
+    found
 }
 
 fn said(text: &str) -> Text {

@@ -112,7 +112,10 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
   looks with `Mark`: parts styled (struck out, say), hidden, shown as something else, or
   typeset by Typst. The keys it lists in `keys` (`cmd-k`, `tab`) are told its plugin as
   `Key { field, key: Shortcut }` instead of doing what they'd do. What it asks of an editor,
-  answering what was typed since, is moved past that.
+  answering what was typed since, is moved past that. With `language` (a file's name or
+  extension) the app colours its syntax itself, Typst's by Typst's parser and code's by
+  syntect, under the plugin's marks; `code` sets it in the mono font with line numbers and the
+  cursor's line shaded.
 
 Colors are the theme's, by name (`Color::Accent`, `Color::Failed`, …), never values: a
 plugin looks right in every theme.

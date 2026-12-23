@@ -14,17 +14,10 @@ struct Slot {
     laid: bool,
 }
 
-impl Slot {
-    fn point(&self, share: f32) -> Pixels {
-        self.top + self.height * share
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Anchor {
     ix: usize,
-    share: f32,
-    at: Pixels,
+    top: Pixels,
     from: Pixels,
 }
 
@@ -61,9 +54,7 @@ impl Layout {
         let mut inner = self.0.borrow_mut();
         inner.anchor = from.and_then(|from| {
             let ix = inner.slots.iter().position(|slot| slot.top + slot.height > from)?;
-            let slot = inner.slots[ix];
-            let share = if slot.growing || slot.height <= px(0.) { 0. } else { ((from - slot.top) / slot.height).clamp(0., 1.) };
-            Some(Anchor { ix, share, at: slot.point(share), from })
+            Some(Anchor { ix, top: inner.slots[ix].top, from })
         });
     }
 
@@ -155,8 +146,8 @@ impl Element for Column {
             if let Some(anchor) = inner.anchor.take()
                 && let Some(slot) = slots.get(anchor.ix)
             {
-                let delta = slot.point(anchor.share) - anchor.at;
-                if delta.abs() > px(0.5) {
+                let delta = slot.top - anchor.top;
+                if delta.abs() > px(0.01) {
                     let mut offset = self.scroll.offset();
                     let to = (-anchor.from - delta).max(-self.scroll.max_offset().height).min(px(0.));
                     correction = to - offset.y;
@@ -239,6 +230,9 @@ mod tests {
         scroll.set_offset(point(px(0.), px(-340.)));
         assert_eq!(draw([300., 100., 100., 100.]), px(-340.));
         assert_eq!(draw([200., 100., 100., 100.]), px(-240.));
+        assert_eq!(draw([260., 100., 100., 100.]), px(-300.));
+        assert_eq!(draw([260., 900., 100., 100.]), px(-300.), "the one at the top growing below the top doesn't move it");
+        assert_eq!(draw([260., 60., 100., 100.]), px(-300.), "nor shrinking");
         assert_eq!(draw([260., 100., 100., 100.]), px(-300.));
 
         let bottom = scroll.max_offset().height;

@@ -208,6 +208,8 @@ pub enum Command {
     KillJobs,
     Allow { call: String },
     Refuse { call: String, why: String },
+    Shell(String),
+    CompleteShell(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -221,6 +223,7 @@ pub enum Heard {
     JobFinished { id: u64, ended: String, command: String },
     Asks { call: String, name: String, input: String },
     Text(String),
+    Thinking(String),
     Steered(Vec<String>),
     ToolCall { id: String, name: String, summary: String },
     ToolResult { id: String, output: String, error: bool },
@@ -229,6 +232,7 @@ pub enum Heard {
     Usage { context: u64, written: u64 },
     Error(String),
     Done { left: Vec<String> },
+    ShellCompleted { line: String, from: usize, options: Vec<String> },
     /// A tool it called asks for a session of `plugin`: tau's, not told.
     Start { plugin: String, props: serde_json::Value },
 }
