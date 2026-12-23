@@ -1,0 +1,59 @@
+#!/bin/sh
+# Builds Tau.app and puts it in target/release/Tau-<version>.dmg, beside a link to /Applications
+# to drag it onto. Signed with the Developer ID if there is one. With TAU_NOTARY naming a
+# notarytool keychain profile (xcrun notarytool store-credentials <name>), the app is signed for
+# notarizing (hardened runtime, timestamped), and the disk image notarized and stapled, so it
+# opens on other Macs without a warning.
+#   script/dmg
+#   TAU_NOTARY=tau script/dmg
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+script/bundle
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+app=target/release/Tau.app
+dmg=target/release/Tau-$version.dmg
+identity=${TAU_SIGN:-$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / { print $2; exit }')}
+
+if [ -n "${TAU_NOTARY:-}" ]; then
+    [ -n "$identity" ] || { echo "error: notarizing needs a Developer ID Application certificate" >&2; exit 1; }
+    entitlements=$(mktemp)
+    cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-jit</key><true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+    <key>com.apple.security.cs.disable-library-validation</key><true/>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+</dict>
+</plist>
+PLIST
+    find "$app/Contents/Resources" -type f -perm +111 | while read -r file; do
+        if file "$file" | grep -q Mach-O; then
+            codesign --force --options runtime --timestamp --entitlements "$entitlements" --sign "$identity" "$file"
+        fi
+    done
+    codesign --force --options runtime --timestamp --entitlements "$entitlements" --sign "$identity" "$app"
+    rm -f "$entitlements"
+fi
+codesign --verify --deep --strict "$app"
+
+staging=$(mktemp -d)
+ditto "$app" "$staging/Tau.app"
+ln -s /Applications "$staging/Applications"
+rm -f "$dmg"
+hdiutil create -volname Tau -srcfolder "$staging" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$dmg" >/dev/null
+rm -rf "$staging"
+
+if [ -n "$identity" ]; then
+    codesign --force --timestamp --sign "$identity" "$dmg" 2>/dev/null || codesign --force --sign "$identity" "$dmg"
+fi
+if [ -n "${TAU_NOTARY:-}" ]; then
+    xcrun notarytool submit "$dmg" --keychain-profile "$TAU_NOTARY" --wait
+    xcrun stapler staple "$dmg"
+fi
+echo "made $dmg ($(du -h "$dmg" | cut -f1))"
