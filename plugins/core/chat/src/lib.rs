@@ -111,7 +111,9 @@ pub struct Chat {
     shelled: Vec<String>,
     #[serde(skip)]
     completions: Option<Completions>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default, skip_serializing)]
     manual: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reads_pass: bool,
@@ -119,6 +121,23 @@ pub struct Chat {
     asking: VecDeque<(String, String)>,
     #[serde(skip)]
     thinking: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+impl Mode {
+    fn other(self) -> Mode {
+        match self {
+            Mode::Auto => Mode::Manual,
+            Mode::Manual => Mode::Auto,
+        }
+    }
 }
 
 struct Completions {
@@ -136,6 +155,9 @@ impl App for Chat {
     fn init(flags: Flags) -> (Chat, Vec<Cmd>) {
         let mut chat: Chat = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         chat.titled = chat.title.is_some() || !chat.items.is_empty();
+        if std::mem::take(&mut chat.manual) {
+            chat.mode = Mode::Manual;
+        }
         chat.granted = flags.grants;
         chat.props(&flags.props);
         (chat, vec![])
@@ -156,7 +178,7 @@ impl App for Chat {
             listed: true,
             ui: Some(self.layout()),
             blocks: self.blocks(),
-            presence: Some(Presence { actions: commands::actions(&self.models, &self.model, self.manual, self.reads_pass), status: Some(self.status()), ..Presence::default() }),
+            presence: Some(Presence { actions: commands::actions(&self.models, &self.model, self.mode, self.reads_pass), status: Some(self.status()), ..Presence::default() }),
             agents: agents.into_iter().collect(),
             ..View::default()
         }
@@ -250,7 +272,7 @@ impl Chat {
                     self.start_turn(String::new(), out);
                 }
             }
-            Heard::Asks { call, name, .. } if self.manual && !(self.reads_pass && reading(&name)) => {
+            Heard::Asks { call, name, .. } if self.mode == Mode::Manual && !(self.reads_pass && reading(&name)) => {
                 self.asking.push_back((call, name));
                 out.push(Cmd::Scroll(Scroll::End));
             }
@@ -345,6 +367,7 @@ impl Chat {
             Key::Escape if !self.working && self.shelling() => return self.agent(Command::Cancel, out),
             Key::Escape => return self.interrupt(AfterTurn::GiveBack, out),
             Key::Tab | Key::BackTab if self.completions.is_some() => return self.step(key == Key::Tab, out),
+            Key::BackTab => return self.set_mode(self.mode.other(), out),
             Key::Tab => {
                 if let Some(line) = self.typed.trim_start().strip_prefix('!') {
                     self.agent(Command::CompleteShell(line.to_string()), out);
@@ -389,14 +412,20 @@ impl Chat {
         self.agent(command, out);
     }
 
-    fn set_manual(&mut self, manual: bool, out: &mut Vec<Cmd>) {
-        self.manual = manual;
-        if !manual {
+    fn set_mode(&mut self, mode: Mode, out: &mut Vec<Cmd>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if mode == Mode::Auto {
             for (call, _) in std::mem::take(&mut self.asking) {
                 self.agent(Command::Allow { call }, out);
             }
         }
-        let note = if manual { "Manual mode: each tool call waits for you." } else { "Out of manual mode: tools run without asking." };
+        let note = match mode {
+            Mode::Manual => "Manual mode: each tool call waits for you. ⇧Tab goes back to auto.",
+            Mode::Auto => "Auto mode: tools run without asking. ⇧Tab goes back to manual.",
+        };
         self.say(note.into(), out);
         if !self.working {
             out.push(Cmd::Save);
@@ -614,8 +643,11 @@ impl Chat {
             (false, Some((context, written))) => Some(text(format!("context {} · written {}", tokens(context), tokens(written))).into()),
             (false, None) => None,
         };
-        let manual = self.manual.then(|| text(if self.reads_pass { "manual · reads pass" } else { "manual" }).color(Color::Accent).into());
-        div().row().gap(12).size(size::SMALL).color(Color::Dim).children([manual, jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
+        let mode = match self.mode {
+            Mode::Auto => text("auto").into(),
+            Mode::Manual => text(if self.reads_pass { "manual · reads pass" } else { "manual" }).color(Color::Accent).into(),
+        };
+        div().row().gap(12).size(size::SMALL).color(Color::Dim).children([Some(mode), jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
     }
 
     fn submit(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
@@ -673,7 +705,14 @@ impl Chat {
             "jobs" => self.agent(Command::Jobs, out),
             "plugins" => out.push(Cmd::ListPlugins),
             "model" => self.agent(Command::SetModel(arg), out),
-            "manual" => self.set_manual(!self.manual, out),
+            "mode" => {
+                let mode = match arg.as_str() {
+                    "manual" => Mode::Manual,
+                    "auto" => Mode::Auto,
+                    _ => self.mode.other(),
+                };
+                self.set_mode(mode, out);
+            }
             "reads" => {
                 self.reads_pass = !self.reads_pass;
                 let note = if self.reads_pass { "Reads pass without asking; commands and edits still wait for you." } else { "Reads wait for you too." };
@@ -956,8 +995,21 @@ mod tests {
     fn a_save_waits_for_the_turn_when_manual_mode_changes_mid_turn() {
         let mut chat = fresh();
         send(&mut chat, "go", When::Next);
-        let toggled = chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        let toggled = chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
         assert!(!toggled.cmds.contains(&Cmd::Save));
+    }
+
+    #[test]
+    fn a_chat_is_in_one_mode_or_the_other_and_shift_tab_switches() {
+        let mut chat = fresh();
+        let auto = send(&mut chat, "hi", When::Next);
+        assert!(format!("{:?}", view(&auto).presence).contains("\"auto\""));
+        let switched = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
+        let shown = format!("{:?}", view(&switched).presence);
+        assert!(shown.contains("\"manual\"") && !shown.contains("\"auto\""), "{shown}");
+        let old = Chat::init(Flags { saved: Some(r#"{"manual":true}"#.into()), ..Flags::default() }).0;
+        assert_eq!(old.mode, Mode::Manual);
+        assert!(serde_json::to_string(&old).unwrap().contains(r#""mode":"manual""#));
     }
 
     #[test]
@@ -984,7 +1036,7 @@ mod tests {
     #[test]
     fn in_manual_mode_y_allows_n_refuses_and_reads_can_pass() {
         let mut chat = fresh();
-        chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
         send(&mut chat, "go", When::Next);
         let asks = |call: &str, name: &str| Heard::Asks { call: call.into(), name: name.into(), input: "{}".into() };
         hear(&mut chat, asks("a", "bash"), 0);
@@ -1010,7 +1062,7 @@ mod tests {
     #[test]
     fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
         let mut chat = fresh();
-        chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
         send(&mut chat, "go", When::Next);
         let asks = |call: &str| Heard::Asks { call: call.into(), name: "bash".into(), input: "{}".into() };
         hear(&mut chat, Heard::ToolCall { id: "a".into(), name: "bash".into(), summary: "rm -rf build".into() }, 0);
@@ -1030,8 +1082,8 @@ mod tests {
         let undone = hear(&mut chat, Heard::ToolResult { id: "b".into(), output: "refused".into(), error: true }, 0);
         assert!(!shown(&undone).contains("new line"));
         hear(&mut chat, asks("c"), 0);
-        assert!(model(&chat).save().unwrap_or_default().contains("\"manual\":true"));
-        let left = chat.update(Msg::Owner(Message::Do("manual".into())), 0);
+        assert!(model(&chat).save().unwrap_or_default().contains("\"mode\":\"manual\""));
+        let left = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
         assert!(left.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "c")));
     }
 
