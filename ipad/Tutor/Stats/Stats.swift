@@ -12,6 +12,7 @@ struct DayStat: Identifiable {
 struct CourseStat: Identifiable {
     let folder: String
     let title: String
+    let group: String
     let learned: Int
     let total: Int
     let minutes: Double
@@ -94,7 +95,7 @@ struct Stats {
             var shades: [Shade: Int] = [:]
             for dot in map.dots where dot.folder == course.folder { shades[dot.shade, default: 0] += 1 }
             let r = courseRecall[course.folder]
-            return CourseStat(folder: course.folder, title: course.outline.title, learned: course.conceptsSeen, total: course.concepts.count,
+            return CourseStat(folder: course.folder, title: course.outline.title, group: course.outline.group, learned: course.conceptsSeen, total: course.concepts.count,
                               minutes: courseMinutes[course.folder] ?? 0, recall: r.map { Double($0.0) / Double(max($0.1, 1)) }, shades: shades)
         }
         return out

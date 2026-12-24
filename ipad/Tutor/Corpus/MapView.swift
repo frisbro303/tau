@@ -13,11 +13,27 @@ struct MapView: View {
     @EnvironmentObject var tutor: Tutor
     let map: CorpusMap
     @State private var pick = MapPick()
+    @State private var held: (folder: String, at: CGPoint)?
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            MapScroll(map: map, pick: $pick, lesson: { folder, concept in tutor.course(folder)?.concept(concept)?.lesson })
+            MapScroll(map: map, pick: $pick, lesson: { folder, concept in tutor.course(folder)?.concept(concept)?.lesson }, held: { folder, at in held = (folder, at) })
             bar
+        }
+        .overlay(alignment: .topLeading) {
+            Color.clear
+                .frame(width: 1, height: 1)
+                .offset(x: held?.at.x ?? 0, y: held?.at.y ?? 0)
+                .confirmationDialog(tutor.course(held?.folder ?? "")?.outline.title ?? "", isPresented: Binding(get: { held != nil }, set: { if !$0 { held = nil } }), titleVisibility: .visible) {
+                    if let folder = held?.folder {
+                        Button("Remove course", role: .destructive) {
+                            tutor.removeCourse(folder)
+                            pick = MapPick()
+                        }
+                    }
+                } message: {
+                    Text("It leaves the corpus; your answers and reviews are kept.")
+                }
         }
         .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.07)))
@@ -84,6 +100,7 @@ struct MapScroll: UIViewRepresentable {
     let map: CorpusMap
     @Binding var pick: MapPick
     let lesson: (String, String) -> String?
+    let held: (String, CGPoint) -> Void
 
     func makeCoordinator() -> MapBoard { MapBoard() }
 
@@ -93,12 +110,14 @@ struct MapScroll: UIViewRepresentable {
             withAnimation(.easeOut(duration: 0.2)) { pick = new }
         }
         board.lesson = lesson
+        board.held = held
         board.set(map)
         return board.root
     }
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.lesson = lesson
+        context.coordinator.held = held
         context.coordinator.set(map)
     }
 }

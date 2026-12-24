@@ -108,9 +108,17 @@ struct StatsView: View {
             }
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
-            ForEach(stats.courses) { c in
+            ForEach(Array(stats.courses.enumerated()), id: \.element.id) { at, c in
+                if !c.group.isEmpty, at == 0 || stats.courses[at - 1].group != c.group {
+                    GridRow {
+                        Text(c.group).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(2)
+                            .padding(.top, at == 0 ? 0 : 6)
+                            .gridCellColumns(5)
+                    }
+                }
                 GridRow {
                     Text(c.title).font(.system(size: 16, design: .serif)).lineLimit(2)
+                        .padding(.leading, c.group.isEmpty ? 0 : 16)
                     Text("\(c.learned) of \(c.total)").monospacedDigit()
                     ShadeBar(shades: c.shades, height: 10).frame(width: 180)
                     Text(c.minutes >= 0.5 ? duration(c.minutes) : "–").monospacedDigit()

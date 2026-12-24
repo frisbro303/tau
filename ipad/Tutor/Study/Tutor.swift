@@ -60,6 +60,15 @@ final class Tutor: ObservableObject {
         resumeMarking()
     }
 
+    func removeCourse(_ folder: String) {
+        let file = Store.tutor.appendingPathComponent(folder).appendingPathComponent("course.json")
+        guard let data = try? Data(contentsOf: file), var outline = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        outline["removed"] = true
+        guard let out = try? JSONSerialization.data(withJSONObject: outline, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return }
+        try? out.write(to: file, options: .atomic)
+        reload()
+    }
+
     func setKey(_ key: String) {
         apiKey = key.trimmed
         Keychain.set("anthropic", apiKey)

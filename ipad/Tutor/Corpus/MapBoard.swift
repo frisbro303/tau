@@ -181,6 +181,7 @@ final class MapBoard: NSObject, UIScrollViewDelegate {
     var ink: MapInk?
     var pick = MapPick()
     var changed: ((MapPick) -> Void)?
+    var held: ((String, CGPoint) -> Void)?
     var lesson: ((String, String) -> String?)?
     private var signature = ""
     private var fitted = CGSize.zero
@@ -216,6 +217,8 @@ final class MapBoard: NSObject, UIScrollViewDelegate {
         let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         scroll.addGestureRecognizer(double)
         scroll.addGestureRecognizer(single)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        scroll.addGestureRecognizer(hold)
         let watcher = LayoutWatcher()
         watcher.laidOut = { [weak self] in self?.layout() }
         watcher.isUserInteractionEnabled = false
@@ -316,6 +319,16 @@ final class MapBoard: NSObject, UIScrollViewDelegate {
         select(MapPick())
         guard let ink else { return }
         fly(to: fit, center: CGPoint(x: ink.size.width / 2, y: ink.size.height / 2))
+    }
+
+    @objc func pressed(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began, let ink else { return }
+        let point = recognizer.location(in: root)
+        let at = root.convert(point, to: tiles)
+        let x = at.x + ink.minX
+        let y = at.y + ink.minY
+        guard let course = ink.areas.first(where: { $0.level == 1 && hypot($0.x - x, $0.y - y) <= $0.r }), let folder = course.folder else { return }
+        held?(folder, point)
     }
 
     @objc func tapped(_ recognizer: UITapGestureRecognizer) {
