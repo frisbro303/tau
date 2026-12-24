@@ -17,10 +17,8 @@ struct CardPage: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 question(width: min(geo.size.width - 72, 900), cap: geo.size.height * 0.4)
-                ZStack(alignment: .bottom) {
-                    PaperCanvas(model: tutor.canvas)
-                    tools()
-                }
+                tools()
+                PaperCanvas(model: tutor.canvas)
             }
         }
     }
@@ -79,9 +77,10 @@ struct CardPage: View {
                 .keyboardShortcut(.return, modifiers: .command)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.08)).frame(height: 1) }
     }
 }
 
