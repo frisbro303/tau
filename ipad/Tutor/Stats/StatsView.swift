@@ -4,6 +4,7 @@ import SwiftUI
 struct StatsView: View {
     @EnvironmentObject var tutor: Tutor
     @Environment(\.dismiss) var dismiss
+    @State private var open: Set<String> = []
 
     static let shades: [(Shade, String)] = [(.remembered, "Remembered"), (.fading, "Fading"), (.slipping, "Slipping"), (.next, "Next"), (.later, "Later")]
 
@@ -110,12 +111,9 @@ struct StatsView: View {
             .foregroundStyle(.secondary)
             ForEach(Array(stats.courses.enumerated()), id: \.element.id) { at, c in
                 if !c.group.isEmpty, at == 0 || stats.courses[at - 1].group != c.group {
-                    GridRow {
-                        Text(c.group).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(2)
-                            .padding(.top, at == 0 ? 0 : 6)
-                            .gridCellColumns(5)
-                    }
+                    groupRow(stats.courses.filter { $0.group == c.group }, first: at == 0)
                 }
+                if c.group.isEmpty || open.contains(c.group) {
                 GridRow {
                     Text(c.title).font(.system(size: 16, design: .serif)).lineLimit(2)
                         .padding(.leading, c.group.isEmpty ? 0 : 16)
@@ -125,6 +123,37 @@ struct StatsView: View {
                     Text(c.recall.map { "\(Int(($0 * 100).rounded()))%" } ?? "–").monospacedDigit()
                 }
                 .font(.callout)
+                }
+            }
+        }
+    }
+
+    func groupRow(_ list: [CourseStat], first: Bool) -> some View {
+        let group = list[0].group
+        let shown = open.contains(group)
+        var shades: [Shade: Int] = [:]
+        for c in list { for (shade, n) in c.shades { shades[shade, default: 0] += n } }
+        let minutes = list.map(\.minutes).reduce(0, +)
+        return GridRow {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(shown ? 90 : 0))
+                Text(group).font(.system(size: 16, weight: .semibold, design: .serif)).lineLimit(2)
+                Text("\(list.count)").font(.callout).foregroundStyle(.tertiary)
+            }
+            Text("\(list.map(\.learned).reduce(0, +)) of \(list.map(\.total).reduce(0, +))").monospacedDigit()
+            ShadeBar(shades: shades, height: 10).frame(width: 180)
+            Text(minutes >= 0.5 ? duration(minutes) : "–").monospacedDigit()
+            Text("")
+        }
+        .font(.callout)
+        .padding(.top, first ? 0 : 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.easeOut(duration: 0.2)) {
+                if shown { open.remove(group) } else { open.insert(group) }
             }
         }
     }
