@@ -30,7 +30,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Studying")
                 } footer: {
-                    Text("A concept has faded when its chance of being recalled drops below the level set here; 75% suits problems, which take longer than flashcards and practise more than one idea at once. Lower means fewer reviews and more forgotten. A sitting takes turns: a new concept, then a faded one (least remembered first), and so on.")
+                    Text("A concept has faded when its chance of being recalled drops below the level set here; 90% is the usual flashcard target. Lower means fewer reviews and more forgotten. A sitting takes turns: a new concept, then a faded one (least remembered first), and so on.")
                 }
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))

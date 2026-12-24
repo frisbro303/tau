@@ -19,7 +19,7 @@ struct Fsrs {
     static let retentions = [0.9, 0.85, 0.8, 0.75]
     static var retention: Double {
         let set = UserDefaults.standard.double(forKey: "retention")
-        return retentions.contains(set) ? set : 0.75
+        return retentions.contains(set) ? set : 0.9
     }
     static let maxInterval = 36500
 
