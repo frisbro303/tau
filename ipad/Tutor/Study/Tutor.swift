@@ -60,13 +60,26 @@ final class Tutor: ObservableObject {
         resumeMarking()
     }
 
-    func removeCourse(_ folder: String) {
+    func removeCourse(_ folder: String) { setRemoved(folder, true) }
+
+    func restoreCourse(_ folder: String) { setRemoved(folder, false) }
+
+    private func setRemoved(_ folder: String, _ removed: Bool) {
         let file = Store.tutor.appendingPathComponent(folder).appendingPathComponent("course.json")
         guard let data = try? Data(contentsOf: file), var outline = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-        outline["removed"] = true
+        if removed { outline["removed"] = true } else { outline.removeValue(forKey: "removed") }
         guard let out = try? JSONSerialization.data(withJSONObject: outline, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return }
         try? out.write(to: file, options: .atomic)
         reload()
+    }
+
+    func removedCourses() -> [(folder: String, title: String)] {
+        let folders = ((try? FileManager.default.contentsOfDirectory(atPath: Store.tutor.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        return folders.compactMap { folder in
+            let file = Store.tutor.appendingPathComponent(folder).appendingPathComponent("course.json")
+            guard let data = try? Data(contentsOf: file), let outline = try? JSONDecoder().decode(Outline.self, from: data), outline.removed else { return nil }
+            return (folder, outline.title.isEmpty ? folder : outline.title)
+        }
     }
 
     func setKey(_ key: String) {

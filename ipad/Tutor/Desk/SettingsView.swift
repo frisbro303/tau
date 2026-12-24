@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
     @State private var key = ""
     @State private var model = ""
+    @State private var removed: [(folder: String, title: String)] = []
 
     var body: some View {
         NavigationStack {
@@ -34,6 +35,25 @@ struct SettingsView: View {
                 Section("Writing") {
                     Toggle("Draw with a finger too", isOn: Binding(get: { tutor.canvas.fingers }, set: { tutor.canvas.setFingers($0) }))
                 }
+                Section {
+                    if removed.isEmpty {
+                        Text("None").foregroundStyle(.secondary)
+                    }
+                    ForEach(removed, id: \.folder) { course in
+                        HStack {
+                            Text(course.title)
+                            Spacer()
+                            Button("Restore") {
+                                tutor.restoreCourse(course.folder)
+                                removed = tutor.removedCourses()
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Removed courses")
+                } footer: {
+                    Text("Hold a course in the corpus to remove it. Its answers and reviews are kept, and come back with it.")
+                }
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -48,6 +68,7 @@ struct SettingsView: View {
             .onAppear {
                 key = tutor.apiKey
                 model = tutor.model
+                removed = tutor.removedCourses()
             }
         }
     }
