@@ -35,7 +35,6 @@ pub struct Picture {
 pub fn schema() -> Value {
     let mut all = builtin();
     if let Some(all) = all.as_array_mut() {
-        all.extend(crate::mac::schema());
         let skills = crate::extensions::skill_names();
         if !skills.is_empty() {
             all.push(json!({
@@ -53,8 +52,7 @@ pub fn schema() -> Value {
 
 /// The names of tau's own tools.
 pub fn builtin_names() -> Vec<&'static str> {
-    let [mail, calendar] = crate::mac::names();
-    vec!["read", "write", "edit", "bash", "jobs", mail, calendar, DESCRIBE, SKILL]
+    vec!["read", "write", "edit", "bash", "jobs", DESCRIBE, SKILL]
 }
 
 /// Tau's own tools, described.
@@ -130,7 +128,7 @@ pub fn run(name: &str, input: &Value, cwd: &Path, jobs: &crate::jobs::Jobs, canc
             let name = input["name"].as_str().ok_or("missing `name`")?;
             crate::extensions::skill(name).ok_or_else(|| format!("there's no skill `{name}`"))
         }
-        _ => crate::mac::run(name, input, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
+        _ => Err(format!("there's no tool `{name}`")),
     }
 }
 
@@ -224,7 +222,7 @@ pub fn describe(name: &str, input: &Value) -> String {
             Some(id) => format!("{} {id}", s("action")),
             None => s("action"),
         },
-        _ => crate::mac::describe(name, input).or_else(|| crate::extensions::describe(name, input)).unwrap_or_else(|| input.to_string()),
+        _ => crate::extensions::describe(name, input).unwrap_or_else(|| input.to_string()),
     }
 }
 

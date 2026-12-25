@@ -7,7 +7,7 @@
 //! - [`claude`], [`anthropic`], [`openai`]: the providers there are
 //! - [`api`]: Claude's Messages API, streamed
 //! - [`remote`]: the tunnel to a machine that runs models
-//! - [`tools`]: read, write, edit, bash, jobs, Mail and Calendar, and the extensions': the tools, whichever model runs
+//! - [`tools`]: read, write, edit, bash, jobs, and the extensions': the tools, whichever model runs
 //! - [`extensions`]: tools and skills from elsewhere (the plugins')
 //! - [`jobs`]: background jobs
 //! - [`agents`]: a session's agents, each turn on a thread of its own
@@ -22,7 +22,6 @@ pub mod agents;
 pub mod extensions;
 pub mod inbox;
 pub mod jobs;
-pub mod mac;
 pub mod openai;
 pub mod provider;
 pub mod reaper;

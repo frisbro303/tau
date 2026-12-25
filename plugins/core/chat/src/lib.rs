@@ -783,7 +783,7 @@ const MOST_LISTED: usize = 60;
 
 fn reading(tool: &str) -> bool {
     let tool = tool.rsplit("__").next().unwrap_or(tool);
-    matches!(tool, "read" | "WebSearch" | "WebFetch" | "skill" | "jobs" | "mail" | "calendar")
+    matches!(tool, "read" | "WebSearch" | "WebFetch" | "skill" | "jobs")
 }
 
 fn common_prefix(options: &[String]) -> String {

@@ -16,7 +16,7 @@ pub fn actions(models: &[Model], current: &str, mode: crate::Mode, reads_pass: b
     all.push(Action { id: id.into(), name: name.into(), about: "⇧Tab in the chat".into() });
     if mode == crate::Mode::Manual {
         let reads = if reads_pass { "Manual mode: ask before reads too" } else { "Manual mode: let reads pass without asking" };
-        all.push(Action { id: "reads".into(), name: reads.into(), about: "read, web search, skills, mail, calendar".into() });
+        all.push(Action { id: "reads".into(), name: reads.into(), about: "read, web search, skills".into() });
     }
     all.extend(models.iter().filter(|model| model.full() != current && model.id != current).map(|model| Action {
         id: format!("model {}", model.full()),
