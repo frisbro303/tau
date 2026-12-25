@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, canvas, fill, point, prelude::*, px, size,
+    ScrollEvent, Window, canvas, fill, point, prelude::*, px, size,
 };
 
 use crate::typeset::{Glyph, Link};
@@ -39,6 +39,8 @@ struct State {
     down_at: Option<Point<Pixels>>,
     /// Shift was held: what's selected goes into the prompt, not onto the clipboard.
     into_prompt: bool,
+    /// The link the mouse is on: its block and where it goes.
+    on_link: Option<(u64, String)>,
 }
 
 impl State {
@@ -315,6 +317,33 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                     window.set_cursor_style(CursorStyle::PointingHand, hitbox);
                 }
             }
+            if let Some(url) = link_under(&links, &on_links, window) {
+                let ink = Hsla { a: 1., ..color };
+                for link in links.iter().filter(|link| link.url == url) {
+                    window.paint_quad(fill(rect(bounds, link.x, link.y + link.h - 1.5, link.w, 1.), ink));
+                }
+            }
+            {
+                let (links, on_links) = (links.clone(), on_links.clone());
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let now = link_under(&links, &on_links, window).map(|url| (id, url));
+                    let changed = STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        let mine = s.on_link.as_ref().is_some_and(|(block, _)| *block == id);
+                        let changed = (now.is_some() || mine) && s.on_link != now;
+                        if changed {
+                            s.on_link = now;
+                        }
+                        changed
+                    });
+                    if changed {
+                        window.refresh();
+                    }
+                });
+            }
             // Where it is, for a drag to find; and what's selected of it, a band a line.
             let chosen = STATE.with(|s| {
                 let mut s = s.borrow_mut();
@@ -436,6 +465,11 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Where the link the mouse is on goes, if it's one that's pressed (not code's, which is hovered).
+fn link_under(links: &[Link], on_links: &[gpui::Hitbox], window: &Window) -> Option<String> {
+    links.iter().zip(on_links).find(|(link, hitbox)| crate::hover::anchor(&link.url).is_none() && hitbox.is_hovered(window)).map(|(link, _)| link.url.clone())
 }
 
 fn rect(bounds: Bounds<Pixels>, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
