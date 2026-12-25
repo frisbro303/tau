@@ -1,179 +1,10 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use crate::plugins::Resident;
-use serde_json::{Value, json};
-use tau_protocol::{Cmd, Color, Flags, Manifest, Msg, Node, Plugin, Step, View, div, text};
+use serde_json::Value;
+use tau_protocol::{Cmd, Color, Flags, Msg, Node, Plugin, Step, View, div, text};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Available {
-    pub name: String,
-    pub file: PathBuf,
-    pub fingerprint: String,
-}
-
-impl Available {
-    /// Tau's own are always allowed.
-    pub fn allowed(&self) -> bool {
-        let allowed = &allowed()[&self.name];
-        self.ours() || *allowed == *self.fingerprint || allowed.as_str() == Some(&always(&self.file))
-    }
-
-    /// Whatever its file holds runs, not only the build that was allowed.
-    fn trusted(&self) -> bool {
-        self.ours() || allowed()[&self.name].as_str() == Some(&always(&self.file))
-    }
-
-    /// Let it run: this build of it, or (`always_`) whatever its file holds.
-    pub fn allow(&self, always_: bool) -> Result<(), String> {
-        if self.ours() {
-            return Ok(());
-        }
-        let file = allowed_file().ok_or("there's no home to keep it in")?;
-        let mut all = allowed();
-        all[&self.name] = if always_ { json!(always(&self.file)) } else { json!(self.fingerprint) };
-        let new = file.with_extension("new");
-        std::fs::write(&new, all.to_string()).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| e.to_string())
-    }
-
-    fn ours(&self) -> bool {
-        SHIPPED.contains(&self.name.as_str())
-    }
-
-    pub fn open(&self) -> Sandboxed {
-        let check = (!self.trusted()).then(|| self.fingerprint.clone());
-        Sandboxed { name: self.name.clone(), file: self.file.clone(), check, instance: RefCell::default(), told: false, skipped: vec![], flags: RefCell::default() }
-    }
-
-    /// What it says it is: read once from each build, and only once it's allowed.
-    pub fn manifest(&self) -> Option<Manifest> {
-        static KNOWN: std::sync::Mutex<Vec<(String, Option<Manifest>)>> = std::sync::Mutex::new(Vec::new());
-        if !self.allowed() {
-            return None;
-        }
-        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if !known.iter().any(|(fingerprint, _)| *fingerprint == self.fingerprint) {
-            known.push((self.fingerprint.clone(), crate::plugins::manifest(&self.file)));
-        }
-        known.iter().find(|(fingerprint, _)| *fingerprint == self.fingerprint).and_then(|(_, manifest)| manifest.clone())
-    }
-}
-
-fn always(file: &std::path::Path) -> String {
-    format!("always:{}", file.display())
-}
-
-/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
-pub const SHIPPED: [&str; 2] = ["chat", "editor"];
-
-/// Plugins tau ships under another name now: their saved sessions open in it.
-const RENAMED: [(&str, &str); 1] = [("sezai", "editor")];
-
-/// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
-/// those tau ships, where the user has none of their own.
-pub fn available() -> Vec<Available> {
-    let home = tau_config::file("plugins");
-    let mut all: Vec<Available> = home.map(|dir| crate::plugins::found(&dir).0).unwrap_or_default();
-    for name in SHIPPED {
-        if !all.iter().any(|plugin| plugin.name == name)
-            && let Some(file) = shipped(name)
-        {
-            let fingerprint = std::fs::read(&file).map(|wasm| crate::plugins::fingerprint(&wasm)).unwrap_or_default();
-            all.push(Available { name: name.into(), file, fingerprint });
-        }
-    }
-    all
-}
-
-/// A plugin as tau ships it: in the app, or as it's built where tau was (`plugins/*/<name>`),
-/// whichever's newer, so a plugin rebuilt is taken up without bundling tau again.
-fn shipped(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok()?;
-    let bundled = exe.parent()?.parent()?.join(format!("Resources/plugins/{name}.wasm"));
-    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let built = ["core", "extended"].map(|kind| plugins.join(format!("{kind}/{name}/target/wasm32-unknown-unknown/release/{name}.wasm")));
-    let made = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let mut both: Vec<PathBuf> = std::iter::once(bundled).chain(built).filter(|file| file.is_file()).collect();
-    both.sort_by_key(|file| std::cmp::Reverse(made(file)));
-    both.iter().find(|file| fits(file)).or(both.first()).cloned()
-}
-
-fn fits(file: &PathBuf) -> bool {
-    static FITS: std::sync::Mutex<Vec<(PathBuf, Option<std::time::SystemTime>, bool)>> = std::sync::Mutex::new(Vec::new());
-    let made = std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let mut known = FITS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((.., fits)) = known.iter().find(|(had, when, _)| had == file && *when == made) {
-        return *fits;
-    }
-    let fits = std::fs::read(file).is_ok_and(|wasm| crate::plugins::Resident::fits(&wasm));
-    known.retain(|(had, ..)| had != file);
-    known.push((file.clone(), made, fits));
-    fits
-}
-
-/// The plugins' commands; one not run before, to start, so it's asked about.
-pub fn commands() -> Vec<tau_protocol::Offered> {
-    let mut all = vec![];
-    for plugin in available() {
-        match plugin.manifest() {
-            Some(manifest) => all.extend(manifest.commands.into_iter().map(|entry| tau_protocol::Offered {
-                plugin: plugin.name.clone(),
-                id: entry.id,
-                name: entry.name,
-                about: entry.about,
-                keys: entry.keys,
-                one: entry.one || entry.background,
-                saved: None,
-                background: entry.background,
-            })),
-            None if !plugin.allowed() => all.push(tau_protocol::Offered {
-                plugin: plugin.name.clone(),
-                id: String::new(),
-                name: format!("New {}", plugin.name),
-                about: "not run before".into(),
-                keys: None,
-                one: false,
-                saved: None,
-                background: false,
-            }),
-            None => {}
-        }
-    }
-    all
-}
-
-/// One of tau's own, `name`. If there's none, opening it says so.
-pub fn ours(name: &str) -> Available {
-    named(name).unwrap_or_else(|| Available {
-        name: name.into(),
-        file: tau_config::file("plugins").unwrap_or_default().join(format!("{name}.wasm")),
-        fingerprint: String::new(),
-    })
-}
-
-/// Chat, the session new sessions are.
-pub fn chat() -> Available {
-    ours("chat")
-}
-
-/// What plugin `name` is called now.
-pub fn renamed(name: &str) -> &str {
-    RENAMED.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| *new)
-}
-
-pub fn named(name: &str) -> Option<Available> {
-    let name = renamed(name);
-    available().into_iter().find(|plugin| plugin.name == name)
-}
-
-fn allowed_file() -> Option<PathBuf> {
-    tau_config::file("allowed.json")
-}
-
-fn allowed() -> Value {
-    let read = allowed_file().and_then(|file| std::fs::read_to_string(file).ok()).and_then(|text| serde_json::from_str(&text).ok());
-    read.filter(Value::is_object).unwrap_or_else(|| json!({}))
-}
+use super::wasm::{Resident, TIMED_OUT, fingerprint};
 
 pub struct Sandboxed {
     name: String,
@@ -188,13 +19,17 @@ pub struct Sandboxed {
 }
 
 impl Sandboxed {
+    pub(super) fn new(name: String, file: PathBuf, check: Option<String>) -> Self {
+        Self { name, file, check, instance: RefCell::default(), told: false, skipped: vec![], flags: RefCell::default() }
+    }
+
     fn start(&self) -> Result<Resident, String> {
         let wasm = std::fs::read(&self.file).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!("there's no {} (`script/plugin {}` builds it)", self.file.display(), self.name),
             _ => format!("can't read {}: {e}", self.file.display()),
         })?;
-        if let Some(fingerprint) = &self.check
-            && crate::plugins::fingerprint(&wasm) != *fingerprint
+        if let Some(allowed) = &self.check
+            && fingerprint(&wasm) != *allowed
         {
             return Err(format!("{} has changed since it was allowed: reload it (⌘⇧P, Reload this session's plugin) to be asked about it", self.file.display()));
         }
@@ -212,7 +47,7 @@ impl Sandboxed {
         let result = call(instance.as_mut().map_err(|_| false)?);
         result.map_err(|why| {
             eprintln!("tau: plugin {}: {why}", self.name);
-            let timed_out = why == crate::plugins::TIMED_OUT;
+            let timed_out = why == TIMED_OUT;
             *instance = Err(why);
             timed_out
         })
@@ -317,6 +152,8 @@ mod tests {
     use tau_protocol::When;
 
     use super::*;
+    use crate::plugins::Available;
+    use crate::plugins::found::fits;
 
     /// Chat, as `script/plugin` builds it; the tests that need it say so if it isn't.
     fn chat() -> Vec<u8> {
@@ -340,7 +177,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("chat.wasm");
         std::fs::write(&file, wasm).unwrap();
-        (dir, Available { name: "chat".into(), file, fingerprint: crate::plugins::fingerprint(wasm) })
+        (dir, Available { name: "chat".into(), file, fingerprint: fingerprint(wasm) })
     }
 
     fn said(step: &Step) -> String {

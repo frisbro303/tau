@@ -100,7 +100,7 @@ fn names(tree: &Tree, at: Id) -> Vec<String> {
 
 /// The sessions in sight: not those of the plugins installed that work in the background.
 fn sessions(tree: &Tree, root: Id) -> Vec<String> {
-    let background: Vec<String> = crate::sandboxed::commands().into_iter().filter(|offered| offered.background).map(|offered| offered.plugin).collect();
+    let background: Vec<String> = crate::plugins::commands().into_iter().filter(|offered| offered.background).map(|offered| offered.plugin).collect();
     let instance = |name: &String| tree.child(root, name).and_then(|id| tree.get(id));
     names(tree, root).into_iter().filter(|name| instance(name).is_none_or(|instance| !background.iter().any(|plugin| plugin == instance.plugin()))).collect()
 }

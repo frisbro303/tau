@@ -1,14 +1,16 @@
 //! Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 //!
-//! - `tau_host::tree`: the tree of plugin instances, the manager at the root: what each says
-//!   it is, made so (its children, agents, watches), and what it asks for done
-//! - [`screen`]: the window, the tree drawn: what each instance lays out, its blocks and fields
-//! - `tau_host::sandboxed`: session plugins, in WebAssembly, chat (`plugins/core/chat`) among them
-//! - [`typeset`]: the agent's replies, written in Typst, typeset as they come
-//! - [`pick`]: selecting text in them, and following their links
-//! - [`ui`]: shared widgets
-//! - [`theme`]: colors and fonts
-//! - [`zoom`]: everything bigger or smaller
+//! The window, drawn with gpui; what's in it is the host's (`tau_host`): the tree of plugin
+//! instances, the manager at the root.
+//!
+//! - [`screen`]: the tree drawn: what each instance lays out, its blocks and fields
+//! - [`nodes`], [`style`], [`draw`], [`events`]: the protocol's nodes drawn, styled, and told
+//!   what happens to them; [`graph`] its graphs
+//! - [`transcript`]: the blocks, laid out and scrolled
+//! - [`typeset`]: the Typst in them, typeset as it comes; [`pick`] selects it and follows its
+//!   links, [`hover`] says what's under the pointer in code
+//! - [`ui`]: tau's own widgets: fields, the editor, scrollbars
+//! - [`theme`]: colors and fonts; [`zoom`]: everything bigger or smaller
 
 mod draw;
 mod events;
@@ -42,8 +44,8 @@ fn main() {
     tau_agent::remote::start();
     // Compiled ahead, so the first session needn't wait for it.
     std::thread::spawn(|| {
-        for name in tau_host::sandboxed::SHIPPED {
-            if let Ok(wasm) = std::fs::read(tau_host::sandboxed::ours(name).file) {
+        for name in tau_host::plugins::SHIPPED {
+            if let Ok(wasm) = std::fs::read(tau_host::plugins::ours(name).file) {
                 drop(tau_host::plugins::Resident::open(&wasm));
             }
         }

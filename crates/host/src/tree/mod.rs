@@ -22,7 +22,7 @@ use serde_json::Value;
 use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Grant, Heard, Msg, Node, Open, Plugin, Presence, Target};
 
 use crate::agents::{Agents, Incoming};
-use crate::sandboxed::Available;
+use crate::plugins::Available;
 use crate::session::Store;
 pub use running::{Answer, Input};
 use running::Runner;
@@ -484,7 +484,7 @@ impl Tree {
         if let Some(make) = self.made.get(name) {
             return Some((make(), None));
         }
-        let available = crate::sandboxed::named(name)?;
+        let available = crate::plugins::named(name)?;
         Some((Box::new(available.open()), Some(available)))
     }
 

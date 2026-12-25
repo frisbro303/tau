@@ -192,7 +192,7 @@ impl Tree {
     pub(super) fn commands(&self) -> Vec<Offered> {
         let open = self.open_sessions();
         let saved = self.store.as_ref().map(|store| store.list()).unwrap_or_default();
-        let mut all = crate::sandboxed::commands();
+        let mut all = crate::plugins::commands();
         for command in all.iter_mut().filter(|command| command.one) {
             command.saved = saved.iter().filter(|s| s.plugin == command.plugin && !s.owned && !open.contains(&s.id)).max_by_key(|s| s.saved).map(|s| s.id);
         }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tau_host::plugins::{self, Loaded};
-use tau_host::sandboxed::Available;
+use tau_host::plugins::Available;
 
 fn probe() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/probe");

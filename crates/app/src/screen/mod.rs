@@ -24,7 +24,7 @@ use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Window, actions, div, prelude::*,
 };
-use tau_host::sandboxed::Available;
+use tau_host::plugins::Available;
 use tau_host::tree::{Id, Out, Tree};
 use tau_protocol::{BlockId, Color, Key, Msg, Node, div as boxed, text};
 

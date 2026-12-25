@@ -54,7 +54,7 @@ impl Tree {
         if self.working_in(at) {
             return self.queue.push_back((at, Msg::Failed("Still working: reload the plugin once the turn has ended.".into())));
         }
-        let Some(plugin) = crate::sandboxed::named(&name) else {
+        let Some(plugin) = crate::plugins::named(&name) else {
             return self.queue.push_back((at, Msg::Failed(format!("There's no plugin “{name}” to reload."))));
         };
         let Some(instance) = self.instances.get_mut(&at) else { return };
@@ -127,7 +127,7 @@ impl Tree {
         let mut newer = vec![];
         for instance in self.instances.values_mut().filter(|instance| !instance.closing) {
             if let Some(from) = &instance.from
-                && let Some(now) = crate::sandboxed::named(&from.name)
+                && let Some(now) = crate::plugins::named(&from.name)
                 && (now.file != from.file || changed(&now) != instance.loaded)
             {
                 newer.push(from.name.clone());
