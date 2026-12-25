@@ -31,7 +31,10 @@ impl Sandboxed {
         if let Some(allowed) = &self.check
             && fingerprint(&wasm) != *allowed
         {
-            return Err(format!("{} has changed since it was allowed: reload it (⌘⇧P, Reload this session's plugin) to be asked about it", self.file.display()));
+            return Err(format!(
+                "{} has changed since it was allowed: reload it (⌘⇧P, Reload this session's plugin) to be asked about it",
+                self.file.display()
+            ));
         }
         Resident::open(&wasm)
     }
@@ -69,7 +72,11 @@ impl Sandboxed {
         let why = self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default();
         let said = text(format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name)).color(Color::Danger);
         let node = div().child(said).fill(Color::Failed).pad(12, 8).into();
-        let view = View { ui: Some(div().grow().child(Node::Blocks { empty: None }).into()), blocks: vec![tau_protocol::Shown { id: 0, growing: false, node: Some(node) }], ..View::default() };
+        let view = View {
+            ui: Some(div().grow().child(Node::Blocks { empty: None }).into()),
+            blocks: vec![tau_protocol::Shown { id: 0, growing: false, node: Some(node) }],
+            ..View::default()
+        };
         Step { cmds: vec![], view: Some(view) }
     }
 

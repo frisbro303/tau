@@ -1,6 +1,6 @@
 use gpui::{
-    AbsoluteLength, BoxShadow, CursorStyle, DefiniteLength, FontStyle, FontWeight, Hsla, Styled, TextAlign as GpuiAlign, TextOverflow, WhiteSpace, linear_color_stop,
-    linear_gradient, point, px, relative,
+    AbsoluteLength, BoxShadow, CursorStyle, DefiniteLength, FontStyle, FontWeight, Hsla, Styled, TextAlign as GpuiAlign, TextOverflow, WhiteSpace,
+    linear_color_stop, linear_gradient, point, px, relative,
 };
 use tau_protocol::{Align, Background, Cursor, Direction, Display, Font, Justify, Length, Overflow, Paint, Position, REFERENCE, Sides, Style, TextAlign};
 
@@ -120,11 +120,14 @@ pub fn styled<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
     {
         let r = e.style();
         let [top, right, bottom, left] = sides(&s.padding, definite);
-        (r.padding.top, r.padding.right, r.padding.bottom, r.padding.left) = (top.or(r.padding.top), right.or(r.padding.right), bottom.or(r.padding.bottom), left.or(r.padding.left));
+        (r.padding.top, r.padding.right, r.padding.bottom, r.padding.left) =
+            (top.or(r.padding.top), right.or(r.padding.right), bottom.or(r.padding.bottom), left.or(r.padding.left));
         let [top, right, bottom, left] = sides(&s.margin, length);
-        (r.margin.top, r.margin.right, r.margin.bottom, r.margin.left) = (top.or(r.margin.top), right.or(r.margin.right), bottom.or(r.margin.bottom), left.or(r.margin.left));
+        (r.margin.top, r.margin.right, r.margin.bottom, r.margin.left) =
+            (top.or(r.margin.top), right.or(r.margin.right), bottom.or(r.margin.bottom), left.or(r.margin.left));
         let [top, right, bottom, left] = sides(&s.inset, length);
-        (r.inset.top, r.inset.right, r.inset.bottom, r.inset.left) = (top.or(r.inset.top), right.or(r.inset.right), bottom.or(r.inset.bottom), left.or(r.inset.left));
+        (r.inset.top, r.inset.right, r.inset.bottom, r.inset.left) =
+            (top.or(r.inset.top), right.or(r.inset.right), bottom.or(r.inset.bottom), left.or(r.inset.left));
         if let Some(width) = s.width {
             r.size.width = Some(length(width));
         }
@@ -185,7 +188,9 @@ pub fn styled<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
     if let Some(background) = s.background {
         e = match background {
             Background::Paint(fill) => e.bg(paint(fill, theme)),
-            Background::Linear { angle, from, to } => e.bg(linear_gradient(angle, linear_color_stop(paint(from, theme), 0.), linear_color_stop(paint(to, theme), 1.))),
+            Background::Linear { angle, from, to } => {
+                e.bg(linear_gradient(angle, linear_color_stop(paint(from, theme), 0.), linear_color_stop(paint(to, theme), 1.)))
+            }
         };
     }
     if let Some(cursor) = s.cursor {

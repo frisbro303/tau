@@ -392,7 +392,13 @@ impl Tau {
     /// An instance, drawn: what its plugin lays out, or till it's allowed to run, tau's
     /// question.
     fn instance(&self, at: Id, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let base = div().size_full().flex().flex_col().text_color(theme.foreground).font_family(theme.ui_font.clone()).text_size(px(f32::from(tau_protocol::size::BODY)));
+        let base = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(theme.foreground)
+            .font_family(theme.ui_font.clone())
+            .text_size(px(f32::from(tau_protocol::size::BODY)));
         let Some(screen) = self.screens.get(&at) else { return base };
         let Some(instance) = self.tree.get(at) else { return base };
         let base = base
@@ -581,7 +587,10 @@ fn consent(plugin: &Available) -> Node {
         .child(text(format!("Run the plugin “{}”?", plugin.name)).bold())
         .child(text(format!("From {}. Tau hasn't run it before. Allowed, it can:", plugin.file.display())).color(Color::Muted))
         .children(can.map(|can| text(format!("• {can}"))))
-        .child(text("Allowed this version, you're asked again if the file changes. Always allowed, its rebuilds run without asking: for plugins you're making.").color(Color::Dim))
+        .child(
+            text("Allowed this version, you're asked again if the file changes. Always allowed, its rebuilds run without asking: for plugins you're making.")
+                .color(Color::Dim),
+        )
         .child(buttons)
         .into()
 }

@@ -22,10 +22,7 @@
 //! (each one's `Presence`), and has the shown one's own status.
 
 use serde_json::{Value, json};
-use tau_protocol::{
-    Child, Cmd, Color, Flags, Grant, Key, Listed, Manifest, Message, Msg, Node, Offered, Open, Presence, Request, Target, To, div, text,
-    View,
-};
+use tau_protocol::{Child, Cmd, Color, Flags, Grant, Key, Listed, Manifest, Message, Msg, Node, Offered, Open, Presence, Request, Target, To, View, div, text};
 use tau_sdk::App;
 
 /// How many rows a list shows at once; ⌃U and ⌃D move half as many.
@@ -220,7 +217,10 @@ impl Manager {
                     props
                 };
                 let wanted = without_at(&props);
-                let same = self.sessions.iter_mut().find(|session| show && session.plugin == plugin && without_at(&session.props) == wanted && self.order.contains(&session.id));
+                let same = self
+                    .sessions
+                    .iter_mut()
+                    .find(|session| show && session.plugin == plugin && without_at(&session.props) == wanted && self.order.contains(&session.id));
                 if let Some(session) = same {
                     if props.get("at").is_some() {
                         session.props = props;
@@ -229,7 +229,8 @@ impl Manager {
                     return self.show(&id);
                 }
                 let one = self.offered.iter().any(|offered| offered.one && offered.plugin == plugin);
-                let had = self.sessions.iter_mut().find(|session| session.plugin == plugin || self.open.iter().any(|o| o.id == session.id && o.plugin == plugin));
+                let had =
+                    self.sessions.iter_mut().find(|session| session.plugin == plugin || self.open.iter().any(|o| o.id == session.id && o.plugin == plugin));
                 if let Some(session) = had.filter(|_| one) {
                     session.props = props;
                     let id = session.id.clone();
@@ -454,7 +455,11 @@ impl Manager {
         if list.commands {
             let shown = self.order.first().cloned();
             let theirs = shown.and_then(|id| Some((id.clone(), self.presence(&id)?))).into_iter().flat_map(|(id, presence)| {
-                presence.actions.iter().map(move |action| Row { pick: Pick::Do(id.clone(), action.id.clone()), description: action.name.clone(), about: action.about.clone() })
+                presence.actions.iter().map(move |action| Row {
+                    pick: Pick::Do(id.clone(), action.id.clone()),
+                    description: action.name.clone(),
+                    about: action.about.clone(),
+                })
             });
             let offered = self.offered.iter().map(|offered| Row {
                 pick: Pick::Run(offered.clone()),
@@ -613,7 +618,8 @@ impl Manager {
     }
 
     fn bar(&self, id: &str) -> Node {
-        let row = div().row().gap(12).center().children(self.status()).child(div().grow()).children(self.presence(id).and_then(|presence| presence.status.clone()));
+        let row =
+            div().row().gap(12).center().children(self.status()).child(div().grow()).children(self.presence(id).and_then(|presence| presence.status.clone()));
         div().child(row).fill(Color::Surface).pad(16, 4).into()
     }
 
@@ -956,7 +962,16 @@ mod tests {
     }
 
     fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {
-        Offered { plugin: plugin.into(), id: id.into(), name: name.into(), about: String::new(), keys: keys.map(Into::into), one: false, saved: None, background: false }
+        Offered {
+            plugin: plugin.into(),
+            id: id.into(),
+            name: name.into(),
+            about: String::new(),
+            keys: keys.map(Into::into),
+            one: false,
+            saved: None,
+            background: false,
+        }
     }
 
     #[test]

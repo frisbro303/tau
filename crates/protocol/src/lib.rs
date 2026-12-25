@@ -218,27 +218,63 @@ pub enum Command {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
-    Created { model: String },
-    Models { models: Vec<Model>, current: String },
+    Created {
+        model: String,
+    },
+    Models {
+        models: Vec<Model>,
+        current: String,
+    },
     Withdrawn(String),
     ModelSet(Result<String, String>),
     Jobs(String),
     Running(usize),
-    JobFinished { id: u64, ended: String, command: String },
-    Asks { call: String, name: String, input: String },
+    JobFinished {
+        id: u64,
+        ended: String,
+        command: String,
+    },
+    Asks {
+        call: String,
+        name: String,
+        input: String,
+    },
     Text(String),
     Thinking(String),
     Steered(Vec<String>),
-    ToolCall { id: String, name: String, summary: String },
-    ToolResult { id: String, output: String, error: bool },
-    Diff { id: String, diff: String },
+    ToolCall {
+        id: String,
+        name: String,
+        summary: String,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        error: bool,
+    },
+    Diff {
+        id: String,
+        diff: String,
+    },
     Described(String),
-    Usage { context: u64, written: u64 },
+    Usage {
+        context: u64,
+        written: u64,
+    },
     Error(String),
-    Done { left: Vec<String> },
-    ShellCompleted { line: String, from: usize, options: Vec<String> },
+    Done {
+        left: Vec<String>,
+    },
+    ShellCompleted {
+        line: String,
+        from: usize,
+        options: Vec<String>,
+    },
     /// A tool it called asks for a session of `plugin`: tau's, not told.
-    Start { plugin: String, props: serde_json::Value },
+    Start {
+        plugin: String,
+        props: serde_json::Value,
+    },
 }
 
 pub type BlockId = u64;

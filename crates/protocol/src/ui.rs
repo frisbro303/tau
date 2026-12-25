@@ -43,19 +43,31 @@ pub enum Node {
     /// Typst, typeset as wide as it's given: a reply, a block at a time (as it grows, while
     /// its block does); or `whole`, as one page with no margin (code, say). Its source can use
     /// the theme's colors, as `tau.accent` and so on.
-    Typst { source: String, whole: bool },
+    Typst {
+        source: String,
+        whole: bool,
+    },
     /// How long since `since` (milliseconds since tau started), going on.
-    Clock { since: u64 },
+    Clock {
+        since: u64,
+    },
     /// Text to type in: told as it changes, and when Enter's pressed.
-    Field { id: String, placeholder: String },
+    Field {
+        id: String,
+        placeholder: String,
+    },
     /// Text to write: many lines, as tall as it's given, scrolled. Its changes are told as they
     /// happen (`Edited`), and where the selection is (`Selected`); `SetField` sets it all anew,
     /// `Edit` part of it, and `Mark` says how it looks.
     Editor(Editor),
     /// The child `id`.
-    Child { id: String },
+    Child {
+        id: String,
+    },
     /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
-    Blocks { empty: Option<Box<Node>> },
+    Blocks {
+        empty: Option<Box<Node>>,
+    },
     Graph(Graph),
     Rich(Rich),
     Image(Image),
@@ -381,7 +393,10 @@ pub enum Look {
     /// Not shown.
     Hide,
     /// Shown as `text`: in place of what's there, or (an empty range) as well as it, at its place.
-    Show { text: String, style: MarkStyle },
+    Show {
+        text: String,
+        style: MarkStyle,
+    },
     /// Typeset by Typst in place of what's there, on its line, in the editor's size and color:
     /// `source` is Typst (`$x^2$`, say). As it is till it's typeset, or if it can't be.
     Typeset {

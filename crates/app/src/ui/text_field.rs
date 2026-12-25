@@ -108,7 +108,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, ctx),
     ]);
     let (listen, verbatim) = dictate::keys();
-    let dictation: Vec<KeyBinding> = [crate::screen::binding(&listen, Listen, ctx, cx), crate::screen::binding(&verbatim, ListenVerbatim, ctx, cx)].into_iter().flatten().collect();
+    let dictation: Vec<KeyBinding> =
+        [crate::screen::binding(&listen, Listen, ctx, cx), crate::screen::binding(&verbatim, ListenVerbatim, ctx, cx)].into_iter().flatten().collect();
     cx.bind_keys(dictation);
     // On a Mac Ctrl+A goes to the start, as in Emacs. Elsewhere it's select all (`cmd-a` above),
     // and a later binding of it here would win over that.
@@ -632,8 +633,7 @@ struct Prepainted {
 /// composed underlined.
 fn shown(field: &TextField, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>, Pixels) {
     let style = window.text_style();
-    let (shown, color) =
-        if field.text.is_empty() { (field.placeholder.clone(), theme(cx).muted_foreground) } else { (field.text.clone().into(), style.color) };
+    let (shown, color) = if field.text.is_empty() { (field.placeholder.clone(), theme(cx).muted_foreground) } else { (field.text.clone().into(), style.color) };
     let run = TextRun { len: shown.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
     let heard = field.dictation.heard();
     let (marked, marked_color) = match (field.marked.clone(), heard) {
@@ -644,7 +644,12 @@ fn shown(field: &TextField, window: &Window, cx: &App) -> (SharedString, Vec<Tex
     let runs = match marked.as_ref().filter(|_| !field.text.is_empty()) {
         Some(marked) => [
             TextRun { len: marked.start, ..run.clone() },
-            TextRun { len: marked.len(), color: marked_color, underline: Some(UnderlineStyle { color: Some(marked_color), thickness: px(1.), wavy: false }), ..run.clone() },
+            TextRun {
+                len: marked.len(),
+                color: marked_color,
+                underline: Some(UnderlineStyle { color: Some(marked_color), thickness: px(1.), wavy: false }),
+                ..run.clone()
+            },
             TextRun { len: shown.len() - marked.end, ..run },
         ]
         .into_iter()

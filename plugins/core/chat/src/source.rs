@@ -27,10 +27,7 @@ pub fn headed(name: &str, body: &str) -> String {
 }
 
 pub fn plain(text: &str) -> String {
-    format!(
-        "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#{}",
-        string(text.trim_end())
-    )
+    format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#{}", string(text.trim_end()))
 }
 
 const ANCHOR: &str = "tau-code:";
@@ -130,7 +127,9 @@ pub fn choices(names: &[&str], picked: Option<usize>, more: usize) -> String {
         .iter()
         .enumerate()
         .map(|(ix, name)| match picked == Some(ix) {
-            true => format!("#box(fill: tau-theme.user, inset: (x: 3pt), outset: (y: 2pt), radius: 2pt, text(fill: tau-theme.foreground, raw({})))", string(name)),
+            true => {
+                format!("#box(fill: tau-theme.user, inset: (x: 3pt), outset: (y: 2pt), radius: 2pt, text(fill: tau-theme.foreground, raw({})))", string(name))
+            }
             false => format!("#text(fill: tau-theme.muted, raw({}))", string(name)),
         })
         .collect();

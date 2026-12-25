@@ -102,11 +102,18 @@ impl TextField {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some((got, total)) = progress_rx.next().await {
-                let shown = if total > 0 { format!("fetching the speech model: {}%", got * 100 / total) } else { format!("fetching the speech model: {} MB", got >> 20) };
-                if this.update(cx, |f, cx| {
-                    f.dictation.status = Some(shown);
-                    cx.notify();
-                }).is_err() {
+                let shown = if total > 0 {
+                    format!("fetching the speech model: {}%", got * 100 / total)
+                } else {
+                    format!("fetching the speech model: {} MB", got >> 20)
+                };
+                if this
+                    .update(cx, |f, cx| {
+                        f.dictation.status = Some(shown);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -200,7 +207,13 @@ impl TextField {
         let range = self.dictation.heard.clone().unwrap_or(self.dictation.at..self.dictation.at);
         let range = range.start.min(self.text.len())..range.end.min(self.text.len());
         let before = self.text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
-        let shown = if heard.is_empty() { String::new() } else if before { format!(" {heard}") } else { heard.to_string() };
+        let shown = if heard.is_empty() {
+            String::new()
+        } else if before {
+            format!(" {heard}")
+        } else {
+            heard.to_string()
+        };
         self.text.replace_range(range.clone(), &shown);
         let end = range.start + shown.len();
         self.dictation.heard = (!shown.is_empty()).then_some(range.start..end);

@@ -59,7 +59,9 @@ impl Provider for Anthropic {
         push_user(&mut self.messages, vec![json!({ "type": "text", "text": prompt })]);
         let tools = turn.tools();
         loop {
-            let reply = match self.client.ask(&turn.system, &tools, &self.messages, cancel, &mut |text, thinking| emit(if thinking { Event::Thinking(text.to_string()) } else { Event::Text(text.to_string()) })) {
+            let reply = match self.client.ask(&turn.system, &tools, &self.messages, cancel, &mut |text, thinking| {
+                emit(if thinking { Event::Thinking(text.to_string()) } else { Event::Text(text.to_string()) })
+            }) {
                 Ok(reply) => reply,
                 Err(e) => return emit(Event::Error(e)),
             };

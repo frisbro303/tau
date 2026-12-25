@@ -106,7 +106,10 @@ mod tests {
     #[test]
     fn home_is_the_tilde_and_kept_files_are_whole() {
         let home = std::env::home_dir().unwrap();
-        assert_eq!((super::home("~"), super::home("~/a/b"), super::home("/x/~/y"), super::home("~x")), (home.clone(), home.join("a/b"), "/x/~/y".into(), "~x".into()));
+        assert_eq!(
+            (super::home("~"), super::home("~/a/b"), super::home("/x/~/y"), super::home("~x")),
+            (home.clone(), home.join("a/b"), "/x/~/y".into(), "~x".into())
+        );
         let dir = std::env::temp_dir().join(format!("tau-keep-{}", std::process::id()));
         let file = dir.join("deep/settings.json");
         keep(&file, "one").unwrap();

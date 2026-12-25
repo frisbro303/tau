@@ -181,7 +181,10 @@ fn typst_completes_the_documents_own_names_parameters_and_files() {
     std::fs::create_dir_all(folder.join("figures")).unwrap();
     std::fs::write(folder.join("figures/wing.png"), b"").unwrap();
     let source = "#image()";
-    let paths: Vec<String> = world::Doc::new().complete(source, source.len() - 1, Some(folder), None).map(|(_, offered)| offered.into_iter().map(|c| c.label).collect()).unwrap_or_default();
+    let paths: Vec<String> = world::Doc::new()
+        .complete(source, source.len() - 1, Some(folder), None)
+        .map(|(_, offered)| offered.into_iter().map(|c| c.label).collect())
+        .unwrap_or_default();
     assert!(paths.iter().any(|label| label.contains("figures/wing.png")), "files in its folder: {paths:?}");
 }
 
@@ -229,8 +232,7 @@ fn what_the_prompt_advises_typesets_with_nothing_lost() {
         let page = doc.typeset(source, &look).unwrap_or_else(|why| panic!("{source}: {why}"));
         page.glyphs.iter().map(|g| g.text.to_string()).collect::<String>()
     };
-    for (source, text) in [(r"\$5", "$5"), (r"C\#12", "C#12"), (r"a\@b.com", "a@b.com"), (r"\<name>", "<name>"), (r"\~5", "~5"), (r"\_a\* \[b\]", "_a*[b]")]
-    {
+    for (source, text) in [(r"\$5", "$5"), (r"C\#12", "C#12"), (r"a\@b.com", "a@b.com"), (r"\<name>", "<name>"), (r"\~5", "~5"), (r"\_a\* \[b\]", "_a*[b]")] {
         assert_eq!(shown(source).replace(' ', ""), text, "{source}");
     }
     assert_eq!(shown("`src/**/*.rs`").replace(['\u{a0}', ' '], ""), "src/**/*.rs");

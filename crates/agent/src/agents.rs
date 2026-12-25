@@ -201,7 +201,21 @@ impl Agents {
         agent.on_job_finished(move |job| send(Incoming(id, From::Finished(job.clone()))));
         let (inbox, jobs_of, cwd, saved) = (agent.inbox(), agent.jobs(), agent.cwd.clone(), Mutex::new(agent.save()));
         let agent = Arc::new(Mutex::new(agent));
-        let hosted = Hosted { agent: agent.clone(), model: model.clone(), inbox, jobs_of, cancel: None, asking: HashMap::new(), jobs: 0, cwd, bash, shells: vec![], shelled: 0, saved, held: Arc::default() };
+        let hosted = Hosted {
+            agent: agent.clone(),
+            model: model.clone(),
+            inbox,
+            jobs_of,
+            cancel: None,
+            asking: HashMap::new(),
+            jobs: 0,
+            cwd,
+            bash,
+            shells: vec![],
+            shelled: 0,
+            saved,
+            held: Arc::default(),
+        };
         self.agents.insert(id, hosted);
         self.list_models(id, agent, wanted);
         Heard::Created { model }

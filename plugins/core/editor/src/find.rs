@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use tau_protocol::{Color, Look, Mark, Node, MarkStyle, div, text};
+use tau_protocol::{Color, Look, Mark, MarkStyle, Node, div, text};
 
 pub const FIND: &str = "find";
 pub const LINE: &str = "line";

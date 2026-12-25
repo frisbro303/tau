@@ -150,11 +150,7 @@ impl Tree {
             self.save_session(at).ok();
         }
         let root = self.instances.get(&self.root).ok_or("there's no window")?;
-        let sessions: Vec<u64> = open
-            .iter()
-            .filter_map(|name| root.children.get(name))
-            .filter_map(|child| self.instances.get(&child.id)?.session)
-            .collect();
+        let sessions: Vec<u64> = open.iter().filter_map(|name| root.children.get(name)).filter_map(|child| self.instances.get(&child.id)?.session).collect();
         let file = reopen_file().ok_or("there's no home")?;
         tau_config::keep(&file, Value::from(sessions).to_string()).map_err(|e| e.to_string())
     }

@@ -12,7 +12,10 @@ pub enum Item {
     User(String),
     /// What the model said, in Typst.
     Reply(String),
-    Thought { text: String, open: bool },
+    Thought {
+        text: String,
+        open: bool,
+    },
     Tool(Tool),
     Error(String),
     Note(String),

@@ -139,7 +139,8 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
         .when(style.floats(), |d| d.occlude())
         .when(node.press.is_some(), |d| d.cursor_pointer());
     let boxed = crate::style::styled(base, style, theme).when_some(node.hover.as_deref(), |d, hover| d.hover(|r| crate::style::styled(r, hover, theme)));
-    let boxed = boxed.when(layered, |d| d.child(crate::events::layer(element(&key, place.slot), &node.on, None, Frame::rems(), teller(place.at, cx)))).children(drawn);
+    let boxed =
+        boxed.when(layered, |d| d.child(crate::events::layer(element(&key, place.slot), &node.on, None, Frame::rems(), teller(place.at, cx)))).children(drawn);
     if !stateful {
         return boxed.into_any_element();
     }
@@ -337,7 +338,12 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
             .flex_none()
             .w(gpui::px(page.width))
             .h(gpui::px(page.height))
-            .child(div().flex().flex_col().children(page.images.iter().filter_map(|(image, height)| Some(img(crate::typeset::image(image)?).w_full().h(gpui::px(*height))))))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(page.images.iter().filter_map(|(image, height)| Some(img(crate::typeset::image(image)?).w_full().h(gpui::px(*height))))),
+            )
             .child(crate::pick::overlay(id, page.glyphs, page.links, theme.link.opacity(0.35), press))
             .into_any_element(),
         crate::typeset::Shown::Plain(text) => div().whitespace_normal().text_color(color).child(text).into_any_element(),
@@ -346,7 +352,9 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().font_family(theme.mono_font.clone()).text_size(px(f32::from(tau_protocol::size::SMALL))).text_color(theme.muted_foreground).child(text))
+            .child(
+                div().font_family(theme.mono_font.clone()).text_size(px(f32::from(tau_protocol::size::SMALL))).text_color(theme.muted_foreground).child(text),
+            )
             .child(div().text_size(px(f32::from(tau_protocol::size::SMALL))).text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
             .into_any_element(),
     }

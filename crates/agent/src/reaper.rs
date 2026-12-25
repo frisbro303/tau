@@ -23,14 +23,7 @@ static REAPER: Mutex<Option<ChildStdin>> = Mutex::new(None);
 fn tell(line: String) {
     let mut reaper = REAPER.lock().unwrap_or_else(|e| e.into_inner());
     if reaper.is_none() {
-        let started = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(SCRIPT)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn();
+        let started = Command::new("/bin/sh").arg("-c").arg(SCRIPT).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
         match started {
             Ok(mut child) => *reaper = child.stdin.take(),
             Err(e) => eprintln!("tau: couldn't start what kills tau's processes when it ends: {e}"),

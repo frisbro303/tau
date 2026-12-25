@@ -28,7 +28,7 @@ mod zoom;
 
 use tau_typeset::syntax;
 
-use gpui::{AppContext as _, TaskExt as _, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
+use gpui::{AppContext as _, Bounds, KeyBinding, Menu, MenuItem, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
 
 actions!(tau, [Quit]);
 
@@ -88,7 +88,7 @@ fn main() {
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                    cx.quit();
+                cx.quit();
             }
         })
         .detach();

@@ -41,10 +41,7 @@ fn cwd() -> PathBuf {
 
 fn engage(model: &str) -> Result<Secretary, String> {
     let (name, id) = model.split_once('/').ok_or_else(|| format!("dictation model {model}: should be provider/model"))?;
-    let provider = provider::registered(&cwd())
-        .into_iter()
-        .find(|p| p.name() == name)
-        .ok_or_else(|| format!("dictation model {model}: no provider {name}"))?;
+    let provider = provider::registered(&cwd()).into_iter().find(|p| p.name() == name).ok_or_else(|| format!("dictation model {model}: no provider {name}"))?;
     Ok(Secretary { model: id.to_string(), provider })
 }
 

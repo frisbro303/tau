@@ -16,9 +16,10 @@
 //!
 //! It blocks: run it on a thread of its own, and hear what happens through [`Event`]s.
 
+pub mod agents;
 pub mod anthropic;
 pub mod api;
-pub mod agents;
+pub mod claude;
 pub mod extensions;
 pub mod inbox;
 pub mod jobs;
@@ -26,7 +27,6 @@ pub mod openai;
 pub mod provider;
 pub mod reaper;
 pub mod remote;
-pub mod claude;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
@@ -469,7 +469,17 @@ mod tests {
         assert_eq!(unsafe { libc::kill(left, 0) }, 0, "still running after its job ended");
         jobs.kill();
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(std::process::Command::new("ps").args(["-p", &left.to_string(), "-o", "stat="]).output().unwrap().stdout.trim_ascii().first().is_none_or(|&s| s == b'Z'), "killed");
+        assert!(
+            std::process::Command::new("ps")
+                .args(["-p", &left.to_string(), "-o", "stat="])
+                .output()
+                .unwrap()
+                .stdout
+                .trim_ascii()
+                .first()
+                .is_none_or(|&s| s == b'Z'),
+            "killed"
+        );
         std::fs::remove_file(pid).ok();
     }
 

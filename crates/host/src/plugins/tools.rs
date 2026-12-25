@@ -225,7 +225,9 @@ pub fn load(plugins: &[Available]) -> Loaded {
             let name = if tool.name == plugin.name { tool.name.clone() } else { format!("{}_{}", plugin.name, tool.name) };
             let taken = crate::tools::builtin_names().contains(&name.as_str()) || loaded.tools.iter().any(|had| had.name == name);
             if !valid(&tool.name) || name.len() > 64 {
-                loaded.problems.push(format!("{file}: tool `{}`: a tool's name is letters, digits, `_` and `-`, and (with the plugin's) 64 at most", tool.name));
+                loaded
+                    .problems
+                    .push(format!("{file}: tool `{}`: a tool's name is letters, digits, `_` and `-`, and (with the plugin's) 64 at most", tool.name));
             } else if taken {
                 loaded.problems.push(format!("{file}: there's a tool `{name}` already"));
             } else if tool.input["type"] != "object" {

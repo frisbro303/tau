@@ -286,7 +286,8 @@ pub fn complete_shell(line: &str, cwd: &Path) -> (usize, Vec<String>) {
         .take(MAX_COMPLETIONS)
         .map(|option| {
             let dir = !command && resolve(cwd, option).is_dir();
-            let escaped: String = option.chars().flat_map(|c| (c.is_whitespace() || "'\"\\$`!&;|()<>*?[]{}".contains(c)).then_some('\\').into_iter().chain([c])).collect();
+            let escaped: String =
+                option.chars().flat_map(|c| (c.is_whitespace() || "'\"\\$`!&;|()<>*?[]{}".contains(c)).then_some('\\').into_iter().chain([c])).collect();
             if dir { format!("{escaped}/") } else { escaped }
         })
         .collect();
@@ -492,7 +493,14 @@ pub(crate) mod tests {
         std::fs::write(&file, "one two three two").unwrap();
         let no = AtomicBool::new(false);
         assert!(run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "two", "newText": "2"}]}), &dir, &Default::default(), &no).is_err());
-        run("edit", &json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "1"}, {"oldText": "three", "newText": "3"}]}), &dir, &Default::default(), &no).unwrap();
+        run(
+            "edit",
+            &json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "1"}, {"oldText": "three", "newText": "3"}]}),
+            &dir,
+            &Default::default(),
+            &no,
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1 two 3 two");
     }
 

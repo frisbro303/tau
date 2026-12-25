@@ -18,8 +18,8 @@ mod instance;
 mod tools;
 mod wasm;
 
+pub use found::found;
 pub use found::{Available, SHIPPED, available, chat, commands, named, ours, renamed};
 pub use instance::Sandboxed;
 pub use tools::{Loaded, Start, Tool, call, describe, lend, load, loaded, ready, reload, report, schema, skill, skill_names, skills_listed, start};
 pub use wasm::{Resident, TIMED_OUT, TIMEOUT, fingerprint, manifest};
-pub use found::found;

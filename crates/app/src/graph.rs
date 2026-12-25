@@ -235,7 +235,20 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
     let view = View { zoom: view_zoom, pan, hover, ..View::default() };
     let s = fit.scale * view.zoom;
     let near: BTreeSet<usize> = match focus.filter(|_| !graph.lines.is_empty()) {
-        Some(h) => graph.lines.iter().filter_map(|l| if l.from == h { Some(l.to) } else if l.to == h { Some(l.from) } else { None }).chain([h]).collect(),
+        Some(h) => graph
+            .lines
+            .iter()
+            .filter_map(|l| {
+                if l.from == h {
+                    Some(l.to)
+                } else if l.to == h {
+                    Some(l.from)
+                } else {
+                    None
+                }
+            })
+            .chain([h])
+            .collect(),
         None => BTreeSet::new(),
     };
     let lit = |i: usize| near.is_empty() || near.contains(&i);
@@ -286,7 +299,12 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
             let size = f32::from(tau_protocol::size::BODY) * zoom;
-            place(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+            place(
+                Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.text, behind: Some(colors.behind) },
+                &colors.ui,
+                &mut placed,
+                window,
+            );
         }
         if let Some(i) = marked {
             let area = &graph.areas[i];
@@ -294,7 +312,18 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             let r = area.r * s;
             let size = f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(area.level).min(2)]) * zoom;
             let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
-            place(Label { text: area.name.clone().into(), at, size: size.max(f32::from(tau_protocol::size::BODY) * zoom), color: colors.text, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+            place(
+                Label {
+                    text: area.name.clone().into(),
+                    at,
+                    size: size.max(f32::from(tau_protocol::size::BODY) * zoom),
+                    color: colors.text,
+                    behind: Some(colors.behind),
+                },
+                &colors.ui,
+                &mut placed,
+                window,
+            );
         }
         let mut level: Vec<usize> = (0..graph.areas.len()).filter(|&i| Some(i) != marked && up[i] == frame).collect();
         level.sort_by(|&a, &b| graph.areas[b].r.total_cmp(&graph.areas[a].r));
@@ -308,7 +337,12 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             }
             let c = if area.level == 0 { colors.text } else { faint(c, 0.9) };
             let c = if near.is_empty() { c } else { faint(c, 0.5) };
-            place(Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+            place(
+                Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: Some(colors.behind) },
+                &colors.ui,
+                &mut placed,
+                window,
+            );
         }
         for (i, dot) in graph.dots.iter().enumerate() {
             let shown = Some(i) == hover || Some(i) == selected || near.contains(&i) || (focus.is_none() && dot.named);
@@ -318,7 +352,12 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
             let (x, y) = fit.at(&view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
             let size = f32::from(tau_protocol::size::SMALL) * zoom;
-            place(Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.muted, behind: Some(colors.behind) }, &colors.ui, &mut placed, window);
+            place(
+                Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.muted, behind: Some(colors.behind) },
+                &colors.ui,
+                &mut placed,
+                window,
+            );
         }
         paint_labels(placed, window, cx);
     });

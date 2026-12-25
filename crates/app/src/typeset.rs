@@ -43,5 +43,10 @@ fn hex(color: Hsla) -> String {
 
 fn colors(t: &Theme) -> Vec<String> {
     let theirs = [t.dim, t.danger, t.background, t.surface, t.user_message, t.tool_pending, t.tool_success, t.tool_error];
-    [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent].into_iter().chain(t.syntax).chain(theirs).map(hex).collect()
+    [t.foreground, t.muted_foreground, t.heading, t.link, t.inline_code, t.code_bg, t.border, t.accent]
+        .into_iter()
+        .chain(t.syntax)
+        .chain(theirs)
+        .map(hex)
+        .collect()
 }

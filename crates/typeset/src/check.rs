@@ -38,7 +38,9 @@ fn checker(asked: Asked) {
             let mut world = world::Doc::new();
             let mut compiled: HashMap<u64, typst_layout::PagedDocument> = HashMap::new();
             let mut waiting: VecDeque<Asked> = VecDeque::new();
-            let same = |a: &Asked, b: &Asked| a.key == b.key && matches!((&a.work, &b.work), (Work::Check(_), Work::Check(_)) | (Work::Complete(..), Work::Complete(..)));
+            let same = |a: &Asked, b: &Asked| {
+                a.key == b.key && matches!((&a.work, &b.work), (Work::Check(_), Work::Check(_)) | (Work::Complete(..), Work::Complete(..)))
+            };
             loop {
                 if waiting.is_empty() {
                     let Ok(asked) = receive.recv() else { return };

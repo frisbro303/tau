@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, Cmd, Command, Color, Div, Entry, Flags, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown,
-    View, When, div, text,
+    Agent, Cmd, Color, Command, Div, Entry, Flags, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Node, Presence, Scroll, Setup, Shown, View, When,
+    div, text,
 };
 use tau_sdk::App;
 
@@ -172,13 +172,18 @@ impl App for Chat {
 
     fn view(&self) -> View {
         let has = |grant: &Grant| self.granted.contains(grant);
-        let agents = (has(&Grant::Models) && has(&Grant::Tools)).then(|| Agent { id: MAIN, setup: Setup { instructions: instructions(), approve: true, ..Setup::default() } });
+        let agents = (has(&Grant::Models) && has(&Grant::Tools))
+            .then(|| Agent { id: MAIN, setup: Setup { instructions: instructions(), approve: true, ..Setup::default() } });
         View {
             title: self.title.clone().unwrap_or_default(),
             listed: true,
             ui: Some(self.layout()),
             blocks: self.blocks(),
-            presence: Some(Presence { actions: commands::actions(&self.models, &self.model, self.mode, self.reads_pass), status: Some(self.status()), ..Presence::default() }),
+            presence: Some(Presence {
+                actions: commands::actions(&self.models, &self.model, self.mode, self.reads_pass),
+                status: Some(self.status()),
+                ..Presence::default()
+            }),
             agents: agents.into_iter().collect(),
             ..View::default()
         }
@@ -647,7 +652,13 @@ impl Chat {
             Mode::Auto => text("auto").into(),
             Mode::Manual => text(if self.reads_pass { "manual · reads pass" } else { "manual" }).color(Color::Accent).into(),
         };
-        div().row().gap(12).size(size::SMALL).color(Color::Dim).children([Some(mode), jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten()).into()
+        div()
+            .row()
+            .gap(12)
+            .size(size::SMALL)
+            .color(Color::Dim)
+            .children([Some(mode), jobs, status, Some(text(self.model.clone()).into())].into_iter().flatten())
+            .into()
     }
 
     fn submit(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
@@ -1025,7 +1036,16 @@ mod tests {
         assert!(shown(&catted).contains("tau-press:open:4:2") && !shown(&catted).contains("open a.rs"));
         let opened = chat.update(Msg::Pressed("open:4:1".into()), 0);
         assert!(opened.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "~/p/b c.md", "show": true }) }));
-        let tool = |summary: &str| items::Tool { id: String::new(), name: "bash".into(), summary: summary.into(), output: None, diff: None, open: false, started: 0, took: None };
+        let tool = |summary: &str| items::Tool {
+            id: String::new(),
+            name: "bash".into(),
+            summary: summary.into(),
+            output: None,
+            diff: None,
+            open: false,
+            started: 0,
+            took: None,
+        };
         assert_eq!(tool(cat).opens(), ["~/p/src/a.rs", "~/p/b c.md", "/x/y.rs"]);
         assert!(tool("cat notes.txt").opens().is_empty(), "where it is isn't known");
         assert_eq!(tool("cd /a && cd b && head -20 c.rs > /tmp/o").opens(), ["/a/b/c.rs"]);

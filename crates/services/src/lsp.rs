@@ -313,16 +313,12 @@ fn root(language: &Language, path: &Path) -> PathBuf {
     let folder = path.parent().unwrap_or(Path::new("/"));
     let has = |dir: &Path, marker: &str| dir.join(marker).exists();
     if language.id == "rust"
-        && let Some(workspace) = folder.ancestors().filter(|dir| std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|toml| toml.contains("[workspace]"))).last()
+        && let Some(workspace) =
+            folder.ancestors().filter(|dir| std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|toml| toml.contains("[workspace]"))).last()
     {
         return workspace.to_path_buf();
     }
-    language
-        .roots
-        .iter()
-        .find_map(|marker| folder.ancestors().find(|dir| has(dir, marker)))
-        .unwrap_or(folder)
-        .to_path_buf()
+    language.roots.iter().find_map(|marker| folder.ancestors().find(|dir| has(dir, marker))).unwrap_or(folder).to_path_buf()
 }
 
 fn found(program: &str) -> Option<PathBuf> {
@@ -341,11 +337,9 @@ fn server(language: &'static Language, path: &Path) -> Result<Arc<Server>, Strin
 }
 
 fn start(language: &'static Language, root: &Path) -> Result<Arc<Server>, String> {
-    let (program, args) = language
-        .servers
-        .iter()
-        .find_map(|command| Some((found(command[0])?, &command[1..])))
-        .ok_or_else(|| format!("no language server for {} is installed ({})", language.id, language.servers.iter().map(|c| c[0]).collect::<Vec<_>>().join(", ")))?;
+    let (program, args) = language.servers.iter().find_map(|command| Some((found(command[0])?, &command[1..]))).ok_or_else(|| {
+        format!("no language server for {} is installed ({})", language.id, language.servers.iter().map(|c| c[0]).collect::<Vec<_>>().join(", "))
+    })?;
     let settings = match language.id {
         "rust" => json!({ "workspace": { "symbol": { "search": { "kind": "all_symbols", "limit": 256 } } } }),
         _ => Value::Null,

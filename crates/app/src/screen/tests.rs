@@ -59,7 +59,11 @@ impl Plugin for Scripted {
 }
 
 /// The window, its root showing one session, of `make`'s plugin: and the session.
-fn session(make: impl Fn() -> Box<dyn Plugin + Send> + 'static, threads: bool, cx: &mut gpui::TestAppContext) -> (Entity<Tau>, Id, &mut gpui::VisualTestContext) {
+fn session(
+    make: impl Fn() -> Box<dyn Plugin + Send> + 'static,
+    threads: bool,
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<Tau>, Id, &mut gpui::VisualTestContext) {
     cx.update(|cx| {
         crate::theme::install(gpui::WindowAppearance::Dark, cx);
         crate::ui::text_field::bind_keys(cx);
@@ -159,7 +163,8 @@ fn one_with_no_field_is_told_its_keys_but_not_those_with_cmd(cx: &mut gpui::Test
 #[gpui::test]
 fn what_is_typed_away_from_its_field_goes_into_it(cx: &mut gpui::TestAppContext) {
     let script = Script::default();
-    *script.shape.lock().unwrap() = laid(div().grow().child(Node::Blocks { empty: None }).child(Node::Field { id: "say".into(), placeholder: String::new() }).into()).unwrap();
+    *script.shape.lock().unwrap() =
+        laid(div().grow().child(Node::Blocks { empty: None }).child(Node::Field { id: "say".into(), placeholder: String::new() }).into()).unwrap();
     let (tau, at, cx) = scripted(&script, cx);
     tau.update_in(cx, |tau, window, cx| tau.take_keys(at, window, cx));
     cx.simulate_keystrokes("h i enter");
@@ -222,7 +227,9 @@ fn a_plugin_answering_late_on_its_thread_leaves_what_was_typed_since(cx: &mut gp
     let (tau, at, cx) = session(|| Box::new(Late), true, cx);
     let started = std::time::Instant::now();
     let line = loop {
-        if let Some(field) = tau.read_with(cx, |tau, _| tau.screens.get(&at).and_then(|screen| screen.fields.get("say")).and_then(|field| field.view.line().cloned())) {
+        if let Some(field) =
+            tau.read_with(cx, |tau, _| tau.screens.get(&at).and_then(|screen| screen.fields.get("say")).and_then(|field| field.view.line().cloned()))
+        {
             break field;
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "never laid out");
@@ -251,12 +258,7 @@ fn what_is_typed_goes_to_the_field_last_asked_for_or_come_and_back_when_it_goes(
     let typing_in = |tau: &Entity<Tau>, cx: &mut gpui::VisualTestContext| {
         tau.update_in(cx, |tau, window, cx| {
             let screen = &tau.screens[&at];
-            let focused: Vec<&String> = screen
-                .fields
-                .iter()
-                .filter(|(_, f)| f.view.focused(window, cx))
-                .map(|(id, _)| id)
-                .collect();
+            let focused: Vec<&String> = screen.fields.iter().filter(|(_, f)| f.view.focused(window, cx)).map(|(id, _)| id).collect();
             assert_eq!(focused.len(), 1, "one field takes what's typed");
             (screen.focus_order.last().cloned(), focused[0].clone())
         })
@@ -462,7 +464,16 @@ fn drawn() -> tau_protocol::Div {
     let shapes = [
         Shape::Rect { x: 0., y: 0., width: 40., height: 20., radius: 4., fill: Some(Paint::Rgba(0xff00_00ff)), stroke: Some(line) },
         Shape::Circle { x: 60., y: 10., r: 10., fill: None, stroke: Some(line) },
-        Shape::Path { segments: vec![Segment::Move { x: 0., y: 30. }, Segment::Quad { cx: 50., cy: 0., x: 100., y: 30. }, Segment::Cubic { c1x: 80., c1y: 40., c2x: 20., c2y: 40., x: 0., y: 30. }], closed: true, fill: Some(Color::Surface.into()), stroke: Some(line) },
+        Shape::Path {
+            segments: vec![
+                Segment::Move { x: 0., y: 30. },
+                Segment::Quad { cx: 50., cy: 0., x: 100., y: 30. },
+                Segment::Cubic { c1x: 80., c1y: 40., c2x: 20., c2y: 40., x: 0., y: 30. },
+            ],
+            closed: true,
+            fill: Some(Color::Surface.into()),
+            stroke: Some(line),
+        },
         Shape::Text { x: 50., y: 38., text: "τ".into(), size: 8., color: Color::Foreground.into(), anchor: Anchor::Middle, font: None, weight: Some(700) },
     ];
     let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -489,20 +500,30 @@ fn a_box_is_told_where_it_is_pressed_dragged_and_scrolled_and_its_keys(cx: &mut 
     cx.simulate_mouse_move(at + point(px(28.), px(0.)), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(at + point(px(28.), px(0.)), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(point(px(0.), px(14.))), touch_phase: gpui::TouchPhase::Started, ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(14.))),
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    });
     cx.simulate_keystrokes("k");
     cx.run_until_parked();
     let told = script.told();
-    let pointed = |tag: &str, what: Pointer| told.iter().find_map(|msg| match msg {
-        Msg::Pointer { tag: had, what: was, x, y } if had == tag && *was == what => Some((*x, *y)),
-        _ => None,
-    });
+    let pointed = |tag: &str, what: Pointer| {
+        told.iter().find_map(|msg| match msg {
+            Msg::Pointer { tag: had, what: was, x, y } if had == tag && *was == what => Some((*x, *y)),
+            _ => None,
+        })
+    };
     let down = pointed("pen", Pointer::Down).unwrap_or_else(|| panic!("{told:?}"));
     let moved = pointed("pen", Pointer::Move).unwrap_or_else(|| panic!("{told:?}"));
     assert!((moved.0 - down.0 - 2.).abs() < 1e-3 && moved.1 == down.1, "in rems: {down:?} {moved:?}");
     assert!(pointed("pen", Pointer::Up).is_some() && pointed("menu", Pointer::Secondary).is_some() && pointed("near", Pointer::Enter).is_some(), "{told:?}");
     assert_eq!(pointed("open", Pointer::Double), None);
-    assert!(told.iter().any(|msg| matches!(msg, Msg::Pointer { tag, what: Pointer::Wheel { dy, .. }, .. } if tag == "zoom" && (*dy - 1.).abs() < 1e-3)), "{told:?}");
+    assert!(
+        told.iter().any(|msg| matches!(msg, Msg::Pointer { tag, what: Pointer::Wheel { dy, .. }, .. } if tag == "zoom" && (*dy - 1.).abs() < 1e-3)),
+        "{told:?}"
+    );
     assert!(told.contains(&Msg::Key { field: Some("keys".into()), key: Key::Char('k') }), "focused by the press: {told:?}");
 }
 
@@ -511,7 +532,8 @@ fn a_canvas_is_told_where_it_is_pressed_in_its_own_units(cx: &mut gpui::TestAppC
     use gpui::{Modifiers, MouseButton, point, px};
     use tau_protocol::{Pointer, ViewBox, canvas};
     let script = Script::default();
-    let drawn = canvas(Some(ViewBox { x: -1., y: -1., width: 2., height: 2. }), []).press("at").grow().style(|s| s.height = Some(tau_protocol::Length::Percent(100.)));
+    let drawn =
+        canvas(Some(ViewBox { x: -1., y: -1., width: 2., height: 2. }), []).press("at").grow().style(|s| s.height = Some(tau_protocol::Length::Percent(100.)));
     *script.shape.lock().unwrap() = laid(div().grow().child(drawn).into()).unwrap();
     let (_, _, cx) = scripted(&script, cx);
     let size = cx.update(|window, _| window.viewport_size());

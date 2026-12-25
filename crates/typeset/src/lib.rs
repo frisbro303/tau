@@ -15,11 +15,11 @@
 //! Each picture comes with where its glyphs and links are, so its text can be selected
 //! and its links clicked.
 
-pub mod syntax;
 mod check;
 mod packages;
 mod preamble;
 mod source;
+pub mod syntax;
 
 /// Typst, set up for one reply at a time: its fonts (the system's Helvetica Neue and
 /// Menlo, and Typst's own, for math), Typst's packages, and pictures; a document checked from
@@ -363,7 +363,10 @@ pub fn math(source: &str, root: Option<&str>, size: f32, color: &str, scale: f32
         Some(Err(_)) => None,
         None => {
             if state.asked.insert(key, ()).is_none() {
-                let display = source.strip_prefix('$').and_then(|inner| inner.strip_suffix('$')).is_some_and(|inner| inner.starts_with(char::is_whitespace) && inner.ends_with(char::is_whitespace));
+                let display = source
+                    .strip_prefix('$')
+                    .and_then(|inner| inner.strip_suffix('$'))
+                    .is_some_and(|inner| inner.starts_with(char::is_whitespace) && inner.ends_with(char::is_whitespace));
                 let source = match display || !source.starts_with('$') {
                     true => source.to_string(),
                     false => format!("{source}#box(width: 0pt, text(fill: rgb(0, 0, 0, 0))[{BASELINE}])"),

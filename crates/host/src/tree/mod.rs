@@ -14,8 +14,8 @@
 //! (`running`), and the manager (`manager`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -24,8 +24,8 @@ use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Grant, Heard, Msg, No
 use crate::agents::{Agents, Incoming};
 use crate::plugins::Available;
 use crate::session::Store;
-pub use running::{Answer, Input};
 use running::Runner;
+pub use running::{Answer, Input};
 
 mod answer;
 mod children;

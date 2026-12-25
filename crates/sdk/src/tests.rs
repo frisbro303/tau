@@ -27,7 +27,11 @@ impl App for Notes {
 
     fn view(&self) -> View {
         let text = |said: &String| Node::Text(Text { text: said.clone(), ..Text::default() });
-        View { title: format!("{} notes", self.said.len()), blocks: self.said.iter().enumerate().map(|(at, said)| block(at as u64, text(said), false)).collect(), ..View::default() }
+        View {
+            title: format!("{} notes", self.said.len()),
+            blocks: self.said.iter().enumerate().map(|(at, said)| block(at as u64, text(said), false)).collect(),
+            ..View::default()
+        }
     }
 
     fn save(&self) -> Option<String> {

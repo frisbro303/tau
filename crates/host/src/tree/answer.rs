@@ -132,9 +132,7 @@ impl Tree {
             }
             Cmd::Copy(_) if !self.has(at, &Grant::Clipboard) => Some(refused("use the clipboard")),
             Cmd::Copy(_) => screen(self, cmd),
-            Cmd::Agent(id, Command::Jobs) => {
-                Some(Msg::Agent(id, Heard::Jobs(self.every_job(at))))
-            }
+            Cmd::Agent(id, Command::Jobs) => Some(Msg::Agent(id, Heard::Jobs(self.every_job(at)))),
             Cmd::Agent(id, command) => {
                 let heard = self.instances.get_mut(&at)?.agents.command(id, command);
                 heard.map(|heard| Msg::Agent(id, heard))

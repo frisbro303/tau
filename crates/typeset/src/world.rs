@@ -76,7 +76,9 @@ impl Doc {
         let problems = all
             .filter_map(|(found, error)| {
                 // What's wrong in a file it imports is where that's imported.
-                let span = std::iter::once(found.span).chain(found.trace.iter().map(|point| typst::syntax::DiagSpan::from(point.span))).find(|span| span.id() == Some(main))?;
+                let span = std::iter::once(found.span)
+                    .chain(found.trace.iter().map(|point| typst::syntax::DiagSpan::from(point.span)))
+                    .find(|span| span.id() == Some(main))?;
                 let range = typst::WorldExt::range(&*self, span)?;
                 Some(tau_protocol::Problem { from: range.start, to: range.end, message: found.message.to_string(), error })
             })
@@ -86,7 +88,13 @@ impl Doc {
 
     /// What Typst's language support offers to finish what's typed at `at` in `source`, in
     /// `root` if it's given one; `compiled`, the document as it last compiled, adds its labels.
-    pub fn complete(&mut self, source: &str, at: usize, root: Option<std::path::PathBuf>, compiled: Option<&PagedDocument>) -> Option<(usize, Vec<tau_protocol::Completion>)> {
+    pub fn complete(
+        &mut self,
+        source: &str,
+        at: usize,
+        root: Option<std::path::PathBuf>,
+        compiled: Option<&PagedDocument>,
+    ) -> Option<(usize, Vec<tau_protocol::Completion>)> {
         (self.root, self.here) = project(root);
         self.main = Source::new(id(&self.here), source.to_string());
         let at = at.min(source.len());

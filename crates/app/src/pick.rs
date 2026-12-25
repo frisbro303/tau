@@ -452,7 +452,8 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 if !clicked {
                     return;
                 }
-                let link = links.iter().zip(&on_links).filter(|(link, _)| crate::hover::anchor(&link.url).is_none()).find(|(_, hitbox)| hitbox.is_hovered(window));
+                let link =
+                    links.iter().zip(&on_links).filter(|(link, _)| crate::hover::anchor(&link.url).is_none()).find(|(_, hitbox)| hitbox.is_hovered(window));
                 if let Some((link, _)) = link
                     && openable(&link.url)
                 {

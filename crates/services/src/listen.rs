@@ -63,7 +63,8 @@ fn with_whisper<R>(run: impl FnOnce(&WhisperContext) -> Result<R, String>) -> Re
         if !path.is_file() {
             return Err(format!("no speech model at {}", path.display()));
         }
-        let context = WhisperContext::new_with_params(&path, WhisperContextParameters::default()).map_err(|e| format!("couldn't load {}: {e}", path.display()))?;
+        let context =
+            WhisperContext::new_with_params(&path, WhisperContextParameters::default()).map_err(|e| format!("couldn't load {}: {e}", path.display()))?;
         *slot = Some(context);
     }
     run(slot.as_ref().expect("loaded"))
@@ -156,7 +157,9 @@ fn transcribe_remote(url: &str, audio: &[f32], prompt: &str) -> Result<String, S
     if !prompt.trim().is_empty() {
         field("prompt", prompt);
     }
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"said.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"said.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes(),
+    );
     body.extend_from_slice(&wav(audio));
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let endpoint = if url.ends_with("/inference") { url.to_string() } else { format!("{url}/inference") };
@@ -272,9 +275,7 @@ fn open(heard: Arc<Mutex<Vec<f32>>>, level: Arc<Mutex<f32>>) -> Result<(cpal::St
         }
     };
     let stream = match format {
-        cpal::SampleFormat::F32 => {
-            device.build_input_stream::<f32, _, _>(config, move |data: &[f32], _| take(&mut data.iter().copied()), failed, None)
-        }
+        cpal::SampleFormat::F32 => device.build_input_stream::<f32, _, _>(config, move |data: &[f32], _| take(&mut data.iter().copied()), failed, None),
         cpal::SampleFormat::I16 => {
             device.build_input_stream::<i16, _, _>(config, move |data: &[i16], _| take(&mut data.iter().map(|&s| s as f32 / 32768.0)), failed, None)
         }

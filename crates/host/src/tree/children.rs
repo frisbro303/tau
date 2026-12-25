@@ -66,7 +66,8 @@ impl Tree {
     fn create(&mut self, at: Id, wanted: &Declared) -> Result<(), String> {
         let session = wanted.session.or_else(|| self.instances.get(&at)?.restorable.get(&wanted.id).copied());
         // Closed a moment ago, and still stopping: it's back.
-        let stopping = session.and_then(|session| self.instances.iter().find(|(_, instance)| instance.closing && instance.session == Some(session)).map(|(id, _)| *id));
+        let stopping =
+            session.and_then(|session| self.instances.iter().find(|(_, instance)| instance.closing && instance.session == Some(session)).map(|(id, _)| *id));
         if let Some(id) = stopping {
             let instance = self.instances.get_mut(&id).expect("it's there");
             (instance.closing, instance.owner) = (false, Some((at, wanted.id.clone())));
@@ -74,7 +75,9 @@ impl Tree {
             return Ok(());
         }
         let saved = match session {
-            Some(id) => Some((id, self.store.as_ref().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?)),
+            Some(id) => {
+                Some((id, self.store.as_ref().ok_or("there's nowhere it's saved".to_string())?.load(id).map_err(|e| format!("Couldn't resume: {e}."))?))
+            }
             None => None,
         };
         let name = saved.as_ref().and_then(|(_, saved)| saved["plugin"].as_str()).unwrap_or(&wanted.plugin).to_string();
@@ -133,7 +136,8 @@ impl Tree {
 
     /// Those closed, done: their plugins answered that, and their turns ended.
     pub(super) fn sweep(&mut self) {
-        let done: Vec<Id> = self.instances.iter().filter(|(_, instance)| instance.closing && instance.ended && !instance.agents.working()).map(|(id, _)| *id).collect();
+        let done: Vec<Id> =
+            self.instances.iter().filter(|(_, instance)| instance.closing && instance.ended && !instance.agents.working()).map(|(id, _)| *id).collect();
         for id in done {
             self.instances.remove(&id);
             self.out.push(Out::Gone(id));
