@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Window, actions, div, prelude::*,
+    AnyElement, App, Context, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Window, actions, div, prelude::*,
 };
 use tau_host::sandboxed::Available;
 use tau_host::tree::{Id, Out, Tree};
@@ -59,9 +59,17 @@ pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
     let mut all: Vec<String> = own.chain(shortcuts.iter().cloned()).collect();
     all.sort();
     all.dedup();
-    let taken: Vec<(String, gpui::Keystroke)> = all.iter().filter_map(|keys| Some((keys.clone(), gpui::Keystroke::parse(keys).ok()?))).collect();
-    cx.bind_keys(taken.iter().map(|(keys, _)| KeyBinding::new(keys, Shortcut { keys: keys.clone() }, None)));
+    let os = cx.platform_info().os;
+    let taken: Vec<(String, gpui::Keystroke)> = all.iter().filter_map(|keys| Some((keys.clone(), gpui::Keystroke::parse_with_os(keys, os).ok()?))).collect();
+    let bindings: Vec<KeyBinding> = taken.iter().filter_map(|(keys, _)| binding(keys, Shortcut { keys: keys.clone() }, None, cx)).collect();
+    cx.bind_keys(bindings);
     *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = taken;
+}
+
+/// `keys` bound to `action` where `context` is, if they're keys.
+pub fn binding<A: gpui::Action>(keys: &str, action: A, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
+    let context = context.map(|context| gpui::KeyBindingContextPredicate::parse(context).map(Rc::new)).transpose().ok()?;
+    KeyBinding::load(keys, Box::new(action), context, false, None, cx).ok()
 }
 
 pub fn taken(pressed: &gpui::Keystroke) -> Option<String> {
@@ -138,7 +146,7 @@ impl Screen {
     fn scroll_by(&mut self, by: gpui::Pixels) {
         self.pinned = false;
         let mut offset = self.scroll.offset();
-        offset.y = (offset.y + by).max(-self.scroll.max_offset().height).min(px(0.));
+        offset.y = (offset.y + by).max(-self.scroll.max_offset().y).min(px(0.));
         self.scroll.set_offset(offset);
     }
 }
@@ -254,13 +262,14 @@ impl Tau {
         crate::pick::forget();
         match self.focused_field(at) {
             Some(field) => field.view.focus(window, cx),
-            None => self.take_keys(at, window),
+            None => self.take_keys(at, window, cx),
         }
         if let Some(field) = self.first_field(at).cloned() {
             let tau = cx.entity().downgrade();
             crate::pick::on_into_prompt(move |text, window, cx| {
                 field.update(cx, |field, cx| field.insert(&text, cx));
-                field.read(cx).focus(window);
+                let handle = field.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
                 tau.update(cx, |_, cx| cx.notify()).ok();
             });
         }
@@ -268,9 +277,9 @@ impl Tau {
     }
 
     /// Its keys, its own: the root's are the window's.
-    fn take_keys(&self, at: Id, window: &mut Window) {
+    fn take_keys(&self, at: Id, window: &mut Window, cx: &mut App) {
         if let Some(screen) = self.screens.get(&at).filter(|_| at != self.tree.root()) {
-            window.focus(&screen.keys);
+            window.focus(&screen.keys, cx);
         }
     }
 
@@ -282,7 +291,8 @@ impl Tau {
         let before = field.read(cx).text().to_string();
         let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
         field.update(cx, |field, cx| field.insert(&format!("{gap}{text} "), cx));
-        field.read(cx).focus(window);
+        let handle = field.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -530,7 +540,7 @@ fn settled(settling: Rc<Cell<Option<Instant>>>) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, _| {
             let settling = settling.clone();
-            window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, _, cx| {
                 let Some(since) = settling.get().filter(|_| phase == gpui::DispatchPhase::Capture) else { return };
                 let now = Instant::now();
                 if matches!(event.touch_phase, gpui::TouchPhase::Started) || now.duration_since(since) > Duration::from_millis(150) {

@@ -23,7 +23,7 @@ mod typeset;
 mod ui;
 mod zoom;
 
-use gpui::{AppContext as _, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
+use gpui::{AppContext as _, TaskExt as _, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
 
 actions!(tau, [Quit]);
 
@@ -46,7 +46,7 @@ fn main() {
         }
     });
 
-    Application::new().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         dock_icon();
         option_shift_tab();
         theme::install(cx.window_appearance(), cx);
@@ -59,7 +59,7 @@ fn main() {
             cx.quit();
         });
         cx.set_menus(vec![
-            Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)] },
+            Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)], disabled: false },
             Menu {
                 name: "Session".into(),
                 items: vec![
@@ -68,6 +68,7 @@ fn main() {
                     MenuItem::action("Commands…", screen::Shortcut { keys: "cmd-shift-p".into() }),
                     MenuItem::action("Close Session", screen::Shortcut { keys: "cmd-w".into() }),
                 ],
+                disabled: false,
             },
             Menu {
                 name: "View".into(),
@@ -76,9 +77,10 @@ fn main() {
                     MenuItem::action("Zoom Out", zoom::ZoomOut),
                     MenuItem::action("Actual Size", zoom::ActualSize),
                 ],
+                disabled: false,
             },
         ]);
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                     cx.quit();
             }
@@ -95,14 +97,14 @@ fn main() {
             theme::observe(window);
             cx.new(|cx| screen::Tau::window(window, cx))
         })
-        .expect("the window opens");
+        .detach_and_log_err(cx);
         // Replies are typeset in the background: when one is ready, the windows redraw to show it.
         let mut ready = typeset::ready();
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while ready.next().await.is_some() {
-                if typeset::take_dirty() && cx.update(|cx| cx.refresh_windows()).is_err() {
-                    break;
+                if typeset::take_dirty() {
+                    cx.update(|cx| cx.refresh_windows());
                 }
                 let unused = typeset::unused();
                 if !unused.is_empty() {
@@ -116,8 +118,7 @@ fn main() {
                                 })
                                 .ok();
                         }
-                    })
-                    .ok();
+                    });
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
             }

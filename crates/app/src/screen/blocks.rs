@@ -83,7 +83,7 @@ impl Tau {
                 .text_color(theme.background)
                 .child(what)
         });
-        let below = scroll.max_offset().height - from;
+        let below = scroll.max_offset().y - from;
         let down = (view > px(0.) && below > view / 2.).then(|| {
             let (fill, ink) = if growing { (theme.accent, theme.background) } else { (theme.surface, theme.muted_foreground) };
             div()
@@ -130,7 +130,7 @@ impl Tau {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(cx.listener(move |this, _, _, _| {
+                    .on_scroll(cx.listener(move |this, _, _, _| {
                         if let Some(screen) = this.screens.get_mut(&at) {
                             screen.pinned = false;
                         }

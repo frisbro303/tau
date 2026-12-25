@@ -12,6 +12,7 @@ tau-protocol.workspace = true
 
 futures.workspace = true
 gpui.workspace = true
+gpui_platform.workspace = true
 serde_json.workspace = true
 syntect.workspace = true
 two-face.workspace = true
@@ -32,3 +33,4 @@ block = "0.1"
 [dev-dependencies]
 tau-sdk.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }

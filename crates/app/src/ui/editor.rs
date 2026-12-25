@@ -396,7 +396,8 @@ impl Editor {
                 if crate::screen::taken(pressed).is_some() {
                     return;
                 }
-                let owners = editor.look.keys.iter().find(|keys| Keystroke::parse(keys).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key)));
+                let os = cx.platform_info().os;
+                let owners = editor.look.keys.iter().find(|keys| Keystroke::parse_with_os(keys, os).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key)));
                 if let Some(keys) = owners.cloned() {
                     cx.emit(EditorEvent::Key(keys));
                     cx.stop_propagation();
@@ -561,10 +562,6 @@ impl Editor {
             Act::Undo => self.travel(true, cx),
             Act::Redo => self.travel(false, cx),
         }
-    }
-
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus);
     }
 
     fn boundary(&self, mut at: usize) -> usize {
@@ -756,7 +753,7 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus(window);
+        window.focus(&self.focus, cx);
         let Some(origin) = self.laid.as_ref().map(|laid| laid.origin) else { return };
         let at = self.index_at(event.position - origin);
         self.goal = None;
@@ -1011,14 +1008,6 @@ impl Render for Editor {
 
 struct EditorElement {
     editor: Entity<Editor>,
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 struct Prepainted {
@@ -1385,7 +1374,7 @@ impl Element for EditorElement {
             };
             if let Some(to) = to.filter(|_| view.size.height > px(0.)) {
                 let mut offset = scroll.offset();
-                offset.y = -to.max(px(0.)).min(scroll.max_offset().height.max(px(0.)));
+                offset.y = -to.max(px(0.)).min(scroll.max_offset().y.max(px(0.)));
                 scroll.set_offset(offset);
                 window.request_animation_frame();
             }
@@ -1441,7 +1430,7 @@ impl Element for EditorElement {
         }
         for (at, number, height) in prepainted.numbers.drain(..) {
             if !(at.y + height < shown.top() || at.y > shown.bottom()) {
-                number.paint(at, height, window, cx).ok();
+                number.paint(at, height, gpui::TextAlign::Left, None, window, cx).ok();
             }
         }
         for line in prepainted.lines.iter().filter(|line| visible(line)) {
@@ -1466,7 +1455,8 @@ impl Element for EditorElement {
                     corner.x = at.x + ((column_width - width) / 2.).max(px(0.));
                 }
                 for (image, tall) in picture.page.images.iter() {
-                    window.paint_image(Bounds::new(corner, size(width, px(*tall))), Default::default(), image.clone(), 0, false).ok();
+                    let bounds = Bounds::new(corner, size(width, px(*tall)));
+                    window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false).ok();
                     corner.y += px(*tall);
                 }
             }

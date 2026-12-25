@@ -52,9 +52,7 @@ pub fn listen(cx: &mut App) {
         use futures::StreamExt;
         while heard.next().await.is_some() {
             while heard.try_recv().is_ok() {}
-            if cx.update(|cx| cx.refresh_windows()).is_err() {
-                break;
-            }
+            cx.update(|cx| cx.refresh_windows());
         }
     })
     .detach();

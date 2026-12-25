@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Display, Element, ElementId, FlexDirection, GlobalElementId, InspectorElementId, LayoutId, Pixels, ScrollHandle, Style, Window,
-    point, prelude::*, px, relative, rems,
+    point, px, relative, rems,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -100,14 +100,6 @@ pub struct Column {
     items: Vec<Item>,
 }
 
-impl IntoElement for Column {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Column {
     type RequestLayoutState = Vec<LayoutId>;
     type PrepaintState = ();
@@ -154,7 +146,7 @@ impl Element for Column {
                 let delta = slot.top - anchor.top;
                 if delta.abs() > px(0.01) {
                     let mut offset = self.scroll.offset();
-                    let to = (-anchor.from - delta).max(-self.scroll.max_offset().height).min(px(0.));
+                    let to = (-anchor.from - delta).max(-self.scroll.max_offset().y).min(px(0.));
                     correction = to - offset.y;
                     offset.y = to;
                     self.scroll.set_offset(offset);
@@ -202,7 +194,7 @@ impl Element for Column {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext, div};
+    use gpui::{Context, Render, TestAppContext, div, prelude::*};
 
     use super::*;
 
@@ -251,7 +243,7 @@ mod tests {
         assert_eq!(draw([260., 60., 100., 100.]), px(-300.), "nor shrinking");
         assert_eq!(draw([260., 100., 100., 100.]), px(-300.));
 
-        let bottom = scroll.max_offset().height;
+        let bottom = scroll.max_offset().y;
         scroll.set_offset(point(px(0.), -bottom));
         assert_eq!(draw([260., 100., 100., 100.]), -bottom);
         assert_eq!(draw([160., 100., 100., 100.]), -(bottom - px(100.)));
@@ -270,7 +262,7 @@ mod tests {
             scroll.offset().y
         };
         draw([300., 100., 100., 100.]);
-        let bottom = scroll.max_offset().height;
+        let bottom = scroll.max_offset().y;
         assert_eq!(draw([300., 100., 100., 100.]), -bottom);
         assert_eq!(draw([300., 100., 100., 340.]), -(bottom + px(240.)), "the last one's growth is shown, and the room under it");
     }

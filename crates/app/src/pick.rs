@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollWheelEvent, canvas, fill, point, prelude::*, px, size,
+    ScrollEvent, canvas, fill, point, prelude::*, px, size,
 };
 
 use crate::typeset::{Glyph, Link};
@@ -136,7 +136,7 @@ fn said(what: &'static str, window: &mut gpui::Window, cx: &mut App) {
     window.refresh();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(NOTICE_FOR).await;
-        cx.update(|cx| cx.refresh_windows()).ok();
+        cx.update(|cx| cx.refresh_windows());
     })
     .detach();
 }
@@ -369,7 +369,7 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                     let on = on.map(|(target, (x, y, w, h))| (target, rect(bounds, x, y, w, h)));
                     crate::hover::over(id, on, window, cx);
                 });
-                window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, _| {
+                window.on_mouse_event(move |_: &ScrollEvent, phase, window, _| {
                     if phase == DispatchPhase::Bubble && crate::hover::clear() {
                         window.refresh();
                     }

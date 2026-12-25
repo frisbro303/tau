@@ -118,7 +118,7 @@ pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Wind
                     s.said.remove(&target);
                 }
             });
-            cx.update(|cx| cx.refresh_windows()).ok();
+            cx.update(|cx| cx.refresh_windows());
         })
         .detach();
     }

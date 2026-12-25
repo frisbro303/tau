@@ -160,7 +160,7 @@ fn what_is_typed_away_from_its_field_goes_into_it(cx: &mut gpui::TestAppContext)
     let script = Script::default();
     *script.shape.lock().unwrap() = laid(div().grow().child(Node::Blocks { empty: None }).child(Node::Field { id: "say".into(), placeholder: String::new() }).into()).unwrap();
     let (tau, at, cx) = scripted(&script, cx);
-    tau.update_in(cx, |tau, window, _| tau.take_keys(at, window));
+    tau.update_in(cx, |tau, window, cx| tau.take_keys(at, window, cx));
     cx.simulate_keystrokes("h i enter");
     tau.update_in(cx, |tau, window, cx| {
         assert!(tau.screens[&at].fields["say"].view.focused(window, cx), "it has the keys now");
@@ -217,6 +217,7 @@ impl Plugin for Late {
 
 #[gpui::test]
 fn a_plugin_answering_late_on_its_thread_leaves_what_was_typed_since(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let (tau, at, cx) = session(|| Box::new(Late), true, cx);
     let started = std::time::Instant::now();
     let line = loop {
@@ -348,6 +349,7 @@ impl Plugin for Writer {
 
 #[gpui::test]
 fn a_plugin_answering_late_on_its_thread_has_its_edit_moved_past_what_was_typed(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let copy = Arc::new(Mutex::new(String::new()));
     let made = copy.clone();
     let (tau, at, cx) = session(move || Box::new(Writer(made.clone())), true, cx);
@@ -427,13 +429,13 @@ fn typing_in_a_long_conversation_leaves_where_it_is_scrolled(cx: &mut gpui::Test
         tau.update_in(cx, |_, window, _| window.refresh());
     }
     let offset = |tau: &Entity<Tau>, cx: &mut gpui::VisualTestContext| tau.read_with(cx, |tau, _| tau.screens[&at].scroll.offset().y);
-    tau.update_in(cx, |tau, window, _| tau.take_keys(at, window));
+    tau.update_in(cx, |tau, window, cx| tau.take_keys(at, window, cx));
     for place in ["bottom", "middle"] {
         tau.update_in(cx, |tau, window, _| {
             let scroll = &tau.screens[&at].scroll;
             match place {
                 "bottom" => scroll.scroll_to_bottom(),
-                _ => scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().height / 2.)),
+                _ => scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y / 2.)),
             }
             window.refresh();
         });

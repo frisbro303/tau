@@ -28,7 +28,8 @@ futures = "0.3"
 # Images the model looks at, as the APIs take them.
 base64 = "0.22"
 # Shaders compile at launch: building them needs the Metal toolchain.
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
 libc = "0.2"
 # The computer's time zone, by name.
 jiff = "0.2"
@@ -56,7 +57,3 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 opt-level = 1
-
-# See vendor/stacksafe-macro/Cargo.toml.
-[patch.crates-io]
-stacksafe-macro = { path = "vendor/stacksafe-macro" }

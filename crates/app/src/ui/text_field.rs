@@ -108,7 +108,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, ctx),
     ]);
     let (listen, verbatim) = dictate::keys();
-    cx.bind_keys([KeyBinding::new(&listen, Listen, ctx), KeyBinding::new(&verbatim, ListenVerbatim, ctx)]);
+    let dictation: Vec<KeyBinding> = [crate::screen::binding(&listen, Listen, ctx, cx), crate::screen::binding(&verbatim, ListenVerbatim, ctx, cx)].into_iter().flatten().collect();
+    cx.bind_keys(dictation);
     // On a Mac Ctrl+A goes to the start, as in Emacs. Elsewhere it's select all (`cmd-a` above),
     // and a later binding of it here would win over that.
     if cfg!(target_os = "macos") {
@@ -245,10 +246,6 @@ impl TextField {
         cx.notify();
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus);
-    }
-
     fn cursor(&self) -> usize {
         if self.reversed { self.selected.start } else { self.selected.end }
     }
@@ -339,7 +336,7 @@ impl TextField {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus(window);
+        window.focus(&self.focus, cx);
         self.selecting = true;
         let at = self.index_for_mouse(event.position);
         self.word_picked = None;
@@ -566,7 +563,7 @@ struct TextFieldElement {
 /// and how far down it's drawn.
 #[derive(Clone)]
 struct Lines {
-    lines: Vec<(usize, WrappedLine, Pixels)>,
+    lines: Vec<(usize, std::rc::Rc<WrappedLine>, Pixels)>,
     line_height: Pixels,
 }
 
@@ -575,7 +572,7 @@ impl Lines {
         let (mut start, mut y, mut lines) = (0, px(0.), vec![]);
         for line in shaped {
             let (len, rows) = (line.len(), line.wrap_boundaries().len() + 1);
-            lines.push((start, line, y));
+            lines.push((start, std::rc::Rc::new(line), y));
             start += len + 1;
             y += line_height * rows as f32;
         }
@@ -595,12 +592,12 @@ impl Lines {
     }
 
     /// The line `at` is in.
-    fn holding(&self, at: usize) -> Option<&(usize, WrappedLine, Pixels)> {
+    fn holding(&self, at: usize) -> Option<&(usize, std::rc::Rc<WrappedLine>, Pixels)> {
         self.lines.iter().rev().find(|(start, _, _)| *start <= at)
     }
 
     /// The line drawn at height `y`, the first or last past them.
-    fn at_height(&self, y: Pixels) -> Option<&(usize, WrappedLine, Pixels)> {
+    fn at_height(&self, y: Pixels) -> Option<&(usize, std::rc::Rc<WrappedLine>, Pixels)> {
         self.lines.iter().rev().find(|(_, _, top)| *top <= y).or(self.lines.first())
     }
 
@@ -629,14 +626,6 @@ struct Prepainted {
     origin: Point<Pixels>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
-}
-
-impl IntoElement for TextFieldElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 /// What the field shows, in what runs: its text or the placeholder, with what's being

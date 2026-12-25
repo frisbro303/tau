@@ -60,7 +60,7 @@ impl Tau {
                 if root && let Some(shown) = self.tree.shown() {
                     self.show(shown, window, cx);
                 }
-                self.take_keys(at, window);
+                self.take_keys(at, window, cx);
             }
         }
     }
@@ -204,11 +204,12 @@ impl View {
         }
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &App) {
-        match self {
-            View::Line(line) => line.read(cx).focus(window),
-            View::Text(editor) => editor.read(cx).focus(window),
-        }
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = match self {
+            View::Line(line) => line.read(cx).focus_handle(cx),
+            View::Text(editor) => editor.read(cx).focus_handle(cx),
+        };
+        window.focus(&handle, cx);
     }
 
     #[cfg(test)]

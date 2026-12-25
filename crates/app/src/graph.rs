@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, Context, CursorStyle, DispatchPhase, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, ScrollWheelEvent, SharedString, TextRun, Window, canvas, font, point, prelude::*, quad, size,
+    Point, ScrollEvent, SharedString, TextRun, Window, canvas, font, point, prelude::*, quad, size,
 };
 use tau_protocol::{Dot, Graph, Line};
 
@@ -153,7 +153,7 @@ fn paint_labels(placed: Vec<Placed>, window: &mut Window, cx: &mut gpui::App) {
             let bounds = Bounds::new(point(gpui::px(label.origin.0 - 4.), gpui::px(label.origin.1)), size(gpui::px(label.width + 8.), gpui::px(label.line)));
             window.paint_quad(quad(bounds, gpui::px(4.), behind, gpui::px(0.), behind, BorderStyle::Solid));
         }
-        label.shaped.paint(point(gpui::px(label.origin.0), gpui::px(label.origin.1)), gpui::px(label.line), window, cx).ok();
+        label.shaped.paint(point(gpui::px(label.origin.0), gpui::px(label.origin.1)), gpui::px(label.line), gpui::TextAlign::Left, None, window, cx).ok();
     }
 }
 
@@ -468,7 +468,7 @@ fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, wi
     }
     {
         let key = key.clone();
-        window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, _| {
+        window.on_mouse_event(move |e: &ScrollEvent, phase, window, _| {
             if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
             }
