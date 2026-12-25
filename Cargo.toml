@@ -1,11 +1,14 @@
 # Tau: a small coding agent, in a window. τ = 2π: pi, twice over.
 #
-# Layered like ghostwrite: the pure crate at the bottom, the gpui app on top.
-# Nothing below `app` knows about the UI.
+# The pure crates at the bottom, the gpui app on top. Nothing but `app` knows about the UI.
 #
-#   host      the providers, the tools and jobs, and the plugins' runtime
-#   protocol  what passes between tau and what runs in a session
-#   app       the gpui application (binary `tau`)
+#   protocol, sdk  what passes between tau and plugins, and writing plugins
+#   config         ~/.tau's files and settings
+#   agent          providers, tools, jobs: a conversation's turns
+#   services       language servers, dictation
+#   host           the tree of plugin instances, and the plugins' runtime
+#   typeset        Typst, and code coloured
+#   app            the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
 members = ["crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset", "crates/agent", "crates/services"]
