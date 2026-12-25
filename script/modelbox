@@ -1,0 +1,194 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    cat <<'TEXT'
+The Linux machine tau's models run on: llama.cpp and whisper.cpp, built for its GPU and kept
+running as systemd user services on 127.0.0.1, reached from tau through ssh.
+
+  script/modelbox --on you@box setup              build both, fetch the speech model, start whisper
+  script/modelbox --on you@box llm REPO[:QUANT]   serve a model from Hugging Face, or /path/model.gguf
+  script/modelbox --on you@box update             pull, rebuild, restart
+  script/modelbox --on you@box status | logs | stop
+
+Without --on it runs where it is. TAU_GGML overrides the GPU flags ("-DGGML_CUDA=ON"),
+TAU_CTX the context (32768), TAU_LLM_PORT (8080) and TAU_WHISPER_PORT (8178) the ports.
+TEXT
+}
+
+if [ "${1:-}" = "--on" ]; then
+    [ $# -ge 3 ] || { usage >&2; exit 2; }
+    host=$2
+    shift 2
+    {
+        for name in TAU_GGML TAU_CTX TAU_LLM_PORT TAU_WHISPER_PORT; do
+            eval "value=\${$name:-}"
+            [ -n "$value" ] && printf "%s='%s'\n" "$name" "$value"
+        done
+        cat "$0"
+    } | exec ssh "$host" sh -s -- "$@"
+fi
+
+home=${XDG_DATA_HOME:-$HOME/.local/share}/tau
+src=$home/src
+bin=$home/bin
+models=$home/models
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+llm_port=${TAU_LLM_PORT:-8080}
+whisper_port=${TAU_WHISPER_PORT:-8178}
+whisper_model=ggml-large-v3-turbo-q5_0.bin
+
+say() { printf '%s\n' "modelbox: $*"; }
+die() { printf '%s\n' "modelbox: $*" >&2; exit 1; }
+
+needs() {
+    missing=""
+    for tool in git cmake make c++ curl systemctl; do
+        command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+    done
+    [ -z "$missing" ] || die "missing:$missing (e.g. sudo apt install git cmake build-essential curl)"
+    if ! pkg-config --exists openssl 2>/dev/null && [ ! -f /usr/include/openssl/ssl.h ]; then
+        say "no OpenSSL headers: llama.cpp can't fetch models over https (sudo apt install libssl-dev)"
+    fi
+}
+
+gpu() {
+    if [ -n "${TAU_GGML:-}" ]; then
+        echo "$TAU_GGML"
+    elif command -v nvidia-smi >/dev/null 2>&1; then
+        if command -v nvcc >/dev/null 2>&1 || [ -x /usr/local/cuda/bin/nvcc ]; then
+            echo "-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native"
+        else
+            die "an NVIDIA GPU but no CUDA toolkit (nvcc): install it, or set TAU_GGML"
+        fi
+    elif command -v glslc >/dev/null 2>&1; then
+        echo "-DGGML_VULKAN=ON"
+    else
+        say "no GPU toolkit found: building for the CPU" >&2
+        echo ""
+    fi
+}
+
+build() {
+    name=$1
+    target=$2
+    mkdir -p "$src" "$bin"
+    if [ -d "$src/$name/.git" ]; then
+        git -C "$src/$name" pull --ff-only --quiet
+    else
+        git clone --depth 1 --quiet "https://github.com/ggml-org/$name" "$src/$name"
+    fi
+    flags=$(gpu)
+    [ -d /usr/local/cuda/bin ] && PATH=$PATH:/usr/local/cuda/bin
+    say "building $target ${flags:-(cpu)}"
+    cmake -S "$src/$name" -B "$src/$name/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF $flags >/dev/null
+    cmake --build "$src/$name/build" --config Release --target "$target" -j "$(nproc)" >/dev/null
+    install -m 755 "$src/$name/build/bin/$target" "$bin/$target"
+}
+
+fetch_whisper_model() {
+    mkdir -p "$models"
+    [ -f "$models/$whisper_model" ] && return
+    say "fetching $whisper_model"
+    curl -fL --progress-bar -o "$models/$whisper_model.part" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$whisper_model"
+    mv "$models/$whisper_model.part" "$models/$whisper_model"
+}
+
+unit() {
+    name=$1
+    about=$2
+    start=$3
+    mkdir -p "$units"
+    cat > "$units/$name.service" <<UNIT
+[Unit]
+Description=tau: $about
+After=network-online.target
+
+[Service]
+ExecStart=$start
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    systemctl --user enable "$name.service" >/dev/null 2>&1
+    systemctl --user restart "$name.service"
+}
+
+linger() {
+    loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes && return
+    loginctl enable-linger "$USER" 2>/dev/null || say "to keep the servers running when you're logged out: sudo loginctl enable-linger $USER"
+}
+
+whisper_service() {
+    unit tau-whisper "whisper.cpp server" "$bin/whisper-server -m $models/$whisper_model --host 127.0.0.1 --port $whisper_port"
+}
+
+llm_service() {
+    model=$1
+    case $model in
+        /*) source="-m $model" ;;
+        *) source="-hf $model" ;;
+    esac
+    unit tau-llama "llama.cpp server ($model)" "$bin/llama-server $source --host 127.0.0.1 --port $llm_port -ngl 999 --jinja -c ${TAU_CTX:-32768} --alias local"
+    printf '%s\n' "$model" > "$home/llm"
+}
+
+wait_for() {
+    what=$1
+    url=$2
+    tries=${3:-60}
+    while [ "$tries" -gt 0 ]; do
+        curl -fs -o /dev/null "$url" && { say "$what is up"; return; }
+        sleep 2
+        tries=$((tries - 1))
+    done
+    say "$what isn't answering yet: script/modelbox logs"
+}
+
+case ${1:-} in
+    setup)
+        needs
+        build whisper.cpp whisper-server
+        build llama.cpp llama-server
+        fetch_whisper_model
+        whisper_service
+        linger
+        wait_for "whisper" "http://127.0.0.1:$whisper_port/" 30
+        [ -f "$home/llm" ] && llm_service "$(cat "$home/llm")"
+        say "ready; now pick a model: script/modelbox llm REPO[:QUANT]"
+        ;;
+    llm)
+        [ $# -ge 2 ] || die "usage: script/modelbox llm REPO[:QUANT] | /path/model.gguf"
+        [ -x "$bin/llama-server" ] || die "not set up: script/modelbox setup"
+        llm_service "$2"
+        linger
+        say "fetching and loading $2 (the first time takes a while)"
+        wait_for "llama.cpp" "http://127.0.0.1:$llm_port/health" 900
+        ;;
+    update)
+        needs
+        build whisper.cpp whisper-server
+        build llama.cpp llama-server
+        systemctl --user restart tau-whisper.service
+        [ -f "$home/llm" ] && systemctl --user restart tau-llama.service
+        say "updated"
+        ;;
+    status)
+        systemctl --user --no-pager status tau-whisper.service tau-llama.service 2>/dev/null | grep -E '^(●|○|×)|Active:|ExecStart' || true
+        curl -fs "http://127.0.0.1:$llm_port/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -3 || true
+        ;;
+    logs)
+        journalctl --user -u tau-whisper.service -u tau-llama.service -n 80 --no-pager
+        ;;
+    stop)
+        systemctl --user stop tau-whisper.service tau-llama.service 2>/dev/null || true
+        say "stopped"
+        ;;
+    *)
+        usage
+        exit 2
+        ;;
+esac

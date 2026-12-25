@@ -18,6 +18,8 @@ use gpui::{
 
 use crate::theme::theme;
 
+mod dictate;
+
 actions!(
     text_field,
     [
@@ -53,7 +55,10 @@ actions!(
         FastUp,
         FastDown,
         Complete,
-        CompleteBack
+        CompleteBack,
+        Listen,
+        ListenVerbatim,
+        Undo
     ]
 );
 
@@ -100,7 +105,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-d", FastDown, ctx),
         KeyBinding::new("tab", Complete, ctx),
         KeyBinding::new("shift-tab", CompleteBack, ctx),
+        KeyBinding::new("cmd-z", Undo, ctx),
     ]);
+    let (listen, verbatim) = dictate::keys();
+    cx.bind_keys([KeyBinding::new(&listen, Listen, ctx), KeyBinding::new(&verbatim, ListenVerbatim, ctx)]);
     // On a Mac Ctrl+A goes to the start, as in Emacs. Elsewhere it's select all (`cmd-a` above),
     // and a later binding of it here would win over that.
     if cfg!(target_os = "macos") {
@@ -138,6 +146,7 @@ pub struct TextField {
     word_picked: Option<Range<usize>>,
     /// What long pastes are shown as, and what they were.
     pastes: Vec<(String, String)>,
+    dictation: dictate::Dictation,
 }
 
 /// Pasted text this long shows as a marker.
@@ -181,6 +190,7 @@ impl TextField {
             selecting: false,
             word_picked: None,
             pastes: vec![],
+            dictation: Default::default(),
         }
     }
 
@@ -208,6 +218,7 @@ impl TextField {
         self.text = text.into();
         if self.text.is_empty() {
             self.pastes.clear();
+            self.forget_dictation();
         }
         self.selected = self.text.len()..self.text.len();
         self.marked = None;
@@ -511,7 +522,16 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(TextFieldEvent::Submit)))
             .on_action(cx.listener(|_, _: &SubmitNow, _, cx| cx.emit(TextFieldEvent::SubmitNow)))
             .on_action(cx.listener(|_, _: &SubmitLater, _, cx| cx.emit(TextFieldEvent::SubmitLater)))
-            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(TextFieldEvent::Cancel)))
+            .on_action(cx.listener(|f, _: &Cancel, _, cx| {
+                if !f.cancel_listening(cx) {
+                    cx.emit(TextFieldEvent::Cancel)
+                }
+            }))
+            .on_action(cx.listener(|f, _: &Listen, _, cx| f.listen_pressed(false, cx)))
+            .on_action(cx.listener(|f, _: &ListenVerbatim, _, cx| f.listen_pressed(true, cx)))
+            .on_action(cx.listener(|f, _: &Undo, _, cx| f.undo_dictation(cx)))
+            .on_key_up(cx.listener(|f, event, _, cx| f.listen_key_up(event, cx)))
+            .on_modifiers_changed(cx.listener(|f, event, _, cx| f.listen_modifiers(event, cx)))
             .on_action(cx.listener(|f, _: &Newline, _, cx| f.type_in("\n", cx)))
             .on_action(cx.listener(|f, _: &Up, _, cx| f.row(false, false, cx)))
             .on_action(cx.listener(|f, _: &SelectUp, _, cx| f.row(false, true, cx)))
@@ -527,6 +547,14 @@ impl Render for TextField {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .child(TextFieldElement { field: cx.entity() })
+            .children(self.dictation.status.clone().map(|status| {
+                let level = self.dictation.level().map(|l| "●".repeat(1 + ((l * 60.0).sqrt() * 2.0).min(4.0) as usize));
+                let shown = match level {
+                    Some(level) => format!("{level} {status}"),
+                    None => status,
+                };
+                div().text_color(theme(cx).muted_foreground).child(shown)
+            }))
     }
 }
 
@@ -618,10 +646,16 @@ fn shown(field: &TextField, window: &Window, cx: &App) -> (SharedString, Vec<Tex
     let (shown, color) =
         if field.text.is_empty() { (field.placeholder.clone(), theme(cx).muted_foreground) } else { (field.text.clone().into(), style.color) };
     let run = TextRun { len: shown.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
-    let runs = match field.marked.as_ref().filter(|_| !field.text.is_empty()) {
+    let heard = field.dictation.heard();
+    let (marked, marked_color) = match (field.marked.clone(), heard) {
+        (Some(marked), _) => (Some(marked), color),
+        (None, Some(heard)) if heard.end <= field.text.len() => (Some(heard), theme(cx).muted_foreground),
+        _ => (None, color),
+    };
+    let runs = match marked.as_ref().filter(|_| !field.text.is_empty()) {
         Some(marked) => [
             TextRun { len: marked.start, ..run.clone() },
-            TextRun { len: marked.len(), underline: Some(UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false }), ..run.clone() },
+            TextRun { len: marked.len(), color: marked_color, underline: Some(UnderlineStyle { color: Some(marked_color), thickness: px(1.), wavy: false }), ..run.clone() },
             TextRun { len: shown.len() - marked.end, ..run },
         ]
         .into_iter()

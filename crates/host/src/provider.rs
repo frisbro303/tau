@@ -216,6 +216,8 @@ impl Transcript {
 /// The providers there are on this machine: the Claude login always; the API with a key;
 /// Ollama, if it's up with models; and what `~/.tau/settings.json` adds.
 pub fn registered(cwd: &Path) -> Vec<Box<dyn Provider>> {
+    crate::remote::start();
+    crate::remote::ready(std::time::Duration::from_secs(4));
     let mut out: Vec<Box<dyn Provider>> = vec![Box::new(crate::claude::Claude::new(cwd))];
     if let Some(key) = crate::api::key() {
         out.push(Box::new(crate::anthropic::Anthropic::new(crate::api::Client::new(&key, ""))));

@@ -17,3 +17,6 @@ similar.workspace = true
 tau-protocol.workspace = true
 tau-sdk.workspace = true
 wit-component.workspace = true
+
+cpal = "0.18"
+whisper-rs = { version = "0.16", features = ["metal"] }
