@@ -64,10 +64,10 @@ fn always(file: &std::path::Path) -> String {
 }
 
 /// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
-pub const SHIPPED: [&str; 5] = ["chat", "editor", "learn", "planner", "review"];
+pub const SHIPPED: [&str; 2] = ["chat", "editor"];
 
 /// Plugins tau ships under another name now: their saved sessions open in it.
-const RENAMED: [(&str, &str); 2] = [("sezai", "editor"), ("today", "planner")];
+const RENAMED: [(&str, &str); 1] = [("sezai", "editor")];
 
 /// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.

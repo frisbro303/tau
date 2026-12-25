@@ -170,11 +170,11 @@ root of the tree. Its children are the sessions, its `ui` shows the one in front
 of every session (`Msg::Open`). It asks tau (`Cmd::Ask`) for what only it may: `Sessions`,
 `Commands`, `ReloadPlugins`, `Restart` and `Reload`.
 
-## Kept small
+## Open to what the user builds
 
-The protocol has what the shipped plugins use, and grows with the plugins that need more:
-picking files, watching them and presenting a child in the window were taken out until a plugin
-ported to it needs them again.
+tau ships two plugins, chat and the editor, but the protocol isn't cut to what they use: it's
+for the plugins the user writes too. What a plugin may want (sessions that run in the background,
+tools and skills for every agent, children, its own UI) stays, used by a shipped plugin or not.
 
 ## No migrations
 

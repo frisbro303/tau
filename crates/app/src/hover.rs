@@ -1,6 +1,6 @@
 //! What a word in code is, shown as the mouse rests on it. Code typeset with a link to
-//! `tau-code:<line>:<path>` round each line (a file's, as the chat's edits and reads and the
-//! Review session show it) says where it's from: the word under the mouse, its line and about
+//! `tau-code:<line>:<path>` round each line (a file's, as the chat's edits and reads show it)
+//! says where it's from: the word under the mouse, its line and about
 //! where in it, go to the file's language server ([`tau_host::lsp`]). Code in replies has
 //! `tau-word:<lang>` round its lines instead, and no file: the word's looked for by name in the
 //! projects of the files code was shown from. What's said shows in a box under the word.
