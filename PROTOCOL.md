@@ -78,53 +78,96 @@ another turn started. Closed, an instance is told `Closing`, and its agents are 
 
 ## Node: what's drawn
 
-A thin kit over gpui: boxes and text, laid out by flex, colored from the theme. It's all in
-`crates/protocol/src/ui.rs`, and drawn by `crates/app/src/nodes.rs`.
+A low-level kit, close to what gpui itself offers, so a plugin (or a model writing one) can
+draw what it likes: boxes styled as CSS styles them, text with runs of its own look, images,
+and a canvas of shapes. The types are in `crates/protocol/src/{ui,style,draw}.rs`, and they're
+drawn by `crates/app/src/{nodes,style,draw,events}.rs`.
 
 ```rust
 div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
     .child(text("name").bold())
+    .child(rich([span("see "), span("this").underline().press("this")]))
     .child(Node::Clock { since })
 ```
 
-- `Div`: its children in a column, or a `row`; `gap`, `pad`, `grow`, `width`, `center`;
-  `fill`, `border`, `rule` (a line along its top), `round`, `shadow`; `press` (told as
-  `Pressed`) with a `hover` fill; the `color`, `size`, `bold` and `mono` of the text in it.
-  One with `float` is drawn over the rest of the one it's in, that far from its top.
-- `Text`: one run of it, with its own `color`, `size` and `bold`; in a row it `grow`s or
-  takes a `width`.
+### Sizes and colours
+
+- A `Length` is `Rem(f32)`, `Px(f32)`, `Percent(f32)` or `Auto`. A rem is tau's reference size,
+  `REFERENCE` (the body text, 14) times the user's zoom, so all of tau scales together. `Px` is
+  zoomed too; `Percent` is of the box it's in. The builders (`width(520)`, `gap(8)`) take
+  unzoomed pixels and store rems.
+- A `Paint` is `Theme(Color)` (`Color::Accent`, `Color::Failed`, …), which looks right in every
+  theme, or `Rgba(0xRRGGBBAA)`. Prefer the theme's.
+
+### Div and Style
+
+`Div { id, style, hover, active, press, on, children }`. Its `Style` has every field optional:
+
+- layout: `display` (`Flex`, `Grid { columns }`, `None`), `direction`, `wrap`, `align`,
+  `align_self`, `justify`, `gap`, `padding`, `margin`, `width`, `height`, `min_*`/`max_*`,
+  `grow`, `shrink`, `basis`, `aspect`, `position` (`Absolute` floats it over the rest, at
+  `inset`), `overflow_x`/`overflow_y` (`Hidden`, or `Scroll`: it scrolls, and keeps where it is
+  by its `id`);
+- look: `background` (a paint, or `Linear { angle, from, to }`), `border` (widths per side,
+  colour, `dashed`), `radius` (corners, in rems), `shadows`, `opacity`, `cursor`;
+- text, inherited by what's in it: `color`, `size`, `weight`, `italic`, `font` (`Ui`, `Mono`,
+  `Named`), `leading`, `text_align`, `underline`, `strike`, `truncate`, `nowrap`, `lines`.
+
+`hover` and `active` are styles laid over it while it's hovered or pressed. A box is a column
+unless it's a `row`; in a row, what doesn't grow keeps its size and what grows shares the rest.
+The builders (`row`, `gap`, `pad`, `grow`, `width`, `center`, `fill`, `border`, `rule`, `round`,
+`shadow`, `float`, `color`, `size`, `bold`, `mono`, `hovered`, `pressing`) set these; `style(|s|
+…)` sets any.
+
+### What else is drawn
+
+- `Text { text, style }`: one run of text. `Rich { style, spans }`: a paragraph of `Span`s, each
+  with its own `color`, `background`, `weight`, `font`, `italic`, `underline`, `strike`, and a
+  `press` of its own.
+- `Image { style, source, fit }`: `Source::Path` (`~/` is home) or `Source::Bytes { format,
+  base64 }` (png, jpeg, webp, gif, svg, bmp), fitted as `Contain`, `Cover`, `Fill`, `ScaleDown`
+  or `None`.
+- `Canvas { style, view, shapes, press, on }`: `Rect`, `Circle`, `Path` (`Move`, `Line`, `Quad`,
+  `Cubic` segments, `closed`) with a `fill` and a `stroke`, and `Text` at a point (its baseline,
+  `anchor`ed at its start, middle or end). With a `view` box, shapes are in its units, fitted to
+  the canvas and centred, and the canvas takes the view's aspect unless it has a height; with
+  none, they're in zoomed pixels.
 - `Typst { source, whole }`: typeset, in the theme's colors as `tau.accent`, `tau.passed` and
-  so on. A reply (not `whole`) is shown as far as it compiles while it's written; code and
-  diffs are Typst too, written by the plugin.
-- `Graph`: dots, lines between them and areas around them, placed by the plugin and fitted
-  by tau to the room there is; the user pans by dragging and zooms by scrolling. Over a dot,
-  it and the dots joined to it are bright and named, the rest faint; a dot with a `press` is
-  told as `Pressed` when it's clicked. The plugin can mark one dot `selected` (ringed, named,
-  and panned into view when it changes), and zoom it by steps (`zooms`, each step a change) or
-  fit it again (`fits`, likewise). It can mark an `area` too (ringed and named), and `frame` one:
-  zoomed to fill the view when it changes, or when `fits` does (none: all of it).
-- `Clock { since }`: the time since then, ticking. `Field { id, placeholder }`: a line to
-  type in. `Child { id }` and `Blocks { empty }`: where a child and the transcript go.
+  so on. A reply (not `whole`) is shown as far as it compiles while it's written.
+- `Graph`: dots, lines between them and areas around them, fitted by tau to the room there is;
+  the user pans by dragging and zooms by scrolling; a dot with a `press` is told as `Pressed`.
+  The plugin can mark a dot `selected`, an `area`, `frame` one, and zoom by steps (`zooms`) or
+  fit again (`fits`).
+- `Clock { since }`: the time since then, ticking. `Field { id, placeholder }`: a line to type
+  in. `Child { id }` and `Blocks { empty }`: where a child and the transcript go.
 - `Editor`: text to write, many lines, in a column like a page's (`width`, `page`, `font`,
   `size`, `leading`). Its changes are told as they happen (`Edited { from, to, text }`, byte
   offsets of the text as it was), and its selection (`Selected`); its plugin changes part of it
   with `Edit`, all of it with `SetField`, moves the selection with `Select`, and says how it
-  looks with `Mark`: parts styled (struck out, say), hidden, shown as something else, or
-  typeset by Typst. The keys it lists in `keys` (`cmd-k`, `tab`) are told its plugin as
-  `Key { field, key: Shortcut }` instead of doing what they'd do. What it asks of an editor,
-  answering what was typed since, is moved past that. With `language` (a file's name or
-  extension) the app colours its syntax itself, Typst's by Typst's parser and code's by
-  syntect, under the plugin's marks; `code` sets it in the mono font with line numbers and the
-  cursor's line shaded.
+  looks with `Mark`: parts styled, hidden, shown as something else, or typeset by Typst. The
+  keys it lists in `keys` are told as `Key { field, key: Shortcut }` instead of doing what
+  they'd do. With `language` the app colours its syntax; `code` sets it as code.
 
-Colors are the theme's, by name (`Color::Accent`, `Color::Failed`, …), never values: a
-plugin looks right in every theme.
+### Events
+
+A `Div` is told `Pressed(press)` when it's clicked, and a span with a `press` likewise. A `Div`
+or `Canvas` says what else it's told in `on`, each a tag:
+
+- `double`, `secondary` (the other button), `hover` (`Enter`, `Leave`), `drag` (`Down`, `Move`
+  while held, wherever the pointer goes, `Up`), `wheel` (`Wheel { dx, dy }`, and the scroll
+  isn't passed on): told as `Msg::Pointer { tag, what, x, y }`, from its top left in rems, or
+  in a canvas's view-box units. A canvas's `press` is told so too, as `Press`.
+- `keys`: pressed, it's focused (as is one named by `FocusField(id)`), and its keys are told
+  as `Key { field: Some(tag), key }`.
+- `drop`: files dropped on it, told as `Dropped { tag, paths }`.
+
+What's inside a box is told before the box, and a press taken inside isn't the box's.
 
 ## Cmd: what it asks for
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
 child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
-`Scroll`, `Copy` (`Grant::Clipboard`), files (`Read`, `Write`, `Append`, and `List` for what's in a folder:
+`Scroll` (the transcript) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `Write`, `Append`, and `List` for what's in a folder:
 `Grant::Files`; `~/` is the user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
 Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
 `root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
@@ -137,7 +180,7 @@ after it saved something starts a new session; the old one stays.
 
 ## Msg: what happens
 
-Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`), its agents
+Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`, `Pointer`, `Dropped`), its agents
 (`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`,
 `Grants`), a tool's `Call`, answers to commands (`Read`, `Wrote`, `Listed`, `Checked`, `Woke`, `Clock`, `Plugins`,
 `Failed`), and `Closing`. The manager's own: `Open`, `Sessions`, `Commands`, `Start`.
