@@ -4,7 +4,8 @@
 //! there for a moment. Selected with shift held, or with shift tapped once it is, it goes into the prompt instead, where the
 //! cursor is: a quick way to quote the agent back to itself. A block is a picture, so this is drawn over it:
 //! where its glyphs are ([`Glyph`]s, from the typesetter) says what's under the mouse and
-//! what to highlight. A click on a link opens it, if it's a web page.
+//! what to highlight. A click on a link opens it, if it's a web page; one to `tau-press:<what>`
+//! presses `what` in the plugin that drew it.
 //!
 //! Blocks are known by numbers that grow down the conversation, so a selection is from
 //! a place in one to a place in another, and takes in the ones between. Each says where
@@ -292,8 +293,13 @@ fn code_word(glyphs: &[Glyph], links: &[Link], at: Point<f32>) -> Option<(crate:
     Some((target, (first.x, first.y, right - first.x, first.h)))
 }
 
+pub const PRESS: &str = "tau-press:";
+
+/// What a `tau-press:` link does: presses what it says in the plugin whose block it's in.
+pub type Press = std::rc::Rc<dyn Fn(String, &mut gpui::Window, &mut App)>;
+
 /// What's drawn over block `id`'s picture: the selection, and what makes it.
-pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla) -> impl IntoElement {
+pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla, press: Option<Press>) -> impl IntoElement {
     let boxes = links.clone();
     canvas(
         move |bounds, window, _| {
@@ -366,6 +372,19 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, _| {
                     if phase == DispatchPhase::Bubble && crate::hover::clear() {
                         window.refresh();
+                    }
+                });
+            }
+            if let Some(press) = press.filter(|_| links.iter().any(|link| link.url.starts_with(PRESS))) {
+                let (links, on_links) = (links.clone(), on_links.clone());
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || e.modifiers.shift {
+                        return;
+                    }
+                    let hit = links.iter().zip(&on_links).find(|(link, hitbox)| link.url.starts_with(PRESS) && hitbox.is_hovered(window));
+                    if let Some((link, _)) = hit {
+                        cx.stop_propagation();
+                        press(link.url[PRESS.len()..].to_string(), window, cx);
                     }
                 });
             }

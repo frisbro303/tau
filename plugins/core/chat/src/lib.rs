@@ -1022,7 +1022,7 @@ mod tests {
         assert!(shown(&edit).contains("open:1:0") && shown(&read).contains("open:2:0") && !shown(&bash).contains("open:"));
         let cat = "cd ~/p && cat src/a.rs \"b c.md\" | head -n 20; sed -n '1,40p' /x/y.rs 2>&1 && tail -f log/*.txt";
         let catted = hear(&mut chat, Heard::ToolCall { id: "c".into(), name: "bash".into(), summary: cat.into() }, 0);
-        assert!(shown(&catted).contains("open a.rs") && shown(&catted).contains("open:4:2"));
+        assert!(shown(&catted).contains("tau-press:open:4:2") && !shown(&catted).contains("open a.rs"));
         let opened = chat.update(Msg::Pressed("open:4:1".into()), 0);
         assert!(opened.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "~/p/b c.md", "show": true }) }));
         let tool = |summary: &str| items::Tool { id: String::new(), name: "bash".into(), summary: summary.into(), output: None, diff: None, open: false, started: 0, took: None };

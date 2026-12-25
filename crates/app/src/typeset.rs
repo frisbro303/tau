@@ -1139,15 +1139,35 @@ mod tests {
             #let at(n, line) = if n == none { line } else { link(\"tau-code:\" + str(n) + \":\" + file, line) }\n\
             #show link: set text(fill: tau-theme.foreground)\n\
             #let first = 40\n\
-            #show raw.where(block: true): it => stack(..it.lines.map(line => at(first + line.number - 1, line)))\n\
+            #show raw.line: line => at(first + line.number - 1, line)\n\
             #set raw(theme: none)\n\
-            #text(fill: tau-theme.muted, raw(block: true, \"fn f() {\\n    g(1)\\n}\"))";
+            #text(fill: tau-theme.muted, raw(block: true, \"fn f() {\\n    g(1)\\n\\n}\"))";
         let page = doc.typeset(source, &look).unwrap();
         let mut urls: Vec<&str> = page.links.iter().map(|l| l.url.as_str()).collect();
         urls.dedup();
-        assert_eq!(urls, ["tau-code:40:/p/a.rs", "tau-code:41:/p/a.rs", "tau-code:42:/p/a.rs"]);
+        assert_eq!(urls, ["tau-code:40:/p/a.rs", "tau-code:41:/p/a.rs", "tau-code:43:/p/a.rs"]);
         let second: String = page.glyphs.iter().filter(|g| g.line == 2).map(|g| g.text.as_str()).collect();
         assert_eq!(second, "    g(1)");
+        let top = |c: &str| page.glyphs.iter().find(|g| g.text == c).unwrap();
+        let (f, g, brace) = (top("f"), top("g"), page.glyphs.iter().rfind(|g| g.text == "}").unwrap());
+        assert!(g.y >= f.y + f.h, "lines don't overlap: {} {} {}", f.y, f.h, g.y);
+        assert!(brace.y - g.y > 1.8 * (g.y - f.y), "a blank line keeps its room");
+    }
+
+    #[test]
+    fn names_in_a_command_are_linked_to_what_they_press() {
+        let theme = crate::theme::dark();
+        let mut doc = world::Doc::new();
+        let look = Look { bare: true, ..look(800., 1., 1., &theme) };
+        let source = "#show \"src/elab.rs\": it => link(\"tau-press:open:3:0\", it)\n\
+            #raw(block: true, lang: \"bash\", \"cd ~/p && sed -n 1,30p src/elab.rs\")";
+        let page = doc.typeset(source, &look).unwrap();
+        let urls: Vec<&str> = page.links.iter().map(|l| l.url.as_str()).collect();
+        assert!(!urls.is_empty() && urls.iter().all(|u| *u == "tau-press:open:3:0"), "{urls:?}");
+        let x = page.links.iter().map(|l| l.x).fold(f32::MAX, f32::min);
+        let text: Vec<&str> = page.glyphs.iter().map(|g| g.text.as_str()).collect();
+        let at = text.windows(3).rposition(|w| w == ["s", "r", "c"]).unwrap();
+        assert!((x - page.glyphs[at].x).abs() < 1., "the link starts at the name");
     }
 
     #[test]

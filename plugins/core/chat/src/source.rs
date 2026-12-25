@@ -10,6 +10,18 @@ pub fn code(text: &str, lang: Option<&str>, color: &str) -> String {
     }
 }
 
+/// `text` as [`code`], each word of `links` in it a link pressing what it's paired with.
+pub fn linked(text: &str, lang: Option<&str>, color: &str, links: &[(String, String)]) -> String {
+    let rules: String = links
+        .iter()
+        .filter(|(word, _)| !word.trim().is_empty())
+        .map(|(word, what)| format!("#show {}: it => link({}, it)\n", string(word), string(&format!("{PRESS}{what}"))))
+        .collect();
+    format!("{rules}{}", code(text, lang, color))
+}
+
+const PRESS: &str = "tau-press:";
+
 pub fn headed(name: &str, body: &str) -> String {
     format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau-theme.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
 }
@@ -47,7 +59,7 @@ pub fn file_lines(text: &str, color: &str, path: &str, first: usize, lang: Optio
     format!(
         "{anchored}\
          #let first = {first}\n\
-         #show raw.where(block: true): it => stack(..it.lines.map(line => at(first + line.number - 1, line)))\n\
+         #show raw.line: line => at(first + line.number - 1, line)\n\
          {body}",
         anchored = anchored(Some(path)),
     )
@@ -161,6 +173,9 @@ mod tests {
         let read = file_lines("x\ny\n", "muted", "/p/a.rs", 40, None);
         assert!(file_lines("x\n", "muted", "/p/a.rs", 1, Some("rs")).ends_with(r#"#raw(block: true, lang: "rs", "x")"#));
         assert!(read.contains("#let first = 40") && read.ends_with(r#"raw(block: true, "x\ny"))"#), "{read}");
+        assert!(!read.contains("stack("));
+        let opened = super::linked("cat src/a.rs", Some("bash"), "accent", &[("src/a.rs".into(), "open:3:0".into())]);
+        assert!(opened.starts_with(r#"#show "src/a.rs": it => link("tau-press:open:3:0", it)"#), "{opened}");
         assert!(diff.ends_with(r#"#raw(block: true, lang: "rs", "⋯\na\nb\nc")"#));
     }
 }

@@ -144,7 +144,7 @@ pub fn popover(theme: &Theme, window: &Window) -> Option<AnyElement> {
     })?;
     let width = WIDTH.min(f32::from(window.viewport_size().width) - 40.).max(200.);
     let shown = crate::typeset::whole("hover", &source, width, window, theme);
-    let body = crate::nodes::render_shown(BLOCK, shown, theme.foreground, theme);
+    let body = crate::nodes::render_shown(BLOCK, shown, theme.foreground, theme, None);
     let card = div()
         .occlude()
         .mt(px(4.))

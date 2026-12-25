@@ -92,14 +92,9 @@ impl Tool {
             None => div().color(Color::Dim).child(Node::Clock { since: self.started }).into(),
         };
         let lang = matches!(self.name.as_str(), "bash" | "!").then_some("bash");
-        let command = Node::Typst { source: source::headed(&self.name, &source::code(&command, lang, "accent")), whole: true };
-        let opens = self.opens();
-        let label = |path: &str| match opens.len() {
-            1 => "open".to_string(),
-            _ => format!("open {}", path.rsplit('/').next().unwrap_or(path)),
-        };
-        let open = opens.iter().enumerate().map(|(k, path)| div().child(said(&label(path))).press(format!("open:{ix}:{k}")).pad(6, 0).round(3).color(Color::Accent).hover(Color::User));
-        let head = div().row().gap(8).child(command).children(open).child(clock);
+        let links: Vec<(String, String)> = self.named().into_iter().enumerate().map(|(k, (word, _))| (word, format!("open:{ix}:{k}"))).collect();
+        let command = Node::Typst { source: source::headed(&self.name, &source::linked(&command, lang, "accent", &links)), whole: true };
+        let head = div().row().gap(8).child(command).child(clock);
         let mut tool = div().pad(12, 8).mono().press(format!("toggle:{ix}")).child(head);
         if let Some(diff) = &self.diff {
             let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str());
@@ -134,6 +129,11 @@ impl Tool {
     }
 
     pub fn opens(&self) -> Vec<String> {
+        self.named().into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// The files the call names: each as it's written in it, and its path.
+    fn named(&self) -> Vec<(String, String)> {
         let name = self.name.to_ascii_lowercase();
         if matches!(name.as_str(), "bash" | "!") || name.ends_with("__bash") {
             return shown_files(&self.summary);
@@ -142,7 +142,7 @@ impl Tool {
             return vec![];
         }
         let path = self.summary.rsplit_once(" :").map_or(self.summary.as_str(), |(path, _)| path).trim();
-        (path.starts_with('/') || path.starts_with("~/")).then(|| path.to_string()).into_iter().collect()
+        (path.starts_with('/') || path.starts_with("~/")).then(|| (path.to_string(), path.to_string())).into_iter().collect()
     }
 
     /// The file the call showed or changed, and its first line shown.
@@ -214,9 +214,9 @@ fn words(command: &str) -> Vec<String> {
     words
 }
 
-fn shown_files(command: &str) -> Vec<String> {
+fn shown_files(command: &str) -> Vec<(String, String)> {
     let mut dir: Option<String> = None;
-    let mut found: Vec<String> = vec![];
+    let mut found: Vec<(String, String)> = vec![];
     let parts = command.split(['\n', ';', '|', '&']).filter(|part| !part.trim().is_empty());
     for part in parts {
         let words = words(part.trim());
@@ -258,8 +258,8 @@ fn shown_files(command: &str) -> Vec<String> {
                         (false, Some(dir)) => Some(format!("{}/{}", dir.trim_end_matches('/'), arg.trim_start_matches("./"))),
                         (false, None) => None,
                     };
-                    if let Some(path) = path.filter(|path| !found.contains(path)) {
-                        found.push(path);
+                    if let Some(path) = path.filter(|path| !found.iter().any(|(_, seen)| seen == path)) {
+                        found.push((arg.clone(), path));
                     }
                 }
             }
