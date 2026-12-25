@@ -26,6 +26,7 @@ struct Inner {
     zoom: f32,
     slots: Vec<Slot>,
     anchor: Option<Anchor>,
+    end: bool,
 }
 
 #[derive(Default)]
@@ -56,6 +57,10 @@ impl Layout {
             let ix = inner.slots.iter().position(|slot| slot.top + slot.height > from)?;
             Some(Anchor { ix, top: inner.slots[ix].top, from })
         });
+    }
+
+    pub fn end(&self) {
+        self.0.borrow_mut().end = true;
     }
 
     pub fn release(&self) {
@@ -155,6 +160,13 @@ impl Element for Column {
                     self.scroll.set_offset(offset);
                 }
             }
+            if std::mem::take(&mut inner.end) {
+                let mut offset = self.scroll.offset();
+                let to = -(bounds.size.height - self.scroll.bounds().size.height).max(px(0.));
+                correction = to - offset.y;
+                offset.y = to;
+                self.scroll.set_offset(offset);
+            }
             inner.slots = slots;
         }
         let view = self.scroll.bounds();
@@ -198,12 +210,16 @@ mod tests {
         layout: Layout,
         scroll: ScrollHandle,
         heights: [f32; 4],
+        end: bool,
     }
 
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.layout.fit(self.heights.len(), 1.);
-            self.layout.hold(Some(-self.scroll.offset().y));
+            match self.end {
+                true => self.layout.end(),
+                false => self.layout.hold(Some(-self.scroll.offset().y)),
+            }
             let items = self
                 .heights
                 .iter()
@@ -217,7 +233,7 @@ mod tests {
     #[gpui::test]
     fn what_grows_or_shrinks_above_is_corrected_in_the_same_frame(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
-        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.] });
+        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: false });
         let mut draw = |heights: [f32; 4]| {
             page.update(cx, |page, cx| {
                 page.heights = heights;
@@ -239,5 +255,23 @@ mod tests {
         scroll.set_offset(point(px(0.), -bottom));
         assert_eq!(draw([260., 100., 100., 100.]), -bottom);
         assert_eq!(draw([160., 100., 100., 100.]), -(bottom - px(100.)));
+    }
+
+    #[gpui::test]
+    fn at_the_end_it_stays_at_the_end_of_what_grew_in_the_same_frame(cx: &mut TestAppContext) {
+        let scroll = ScrollHandle::new();
+        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: true });
+        let mut draw = |heights: [f32; 4]| {
+            page.update(cx, |page, cx| {
+                page.heights = heights;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            scroll.offset().y
+        };
+        draw([300., 100., 100., 100.]);
+        let bottom = scroll.max_offset().height;
+        assert_eq!(draw([300., 100., 100., 100.]), -bottom);
+        assert_eq!(draw([300., 100., 100., 340.]), -(bottom + px(240.)), "the last one's growth is shown, and the room under it");
     }
 }

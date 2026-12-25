@@ -62,7 +62,10 @@ impl Tau {
         });
         let screen = self.screen(at, cx);
         let ending = std::mem::take(&mut screen.ending);
-        screen.transcript.hold((!screen.pinned && !ending).then_some(from));
+        match screen.pinned || ending {
+            true => screen.transcript.end(),
+            false => screen.transcript.hold(Some(from)),
+        }
         if screen.pinned {
             scroll.scroll_to_bottom();
             screen.pinned = pending;
