@@ -12,11 +12,6 @@ pub struct Remote {
     pub forward: Vec<(u16, String, u16)>,
 }
 
-fn settings() -> Value {
-    let file = std::env::home_dir().map(|home| home.join(".tau/settings.json"));
-    file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-
 fn forward(entry: &Value) -> Option<(u16, String, u16)> {
     if let Some(port) = entry.as_u64() {
         let port = u16::try_from(port).ok()?;
@@ -32,10 +27,9 @@ fn forward(entry: &Value) -> Option<(u16, String, u16)> {
 }
 
 pub fn configured() -> Option<Remote> {
-    let remote = &settings()["remote"];
-    let ssh = remote["ssh"].as_str().filter(|s| !s.trim().is_empty())?.to_string();
-    let forward = remote["forward"].as_array().into_iter().flatten().filter_map(forward).collect();
-    Some(Remote { ssh, forward })
+    let remote = tau_config::settings().remote?;
+    let forward = remote.forward.iter().filter_map(forward).collect();
+    Some(Remote { ssh: remote.ssh, forward })
 }
 
 static STARTED: OnceLock<Option<Remote>> = OnceLock::new();

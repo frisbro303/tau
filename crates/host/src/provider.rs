@@ -235,15 +235,12 @@ pub fn registered(cwd: &Path) -> Vec<Box<dyn Provider>> {
 
 /// Servers named in `~/.tau/settings.json`, under `providers`.
 fn configured() -> Vec<crate::openai::OpenAi> {
-    let Some(file) = std::env::home_dir().map(|home| home.join(".tau/settings.json")) else { return vec![] };
-    let Some(settings) = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { return vec![] };
-    settings["providers"]
-        .as_array()
+    tau_config::settings()
+        .providers
         .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            let key = p["key_env"].as_str().and_then(|var| std::env::var(var).ok());
-            Some(crate::openai::OpenAi::new(p["name"].as_str()?, p["url"].as_str()?, key))
+        .map(|p| {
+            let key = p.key_env.and_then(|var| std::env::var(var).ok());
+            crate::openai::OpenAi::new(&p.name, &p.url, key)
         })
         .collect()
 }

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 tau-host.workspace = true
+tau-config.workspace = true
 tau-protocol.workspace = true
 
 futures.workspace = true

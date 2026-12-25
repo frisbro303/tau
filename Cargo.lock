@@ -6421,6 +6421,7 @@ dependencies = [
  "objc",
  "serde_json",
  "syntect",
+ "tau-config",
  "tau-host",
  "tau-protocol",
  "tau-sdk",
@@ -6434,6 +6435,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tau-host"
 version = "0.1.0"
 dependencies = [
@@ -6443,6 +6452,7 @@ dependencies = [
  "libc",
  "serde_json",
  "similar",
+ "tau-config",
  "tau-protocol",
  "tau-sdk",
  "ureq",

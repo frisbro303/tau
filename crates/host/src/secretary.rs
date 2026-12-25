@@ -32,7 +32,7 @@ struct Secretary {
 static SECRETARY: OnceLock<Mutex<Option<Secretary>>> = OnceLock::new();
 
 pub fn model() -> String {
-    crate::listen::dictation("model").unwrap_or_else(|| DEFAULT_MODEL.to_string())
+    tau_config::settings().dictation.model.unwrap_or_else(|| DEFAULT_MODEL.to_string())
 }
 
 fn cwd() -> PathBuf {

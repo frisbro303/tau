@@ -312,7 +312,7 @@ pub fn prepare() -> Result<PathBuf, String> {
     if installed(&source) {
         return Ok(source.join("sidecar.mjs"));
     }
-    let dir = std::env::home_dir().ok_or("no home folder to keep the agent in")?.join(".tau/agent");
+    let dir = tau_config::file("agent").ok_or("no home folder to keep the agent in")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (name, text) in [("sidecar.mjs", SIDECAR), ("package.json", PACKAGE)] {
         let path = dir.join(name);

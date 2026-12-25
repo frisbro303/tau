@@ -292,7 +292,7 @@ impl Agents {
 }
 
 fn last_model_file() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| home.join(".tau/model"))
+    tau_config::file("model")
 }
 
 fn remember_model(model: &str) {

@@ -16,8 +16,8 @@ pub const DEFAULT_VERBATIM_KEY: &str = "ctrl-shift-space";
 
 pub fn keys() -> (String, String) {
     (
-        listen::dictation("key").unwrap_or_else(|| DEFAULT_KEY.into()),
-        listen::dictation("verbatim_key").unwrap_or_else(|| DEFAULT_VERBATIM_KEY.into()),
+        tau_config::settings().dictation.key.unwrap_or_else(|| DEFAULT_KEY.into()),
+        tau_config::settings().dictation.verbatim_key.unwrap_or_else(|| DEFAULT_VERBATIM_KEY.into()),
     )
 }
 

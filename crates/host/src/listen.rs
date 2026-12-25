@@ -10,24 +10,15 @@ pub const RATE: u32 = 16_000;
 const MODEL: &str = "ggml-large-v3-turbo-q5_0.bin";
 const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 
-fn settings() -> serde_json::Value {
-    let file = std::env::home_dir().map(|home| home.join(".tau/settings.json"));
-    file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-
-pub fn dictation(key: &str) -> Option<String> {
-    settings()["dictation"][key].as_str().map(String::from)
-}
-
 pub fn model_path() -> PathBuf {
-    if let Some(path) = dictation("whisper") {
+    if let Some(path) = tau_config::settings().dictation.whisper {
         return PathBuf::from(path);
     }
-    std::env::home_dir().unwrap_or_default().join(".tau/models").join(MODEL)
+    tau_config::file("models").unwrap_or_default().join(MODEL)
 }
 
 pub fn remote_url() -> Option<String> {
-    dictation("whisper_url").map(|url| url.trim_end_matches('/').to_string()).filter(|url| !url.is_empty())
+    tau_config::settings().dictation.whisper_url.map(|url| url.trim_end_matches('/').to_string()).filter(|url| !url.is_empty())
 }
 
 pub fn have_model() -> bool {
@@ -103,7 +94,7 @@ pub fn transcribe(audio: &[f32], prompt: &str) -> Result<String, String> {
     with_whisper(|context| {
         let mut state = context.create_state().map_err(|e| e.to_string())?;
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        let language = dictation("language");
+        let language = tau_config::settings().dictation.language;
         params.set_language(Some(language.as_deref().unwrap_or("auto")));
         params.set_n_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) as i32);
         params.set_print_progress(false);
@@ -161,7 +152,7 @@ fn transcribe_remote(url: &str, audio: &[f32], prompt: &str) -> Result<String, S
     field("response_format", "json");
     field("temperature", "0.0");
     field("no_timestamps", "true");
-    field("language", dictation("language").as_deref().unwrap_or("auto"));
+    field("language", tau_config::settings().dictation.language.as_deref().unwrap_or("auto"));
     if !prompt.trim().is_empty() {
         field("prompt", prompt);
     }

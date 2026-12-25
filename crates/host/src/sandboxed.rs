@@ -72,7 +72,7 @@ const RENAMED: [(&str, &str); 1] = [("sezai", "editor")];
 /// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
 pub fn available() -> Vec<Available> {
-    let home = std::env::home_dir().map(|home| home.join(".tau/plugins"));
+    let home = tau_config::file("plugins");
     let mut all: Vec<Available> = home.map(|dir| crate::plugins::found(&dir).0).unwrap_or_default();
     for name in SHIPPED {
         if !all.iter().any(|plugin| plugin.name == name)
@@ -146,7 +146,7 @@ pub fn commands() -> Vec<tau_protocol::Offered> {
 pub fn ours(name: &str) -> Available {
     named(name).unwrap_or_else(|| Available {
         name: name.into(),
-        file: std::env::home_dir().unwrap_or_default().join(format!(".tau/plugins/{name}.wasm")),
+        file: tau_config::file("plugins").unwrap_or_default().join(format!("{name}.wasm")),
         fingerprint: String::new(),
     })
 }
@@ -167,7 +167,7 @@ pub fn named(name: &str) -> Option<Available> {
 }
 
 fn allowed_file() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| home.join(".tau/allowed.json"))
+    tau_config::file("allowed.json")
 }
 
 fn allowed() -> Value {

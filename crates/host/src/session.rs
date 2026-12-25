@@ -29,7 +29,7 @@ pub struct Info {
 impl Store {
     /// The user's sessions, if there's a home to keep them in.
     pub fn new() -> Option<Self> {
-        std::env::home_dir().map(|home| Self::under(home.join(".tau/sessions")))
+        tau_config::file("sessions").map(Self::under)
     }
 
     /// Kept in `dir`.

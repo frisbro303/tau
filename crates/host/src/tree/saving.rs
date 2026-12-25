@@ -79,7 +79,7 @@ impl Tree {
     /// Each instance's plugin reloaded if its file has changed since, and it's idle: not once
     /// tau itself has been rebuilt, as they may be of the new tau, to be relaunched into.
     pub fn check_plugins(&mut self) {
-        if let Some(asked) = std::env::home_dir().map(|home| home.join(".tau/relaunch")).filter(|asked| !cfg!(test) && asked.exists()) {
+        if let Some(asked) = tau_config::file("relaunch").filter(|asked| !cfg!(test) && asked.exists()) {
             std::fs::remove_file(asked).ok();
             self.queue.push_back((self.root, Msg::Pressed("relaunch".into())));
             self.settle();
@@ -162,7 +162,7 @@ impl Tree {
 
 /// Where the sessions open when tau relaunched are kept, for it to reopen.
 fn reopen_file() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| home.join(".tau/reopen.json"))
+    tau_config::file("reopen.json")
 }
 
 /// The sessions open when tau relaunched, to reopen: read once.

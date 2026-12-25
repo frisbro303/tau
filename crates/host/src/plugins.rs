@@ -233,7 +233,7 @@ pub fn reload() {
 
 fn load_home() -> Loaded {
     let mut loaded = load(&crate::sandboxed::available());
-    if let Some(dir) = home().map(|home| home.join("plugins")) {
+    if let Some(dir) = tau_config::file("plugins") {
         loaded.problems.extend(found(&dir).1);
     }
     for problem in &loaded.problems {
@@ -407,11 +407,6 @@ fn store(stop: Arc<AtomicBool>) -> Store<State> {
     store
 }
 
-/// `~/.tau`.
-fn home() -> Option<PathBuf> {
-    std::env::home_dir().map(|h| h.join(".tau"))
-}
-
 fn valid(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
@@ -420,7 +415,7 @@ fn compiled_bytes(bytes: Vec<u8>) -> Result<Component, String> {
     let mut hash = DefaultHasher::new();
     bytes.hash(&mut hash);
     engine().precompile_compatibility_hash().hash(&mut hash);
-    let cached = home().map(|h| h.join("cache/plugins").join(format!("{:016x}.cwasm", hash.finish())));
+    let cached = tau_config::file("cache/plugins").map(|dir| dir.join(format!("{:016x}.cwasm", hash.finish())));
     if let Some(cached) = &cached
         && cached.exists()
     {

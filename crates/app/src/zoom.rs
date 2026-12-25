@@ -37,34 +37,18 @@ pub fn apply(window: &mut Window) {
     }
 }
 
-fn settings_file() -> Option<std::path::PathBuf> {
-    Some(std::env::home_dir()?.join(".tau/settings.json"))
-}
-
-fn settings() -> serde_json::Value {
-    settings_file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
 /// What was set last time.
 pub fn load() {
-    if let Some(z) = settings().get("zoom").and_then(serde_json::Value::as_f64) {
-        ZOOM.store((z as f32).clamp(RANGE.0, RANGE.1).to_bits(), Ordering::Relaxed);
+    if let Some(z) = tau_config::settings().zoom {
+        ZOOM.store(z.clamp(RANGE.0, RANGE.1).to_bits(), Ordering::Relaxed);
     }
 }
 
 fn save(z: f32) {
-    let Some(file) = settings_file() else { return };
-    let mut settings = settings();
-    let Some(all) = settings.as_object_mut() else { return };
-    all.remove("zooms");
-    all.insert("zoom".into(), serde_json::json!((z as f64 * 100.).round() / 100.));
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).ok();
-    }
-    std::fs::write(&file, serde_json::to_string_pretty(&settings).unwrap_or_default()).ok();
+    tau_config::change(|all| {
+        all.remove("zooms");
+        all.insert("zoom".into(), serde_json::json!((z as f64 * 100.).round() / 100.));
+    });
 }
 
 fn set(z: f32, cx: &mut App) {
