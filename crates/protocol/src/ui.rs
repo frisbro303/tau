@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::style::*;
+
 /// A color of tau's theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Color {
@@ -115,48 +117,28 @@ impl Dot {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Div {
-    pub children: Vec<Node>,
-    /// Side by side; else one under another.
-    pub row: bool,
-    pub gap: u16,
-    /// Room inside it: across, and down.
-    pub pad: (u16, u16),
-    /// It takes the room there is: in a row, shared with the others that do.
-    pub grow: bool,
-    pub width: Option<u16>,
-    /// What's in it lined up on their middles.
-    pub center: bool,
-    /// Over what's before it in the one it's in, `top` down from its top, in the middle.
-    pub float: Option<u16>,
-    pub fill: Option<Color>,
-    pub border: Option<Color>,
-    /// A line along its top.
-    pub rule: Option<Color>,
-    pub round: u8,
-    pub shadow: bool,
-    /// Told as `Pressed` when it's clicked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub style: Style,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover: Option<Box<Style>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<Box<Style>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub press: Option<String>,
-    pub hover: Option<Color>,
-    /// How the text in it looks, unless the text says.
-    pub color: Option<Color>,
-    pub size: Option<u8>,
-    pub bold: bool,
-    pub mono: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Node>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Text {
     pub text: String,
-    pub color: Option<Color>,
-    pub size: Option<u8>,
-    pub bold: bool,
-    /// In a row, it takes the room there is; or it's this wide.
-    pub grow: bool,
-    pub width: Option<u16>,
+    pub style: Style,
 }
 
-/// A box, to build on as gpui's `div()` is.
 pub fn div() -> Div {
     Div::default()
 }
@@ -165,7 +147,58 @@ pub fn text(text: impl Into<String>) -> Text {
     Text { text: text.into(), ..Text::default() }
 }
 
+fn shadow_lg() -> Vec<Shadow> {
+    let black = Paint::Rgba(0x0000_001a);
+    vec![
+        Shadow { color: black, x: Length::Px(0.), y: Length::Px(10.), blur: Length::Px(15.), spread: Length::Px(-3.) },
+        Shadow { color: black, x: Length::Px(0.), y: Length::Px(4.), blur: Length::Px(6.), spread: Length::Px(-4.) },
+    ]
+}
+
+macro_rules! styled {
+    ($kind:ty) => {
+        impl $kind {
+            pub fn style(mut self, edit: impl FnOnce(&mut Style)) -> Self {
+                edit(&mut self.style);
+                self
+            }
+
+            pub fn grow(self) -> Self {
+                self.style(|s| s.grow = Some(1.))
+            }
+
+            pub fn width(self, width: u16) -> Self {
+                self.style(|s| s.width = Some(Length::of(f32::from(width))))
+            }
+
+            pub fn color(self, color: impl Into<Paint>) -> Self {
+                let color = color.into();
+                self.style(|s| s.color = Some(color))
+            }
+
+            pub fn size(self, size: u8) -> Self {
+                self.style(|s| s.size = Some(Length::of(f32::from(size::snap(size)))))
+            }
+
+            pub fn bold(self) -> Self {
+                self.style(|s| s.weight = Some(700))
+            }
+
+            pub fn mono(self) -> Self {
+                self.style(|s| s.font = Some(Font::Mono))
+            }
+        }
+    };
+}
+
+styled!(Div);
+styled!(Text);
+
 impl Div {
+    pub fn id(self, id: impl Into<String>) -> Self {
+        Self { id: Some(id.into()), ..self }
+    }
+
     pub fn child(mut self, child: impl Into<Node>) -> Self {
         self.children.push(child.into());
         self
@@ -177,75 +210,68 @@ impl Div {
     }
 
     pub fn row(self) -> Self {
-        Self { row: true, ..self }
+        self.style(|s| s.direction = Some(Direction::Row))
     }
 
     pub fn gap(self, gap: u16) -> Self {
-        Self { gap, ..self }
+        self.style(|s| s.gap = Some(Length::of(f32::from(gap))))
     }
 
     pub fn pad(self, across: u16, down: u16) -> Self {
-        Self { pad: (across, down), ..self }
-    }
-
-    pub fn grow(self) -> Self {
-        Self { grow: true, ..self }
-    }
-
-    pub fn width(self, width: u16) -> Self {
-        Self { width: Some(width), ..self }
+        self.style(|s| s.padding = Sides::axes(Length::of(f32::from(across)), Length::of(f32::from(down))))
     }
 
     pub fn center(self) -> Self {
-        Self { center: true, ..self }
+        self.style(|s| s.align = Some(Align::Center))
     }
 
     pub fn float(self, top: u16) -> Self {
-        Self { float: Some(top), ..self }
+        self.style(|s| {
+            s.position = Some(Position::Absolute);
+            s.inset = Sides { top: Some(Length::of(f32::from(top))), left: Some(Length::Px(0.)), right: Some(Length::Px(0.)), bottom: None };
+            s.margin = Sides { left: Some(Length::Auto), right: Some(Length::Auto), ..Sides::default() };
+            s.max_width = Some(Length::Percent(100.));
+        })
     }
 
     pub fn fill(self, fill: impl Into<Option<Color>>) -> Self {
-        Self { fill: fill.into(), ..self }
+        let fill = fill.into();
+        self.style(|s| s.background = fill.map(|fill| Background::Paint(fill.into())))
     }
 
     pub fn border(self, border: Color) -> Self {
-        Self { border: Some(border), ..self }
+        self.style(|s| s.border = Some(Border { width: Sides::all(Length::Px(1.)), color: border.into(), dashed: false }))
     }
 
     pub fn rule(self, rule: Color) -> Self {
-        Self { rule: Some(rule), ..self }
+        self.style(|s| s.border = Some(Border { width: Sides { top: Some(Length::Px(1.)), ..Sides::default() }, color: rule.into(), dashed: false }))
     }
 
     pub fn round(self, round: u8) -> Self {
-        Self { round, ..self }
+        self.style(|s| s.radius = Some(Corners::all(f32::from(round) / REFERENCE)))
     }
 
     pub fn shadow(self) -> Self {
-        Self { shadow: true, ..self }
+        self.style(|s| s.shadows = shadow_lg())
     }
 
     pub fn press(self, press: impl Into<String>) -> Self {
         Self { press: Some(press.into()), ..self }
     }
 
-    pub fn hover(self, hover: Color) -> Self {
-        Self { hover: Some(hover), ..self }
+    pub fn hover(mut self, hover: Color) -> Self {
+        self.hover.get_or_insert_with(Default::default).background = Some(Background::Paint(hover.into()));
+        self
     }
 
-    pub fn color(self, color: Color) -> Self {
-        Self { color: Some(color), ..self }
+    pub fn on_hover(mut self, edit: impl FnOnce(&mut Style)) -> Self {
+        edit(self.hover.get_or_insert_with(Default::default));
+        self
     }
 
-    pub fn size(self, size: u8) -> Self {
-        Self { size: Some(size), ..self }
-    }
-
-    pub fn bold(self) -> Self {
-        Self { bold: true, ..self }
-    }
-
-    pub fn mono(self) -> Self {
-        Self { mono: true, ..self }
+    pub fn on_press(mut self, edit: impl FnOnce(&mut Style)) -> Self {
+        edit(self.active.get_or_insert_with(Default::default));
+        self
     }
 }
 
@@ -263,28 +289,6 @@ pub mod size {
             return size;
         }
         ALL.into_iter().min_by_key(|step| step.abs_diff(size)).unwrap_or(BODY)
-    }
-}
-
-impl Text {
-    pub fn color(self, color: Color) -> Self {
-        Self { color: Some(color), ..self }
-    }
-
-    pub fn size(self, size: u8) -> Self {
-        Self { size: Some(size), ..self }
-    }
-
-    pub fn bold(self) -> Self {
-        Self { bold: true, ..self }
-    }
-
-    pub fn grow(self) -> Self {
-        Self { grow: true, ..self }
-    }
-
-    pub fn width(self, width: u16) -> Self {
-        Self { width: Some(width), ..self }
     }
 }
 
@@ -311,8 +315,8 @@ impl Node {
     /// what's typeset.
     pub fn grows(&self) -> bool {
         match self {
-            Node::Div(div) => div.grow,
-            Node::Text(text) => text.grow,
+            Node::Div(div) => div.style.grows(),
+            Node::Text(text) => text.style.grows(),
             Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } | Node::Graph(_) => true,
             Node::Clock { .. } => false,
         }
@@ -343,7 +347,7 @@ pub struct Editor {
 
 /// How part of an editor's text looks.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Style {
+pub struct MarkStyle {
     pub bold: bool,
     pub italic: bool,
     /// The size of the line it's on: its largest.
@@ -359,11 +363,11 @@ pub struct Style {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Look {
-    Style(Style),
+    Style(MarkStyle),
     /// Not shown.
     Hide,
     /// Shown as `text`: in place of what's there, or (an empty range) as well as it, at its place.
-    Show { text: String, style: Style },
+    Show { text: String, style: MarkStyle },
     /// Typeset by Typst in place of what's there, on its line, in the editor's size and color:
     /// `source` is Typst (`$x^2$`, say). As it is till it's typeset, or if it can't be.
     Typeset {

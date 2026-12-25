@@ -243,7 +243,6 @@ impl tau_agent::extensions::Extensions for Lent {
     }
 }
 
-/// Their tools and skills lent to every agent.
 pub fn lend() {
     tau_agent::extensions::extend(Box::new(Lent));
 }

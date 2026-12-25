@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet, SyntaxSetBuilder};
-use tau_protocol::{Color, Look, Mark, Style};
+use tau_protocol::{Color, Look, Mark, MarkStyle};
 use typst::syntax::{LinkedNode, Tag, highlight};
 
 fn syntaxes() -> &'static SyntaxSet {
@@ -22,12 +22,12 @@ fn own_syntaxes() -> &'static SyntaxSet {
     })
 }
 
-fn rules() -> &'static [(Scope, Style)] {
-    static RULES: OnceLock<Vec<(Scope, Style)>> = OnceLock::new();
+fn rules() -> &'static [(Scope, MarkStyle)] {
+    static RULES: OnceLock<Vec<(Scope, MarkStyle)>> = OnceLock::new();
     RULES.get_or_init(|| {
-        let colored = |color| Style { color: Some(color), ..Style::default() };
-        let table: &[(&str, Style)] = &[
-            ("comment", Style { italic: true, ..colored(Color::Comment) }),
+        let colored = |color| MarkStyle { color: Some(color), ..MarkStyle::default() };
+        let table: &[(&str, MarkStyle)] = &[
+            ("comment", MarkStyle { italic: true, ..colored(Color::Comment) }),
             ("string", colored(Color::Str)),
             ("constant.character.escape", colored(Color::Keyword)),
             ("constant.numeric", colored(Color::Number)),
@@ -52,20 +52,20 @@ fn rules() -> &'static [(Scope, Style)] {
             ("variable.language", colored(Color::Keyword)),
             ("entity.name.tag", colored(Color::Keyword)),
             ("entity.other.attribute-name", colored(Color::Function)),
-            ("markup.heading", Style { bold: true, ..colored(Color::Keyword) }),
-            ("markup.bold", Style { bold: true, ..Style::default() }),
-            ("markup.italic", Style { italic: true, ..Style::default() }),
+            ("markup.heading", MarkStyle { bold: true, ..colored(Color::Keyword) }),
+            ("markup.bold", MarkStyle { bold: true, ..MarkStyle::default() }),
+            ("markup.italic", MarkStyle { italic: true, ..MarkStyle::default() }),
             ("markup.underline.link", colored(Color::Link)),
             ("markup.raw", colored(Color::Str)),
             ("markup.inserted", colored(Color::Success)),
             ("markup.deleted", colored(Color::Danger)),
-            ("invalid", Style { underline: Some(Color::Danger), ..Style::default() }),
+            ("invalid", MarkStyle { underline: Some(Color::Danger), ..MarkStyle::default() }),
         ];
         table.iter().filter_map(|(name, style)| Some((Scope::new(name).ok()?, style.clone()))).collect()
     })
 }
 
-fn scoped(stack: &ScopeStack) -> Option<Style> {
+fn scoped(stack: &ScopeStack) -> Option<MarkStyle> {
     stack.as_slice().iter().rev().find_map(|scope| rules().iter().find(|(prefix, _)| prefix.is_prefix_of(*scope)).map(|(_, style)| style.clone()))
 }
 
@@ -95,7 +95,7 @@ struct Line {
     text: String,
     before: (ParseState, ScopeStack),
     after: (ParseState, ScopeStack),
-    spans: Vec<(Range<usize>, Style)>,
+    spans: Vec<(Range<usize>, MarkStyle)>,
 }
 
 #[derive(Default)]
@@ -184,27 +184,27 @@ impl Highlighter {
     }
 }
 
-fn joined(spans: &mut Vec<(Range<usize>, Style)>, range: Range<usize>, style: Style) {
+fn joined(spans: &mut Vec<(Range<usize>, MarkStyle)>, range: Range<usize>, style: MarkStyle) {
     match spans.last_mut() {
         Some((last, was)) if last.end == range.start && *was == style => last.end = range.end,
         _ => spans.push((range, style)),
     }
 }
 
-fn tagged(tag: Tag) -> Option<Style> {
-    let colored = |color| Some(Style { color: Some(color), ..Style::default() });
+fn tagged(tag: Tag) -> Option<MarkStyle> {
+    let colored = |color| Some(MarkStyle { color: Some(color), ..MarkStyle::default() });
     match tag {
-        Tag::Comment => Some(Style { italic: true, color: Some(Color::Comment), ..Style::default() }),
-        Tag::Strong => Some(Style { bold: true, ..Style::default() }),
-        Tag::Emph => Some(Style { italic: true, ..Style::default() }),
-        Tag::Heading => Some(Style { bold: true, color: Some(Color::Accent), ..Style::default() }),
+        Tag::Comment => Some(MarkStyle { italic: true, color: Some(Color::Comment), ..MarkStyle::default() }),
+        Tag::Strong => Some(MarkStyle { bold: true, ..MarkStyle::default() }),
+        Tag::Emph => Some(MarkStyle { italic: true, ..MarkStyle::default() }),
+        Tag::Heading => Some(MarkStyle { bold: true, color: Some(Color::Accent), ..MarkStyle::default() }),
         Tag::Link => colored(Color::Link),
         Tag::Raw | Tag::String => colored(Color::Str),
         Tag::Label | Tag::Ref => colored(Color::Type),
         Tag::Escape | Tag::ListMarker | Tag::ListTerm | Tag::Keyword | Tag::Operator | Tag::MathOperator | Tag::MathDelimiter => colored(Color::Keyword),
         Tag::Number => colored(Color::Number),
         Tag::Function | Tag::Interpolated => colored(Color::Function),
-        Tag::Error => Some(Style { underline: Some(Color::Danger), ..Style::default() }),
+        Tag::Error => Some(MarkStyle { underline: Some(Color::Danger), ..MarkStyle::default() }),
         _ => None,
     }
 }

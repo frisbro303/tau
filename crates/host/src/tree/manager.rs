@@ -716,7 +716,10 @@ mod tests {
     }
 
     fn listing(m: &Manager) -> bool {
-        format!("{:?}", m.view().ui).contains("float: Some")
+        fn floats(node: &Node) -> bool {
+            matches!(node, Node::Div(div) if div.style.floats() || div.children.iter().any(floats))
+        }
+        m.view().ui.as_ref().is_some_and(floats)
     }
 
     fn declared(m: &Manager) -> Vec<String> {

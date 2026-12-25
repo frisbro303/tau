@@ -15,6 +15,7 @@ mod hover;
 mod nodes;
 mod pick;
 mod screen;
+mod style;
 mod theme;
 mod transcript;
 mod typeset;

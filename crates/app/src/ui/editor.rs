@@ -18,7 +18,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div,
     fill, point, prelude::*, px, relative, size,
 };
-use tau_protocol::{Color, Look, Mark, Style};
+use tau_protocol::{Color, Look, Mark, MarkStyle};
 
 use crate::theme::{Theme, theme};
 
@@ -1044,7 +1044,7 @@ struct Base {
 }
 
 impl Base {
-    fn run(&self, len: usize, style: &Style, theme: &Theme) -> TextRun {
+    fn run(&self, len: usize, style: &MarkStyle, theme: &Theme) -> TextRun {
         let tone = |color| crate::nodes::color(color, theme);
         let font = Font {
             family: if style.mono { self.mono.clone() } else { self.font.family.clone() },
@@ -1065,8 +1065,8 @@ impl Base {
 }
 
 /// `over` on top of `under`: what it says, where it says anything.
-fn layered(under: &Style, over: &Style) -> Style {
-    Style {
+fn layered(under: &MarkStyle, over: &MarkStyle) -> MarkStyle {
+    MarkStyle {
         bold: under.bold || over.bold,
         italic: under.italic || over.italic,
         size: under.size.max(over.size),
@@ -1095,7 +1095,7 @@ fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, base: &Base, 
     let composing = marked.map(|range| Mark {
         from: range.start,
         to: range.end,
-        look: Look::Style(Style { underline: Some(Color::Foreground), ..Style::default() }),
+        look: Look::Style(MarkStyle { underline: Some(Color::Foreground), ..MarkStyle::default() }),
     });
     let mut on_line: Vec<Vec<&Mark>> = vec![vec![]; starts.len()];
     for mark in marks.iter().chain(composing.as_ref()).filter(|mark| mark.from <= mark.to && ok(mark.from) && ok(mark.to)) {
@@ -1118,7 +1118,7 @@ fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, base: &Base, 
 fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base, theme: &Theme) -> Plan {
     let mut special: Vec<&Mark> = marks.iter().copied().filter(|mark| !matches!(mark.look, Look::Style(_)) && start <= mark.from && mark.to <= end).collect();
     special.sort_by_key(|mark| (mark.from, mark.to));
-    let styles: Vec<(usize, usize, &Style)> = marks
+    let styles: Vec<(usize, usize, &MarkStyle)> = marks
         .iter()
         .filter_map(|mark| match &mark.look {
             Look::Style(style) => Some((mark.from.max(start), mark.to.min(end), style)),
@@ -1135,7 +1135,7 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
         cuts.dedup();
         for pair in cuts.windows(2) {
             let style =
-                styles.iter().filter(|(a, b, _)| *a <= pair[0] && pair[1] <= *b && a < b).fold(Style::default(), |under, (.., over)| layered(&under, over));
+                styles.iter().filter(|(a, b, _)| *a <= pair[0] && pair[1] <= *b && a < b).fold(MarkStyle::default(), |under, (.., over)| layered(&under, over));
             runs.push(base.run(pair[1] - pair[0], &style, theme));
         }
         shown.push_str(&text[from..to]);
@@ -1163,7 +1163,7 @@ fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base,
                         && source.strip_suffix('$').is_some_and(|inner| inner.ends_with(char::is_whitespace));
                     let alone = text[start..mark.from].trim().is_empty() && text[mark.to..end].trim().is_empty();
                     pictures.push(Picture { at: shown.len(), room: base.space * spaces as f32, page, centred: display && alone });
-                    runs.push(base.run(kept.len(), &Style::default(), theme));
+                    runs.push(base.run(kept.len(), &MarkStyle::default(), theme));
                     shown.push_str(&kept);
                 }
                 _ => text_piece(mark.from, mark.to, &mut shown, &mut runs, &mut pieces),
@@ -1295,7 +1295,7 @@ impl Element for EditorElement {
         let problems = editor.problems.iter().map(|problem| Mark {
             from: problem.range.start,
             to: problem.range.end,
-            look: Look::Style(Style { underline: Some(if problem.error { Color::Danger } else { Color::Warning }), wavy: true, ..Style::default() }),
+            look: Look::Style(MarkStyle { underline: Some(if problem.error { Color::Danger } else { Color::Warning }), wavy: true, ..MarkStyle::default() }),
         });
         let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).cloned().chain(problems).collect();
         let plans = Rc::new(plan(&editor.text, &marks, editor.marked.as_ref(), &base, theme));
@@ -1492,8 +1492,8 @@ mod tests {
         let theme = crate::theme::dark();
         let base = Base { font: gpui::font("Libertinus Serif"), mono: "Menlo".into(), color: theme.foreground, size: px(15.), line_height: px(24.), scale: 1., space: px(4.), dpi: 1. };
         let mark = |from, to, look| Mark { from, to, look };
-        let big = Look::Style(Style { size: Some(30), bold: true, ..Style::default() });
-        let ghost = Look::Show { text: " and more".into(), style: Style { color: Some(Color::Dim), ..Style::default() } };
+        let big = Look::Style(MarkStyle { size: Some(30), bold: true, ..MarkStyle::default() });
+        let ghost = Look::Show { text: " and more".into(), style: MarkStyle { color: Some(Color::Dim), ..MarkStyle::default() } };
         let text = "= Title\n*bold* word";
         let marks = [mark(0, 2, Look::Hide), mark(0, 7, big), mark(8, 9, Look::Hide), mark(13, 14, Look::Hide), mark(19, 19, ghost)];
         let plans = plan(text, &marks, None, &base, &theme);
@@ -1510,7 +1510,7 @@ mod tests {
         let theme = crate::theme::dark();
         let base = Base { font: gpui::font("Libertinus Serif"), mono: "Menlo".into(), color: theme.foreground, size: px(15.), line_height: px(24.), scale: 1., space: px(4.), dpi: 1. };
         let text = "one\n  two\nthree";
-        let space = Look::Show { text: " ".into(), style: Style::default() };
+        let space = Look::Show { text: " ".into(), style: MarkStyle::default() };
         let plans = plan(text, &[Mark { from: 3, to: 6, look: space }], None, &base, &theme);
         assert_eq!(plans.len(), 2);
         assert_eq!((plans[0].shown.as_ref(), plans[0].start, plans[0].end), ("one two", 0, 9));

@@ -299,7 +299,7 @@ impl Tau {
     fn overlaid(&self, at: Id) -> bool {
         fn over(node: &Node) -> bool {
             match node {
-                Node::Div(div) => div.float.is_some() || div.children.iter().any(over),
+                Node::Div(div) => div.style.floats() || div.children.iter().any(over),
                 _ => false,
             }
         }

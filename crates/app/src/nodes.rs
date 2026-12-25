@@ -2,8 +2,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui::{AnyElement, Context, FontWeight, Hsla, Window, div, img, prelude::*};
-use tau_protocol::{Color, Div, Node, Text, elapsed};
+use gpui::{AnyElement, Context, Hsla, Window, div, img, prelude::*};
+use tau_protocol::{Color, Div, Length, Node, REFERENCE, Style, Text, elapsed};
 
 use crate::theme::Theme;
 use crate::zoom::px;
@@ -40,11 +40,12 @@ pub struct Place {
     typeset: u64,
     pressed: u64,
     growing: bool,
+    in_row: bool,
 }
 
 impl Place {
     pub fn new(at: u64, slot: u64, growing: bool) -> Self {
-        Self { at, slot, typeset: 0, pressed: 0, growing }
+        Self { at, slot, typeset: 0, pressed: 0, growing, in_row: false }
     }
 
     fn typeset(&mut self) -> (String, u64) {
@@ -63,12 +64,7 @@ impl Place {
 pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme: &Theme, window: &Window, cx: &mut Context<V>) -> AnyElement {
     match node {
         Node::Div(div) => draw_div(host, div, place, width, theme, window, cx),
-        Node::Text(Text { text, color, size, bold, .. }) => gpui::div()
-            .when_some(*color, |d, c| d.text_color(self::color(c, theme)))
-            .when(*bold, |d| d.font_weight(FontWeight::BOLD))
-            .when_some(*size, sized)
-            .child(text.clone())
-            .into_any_element(),
+        Node::Text(text) => draw_text(text, place, theme),
         Node::Clock { since } => gpui::div().child(elapsed(now().saturating_sub(*since), false)).into_any_element(),
         Node::Typst { source, whole: false } => {
             // A reply, typeset: as much as is, then what's come since as it is, and if it
@@ -92,68 +88,45 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
     }
 }
 
-/// A box, and what's in it: in a row, what doesn't grow is as wide as it needs, and what does
-/// shares what's left; what floats is drawn over the rest.
 fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme: &Theme, window: &Window, cx: &mut Context<V>) -> AnyElement {
-    let zoom = crate::zoom::get();
-    let width = node.width.map_or(width, |fixed| (f32::from(fixed) * zoom).min(width));
-    let inner = width - 2. * f32::from(node.pad.0) * zoom;
-    let (floats, flow): (Vec<&Node>, Vec<&Node>) = node.children.iter().partition(|child| matches!(child, Node::Div(Div { float: Some(_), .. })));
-    let share = shared(node, &flow, inner);
-    let drawn: Vec<AnyElement> = flow
-        .into_iter()
+    let style = &node.style;
+    let width = box_width(style, width);
+    let inner = width - across(style, width);
+    let flow: Vec<&Node> = node.children.iter().filter(|child| !floats(child)).collect();
+    let share = shared(style, &flow, inner);
+    let row = style.row();
+    let in_row = std::mem::replace(&mut place.in_row, row);
+    let drawn: Vec<AnyElement> = node
+        .children
+        .iter()
         .map(|child| {
-            let drawn = draw(host, child, place, child_width(node, child, inner, share), theme, window, cx);
-            match (node.row, child) {
-                (false, _) => drawn,
-                (true, Node::Text(Text { width: Some(fixed), .. })) => gpui::div().flex_none().w(px(f32::from(*fixed))).child(drawn).into_any_element(),
-                (true, Node::Div(Div { width: Some(fixed), grow: true, .. })) => {
-                    gpui::div().flex_none().w(px(f32::from(*fixed))).flex().flex_col().child(drawn).into_any_element()
-                }
-                (true, child) if child.grows() => gpui::div().flex_1().min_w_0().flex().flex_col().child(drawn).into_any_element(),
-                (true, _) => gpui::div().flex_none().child(drawn).into_any_element(),
+            let child_width = if floats(child) { width } else { child_width(style, child, inner, share) };
+            let drawn = draw(host, child, place, child_width, theme, window, cx);
+            match child {
+                Node::Div(_) | Node::Text(_) => drawn,
+                _ if !row => drawn,
+                child if child.grows() => gpui::div().flex_1().min_w_0().flex().flex_col().child(drawn).into_any_element(),
+                _ => gpui::div().flex_none().child(drawn).into_any_element(),
             }
         })
         .collect();
-    let floating: Vec<AnyElement> = floats
-        .into_iter()
-        .filter_map(|child| {
-            let Node::Div(over) = child else { return None };
-            let drawn = draw_div(host, &Div { float: None, ..over.clone() }, place, width, theme, window, cx);
-            let top = px(f32::from(over.float.unwrap_or_default()));
-            Some(gpui::div().absolute().top(top).left_0().w_full().flex().justify_center().child(gpui::div().occlude().max_w_full().child(drawn)).into_any_element())
-        })
-        .collect();
-    let floated = !floating.is_empty();
-    let boxed = gpui::div()
-        .flex()
-        .when(node.row, |d| d.flex_row())
-        .when(!node.row, |d| d.flex_col())
-        .when(node.gap > 0, |d| d.gap(px(f32::from(node.gap))))
-        .px(px(f32::from(node.pad.0)))
-        .py(px(f32::from(node.pad.1)))
-        .when(node.grow, |d| d.flex_1().min_h_0().min_w_0())
-        .when(node.center, |d| d.items_center())
-        .when_some(node.width, |d, fixed| d.w(px(f32::from(fixed))))
-        .when_some(node.fill, |d, fill| d.bg(color(fill, theme)))
-        .when_some(node.border, |d, border| d.border_1().border_color(color(border, theme)))
-        .when_some(node.rule, |d, rule| d.border_t_1().border_color(color(rule, theme)))
-        .when(node.round > 0, |d| d.rounded(px(f32::from(node.round))))
-        .when(node.shadow, |d| d.shadow_lg())
-        .when_some(node.color, |d, c| d.text_color(color(c, theme)))
-        .when_some(node.size, sized)
-        .when(node.bold, |d| d.font_weight(FontWeight::BOLD))
-        .when(node.mono, |d| d.font_family(theme.mono_font.clone()))
-        .when(floated, |d| d.relative())
-        .children(drawn)
-        .children(floating);
+    place.in_row = in_row;
+    let holds_floats = node.children.iter().any(floats);
+    let base = placed(gpui::div().flex().flex_col(), style, in_row).when(holds_floats && !style.floats(), |d| d.relative()).when(style.floats(), |d| d.occlude());
+    let base = base.when(node.press.is_some(), |d| d.cursor_pointer());
+    let boxed = crate::style::styled(base, style, theme).when_some(node.hover.as_deref(), |d, hover| d.hover(|r| crate::style::styled(r, hover, theme))).children(drawn);
+    if node.press.is_none() && node.active.is_none() && node.id.is_none() {
+        return boxed.into_any_element();
+    }
+    let id: gpui::ElementId = match &node.id {
+        Some(id) => gpui::ElementId::NamedInteger(id.clone().into(), place.slot),
+        None => ("press", place.pressed()).into(),
+    };
+    let boxed = boxed.id(id).when_some(node.active.as_deref(), |d, active| d.active(|r| crate::style::styled(r, active, theme)));
     match &node.press {
         Some(press) => {
             let (press, at) = (press.clone(), place.at);
             boxed
-                .id(("press", place.pressed()))
-                .cursor_pointer()
-                .when_some(node.hover, |d, hover| d.hover(|style| style.bg(color(hover, theme))))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.press(at, press.clone(), window, cx)
@@ -164,52 +137,75 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
     }
 }
 
-/// Whether it takes a row's room left: what grows, unless it's as wide as it says (then it
-/// grows only down).
-fn shares(child: &Node) -> bool {
-    child.grows() && !matches!(child, Node::Div(Div { width: Some(_), .. }))
+fn draw_text(text: &Text, place: &Place, theme: &Theme) -> AnyElement {
+    crate::style::styled(placed(gpui::div(), &text.style, place.in_row), &text.style, theme).child(text.text.clone()).into_any_element()
 }
 
-/// How wide each of a row's children that share its room is: what's left of `inner`.
-fn shared(node: &Div, flow: &[&Node], inner: f32) -> f32 {
-    if !node.row {
+fn placed(d: gpui::Div, style: &Style, in_row: bool) -> gpui::Div {
+    match (style.grows(), in_row) {
+        (true, _) => d.flex_1().min_w_0().min_h_0(),
+        (false, true) => d.flex_none(),
+        (false, false) => d,
+    }
+}
+
+fn floats(node: &Node) -> bool {
+    matches!(node, Node::Div(div) if div.style.floats())
+}
+
+fn box_width(style: &Style, width: f32) -> f32 {
+    style.width.and_then(|set| crate::style::pixels(set, width)).map_or(width, |set| set.min(width))
+}
+
+fn across(style: &Style, width: f32) -> f32 {
+    let side = |length: Option<Length>| length.and_then(|length| crate::style::pixels(length, width)).unwrap_or_default();
+    side(style.padding.left) + side(style.padding.right)
+}
+
+fn shares(child: &Node) -> bool {
+    child.grows() && !matches!(child, Node::Div(div) if div.style.fixed_width().is_some())
+}
+
+fn shared(style: &Style, flow: &[&Node], inner: f32) -> f32 {
+    if !style.row() {
         return inner;
     }
     let zoom = crate::zoom::get();
-    let gaps = f32::from(node.gap) * flow.len().saturating_sub(1) as f32;
+    let gap = style.gap.and_then(|gap| crate::style::pixels(gap, inner)).unwrap_or_default();
+    let gaps = gap * flow.len().saturating_sub(1) as f32;
     let growing = flow.iter().filter(|child| shares(child)).count().max(1) as f32;
-    (inner - (flow.iter().map(|child| reserved(child)).sum::<f32>() + gaps) * zoom) / growing
+    (inner - flow.iter().map(|child| reserved(child)).sum::<f32>() * zoom - gaps) / growing
 }
 
-fn child_width(node: &Div, child: &Node, inner: f32, share: f32) -> f32 {
-    if node.row && !shares(child) { inner } else { share }
+fn child_width(style: &Style, child: &Node, inner: f32, share: f32) -> f32 {
+    if style.row() && !shares(child) { inner } else { share }
 }
 
-/// How wide the blocks are where `node` places them, given `width`.
 pub fn blocks_width(node: &Node, width: f32) -> Option<f32> {
     match node {
         Node::Blocks { .. } => Some(width),
         Node::Div(div) => {
-            let zoom = crate::zoom::get();
-            let width = div.width.map_or(width, |fixed| (f32::from(fixed) * zoom).min(width));
-            let inner = width - 2. * f32::from(div.pad.0) * zoom;
-            let flow: Vec<&Node> = div.children.iter().filter(|child| !matches!(child, Node::Div(Div { float: Some(_), .. }))).collect();
-            let share = shared(div, &flow, inner);
-            flow.iter().find_map(|child| blocks_width(child, child_width(div, child, inner, share)))
+            let width = box_width(&div.style, width);
+            let inner = width - across(&div.style, width);
+            let flow: Vec<&Node> = div.children.iter().filter(|child| !floats(child)).collect();
+            let share = shared(&div.style, &flow, inner);
+            flow.iter().find_map(|child| blocks_width(child, child_width(&div.style, child, inner, share)))
         }
         _ => None,
     }
 }
 
-fn sized(d: gpui::Div, size: u8) -> gpui::Div {
-    d.text_size(px(f32::from(tau_protocol::size::snap(size)))).line_height(gpui::relative(1.3))
-}
-
-/// How wide it is, unzoomed, if it doesn't grow: what it says, or a guess from its letters.
 pub fn reserved(node: &Node) -> f32 {
     match node {
-        Node::Text(Text { width: Some(width), .. }) | Node::Div(Div { width: Some(width), .. }) => f32::from(*width),
-        Node::Text(Text { grow: false, text, size, .. }) => text.chars().count() as f32 * FIGURE * f32::from(size.unwrap_or(14)) / 14.,
+        Node::Div(div) => div.style.fixed_width().unwrap_or_default(),
+        Node::Text(text) => match text.style.fixed_width() {
+            Some(width) => width,
+            None if text.style.grows() => 0.,
+            None => {
+                let size = text.style.size.and_then(Length::pixels).unwrap_or(REFERENCE);
+                text.text.chars().count() as f32 * FIGURE * size / REFERENCE
+            }
+        },
         Node::Clock { .. } => 9. * FIGURE,
         _ => 0.,
     }

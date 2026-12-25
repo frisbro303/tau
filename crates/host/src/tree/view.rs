@@ -77,7 +77,7 @@ impl Tree {
 pub fn shown_child(node: &Node) -> Option<String> {
     match node {
         Node::Child { id, .. } => Some(id.clone()),
-        Node::Div(div) => div.children.iter().filter(|child| !matches!(child, Node::Div(over) if over.float.is_some())).find_map(shown_child),
+        Node::Div(div) => div.children.iter().filter(|child| !matches!(child, Node::Div(over) if over.style.floats())).find_map(shown_child),
         _ => None,
     }
 }

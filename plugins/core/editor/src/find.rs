@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use tau_protocol::{Color, Look, Mark, Node, Style, div, text};
+use tau_protocol::{Color, Look, Mark, Node, MarkStyle, div, text};
 
 pub const FIND: &str = "find";
 pub const LINE: &str = "line";
@@ -105,7 +105,7 @@ pub fn marks(found: &[Range<usize>], current: Option<usize>) -> Vec<Mark> {
         .enumerate()
         .map(|(ix, hit)| {
             let fill = if Some(ix) == current { Color::Accent } else { Color::Warning };
-            Mark { from: hit.start, to: hit.end, look: Look::Style(Style { fill: Some(fill), ..Style::default() }) }
+            Mark { from: hit.start, to: hit.end, look: Look::Style(MarkStyle { fill: Some(fill), ..MarkStyle::default() }) }
         })
         .collect()
 }
