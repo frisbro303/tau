@@ -156,7 +156,7 @@ impl Tree {
             .filter_map(|child| self.instances.get(&child.id)?.session)
             .collect();
         let file = reopen_file().ok_or("there's no home")?;
-        std::fs::write(file, Value::from(sessions).to_string()).map_err(|e| e.to_string())
+        tau_config::keep(&file, Value::from(sessions).to_string()).map_err(|e| e.to_string())
     }
 }
 

@@ -91,35 +91,35 @@ impl Tree {
             Cmd::Mark { id, mut marks } => {
                 for mark in &mut marks {
                     if let tau_protocol::Look::Typeset { root: Some(root), .. } = &mut mark.look {
-                        *root = from_home(root);
+                        *root = tau_config::home(root).to_string_lossy().into_owned();
                     }
                 }
                 screen(self, Cmd::Mark { id, marks })
             }
             Cmd::Check { tag, source, root } => {
-                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| from_home(&root));
+                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| tau_config::home(&root).to_string_lossy().into_owned());
                 screen(self, Cmd::Check { tag, source, root })
             }
             Cmd::Complete { tag, source, at: cursor, root } => {
-                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| from_home(&root));
+                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| tau_config::home(&root).to_string_lossy().into_owned());
                 screen(self, Cmd::Complete { tag, source, at: cursor, root })
             }
             Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
-            Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(home(&path)).map_err(|e| e.to_string()), path }),
+            Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(tau_config::home(&path)).map_err(|e| e.to_string()), path }),
             Cmd::Write { path, text } => {
-                let file = home(&path);
+                let file = tau_config::home(&path);
                 let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &text));
                 Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
             }
             Cmd::Append { path, text } => {
-                let file = home(&path);
+                let file = tau_config::home(&path);
                 let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
                     use std::io::Write;
                     std::fs::OpenOptions::new().create(true).append(true).open(&file)?.write_all(text.as_bytes())
                 });
                 Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
             }
-            Cmd::List(path) => Some(Msg::Listed { files: listed(&home(&path)).map_err(|e| e.to_string()), path }),
+            Cmd::List(path) => Some(Msg::Listed { files: listed(&tau_config::home(&path)).map_err(|e| e.to_string()), path }),
             Cmd::Clock => Some(clock()),
             Cmd::Zone => Some(Msg::Zone(jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_string)))),
             Cmd::Wake { after, tag } => {
@@ -190,21 +190,6 @@ impl Tree {
 
 fn refused(what: &str) -> Msg {
     Msg::Failed(format!("It may not {what}: it hasn't been given that."))
-}
-
-/// `path`, `~/` being the user's home.
-fn home(path: &str) -> std::path::PathBuf {
-    match (path.strip_prefix("~/"), std::env::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => path.into(),
-    }
-}
-
-fn from_home(path: &str) -> String {
-    match path {
-        "~" => std::env::home_dir().map_or(path.into(), |home| home.to_string_lossy().into_owned()),
-        _ => home(path).to_string_lossy().into_owned(),
-    }
 }
 
 /// What's in `folder`, by name.

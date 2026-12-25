@@ -166,14 +166,8 @@ pub(super) fn compiled_bytes(bytes: Vec<u8>) -> Result<Component, String> {
     let component = Component::from_binary(engine(), &bytes).map_err(|e| format!("can't compile it: {e}"))?;
     if let Some(cached) = cached
         && let Ok(code) = component.serialize()
-        && let Some(dir) = cached.parent()
-        && std::fs::create_dir_all(dir).is_ok()
     {
-        // Written whole, then put in place: a half-written file is never read.
-        let partial = cached.with_extension(format!("{}.partial", std::process::id()));
-        if std::fs::write(&partial, code).is_ok() {
-            let _ = std::fs::rename(&partial, &cached);
-        }
+        drop(tau_config::keep(&cached, code));
     }
     Ok(component)
 }

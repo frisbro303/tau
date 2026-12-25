@@ -33,8 +33,7 @@ impl Available {
         let file = allowed_file().ok_or("there's no home to keep it in")?;
         let mut all = allowed();
         all[&self.name] = if always_ { json!(always(&self.file)) } else { json!(self.fingerprint) };
-        let new = file.with_extension("new");
-        std::fs::write(&new, all.to_string()).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| e.to_string())
+        tau_config::keep(&file, all.to_string()).map_err(|e| e.to_string())
     }
 
     fn ours(&self) -> bool {

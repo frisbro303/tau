@@ -297,7 +297,7 @@ fn last_model_file() -> Option<PathBuf> {
 
 fn remember_model(model: &str) {
     if let Some(file) = last_model_file() {
-        drop(std::fs::write(file, model));
+        drop(tau_config::keep(&file, model));
     }
 }
 

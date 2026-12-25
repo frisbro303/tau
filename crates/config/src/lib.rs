@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -10,6 +10,23 @@ pub fn dir() -> Option<PathBuf> {
 
 pub fn file(name: &str) -> Option<PathBuf> {
     dir().map(|dir| dir.join(name))
+}
+
+pub fn home(path: &str) -> PathBuf {
+    let home = std::env::home_dir();
+    match (path, path.strip_prefix("~/"), home) {
+        ("~", _, Some(home)) => home,
+        (_, Some(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    }
+}
+
+pub fn keep(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, path)).inspect_err(|_| drop(std::fs::remove_file(&partial)))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,10 +78,7 @@ pub fn change(edit: impl FnOnce(&mut Map<String, Value>)) {
     let Some(path) = file("settings.json") else { return };
     let mut raw = raw();
     edit(&mut raw);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).ok();
-    }
-    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap_or_default()).ok();
+    keep(&path, serde_json::to_string_pretty(&raw).unwrap_or_default()).ok();
 }
 
 fn raw() -> Map<String, Value> {
@@ -87,5 +101,18 @@ mod tests {
         assert_eq!(providers.len(), 1);
         assert_eq!(read::<Dictation>(&raw["dictation"]).unwrap().key.as_deref(), Some("ctrl-space"));
         assert!(read::<Remote>(&serde_json::json!({ "forward": [8080, "8178"] })).is_some_and(|remote| remote.ssh.is_empty()));
+    }
+
+    #[test]
+    fn home_is_the_tilde_and_kept_files_are_whole() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!((super::home("~"), super::home("~/a/b"), super::home("/x/~/y"), super::home("~x")), (home.clone(), home.join("a/b"), "/x/~/y".into(), "~x".into()));
+        let dir = std::env::temp_dir().join(format!("tau-keep-{}", std::process::id()));
+        let file = dir.join("deep/settings.json");
+        keep(&file, "one").unwrap();
+        keep(&file, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "nothing partial left");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

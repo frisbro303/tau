@@ -86,17 +86,10 @@ pub fn image(image: &Image) -> gpui::Img {
         Fit::None => ObjectFit::None,
     };
     let shown = match &image.source {
-        Source::Path(path) => img(std::path::PathBuf::from(expand(path))),
+        Source::Path(path) => img(tau_config::home(path)),
         Source::Bytes { format, base64 } => img(decoded(*format, base64)),
     };
     shown.object_fit(fit)
-}
-
-fn expand(path: &str) -> String {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var("HOME").map_or_else(|_| path.to_string(), |home| format!("{home}/{rest}")),
-        None => path.to_string(),
-    }
 }
 
 fn decoded(format: Format, base64: &str) -> Arc<gpui::Image> {
