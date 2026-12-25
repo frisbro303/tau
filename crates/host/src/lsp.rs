@@ -70,11 +70,12 @@ fn servers() -> &'static Servers {
 }
 
 /// What the word `word` near character `column` (counted from 0) of line `line` (from 1) of
-/// `path` is, as its language server says: Markdown, or why there's nothing.
+/// `path` is, as its language server says: Markdown, or why there's nothing. With no server
+/// for it, nothing.
 pub fn hover(path: &Path, line: usize, column: usize, word: &str) -> Result<Option<String>, String> {
     let path = resolve(path);
+    let Some(language) = language_of(&path).filter(|language| installed(language)) else { return Ok(None) };
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let language = language_of(&path).ok_or("no language server for this kind of file")?;
     let server = server(language, &path)?;
     let edited = server.opened.lock().unwrap_or_else(|e| e.into_inner()).get(&path).map(|(_, text)| text.clone()).filter(|_| editing(&path));
     let text = edited.clone().unwrap_or(text);
@@ -326,6 +327,10 @@ fn root(language: &Language, path: &Path) -> PathBuf {
 
 fn found(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&crate::claude::login_path()).map(|dir| dir.join(program)).find(|path| path.is_file())
+}
+
+fn installed(language: &Language) -> bool {
+    language.servers.iter().any(|command| found(command[0]).is_some())
 }
 
 fn server(language: &'static Language, path: &Path) -> Result<Arc<Server>, String> {
