@@ -76,6 +76,10 @@ pub struct Canvas {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewBox>,
     pub shapes: Vec<Shape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub press: Option<String>,
+    #[serde(skip_serializing_if = "On::is_empty")]
+    pub on: On,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,6 +161,88 @@ pub enum Anchor {
     End,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct On {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub double: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wheel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<String>,
+}
+
+impl On {
+    pub fn is_empty(&self) -> bool {
+        *self == On::default()
+    }
+
+    pub fn pointer(&self) -> bool {
+        self.double.is_some() || self.secondary.is_some() || self.hover.is_some() || self.drag.is_some() || self.wheel.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Pointer {
+    Press,
+    Double,
+    Secondary,
+    Down,
+    Move,
+    Up,
+    Enter,
+    Leave,
+    Wheel { dx: f32, dy: f32 },
+}
+
+macro_rules! listens {
+    ($kind:ty) => {
+        impl $kind {
+            pub fn on(mut self, edit: impl FnOnce(&mut On)) -> Self {
+                edit(&mut self.on);
+                self
+            }
+
+            pub fn on_double(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.double = Some(tag.into()))
+            }
+
+            pub fn on_secondary(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.secondary = Some(tag.into()))
+            }
+
+            pub fn on_hover(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.hover = Some(tag.into()))
+            }
+
+            pub fn on_drag(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.drag = Some(tag.into()))
+            }
+
+            pub fn on_wheel(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.wheel = Some(tag.into()))
+            }
+
+            pub fn on_drop(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.drop = Some(tag.into()))
+            }
+
+            pub fn on_keys(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.keys = Some(tag.into()))
+            }
+        }
+    };
+}
+pub(crate) use listens;
+
 fn is_plain(style: &Style) -> bool {
     *style == Style::default()
 }
@@ -178,7 +264,7 @@ pub fn image(source: Source) -> Image {
 }
 
 pub fn canvas(view: Option<ViewBox>, shapes: impl IntoIterator<Item = Shape>) -> Canvas {
-    Canvas { style: Style::default(), view, shapes: shapes.into_iter().collect() }
+    Canvas { view, shapes: shapes.into_iter().collect(), ..Canvas::default() }
 }
 
 impl Rich {
@@ -237,6 +323,10 @@ impl Image {
 }
 
 impl Canvas {
+    pub fn press(self, press: impl Into<String>) -> Self {
+        Self { press: Some(press.into()), ..self }
+    }
+
     pub fn aspect(&self) -> Option<f32> {
         self.style.aspect.or(self.view.filter(|view| view.height > 0.).map(|view| view.width / view.height))
     }

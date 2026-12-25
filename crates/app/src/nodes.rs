@@ -3,7 +3,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{AnyElement, Context, Hsla, Window, div, img, prelude::*};
-use tau_protocol::{Color, Div, Length, Node, REFERENCE, Style, Text, elapsed};
+use tau_protocol::{Canvas, Color, Div, Length, Node, On, Overflow, REFERENCE, Style, Text, elapsed};
+
+use crate::events::Frame;
 
 use crate::theme::Theme;
 use crate::zoom::px;
@@ -15,6 +17,12 @@ pub trait Host: Sized + 'static {
 
     /// The child it calls `id`, drawn.
     fn child(&self, at: u64, id: &str, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement;
+
+    fn tell_at(&mut self, at: u64, msg: tau_protocol::Msg, window: &mut Window, cx: &mut Context<Self>);
+
+    fn focus_box(&self, at: u64, id: &str, cx: &mut Context<Self>) -> gpui::FocusHandle;
+
+    fn scroll_box(&self, at: u64, id: &str) -> gpui::ScrollHandle;
 
     fn field(&self, at: u64, id: &str) -> AnyElement;
 
@@ -70,10 +78,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             crate::style::styled(placed(gpui::div(), &rich.style, place.in_row), &rich.style, theme).child(shown).into_any_element()
         }
         Node::Image(image) => crate::style::styled(placed(crate::draw::image(image), &image.style, place.in_row), &image.style, theme).into_any_element(),
-        Node::Canvas(canvas) => {
-            let sized = placed(gpui::div(), &canvas.style, place.in_row).when_some(canvas.aspect(), |d, aspect| d.w_full().aspect_ratio(aspect));
-            crate::style::styled(sized, &canvas.style, theme).child(crate::draw::canvas_of(canvas, theme)).into_any_element()
-        }
+        Node::Canvas(canvas) => draw_canvas(host, canvas, place, theme, cx),
         Node::Clock { since } => gpui::div().child(elapsed(now().saturating_sub(*since), false)).into_any_element(),
         Node::Typst { source, whole: false } => {
             // A reply, typeset: as much as is, then what's come since as it is, and if it
@@ -121,17 +126,29 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
         .collect();
     place.in_row = in_row;
     let holds_floats = node.children.iter().any(floats);
-    let base = placed(gpui::div().flex().flex_col(), style, in_row).when(holds_floats && !style.floats(), |d| d.relative()).when(style.floats(), |d| d.occlude());
-    let base = base.when(node.press.is_some(), |d| d.cursor_pointer());
-    let boxed = crate::style::styled(base, style, theme).when_some(node.hover.as_deref(), |d, hover| d.hover(|r| crate::style::styled(r, hover, theme))).children(drawn);
-    if node.press.is_none() && node.active.is_none() && node.id.is_none() {
+    let scrolls = [style.overflow_x, style.overflow_y].contains(&Some(Overflow::Scroll));
+    let stateful = node.press.is_some() || node.active.is_some() || node.id.is_some() || !node.on.is_empty() || scrolls;
+    let key = match (&node.id, stateful) {
+        (Some(id), _) => id.clone(),
+        (None, true) => format!("#{}", place.pressed()),
+        (None, false) => String::new(),
+    };
+    let layered = crate::events::listening(&node.on, None);
+    let base = placed(gpui::div().flex().flex_col(), style, in_row)
+        .when((holds_floats || layered) && !style.floats(), |d| d.relative())
+        .when(style.floats(), |d| d.occlude())
+        .when(node.press.is_some(), |d| d.cursor_pointer());
+    let boxed = crate::style::styled(base, style, theme).when_some(node.hover.as_deref(), |d, hover| d.hover(|r| crate::style::styled(r, hover, theme)));
+    let boxed = boxed.when(layered, |d| d.child(crate::events::layer(element(&key, place.slot), &node.on, None, Frame::rems(), teller(place.at, cx)))).children(drawn);
+    if !stateful {
         return boxed.into_any_element();
     }
-    let id: gpui::ElementId = match &node.id {
-        Some(id) => gpui::ElementId::NamedInteger(id.clone().into(), place.slot),
-        None => ("press", place.pressed()).into(),
-    };
-    let boxed = boxed.id(id).when_some(node.active.as_deref(), |d, active| d.active(|r| crate::style::styled(r, active, theme)));
+    let boxed = listened(host, boxed, &key, &node.on, place.at, cx).id(element(&key, place.slot));
+    let boxed = boxed
+        .when(style.overflow_x == Some(Overflow::Scroll), |d| d.overflow_x_scroll())
+        .when(style.overflow_y == Some(Overflow::Scroll), |d| d.overflow_y_scroll())
+        .when(scrolls, |d| d.track_scroll(&host.scroll_box(place.at, &key)))
+        .when_some(node.active.as_deref(), |d, active| d.active(|r| crate::style::styled(r, active, theme)));
     match &node.press {
         Some(press) => {
             let (press, at) = (press.clone(), place.at);
@@ -143,6 +160,54 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
                 .into_any_element()
         }
         None => boxed.into_any_element(),
+    }
+}
+
+fn draw_canvas<V: Host>(host: &V, canvas: &Canvas, place: &mut Place, theme: &Theme, cx: &mut Context<V>) -> AnyElement {
+    let sized = placed(gpui::div(), &canvas.style, place.in_row).relative().when_some(canvas.aspect(), |d, aspect| d.w_full().aspect_ratio(aspect));
+    let painted = crate::style::styled(sized, &canvas.style, theme).child(crate::draw::canvas_of(canvas, theme));
+    if !crate::events::listening(&canvas.on, canvas.press.as_ref()) && canvas.on.is_empty() {
+        return painted.into_any_element();
+    }
+    let key = format!("#{}", place.pressed());
+    let frame = Frame { view: canvas.view, unit: crate::zoom::get() };
+    let layer = crate::events::layer(element(&key, place.slot), &canvas.on, canvas.press.clone(), frame, teller(place.at, cx));
+    listened(host, painted.child(layer), &key, &canvas.on, place.at, cx).into_any_element()
+}
+
+fn element(key: &str, slot: u64) -> gpui::ElementId {
+    gpui::ElementId::NamedInteger(key.to_string().into(), slot)
+}
+
+fn teller<V: Host>(at: u64, cx: &mut Context<V>) -> crate::events::Tell {
+    let host = cx.entity().downgrade();
+    std::rc::Rc::new(move |msg, window, cx| {
+        host.update(cx, |host, cx| host.tell_at(at, msg, window, cx)).ok();
+    })
+}
+
+fn listened<V: Host>(host: &V, d: gpui::Div, key: &str, on: &On, at: u64, cx: &mut Context<V>) -> gpui::Div {
+    let d = match &on.keys {
+        Some(tag) => {
+            let tag = tag.clone();
+            d.track_focus(&host.focus_box(at, key, cx)).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let Some(key) = crate::events::key(&event.keystroke) else { return };
+                cx.stop_propagation();
+                this.tell_at(at, tau_protocol::Msg::Key { field: Some(tag.clone()), key }, window, cx);
+            }))
+        }
+        None => d,
+    };
+    match &on.drop {
+        Some(tag) => {
+            let tag = tag.clone();
+            d.on_drop(cx.listener(move |this, dropped: &gpui::ExternalPaths, window, cx| {
+                cx.stop_propagation();
+                let paths = dropped.paths().iter().map(|path| path.to_string_lossy().into_owned()).collect();
+                this.tell_at(at, tau_protocol::Msg::Dropped { tag: tag.clone(), paths }, window, cx);
+            }))
+        }
+        None => d,
     }
 }
 

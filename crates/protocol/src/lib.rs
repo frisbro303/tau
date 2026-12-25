@@ -350,6 +350,16 @@ pub enum Msg {
         plugin: String,
         props: serde_json::Value,
     },
+    Pointer {
+        tag: String,
+        what: Pointer,
+        x: f32,
+        y: f32,
+    },
+    Dropped {
+        tag: String,
+        paths: Vec<String>,
+    },
     /// A model called its plugin's tool `tool`: told a fresh instance, which answers it now.
     Call {
         tool: String,
@@ -425,6 +435,10 @@ pub enum Cmd {
         marks: Vec<Mark>,
     },
     Scroll(Scroll),
+    ScrollIn {
+        id: String,
+        to: Scroll,
+    },
     Copy(String),
     /// A file, told as `Read` (`Grant::Files`).
     Read(String),

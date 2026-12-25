@@ -132,6 +132,8 @@ pub struct Div {
     pub active: Option<Box<Style>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub press: Option<String>,
+    #[serde(skip_serializing_if = "On::is_empty")]
+    pub on: On,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
 }
@@ -196,6 +198,8 @@ macro_rules! styled {
 }
 
 styled!(Div);
+listens!(Div);
+listens!(Canvas);
 styled!(Text);
 styled!(Rich);
 styled!(Image);
@@ -271,12 +275,12 @@ impl Div {
         self
     }
 
-    pub fn on_hover(mut self, edit: impl FnOnce(&mut Style)) -> Self {
+    pub fn hovered(mut self, edit: impl FnOnce(&mut Style)) -> Self {
         edit(self.hover.get_or_insert_with(Default::default));
         self
     }
 
-    pub fn on_press(mut self, edit: impl FnOnce(&mut Style)) -> Self {
+    pub fn pressing(mut self, edit: impl FnOnce(&mut Style)) -> Self {
         edit(self.active.get_or_insert_with(Default::default));
         self
     }

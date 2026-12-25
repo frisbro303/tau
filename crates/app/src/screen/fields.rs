@@ -70,6 +70,10 @@ impl Tau {
         let shown = self.tree.is_shown(at);
         let screen = self.screen(at, cx);
         if !screen.fields.contains_key(id) {
+            let handle = screen.boxes.borrow().get(id).cloned();
+            if let Some(handle) = handle.filter(|_| shown) {
+                window.focus(&handle, cx);
+            }
             return;
         }
         screen.focus_order.retain(|had| had != id);

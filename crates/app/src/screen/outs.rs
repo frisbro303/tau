@@ -145,6 +145,23 @@ impl Tau {
                     }
                 }
             }
+            Cmd::ScrollIn { id, to } => {
+                let handle = screen.scrolls.borrow().get(&id).cloned().unwrap_or_default();
+                let page = handle.bounds().size.height * 0.5;
+                let by = |by: gpui::Pixels| {
+                    let mut offset = handle.offset();
+                    offset.y = (offset.y + by).max(-handle.max_offset().y).min(px(0.));
+                    handle.set_offset(offset);
+                };
+                match to {
+                    Scroll::Up => by(px(60.)),
+                    Scroll::Down => by(-px(60.)),
+                    Scroll::PageUp => by(page),
+                    Scroll::PageDown => by(-page),
+                    Scroll::Top => handle.set_offset(gpui::point(px(0.), px(0.))),
+                    Scroll::End => handle.scroll_to_bottom(),
+                }
+            }
             Cmd::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             _ => {}
         }

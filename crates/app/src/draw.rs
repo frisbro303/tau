@@ -124,19 +124,18 @@ fn decoded(format: Format, base64: &str) -> Arc<gpui::Image> {
 
 struct Painting {
     shapes: Vec<Shape>,
-    view: Option<tau_protocol::ViewBox>,
+    frame: crate::events::Frame,
     theme: Theme,
-    zoom: f32,
 }
 
 pub fn canvas_of(drawn: &Canvas, theme: &Theme) -> AnyElement {
-    let painting = Painting { shapes: drawn.shapes.clone(), view: drawn.view, theme: theme.clone(), zoom: crate::zoom::get() };
+    let painting = Painting { shapes: drawn.shapes.clone(), frame: crate::events::Frame { view: drawn.view, unit: crate::zoom::get() }, theme: theme.clone() };
     canvas(|_, _, _| (), move |bounds, (), window, cx| painting.paint(bounds, window, cx)).size_full().into_any_element()
 }
 
 impl Painting {
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let (scale, origin) = self.fitted(bounds);
+        let (scale, origin) = self.frame.fitted(bounds);
         let at = |x: f32, y: f32| point(px(origin.0 + x * scale), px(origin.1 + y * scale));
         let color = |paint: Paint| self::paint(paint, &self.theme);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
@@ -182,18 +181,6 @@ impl Painting {
                 }
             }
         });
-    }
-
-    fn fitted(&self, bounds: Bounds<Pixels>) -> (f32, (f32, f32)) {
-        let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        match self.view.filter(|view| view.width > 0. && view.height > 0.) {
-            Some(view) => {
-                let scale = (width / view.width).min(height / view.height);
-                (scale, (left + (width - view.width * scale) / 2. - view.x * scale, top + (height - view.height * scale) / 2. - view.y * scale))
-            }
-            None => (self.zoom, (left, top)),
-        }
     }
 }
 

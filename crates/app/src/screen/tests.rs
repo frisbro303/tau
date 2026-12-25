@@ -474,3 +474,72 @@ fn drawn() -> tau_protocol::Div {
         .child(image(Source::Bytes { format: Format::Png, base64: pixel.into() }).width(16).style(|s| s.height = Some(tau_protocol::Length::Px(16.))))
         .child(image(Source::Path("~/nowhere.png".into())).width(16))
 }
+
+#[gpui::test]
+fn a_box_is_told_where_it_is_pressed_dragged_and_scrolled_and_its_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    use tau_protocol::Pointer;
+    let script = Script::default();
+    let area = div().grow().on_drag("pen").on_wheel("zoom").on_secondary("menu").on_double("open").on_hover("near").on_keys("keys").child(text("draw here"));
+    *script.shape.lock().unwrap() = laid(div().grow().child(area).into()).unwrap();
+    let (_, _, cx) = scripted(&script, cx);
+    let at = point(px(300.), px(300.));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at + point(px(28.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at + point(px(28.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(point(px(0.), px(14.))), touch_phase: gpui::TouchPhase::Started, ..Default::default() });
+    cx.simulate_keystrokes("k");
+    cx.run_until_parked();
+    let told = script.told();
+    let pointed = |tag: &str, what: Pointer| told.iter().find_map(|msg| match msg {
+        Msg::Pointer { tag: had, what: was, x, y } if had == tag && *was == what => Some((*x, *y)),
+        _ => None,
+    });
+    let down = pointed("pen", Pointer::Down).unwrap_or_else(|| panic!("{told:?}"));
+    let moved = pointed("pen", Pointer::Move).unwrap_or_else(|| panic!("{told:?}"));
+    assert!((moved.0 - down.0 - 2.).abs() < 1e-3 && moved.1 == down.1, "in rems: {down:?} {moved:?}");
+    assert!(pointed("pen", Pointer::Up).is_some() && pointed("menu", Pointer::Secondary).is_some() && pointed("near", Pointer::Enter).is_some(), "{told:?}");
+    assert_eq!(pointed("open", Pointer::Double), None);
+    assert!(told.iter().any(|msg| matches!(msg, Msg::Pointer { tag, what: Pointer::Wheel { dy, .. }, .. } if tag == "zoom" && (*dy - 1.).abs() < 1e-3)), "{told:?}");
+    assert!(told.contains(&Msg::Key { field: Some("keys".into()), key: Key::Char('k') }), "focused by the press: {told:?}");
+}
+
+#[gpui::test]
+fn a_canvas_is_told_where_it_is_pressed_in_its_own_units(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    use tau_protocol::{Pointer, ViewBox, canvas};
+    let script = Script::default();
+    let drawn = canvas(Some(ViewBox { x: -1., y: -1., width: 2., height: 2. }), []).press("at").grow().style(|s| s.height = Some(tau_protocol::Length::Percent(100.)));
+    *script.shape.lock().unwrap() = laid(div().grow().child(drawn).into()).unwrap();
+    let (_, _, cx) = scripted(&script, cx);
+    let size = cx.update(|window, _| window.viewport_size());
+    cx.simulate_mouse_down(point(size.width / 2., size.height - px(4.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let told = script.told();
+    let pressed = told.iter().find_map(|msg| match msg {
+        Msg::Pointer { tag, what: Pointer::Press, x, y } if tag == "at" => Some((*x, *y)),
+        _ => None,
+    });
+    let (x, y) = pressed.unwrap_or_else(|| panic!("{told:?}"));
+    assert!(x.abs() < 0.2 && (-1.0..=1.0).contains(&y), "the view box's middle is 0: {x} {y}");
+}
+
+#[gpui::test]
+fn a_box_that_scrolls_keeps_where_it_is_and_goes_where_it_is_told(cx: &mut gpui::TestAppContext) {
+    use tau_protocol::{Length, Overflow, Scroll};
+    let script = Script::default();
+    let list = div().id("list").style(|s| {
+        s.overflow_y = Some(Overflow::Scroll);
+        s.height = Some(Length::Px(100.));
+    });
+    let list = list.children((0..60).map(|i| text(format!("line {i}"))));
+    *script.shape.lock().unwrap() = laid(div().grow().child(list).child(div().child(text("go")).press("go")).into()).unwrap();
+    let (tau, at, cx) = scripted(&script, cx);
+    go(&tau, at, &script, vec![Cmd::ScrollIn { id: "list".into(), to: Scroll::End }], None, cx);
+    let offset = tau.read_with(cx, |tau, _| tau.screens[&at].scrolls.borrow()["list"].offset().y);
+    assert!(offset < gpui::px(-500.), "at its end: {offset:?}");
+    go(&tau, at, &script, vec![Cmd::ScrollIn { id: "list".into(), to: Scroll::Top }], None, cx);
+    assert_eq!(tau.read_with(cx, |tau, _| tau.screens[&at].scrolls.borrow()["list"].offset().y), gpui::px(0.));
+}

@@ -123,6 +123,8 @@ pub(crate) struct Screen {
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
     drawn_blocks: RefCell<Option<AnyElement>>,
+    boxes: RefCell<HashMap<String, FocusHandle>>,
+    scrolls: RefCell<HashMap<String, ScrollHandle>>,
 }
 
 impl Screen {
@@ -140,6 +142,8 @@ impl Screen {
             pinned,
             ending: false,
             drawn_blocks: RefCell::default(),
+            boxes: RefCell::default(),
+            scrolls: RefCell::default(),
         }
     }
 
@@ -310,33 +314,7 @@ impl Tau {
         if !self.screens.get(&at).is_some_and(|screen| screen.keys.is_focused(window)) {
             return;
         }
-        let stroke = &event.keystroke;
-        let held = stroke.modifiers;
-        if held.control && !held.platform && !held.alt && !held.shift && !held.function && stroke.key.len() == 1 {
-            cx.stop_propagation();
-            self.key(at, Key::Shortcut(format!("ctrl-{}", stroke.key.to_ascii_lowercase())), window, cx);
-            return;
-        }
-        if held.platform || held.control || held.function {
-            return;
-        }
-        let key = match (stroke.key.as_str(), held.alt) {
-            ("enter", false) => Key::Enter,
-            ("escape", false) => Key::Escape,
-            ("tab", false) if held.shift => Key::BackTab,
-            ("tab", false) => Key::Tab,
-            ("up", false) => Key::Up,
-            ("down", false) => Key::Down,
-            ("left", false) => Key::Left,
-            ("right", false) => Key::Right,
-            _ => match stroke.key_char.as_deref().map(|typed| {
-                let mut chars = typed.chars();
-                (chars.next(), chars.next())
-            }) {
-                Some((Some(typed), None)) if !typed.is_control() => Key::Char(typed),
-                _ => return,
-            },
-        };
+        let Some(key) = crate::events::key(&event.keystroke) else { return };
         cx.stop_propagation();
         if let Key::Char(typed) = key
             && self.type_in(at, typed, window, cx)
@@ -460,6 +438,24 @@ impl Host for Tau {
         match self.tree.child(at, id) {
             Some(child) => div().flex_1().min_h_0().flex().flex_col().child(self.instance(child, theme, window, cx)).into_any_element(),
             None => div().flex_1().into_any_element(),
+        }
+    }
+
+    fn tell_at(&mut self, at: Id, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(at, msg, window, cx);
+    }
+
+    fn focus_box(&self, at: Id, id: &str, cx: &mut Context<Self>) -> FocusHandle {
+        match self.screens.get(&at) {
+            Some(screen) => screen.boxes.borrow_mut().entry(id.to_string()).or_insert_with(|| cx.focus_handle()).clone(),
+            None => cx.focus_handle(),
+        }
+    }
+
+    fn scroll_box(&self, at: Id, id: &str) -> ScrollHandle {
+        match self.screens.get(&at) {
+            Some(screen) => screen.scrolls.borrow_mut().entry(id.to_string()).or_default().clone(),
+            None => ScrollHandle::new(),
         }
     }
 

@@ -11,6 +11,7 @@
 //! - [`zoom`]: everything bigger or smaller
 
 mod draw;
+mod events;
 mod graph;
 mod hover;
 mod nodes;
