@@ -1456,7 +1456,9 @@ impl Element for EditorElement {
                 }
                 for (image, tall) in picture.page.images.iter() {
                     let bounds = Bounds::new(corner, size(width, px(*tall)));
-                    window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false).ok();
+                    if let Some(image) = crate::typeset::image(image) {
+                        window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
+                    }
                     corner.y += px(*tall);
                 }
             }

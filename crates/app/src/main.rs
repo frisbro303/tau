@@ -13,15 +13,15 @@
 mod graph;
 mod hover;
 mod nodes;
-mod packages;
 mod pick;
 mod screen;
-mod syntax;
 mod theme;
 mod transcript;
 mod typeset;
 mod ui;
 mod zoom;
+
+use tau_typeset::syntax;
 
 use gpui::{AppContext as _, TaskExt as _, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
 
@@ -52,6 +52,7 @@ fn main() {
         theme::install(cx.window_appearance(), cx);
         cx.text_system().add_fonts(typst_assets::fonts().map(std::borrow::Cow::Borrowed).collect()).ok();
         zoom::load();
+        typeset::init();
         keymap(cx, &[]);
         screen::intercept(cx);
         ui::code::listen(cx);

@@ -14,7 +14,7 @@ use gpui::{AnyElement, App, Bounds, Pixels, Window, anchored, deferred, div, poi
 use crate::theme::Theme;
 
 pub const ANCHOR: &str = "tau-code:";
-pub const WORD: &str = "tau-word:";
+pub const WORD: &str = tau_typeset::WORD;
 const REST: Duration = Duration::from_millis(350);
 const WIDTH: f32 = 560.;
 const TALLEST: f32 = 420.;

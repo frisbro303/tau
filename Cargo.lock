@@ -6413,25 +6413,18 @@ name = "tau"
 version = "0.1.0"
 dependencies = [
  "block",
- "flate2",
  "futures",
  "gpui",
  "gpui_platform",
  "image",
  "objc",
  "serde_json",
- "syntect",
  "tau-config",
  "tau-host",
  "tau-protocol",
  "tau-sdk",
- "two-face",
- "typst",
+ "tau-typeset",
  "typst-assets",
- "typst-ide",
- "typst-layout",
- "typst-render",
- "ureq",
 ]
 
 [[package]]
@@ -6476,6 +6469,24 @@ dependencies = [
  "serde",
  "serde_json",
  "tau-protocol",
+]
+
+[[package]]
+name = "tau-typeset"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures",
+ "serde_json",
+ "syntect",
+ "tau-protocol",
+ "two-face",
+ "typst",
+ "typst-assets",
+ "typst-ide",
+ "typst-layout",
+ "typst-render",
+ "ureq",
 ]
 
 [[package]]

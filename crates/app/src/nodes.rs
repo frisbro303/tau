@@ -257,7 +257,7 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
             .flex_none()
             .w(gpui::px(page.width))
             .h(gpui::px(page.height))
-            .child(div().flex().flex_col().children(page.images.iter().map(|(image, height)| img(image.clone()).w_full().h(gpui::px(*height)))))
+            .child(div().flex().flex_col().children(page.images.iter().filter_map(|(image, height)| Some(img(crate::typeset::image(image)?).w_full().h(gpui::px(*height))))))
             .child(crate::pick::overlay(id, page.glyphs, page.links, theme.link.opacity(0.35), press))
             .into_any_element(),
         crate::typeset::Shown::Plain(text) => div().whitespace_normal().text_color(color).child(text).into_any_element(),
