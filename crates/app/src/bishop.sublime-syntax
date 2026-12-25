@@ -1,0 +1,108 @@
+%YAML 1.2
+---
+name: Bishop
+file_extensions: [bishop]
+scope: source.bishop
+
+variables:
+  ident: '[\p{L}_][\p{L}\p{N}_]*'
+  upper: '[\p{Lu}][\p{L}\p{N}_]*'
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: declarations
+    - include: keywords
+    - include: constants
+    - include: types
+    - include: builtins
+    - include: numbers
+    - include: members
+    - include: operators
+
+  comments:
+    - match: '--.*$\n?'
+      scope: comment.line.double-dash.bishop
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.bishop
+      push:
+        - meta_scope: string.quoted.double.bishop
+        - match: '\\[nt\\"]'
+          scope: constant.character.escape.bishop
+        - match: '\\.'
+          scope: invalid.illegal.escape.bishop
+        - match: '"'
+          scope: punctuation.definition.string.end.bishop
+          pop: true
+        - match: '\n'
+          scope: invalid.illegal.newline.bishop
+          pop: true
+
+  declarations:
+    - match: '\b(def|theorem|axiom|primitive)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.bishop
+        2: entity.name.function.bishop
+    - match: '\b(type|record)\s+({{ident}})'
+      captures:
+        1: keyword.declaration.bishop
+        2: entity.name.type.bishop
+    - match: '\b(import)\s+({{ident}}(?:\.{{ident}})*)'
+      captures:
+        1: keyword.other.import.bishop
+        2: entity.name.namespace.bishop
+    - match: '\b(operator)\b'
+      scope: keyword.declaration.bishop
+    - match: '^\s*(\|)\s*({{ident}})(?![^\n]*=>)'
+      captures:
+        1: keyword.operator.bishop
+        2: entity.name.function.constructor.bishop
+
+  keywords:
+    - match: '\b(if|then|else|match|with)\b'
+      scope: keyword.control.bishop
+    - match: '\b(fun|let|in|for|measure|by|calc|rewrite)\b|λ|\?'
+      scope: keyword.other.bishop
+
+  constants:
+    - match: '\b(true|false)\b'
+      scope: constant.language.boolean.bishop
+    - match: '\b(rfl|trivial|end)\b'
+      scope: constant.language.bishop
+
+  types:
+    - match: '\b(Nat|Bool|Real|Float|Rat|Int|String|Type|Prop|Fin|IO|Unit|Option|List|True|False|Not|Or|Exists)\b|[ℕℤℚℝ]'
+      scope: support.type.bishop
+    - match: '\b{{upper}}'
+      scope: entity.name.type.bishop
+
+  builtins:
+    - match: '\b(absurd|congr|eq_trans|eq_symm|transp|or_left|or_right|exists_intro|sum|sqrt|exp|log|sin|cos|abs|floor|get|get2|reshape|print_line|read_line|read_bytes|str_of_nat|str_of_float|float_of_nat)\b'
+      scope: support.function.bishop
+
+  numbers:
+    - match: '\b\d+(?:\.\d+(?:[eE][+-]?\d+)?|[eE][+-]?\d+)\b'
+      scope: constant.numeric.float.bishop
+    - match: '\b\d+\b'
+      scope: constant.numeric.integer.bishop
+
+  members:
+    - match: '(?<=[\p{L}\p{N}_)\]])\.([12])\b'
+      captures:
+        1: variable.other.member.bishop
+    - match: '(?<=[\p{L}\p{N}_)\]])\.({{ident}})'
+      captures:
+        1: variable.other.member.bishop
+
+  operators:
+    - match: ':=|=>|->|<-|\.[+\-*/<]|&&|\|\||<=|>=|!=|[→×≤≥≠=<>+\-*/|:'']'
+      scope: keyword.operator.bishop
+    - match: '\.\('
+      scope: keyword.operator.broadcast.bishop
+    - match: '[()\[\]{}]'
+      scope: punctuation.section.bishop
+    - match: '[,;]'
+      scope: punctuation.separator.bishop

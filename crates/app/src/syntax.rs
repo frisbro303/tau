@@ -2,13 +2,24 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet, SyntaxSetBuilder};
 use tau_protocol::{Color, Look, Mark, Style};
 use typst::syntax::{LinkedNode, Tag, highlight};
 
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(two_face::syntax::extra_newlines)
+}
+
+fn own_syntaxes() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(|| {
+        let mut builder = SyntaxSetBuilder::new();
+        if let Ok(bishop) = SyntaxDefinition::load_from_str(include_str!("bishop.sublime-syntax"), true, None) {
+            builder.add(bishop);
+        }
+        builder.build()
+    })
 }
 
 fn rules() -> &'static [(Scope, Style)] {
@@ -62,7 +73,7 @@ fn scoped(stack: &ScopeStack) -> Option<Style> {
 enum Language {
     Plain,
     Typst,
-    Code(&'static SyntaxReference),
+    Code(&'static SyntaxSet, &'static SyntaxReference),
 }
 
 fn language(name: &str, text: &str) -> Language {
@@ -71,9 +82,13 @@ fn language(name: &str, text: &str) -> Language {
     if matches!(extension, "typ" | "typst") {
         return Language::Typst;
     }
+    let own = own_syntaxes();
+    if let Some(syntax) = own.find_syntax_by_extension(extension) {
+        return Language::Code(own, syntax);
+    }
     let set = syntaxes();
     let found = set.find_syntax_by_extension(extension).or_else(|| set.find_syntax_by_token(extension)).or_else(|| set.find_syntax_by_first_line(text));
-    found.filter(|syntax| syntax.name != "Plain Text").map_or(Language::Plain, Language::Code)
+    found.filter(|syntax| syntax.name != "Plain Text").map_or(Language::Plain, |syntax| Language::Code(set, syntax))
 }
 
 struct Line {
@@ -105,7 +120,7 @@ impl Highlighter {
         }
         let marks = match self.language {
             Some(Language::Typst) => typst_marks(text),
-            Some(Language::Code(syntax)) => self.code_marks(text, syntax),
+            Some(Language::Code(set, syntax)) => self.code_marks(text, set, syntax),
             _ => vec![],
         };
         self.text = text.to_string();
@@ -113,8 +128,7 @@ impl Highlighter {
         self.marks.clone()
     }
 
-    fn code_marks(&mut self, text: &str, syntax: &'static SyntaxReference) -> Vec<Mark> {
-        let set = syntaxes();
+    fn code_marks(&mut self, text: &str, set: &'static SyntaxSet, syntax: &'static SyntaxReference) -> Vec<Mark> {
         let new: Vec<&str> = text.split_inclusive('\n').collect();
         let old = std::mem::take(&mut self.lines);
         let same_start = old.iter().zip(&new).take_while(|(line, now)| line.text == **now).count();
@@ -240,6 +254,17 @@ mod tests {
         let opened = "fn main() {\n    /* open\n    let t = \"x\";\n\n}\n";
         let commented = highlighter.marks(opened, Some("/a/main.rs"));
         assert_eq!(colored(&commented, opened, "\"x\""), Some(Color::Comment));
+    }
+
+    #[test]
+    fn bishop_is_colored_by_the_grammar_tau_carries() {
+        let mut highlighter = Highlighter::default();
+        let text = "def square (x : Nat) : Nat := x * x -- note\n";
+        let marks = highlighter.marks(text, Some("/a/main.bishop"));
+        assert_eq!(colored(&marks, text, "def"), Some(Color::Keyword));
+        assert_eq!(colored(&marks, text, "square"), Some(Color::Function));
+        assert_eq!(colored(&marks, text, "Nat"), Some(Color::Type));
+        assert_eq!(colored(&marks, text, "-- note"), Some(Color::Comment));
     }
 
     #[test]
