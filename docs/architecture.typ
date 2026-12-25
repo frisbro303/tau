@@ -22,7 +22,7 @@
 
   node((0, 0), [*screen* \ #muted[a Screen per instance]], fill: app, width: 105pt, height: 48pt, name: <screen>),
   node((1.15, 0), [*tree* \ #muted[every instance]], fill: host, width: 95pt, height: 48pt, name: <tree>),
-  node((2.35, 0), [*sandbox* \ #muted[wasmtime, own thread]], fill: host, width: 105pt, height: 48pt, name: <sandbox>),
+  node((2.35, 0), [*plugins* \ #muted[wasmtime, own thread]], fill: host, width: 105pt, height: 48pt, name: <sandbox>),
   node((3.5, 0), [*Chat* \ #muted[its model, update, view]], fill: plug, width: 105pt, height: 48pt, name: <plugin>),
 
   edge(<screen>, <tree>, "-|>", shift: 6pt, label: muted[what happens], label-side: left),
@@ -32,8 +32,8 @@
   edge(<sandbox>, <plugin>, "-|>", shift: 6pt, label: muted[JSON], label-side: left),
   edge(<plugin>, <sandbox>, "-|>", shift: 6pt, label: muted[JSON], label-side: left),
 
-  node((0, 1.4), [*the window* \ #muted[ui, blocks, fields, \ scrolling, typesetting]], fill: app.lighten(40%), width: 115pt, name: <window>),
-  node((1.75, 1.4), [*agents, store, tools* \ #muted[models, saves, files, bash, jobs]], fill: host, width: 165pt, name: <services>),
+  node((0, 1.4), [*the window* \ #muted[ui, blocks, fields, scrolling; \ typeset by] #crate("crates/typeset")], fill: app.lighten(40%), width: 115pt, name: <window>),
+  node((1.75, 1.4), [#crate("crates/agent"), #crate("crates/services") \ #muted[models, tools, jobs; language servers, dictation]], fill: host, width: 190pt, name: <services>),
   node((3.5, 1.4), [#crate("crates/sdk") \ #muted[App, Runtime, app!]], fill: plug.lighten(30%), width: 115pt, name: <sdk>),
 
   edge(<screen>, <window>, "-|>", label: muted[drawn], label-side: right),
