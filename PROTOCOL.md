@@ -161,8 +161,6 @@ or `Canvas` says what else it's told in `on`, each a tag:
   as `Key { field: Some(tag), key }`.
 - `drop`: files dropped on it, told as `Dropped { tag, paths }`.
 
-What's inside a box is told before the box, and a press taken inside isn't the box's.
-
 ## Cmd: what it asks for
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
