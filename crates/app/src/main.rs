@@ -10,6 +10,7 @@
 //! - [`theme`]: colors and fonts
 //! - [`zoom`]: everything bigger or smaller
 
+mod draw;
 mod graph;
 mod hover;
 mod nodes;

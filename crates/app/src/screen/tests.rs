@@ -118,6 +118,7 @@ fn what_a_plugin_shows_is_drawn_and_what_happens_in_it_is_told(cx: &mut gpui::Te
         .child(Node::Blocks { empty: Some(Box::new(text("τ").size(44).into())) })
         .child(div().child(all.clone()).child(Node::Field { id: "say".into(), placeholder: "Say…".into() }).rule(Color::Border))
         .child(div().row().child(all).child(div().child(text("floating")).float(40)))
+        .child(drawn())
         .into();
     let blocks = vec![tau_sdk::block(7, framed.into(), true), tau_sdk::block(8, Node::Typst { source: "bc".into(), whole: false }, true)];
     *script.shape.lock().unwrap() = Shape { ui: Some(ui), blocks, ..Shape::default() };
@@ -453,4 +454,23 @@ fn typing_in_a_long_conversation_leaves_where_it_is_scrolled(cx: &mut gpui::Test
         }
         assert!(seen.iter().all(|y| (*y - start).abs() < px(1.)), "{place}: {seen:?}");
     }
+}
+
+fn drawn() -> tau_protocol::Div {
+    use tau_protocol::{Anchor, Format, Paint, Segment, Shape, Source, Stroke, ViewBox, canvas, image, rich, span};
+    let line = Stroke { paint: Paint::Theme(Color::Accent), width: 2., dashed: true };
+    let shapes = [
+        Shape::Rect { x: 0., y: 0., width: 40., height: 20., radius: 4., fill: Some(Paint::Rgba(0xff00_00ff)), stroke: Some(line) },
+        Shape::Circle { x: 60., y: 10., r: 10., fill: None, stroke: Some(line) },
+        Shape::Path { segments: vec![Segment::Move { x: 0., y: 30. }, Segment::Quad { cx: 50., cy: 0., x: 100., y: 30. }, Segment::Cubic { c1x: 80., c1y: 40., c2x: 20., c2y: 40., x: 0., y: 30. }], closed: true, fill: Some(Color::Surface.into()), stroke: Some(line) },
+        Shape::Text { x: 50., y: 38., text: "τ".into(), size: 8., color: Color::Foreground.into(), anchor: Anchor::Middle, font: None, weight: Some(700) },
+    ];
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    div()
+        .row()
+        .gap(8)
+        .child(rich([span("plain "), span("bold").bold(), span(" code").mono().fill(Color::Surface), span(" go").underline().press("go")]).grow())
+        .child(canvas(Some(ViewBox { x: 0., y: 0., width: 100., height: 40. }), shapes).width(100))
+        .child(image(Source::Bytes { format: Format::Png, base64: pixel.into() }).width(16).style(|s| s.height = Some(tau_protocol::Length::Px(16.))))
+        .child(image(Source::Path("~/nowhere.png".into())).width(16))
 }

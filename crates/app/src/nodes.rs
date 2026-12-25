@@ -65,6 +65,15 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
     match node {
         Node::Div(div) => draw_div(host, div, place, width, theme, window, cx),
         Node::Text(text) => draw_text(text, place, theme),
+        Node::Rich(rich) => {
+            let shown = crate::draw::rich(rich, place.pressed(), theme, presser(place.at, cx));
+            crate::style::styled(placed(gpui::div(), &rich.style, place.in_row), &rich.style, theme).child(shown).into_any_element()
+        }
+        Node::Image(image) => crate::style::styled(placed(crate::draw::image(image), &image.style, place.in_row), &image.style, theme).into_any_element(),
+        Node::Canvas(canvas) => {
+            let sized = placed(gpui::div(), &canvas.style, place.in_row).when_some(canvas.aspect(), |d, aspect| d.w_full().aspect_ratio(aspect));
+            crate::style::styled(sized, &canvas.style, theme).child(crate::draw::canvas_of(canvas, theme)).into_any_element()
+        }
         Node::Clock { since } => gpui::div().child(elapsed(now().saturating_sub(*since), false)).into_any_element(),
         Node::Typst { source, whole: false } => {
             // A reply, typeset: as much as is, then what's come since as it is, and if it
@@ -103,7 +112,7 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
             let child_width = if floats(child) { width } else { child_width(style, child, inner, share) };
             let drawn = draw(host, child, place, child_width, theme, window, cx);
             match child {
-                Node::Div(_) | Node::Text(_) => drawn,
+                Node::Div(_) | Node::Text(_) | Node::Rich(_) | Node::Image(_) | Node::Canvas(_) => drawn,
                 _ if !row => drawn,
                 child if child.grows() => gpui::div().flex_1().min_w_0().flex().flex_col().child(drawn).into_any_element(),
                 _ => gpui::div().flex_none().child(drawn).into_any_element(),
@@ -141,7 +150,7 @@ fn draw_text(text: &Text, place: &Place, theme: &Theme) -> AnyElement {
     crate::style::styled(placed(gpui::div(), &text.style, place.in_row), &text.style, theme).child(text.text.clone()).into_any_element()
 }
 
-fn placed(d: gpui::Div, style: &Style, in_row: bool) -> gpui::Div {
+fn placed<E: Styled>(d: E, style: &Style, in_row: bool) -> E {
     match (style.grows(), in_row) {
         (true, _) => d.flex_1().min_w_0().min_h_0(),
         (false, true) => d.flex_none(),
@@ -206,6 +215,16 @@ pub fn reserved(node: &Node) -> f32 {
                 text.text.chars().count() as f32 * FIGURE * size / REFERENCE
             }
         },
+        Node::Rich(rich) => match rich.style.fixed_width() {
+            Some(width) => width,
+            None if rich.style.grows() => 0.,
+            None => {
+                let size = rich.style.size.and_then(Length::pixels).unwrap_or(REFERENCE);
+                rich.text().chars().count() as f32 * FIGURE * size / REFERENCE
+            }
+        },
+        Node::Image(image) => image.style.fixed_width().unwrap_or_default(),
+        Node::Canvas(canvas) => canvas.style.fixed_width().unwrap_or_default(),
         Node::Clock { .. } => 9. * FIGURE,
         _ => 0.,
     }

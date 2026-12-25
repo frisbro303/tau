@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::draw::*;
 use crate::style::*;
 
 /// A color of tau's theme.
@@ -56,6 +57,9 @@ pub enum Node {
     /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
     Blocks { empty: Option<Box<Node>> },
     Graph(Graph),
+    Rich(Rich),
+    Image(Image),
+    Canvas(Canvas),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -193,6 +197,9 @@ macro_rules! styled {
 
 styled!(Div);
 styled!(Text);
+styled!(Rich);
+styled!(Image);
+styled!(Canvas);
 
 impl Div {
     pub fn id(self, id: impl Into<String>) -> Self {
@@ -317,6 +324,9 @@ impl Node {
         match self {
             Node::Div(div) => div.style.grows(),
             Node::Text(text) => text.style.grows(),
+            Node::Rich(rich) => rich.style.grows(),
+            Node::Image(image) => image.style.grows(),
+            Node::Canvas(canvas) => canvas.style.grows(),
             Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } | Node::Graph(_) => true,
             Node::Clock { .. } => false,
         }
