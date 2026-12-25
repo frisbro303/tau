@@ -211,6 +211,43 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static LOADED: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
 static LOADING: Mutex<()> = Mutex::new(());
 
+struct Lent;
+
+impl tau_agent::extensions::Extensions for Lent {
+    fn start(&self) {
+        start();
+    }
+
+    fn schema(&self) -> Vec<Value> {
+        schema()
+    }
+
+    fn describe(&self, name: &str, input: &Value) -> Option<String> {
+        describe(name, input)
+    }
+
+    fn call(&self, name: &str, input: &Value, cancel: &AtomicBool) -> Option<(Result<String, String>, Vec<Start>)> {
+        call(name, input, cancel)
+    }
+
+    fn skill(&self, name: &str) -> Option<String> {
+        skill(name)
+    }
+
+    fn skill_names(&self) -> Vec<String> {
+        skill_names()
+    }
+
+    fn skills_listed(&self, allowed: Option<&[String]>) -> String {
+        skills_listed(allowed)
+    }
+}
+
+/// Their tools and skills lent to every agent.
+pub fn lend() {
+    tau_agent::extensions::extend(Box::new(Lent));
+}
+
 /// Read their tools and skills, in the background. Only the first call counts.
 pub fn start() {
     if !STARTED.swap(true, Ordering::SeqCst) {

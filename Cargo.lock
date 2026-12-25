@@ -6419,12 +6419,27 @@ dependencies = [
  "image",
  "objc",
  "serde_json",
+ "tau-agent",
  "tau-config",
  "tau-host",
  "tau-protocol",
  "tau-sdk",
+ "tau-services",
  "tau-typeset",
  "typst-assets",
+]
+
+[[package]]
+name = "tau-agent"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde_json",
+ "similar",
+ "tau-config",
+ "tau-protocol",
+ "ureq",
 ]
 
 [[package]]
@@ -6439,18 +6454,14 @@ dependencies = [
 name = "tau-host"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "cpal",
  "jiff",
  "libc",
  "serde_json",
- "similar",
+ "tau-agent",
  "tau-config",
  "tau-protocol",
  "tau-sdk",
- "ureq",
  "wasmtime",
- "whisper-rs",
  "wit-component",
 ]
 
@@ -6469,6 +6480,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tau-protocol",
+]
+
+[[package]]
+name = "tau-services"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "serde_json",
+ "tau-agent",
+ "tau-config",
+ "ureq",
+ "whisper-rs",
 ]
 
 [[package]]

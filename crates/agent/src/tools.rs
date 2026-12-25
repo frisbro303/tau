@@ -36,7 +36,7 @@ pub fn schema() -> Value {
     let mut all = builtin();
     if let Some(all) = all.as_array_mut() {
         all.extend(crate::mac::schema());
-        let skills = crate::plugins::skill_names();
+        let skills = crate::extensions::skill_names();
         if !skills.is_empty() {
             all.push(json!({
                 "name": SKILL,
@@ -46,7 +46,7 @@ pub fn schema() -> Value {
                 }, "required": ["name"] }
             }));
         }
-        all.extend(crate::plugins::schema());
+        all.extend(crate::extensions::schema());
     }
     all
 }
@@ -128,7 +128,7 @@ pub fn run(name: &str, input: &Value, cwd: &Path, jobs: &crate::jobs::Jobs, canc
         "jobs" => jobs.act(input["action"].as_str().unwrap_or("list"), input["id"].as_u64()),
         SKILL => {
             let name = input["name"].as_str().ok_or("missing `name`")?;
-            crate::plugins::skill(name).ok_or_else(|| format!("there's no skill `{name}`"))
+            crate::extensions::skill(name).ok_or_else(|| format!("there's no skill `{name}`"))
         }
         _ => crate::mac::run(name, input, cancel).unwrap_or_else(|| Err(format!("there's no tool `{name}`"))),
     }
@@ -224,7 +224,7 @@ pub fn describe(name: &str, input: &Value) -> String {
             Some(id) => format!("{} {id}", s("action")),
             None => s("action"),
         },
-        _ => crate::mac::describe(name, input).or_else(|| crate::plugins::describe(name, input)).unwrap_or_else(|| input.to_string()),
+        _ => crate::mac::describe(name, input).or_else(|| crate::extensions::describe(name, input)).unwrap_or_else(|| input.to_string()),
     }
 }
 
@@ -433,7 +433,7 @@ fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<
 }
 
 /// The start of `text`, within the limits.
-pub(crate) fn head(text: &str) -> String {
+pub fn head(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = 0;
     let mut bytes = 0;

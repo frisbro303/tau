@@ -1,0 +1,15 @@
+[package]
+name = "tau-services"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tau-agent.workspace = true
+tau-config.workspace = true
+ureq.workspace = true
+
+cpal = "0.18"
+whisper-rs = { version = "0.16", features = ["metal"] }

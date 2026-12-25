@@ -336,7 +336,7 @@ pub fn prepare() -> Result<PathBuf, String> {
 
 /// The login shell's PATH, as a terminal would have it: an app opened from the Finder
 /// has a short one, without node or claude.
-pub(crate) fn login_path() -> String {
+pub fn login_path() -> String {
     static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());

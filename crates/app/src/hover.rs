@@ -1,7 +1,7 @@
 //! What a word in code is, shown as the mouse rests on it. Code typeset with a link to
 //! `tau-code:<line>:<path>` round each line (a file's, as the chat's edits and reads show it)
 //! says where it's from: the word under the mouse, its line and about
-//! where in it, go to the file's language server ([`tau_host::lsp`]). Code in replies has
+//! where in it, go to the file's language server ([`tau_services::lsp`]). Code in replies has
 //! `tau-word:<lang>` round its lines instead, and no file: the word's looked for by name in the
 //! projects of the files code was shown from. What's said shows in a box under the word.
 
@@ -66,7 +66,7 @@ pub fn seen(links: &[crate::typeset::Link]) {
         if let Some(Anchor::Line(_, path)) = anchor(&link.url)
             && last != Some(path)
         {
-            tau_host::lsp::seen(path);
+            tau_services::lsp::seen(path);
             last = Some(path);
         }
     }
@@ -99,8 +99,8 @@ pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Wind
             let asked = target.clone();
             std::thread::spawn(move || {
                 let said = match &asked.lang {
-                    Some(lang) => tau_host::lsp::hover_symbol(&asked.word, Some(lang.as_str())),
-                    None => tau_host::lsp::hover(std::path::Path::new(&asked.path), asked.line, asked.column, &asked.word),
+                    Some(lang) => tau_services::lsp::hover_symbol(&asked.word, Some(lang.as_str())),
+                    None => tau_services::lsp::hover(std::path::Path::new(&asked.path), asked.line, asked.column, &asked.word),
                 };
                 let _ = send.send(said);
             });

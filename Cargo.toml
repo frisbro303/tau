@@ -8,7 +8,7 @@
 #   app       the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
-members = ["crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset"]
+members = ["crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset", "crates/agent", "crates/services"]
 # Plugins build for wasm32-unknown-unknown, on their own.
 exclude = ["plugins", "crates/host/tests/probe"]
 default-members = ["crates/app"]
@@ -20,10 +20,12 @@ publish = false
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+tau-agent = { path = "crates/agent" }
 tau-config = { path = "crates/config" }
 tau-host = { path = "crates/host" }
 tau-protocol = { path = "crates/protocol" }
 tau-sdk = { path = "crates/sdk" }
+tau-services = { path = "crates/services" }
 tau-typeset = { path = "crates/typeset" }
 
 futures = "0.3"

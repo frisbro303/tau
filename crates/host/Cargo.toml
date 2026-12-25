@@ -7,17 +7,12 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-base64.workspace = true
 libc.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
-ureq.workspace = true
 wasmtime.workspace = true
-similar.workspace = true
+tau-agent.workspace = true
 tau-config.workspace = true
 tau-protocol.workspace = true
 tau-sdk.workspace = true
 wit-component.workspace = true
-
-cpal = "0.18"
-whisper-rs = { version = "0.16", features = ["metal"] }

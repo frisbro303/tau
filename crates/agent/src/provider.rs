@@ -140,7 +140,7 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
             Err(why) => (why, true),
         }
     } else {
-        let said = match crate::plugins::call(name, input, cancel) {
+        let said = match crate::extensions::call(name, input, cancel) {
             Some((said, starts)) => {
                 for (plugin, props) in starts {
                     emit(Event::Start { plugin, props });

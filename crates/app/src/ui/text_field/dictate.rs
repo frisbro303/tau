@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use gpui::{Context, KeyUpEvent, Modifiers, ModifiersChangedEvent, Task};
-use tau_host::{listen, secretary};
+use tau_services::{listen, secretary};
 
 use super::{TextField, TextFieldEvent};
 

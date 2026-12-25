@@ -231,6 +231,7 @@ pub struct Tree {
 impl Tree {
     /// A tree with nothing in it yet: `wake` is called when there's something to pump.
     pub fn new(store: Option<Store>, threads: bool, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        crate::plugins::lend();
         let (send, events) = channel();
         Self {
             instances: HashMap::new(),

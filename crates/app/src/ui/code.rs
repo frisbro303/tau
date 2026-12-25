@@ -20,7 +20,7 @@ pub struct Problem {
 pub fn served(language: Option<&str>, code: bool) -> Option<PathBuf> {
     let path = PathBuf::from(language.filter(|_| code)?);
     (path.is_absolute() || path.starts_with("~")).then_some(())?;
-    tau_host::lsp::has_server(&path).then_some(path)
+    tau_services::lsp::has_server(&path).then_some(path)
 }
 
 /// `text` as it is now in the editor of `path`, to its server: the latest of each file, in turn.
@@ -33,7 +33,7 @@ pub fn send(path: &Path, text: String) {
                 let mut latest: HashMap<PathBuf, String> = HashMap::from([first]);
                 latest.extend(heard.try_iter());
                 for (path, text) in latest {
-                    let _ = tau_host::lsp::edit(&path, &text);
+                    let _ = tau_services::lsp::edit(&path, &text);
                 }
             }
         });
@@ -45,7 +45,7 @@ pub fn send(path: &Path, text: String) {
 /// The windows drawn again as a server says what it found.
 pub fn listen(cx: &mut App) {
     let (send, mut heard) = futures::channel::mpsc::unbounded::<()>();
-    tau_host::lsp::on_diagnostics(move || {
+    tau_services::lsp::on_diagnostics(move || {
         let _ = send.unbounded_send(());
     });
     cx.spawn(async move |cx| {
@@ -60,7 +60,7 @@ pub fn listen(cx: &mut App) {
 
 /// What the server last said is wrong in `path`, in `text`: an empty range is the character at it.
 pub fn problems(path: &Path, text: &str) -> Vec<Problem> {
-    tau_host::lsp::diagnostics(path)
+    tau_services::lsp::diagnostics(path)
         .into_iter()
         .map(|found| {
             let from = offset(text, found.from.0, found.from.1);

@@ -372,7 +372,7 @@ impl EventEmitter<EditorEvent> for Editor {}
 impl Drop for Editor {
     fn drop(&mut self) {
         if let Some(path) = &self.served {
-            tau_host::lsp::release(path);
+            tau_services::lsp::release(path);
         }
     }
 }
@@ -832,7 +832,7 @@ impl Editor {
         let (line, _, character) = super::code::place(&self.text, at);
         let (send, answer) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
-            let _ = send.send(tau_host::lsp::definition(&path, line, character));
+            let _ = send.send(tau_services::lsp::definition(&path, line, character));
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some((file, line, character)))) = answer.await else { return };

@@ -36,7 +36,7 @@ pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
 }
 
 fn main() {
-    tau_host::remote::start();
+    tau_agent::remote::start();
     // Compiled ahead, so the first session needn't wait for it.
     std::thread::spawn(|| {
         for name in tau_host::sandboxed::SHIPPED {
