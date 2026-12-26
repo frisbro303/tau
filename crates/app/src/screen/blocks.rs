@@ -70,47 +70,9 @@ impl Tau {
             scroll.scroll_to_bottom();
             screen.pinned = pending;
         }
-        let copied = crate::pick::notice().map(|what| {
-            div()
-                .absolute()
-                .bottom(px(10.))
-                .right(px(18.))
-                .px_2()
-                .py(px(2.))
-                .rounded_md()
-                .bg(theme.foreground)
-                .text_size(crate::zoom::px(f32::from(tau_protocol::size::SMALL)))
-                .text_color(theme.background)
-                .child(what)
-        });
+        let copied = crate::pick::notice().map(|what| copied(what, &theme));
         let below = scroll.max_offset().y - from;
-        let down = (view > px(0.) && below > view / 2.).then(|| {
-            let (fill, ink) = if growing { (theme.accent, theme.background) } else { (theme.surface, theme.muted_foreground) };
-            div().absolute().bottom(px(12.)).left_0().right_0().flex().justify_center().child(
-                div()
-                    .id(("down", at))
-                    .size(crate::zoom::px(30.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(fill)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_md()
-                    .cursor_pointer()
-                    .text_color(ink)
-                    .text_size(crate::zoom::px(f32::from(tau_protocol::size::BODY)))
-                    .child("↓")
-                    .on_click(cx.listener(move |this, _, window, _| {
-                        if let Some(screen) = this.screens.get_mut(&at) {
-                            screen.scroll.scroll_to_bottom();
-                            screen.ending = true;
-                        }
-                        window.refresh();
-                    })),
-            )
-        });
+        let down = (view > px(0.) && below > view / 2.).then(|| down(at, growing, &theme, cx));
         let column = screen.transcript.column(items, &scroll);
         div()
             .relative()
@@ -168,4 +130,46 @@ fn estimate(node: &Node, width: f32) -> f32 {
     }
     walk(node, &mut count);
     lines * 21. * zoom + 12. * zoom
+}
+
+fn copied(what: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .absolute()
+        .bottom(px(10.))
+        .right(px(18.))
+        .px_2()
+        .py(px(2.))
+        .rounded_md()
+        .bg(theme.foreground)
+        .text_size(crate::zoom::px(f32::from(tau_protocol::size::SMALL)))
+        .text_color(theme.background)
+        .child(what)
+}
+
+fn down(at: Id, growing: bool, theme: &Theme, cx: &mut Context<Tau>) -> gpui::Div {
+    let (fill, ink) = if growing { (theme.accent, theme.background) } else { (theme.surface, theme.muted_foreground) };
+    div().absolute().bottom(px(12.)).left_0().right_0().flex().justify_center().child(
+        div()
+            .id(("down", at))
+            .size(crate::zoom::px(30.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(fill)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .cursor_pointer()
+            .text_color(ink)
+            .text_size(crate::zoom::px(f32::from(tau_protocol::size::BODY)))
+            .child("↓")
+            .on_click(cx.listener(move |this, _, window, _| {
+                if let Some(screen) = this.screens.get_mut(&at) {
+                    screen.scroll.scroll_to_bottom();
+                    screen.ending = true;
+                }
+                window.refresh();
+            })),
+    )
 }
