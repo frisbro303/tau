@@ -21,7 +21,7 @@ use gpui::{
     MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, div, point, prelude::*, px, relative,
 };
 
-use tau_protocol::{Color, Look, Mark, MarkStyle};
+use tau_protocol::{Color, Mark};
 
 use crate::theme::theme;
 

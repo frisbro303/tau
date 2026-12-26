@@ -1,3 +1,5 @@
+use tau_protocol::{Look, MarkStyle};
+
 use super::*;
 
 #[test]
