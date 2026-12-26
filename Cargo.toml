@@ -34,9 +34,10 @@ tau-typeset = { path = "crates/typeset" }
 futures = "0.3"
 # Images the model looks at, as the APIs take them.
 base64 = "0.22"
-# Shaders compile at launch: building them needs the Metal toolchain.
+# Shaders compile at launch: building them needs the Metal toolchain. Without font-kit, the
+# platform has no fonts on macOS, and draws no text at all.
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 libc = "0.2"
 # The computer's time zone, by name.
 jiff = "0.2"
