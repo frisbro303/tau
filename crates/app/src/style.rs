@@ -1,6 +1,6 @@
 use gpui::{
-    AbsoluteLength, BoxShadow, CursorStyle, DefiniteLength, FontStyle, FontWeight, Hsla, Styled, TextAlign as GpuiAlign, TextOverflow, WhiteSpace,
-    linear_color_stop, linear_gradient, point, px, relative,
+    AbsoluteLength, BoxShadow, CursorStyle, DefiniteLength, FontStyle, FontWeight, Hsla, StyleRefinement, Styled, TextAlign as GpuiAlign, TextOverflow,
+    WhiteSpace, linear_color_stop, linear_gradient, point, px, relative,
 };
 use tau_protocol::{Align, Background, Cursor, Direction, Display, Font, Justify, Length, Overflow, Paint, Position, REFERENCE, Sides, Style, TextAlign};
 
@@ -49,7 +49,24 @@ fn sides<T>(sides: &Sides, to: impl Fn(Length) -> T) -> [Option<T>; 4] {
     [sides.top.map(&to), sides.right.map(&to), sides.bottom.map(&to), sides.left.map(&to)]
 }
 
-pub fn styled<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
+pub fn styled<E: Styled>(e: E, s: &Style, theme: &Theme) -> E {
+    let mut e = text(look(flex(e, s), s, theme), s, theme);
+    sized(e.style(), s);
+    framed(e.style(), s, theme);
+    e
+}
+
+macro_rules! edges {
+    ($edges:expr, $sides:expr, $to:expr) => {
+        let [top, right, bottom, left] = sides($sides, $to);
+        $edges.top = top.or($edges.top.take());
+        $edges.right = right.or($edges.right.take());
+        $edges.bottom = bottom.or($edges.bottom.take());
+        $edges.left = left.or($edges.left.take());
+    };
+}
+
+fn flex<E: Styled>(mut e: E, s: &Style) -> E {
     if let Some(display) = s.display {
         e = match display {
             Display::Flex => e.flex(),
@@ -117,74 +134,75 @@ pub fn styled<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
             Overflow::Hidden | Overflow::Scroll => e.overflow_y_hidden(),
         };
     }
-    {
-        let r = e.style();
-        let [top, right, bottom, left] = sides(&s.padding, definite);
-        (r.padding.top, r.padding.right, r.padding.bottom, r.padding.left) =
-            (top.or(r.padding.top), right.or(r.padding.right), bottom.or(r.padding.bottom), left.or(r.padding.left));
-        let [top, right, bottom, left] = sides(&s.margin, length);
-        (r.margin.top, r.margin.right, r.margin.bottom, r.margin.left) =
-            (top.or(r.margin.top), right.or(r.margin.right), bottom.or(r.margin.bottom), left.or(r.margin.left));
-        let [top, right, bottom, left] = sides(&s.inset, length);
-        (r.inset.top, r.inset.right, r.inset.bottom, r.inset.left) =
-            (top.or(r.inset.top), right.or(r.inset.right), bottom.or(r.inset.bottom), left.or(r.inset.left));
-        if let Some(width) = s.width {
-            r.size.width = Some(length(width));
-        }
-        if let Some(height) = s.height {
-            r.size.height = Some(length(height));
-        }
-        if let Some(width) = s.min_width {
-            r.min_size.width = Some(length(width));
-        }
-        if let Some(height) = s.min_height {
-            r.min_size.height = Some(length(height));
-        }
-        if let Some(width) = s.max_width {
-            r.max_size.width = Some(length(width));
-        }
-        if let Some(height) = s.max_height {
-            r.max_size.height = Some(length(height));
-        }
-        if let Some(grow) = s.grow {
-            r.flex_grow = Some(grow);
-        }
-        if let Some(shrink) = s.shrink {
-            r.flex_shrink = Some(shrink);
-        }
-        if let Some(basis) = s.basis {
-            r.flex_basis = Some(length(basis));
-        }
-        if let Some(aspect) = s.aspect {
-            r.aspect_ratio = Some(aspect);
-        }
-        if let Some(border) = &s.border {
-            let [top, right, bottom, left] = sides(&border.width, absolute);
-            (r.border_widths.top, r.border_widths.right, r.border_widths.bottom, r.border_widths.left) = (top, right, bottom, left);
-            r.border_color = Some(paint(border.color, theme));
-            if border.dashed {
-                r.border_style = Some(gpui::BorderStyle::Dashed);
-            }
-        }
-        if let Some(radius) = s.radius {
-            let corner = |rem: f32| Some(AbsoluteLength::from(px(rem * reference())));
-            (r.corner_radii.top_left, r.corner_radii.top_right, r.corner_radii.bottom_right, r.corner_radii.bottom_left) =
-                (corner(radius.top_left), corner(radius.top_right), corner(radius.bottom_right), corner(radius.bottom_left));
-        }
-        if !s.shadows.is_empty() {
-            let shadow = |shadow: &tau_protocol::Shadow| BoxShadow {
-                color: paint(shadow.color, theme),
-                offset: point(px(pixels(shadow.x, 0.).unwrap_or_default()), px(pixels(shadow.y, 0.).unwrap_or_default())),
-                blur_radius: px(pixels(shadow.blur, 0.).unwrap_or_default()),
-                spread_radius: px(pixels(shadow.spread, 0.).unwrap_or_default()),
-                inset: false,
-            };
-            r.box_shadow = Some(s.shadows.iter().map(shadow).collect());
-        }
-        if let Some(opacity) = s.opacity {
-            r.opacity = Some(opacity);
+    e
+}
+
+fn sized(r: &mut StyleRefinement, s: &Style) {
+    edges!(r.padding, &s.padding, definite);
+    edges!(r.margin, &s.margin, length);
+    edges!(r.inset, &s.inset, length);
+    if let Some(width) = s.width {
+        r.size.width = Some(length(width));
+    }
+    if let Some(height) = s.height {
+        r.size.height = Some(length(height));
+    }
+    if let Some(width) = s.min_width {
+        r.min_size.width = Some(length(width));
+    }
+    if let Some(height) = s.min_height {
+        r.min_size.height = Some(length(height));
+    }
+    if let Some(width) = s.max_width {
+        r.max_size.width = Some(length(width));
+    }
+    if let Some(height) = s.max_height {
+        r.max_size.height = Some(length(height));
+    }
+    if let Some(grow) = s.grow {
+        r.flex_grow = Some(grow);
+    }
+    if let Some(shrink) = s.shrink {
+        r.flex_shrink = Some(shrink);
+    }
+    if let Some(basis) = s.basis {
+        r.flex_basis = Some(length(basis));
+    }
+    if let Some(aspect) = s.aspect {
+        r.aspect_ratio = Some(aspect);
+    }
+}
+
+fn framed(r: &mut StyleRefinement, s: &Style, theme: &Theme) {
+    if let Some(border) = &s.border {
+        let [top, right, bottom, left] = sides(&border.width, absolute);
+        (r.border_widths.top, r.border_widths.right, r.border_widths.bottom, r.border_widths.left) = (top, right, bottom, left);
+        r.border_color = Some(paint(border.color, theme));
+        if border.dashed {
+            r.border_style = Some(gpui::BorderStyle::Dashed);
         }
     }
+    if let Some(radius) = s.radius {
+        let corner = |rem: f32| Some(AbsoluteLength::from(px(rem * reference())));
+        (r.corner_radii.top_left, r.corner_radii.top_right, r.corner_radii.bottom_right, r.corner_radii.bottom_left) =
+            (corner(radius.top_left), corner(radius.top_right), corner(radius.bottom_right), corner(radius.bottom_left));
+    }
+    if !s.shadows.is_empty() {
+        let shadow = |shadow: &tau_protocol::Shadow| BoxShadow {
+            color: paint(shadow.color, theme),
+            offset: point(px(pixels(shadow.x, 0.).unwrap_or_default()), px(pixels(shadow.y, 0.).unwrap_or_default())),
+            blur_radius: px(pixels(shadow.blur, 0.).unwrap_or_default()),
+            spread_radius: px(pixels(shadow.spread, 0.).unwrap_or_default()),
+            inset: false,
+        };
+        r.box_shadow = Some(s.shadows.iter().map(shadow).collect());
+    }
+    if let Some(opacity) = s.opacity {
+        r.opacity = Some(opacity);
+    }
+}
+
+fn look<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
     if let Some(background) = s.background {
         e = match background {
             Background::Paint(fill) => e.bg(paint(fill, theme)),
@@ -205,6 +223,10 @@ pub fn styled<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
             Cursor::NotAllowed => CursorStyle::OperationNotAllowed,
         });
     }
+    e
+}
+
+fn text<E: Styled>(mut e: E, s: &Style, theme: &Theme) -> E {
     if let Some(color) = s.color {
         e = e.text_color(paint(color, theme));
     }
