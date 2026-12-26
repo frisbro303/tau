@@ -1,10 +1,9 @@
 mod find;
-mod opening;
 mod writing;
 
 use serde_json::{Value, json};
 use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Entry, Flags, Key, Manifest, Mark, Message, Msg, Node, Skill, To, Tool, View, When, div, text};
+use tau_protocol::{Cmd, Color, Flags, Key, Manifest, Mark, Message, Msg, Node, Skill, To, Tool, View, When, div, text};
 use tau_sdk::App;
 
 const TEXT: &str = "text";
@@ -22,7 +21,6 @@ pub struct Editor {
     version: u64,
     failed: Option<String>,
     looking: bool,
-    opening: Option<opening::Opening>,
     seek: Option<find::Seek>,
     marked: Vec<Mark>,
     at: Option<(usize, usize)>,
@@ -42,9 +40,8 @@ impl App for Editor {
                 "required": ["path"],
             }),
         };
-        let command = Entry { id: "open".into(), name: "Open a file".into(), about: "in the editor".into(), keys: Some("cmd-o".into()), ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
-        Manifest { commands: vec![command], tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
+        Manifest { tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -55,7 +52,7 @@ impl App for Editor {
         if let Some(path) = saved["path"].as_str().or(flags.props["path"].as_str()) {
             editor.open(path.to_string(), &mut out);
         } else {
-            editor.opening = Some(opening::Opening::start(None, &mut out));
+            out.push(Cmd::Send { to: To::Owner, body: Message::Close });
         }
         (editor, out)
     }
@@ -102,35 +99,6 @@ impl App for Editor {
                 Key::Escape => self.close_seek(&mut out),
                 Key::Down => self.next(true, &mut out),
                 Key::Up => self.next(false, &mut out),
-                _ => {}
-            },
-            Msg::Typed { field, text } if field == opening::FIELD => {
-                if let Some(opening) = &mut self.opening {
-                    opening.typed(text, &mut out);
-                }
-            }
-            Msg::Listed { path, files } => {
-                if let Some(opening) = &mut self.opening {
-                    opening.listed(path, files);
-                }
-            }
-            Msg::Entered { field, text, .. } if field == opening::FIELD => {
-                if let Some(path) = self.opening.as_mut().and_then(|opening| opening.entered(text, &mut out)) {
-                    self.opening = None;
-                    self.open(path, &mut out);
-                    out.push(Cmd::FocusField(TEXT.into()));
-                }
-            }
-            Msg::Key { field: Some(field), key } if field == opening::FIELD => match (key, &mut self.opening) {
-                (Key::Up, Some(opening)) => opening.step(-1),
-                (Key::Down, Some(opening)) => opening.step(1),
-                (Key::Tab, Some(opening)) => opening.complete(&mut out),
-                (Key::Escape, _) => {
-                    self.opening = None;
-                    if self.path.is_none() {
-                        out.push(Cmd::Send { to: To::Owner, body: Message::Close });
-                    }
-                }
                 _ => {}
             },
             Msg::Read { path, text } if Some(&path) == self.path.as_ref() => self.read(text, &mut out),
@@ -393,10 +361,9 @@ impl Editor {
             .child(state.grow())
             .child(text(format!("{line}:{column}")).color(Color::Dim));
         let writing = div().grow().child(editor).child(bar);
-        match (&self.opening, &self.seek) {
-            (Some(opening), _) => writing.child(opening.view()).into(),
-            (None, Some(seek)) => writing.child(seek.view(&self.found())).into(),
-            (None, None) => writing.into(),
+        match &self.seek {
+            Some(seek) => writing.child(seek.view(&self.found())).into(),
+            None => writing.into(),
         }
     }
 }
@@ -445,25 +412,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_is_opened_from_its_path() {
-        let (mut editor, out) = Editor::init(Flags { props: json!({ "command": "open" }), ..Flags::default() });
-        assert!(out.contains(&Cmd::List("~/".into())) && out.contains(&Cmd::FocusField(opening::FIELD.into())));
-        let file = |name: &str, folder: bool| tau_protocol::File { name: name.into(), folder, modified: 0 };
-        editor.update(Msg::Listed { path: "~/".into(), files: Ok(vec![file(".hidden", true), file("Notes", true), file("notes.typ", false)]) }, 0);
-        let listed = editor.update(Msg::Typed { field: opening::FIELD.into(), text: "~/no".into() }, 0);
-        assert!(!listed.iter().any(|cmd| matches!(cmd, Cmd::List(_))), "the folder's known");
-        let filled = editor.update(Msg::Key { field: Some(opening::FIELD.into()), key: Key::Tab }, 0);
-        assert!(filled.contains(&Cmd::SetField { id: opening::FIELD.into(), text: "~/Notes/".into() }) && filled.contains(&Cmd::List("~/Notes/".into())));
-        editor.update(Msg::Typed { field: opening::FIELD.into(), text: "~/no".into() }, 0);
-        editor.update(Msg::Key { field: Some(opening::FIELD.into()), key: Key::Down }, 0);
-        let opened = editor.update(Msg::Entered { field: opening::FIELD.into(), text: "~/no".into(), when: tau_protocol::When::Now }, 0);
-        assert!(opened.contains(&Cmd::Read("~/notes.typ".into())) && editor.opening.is_none());
-        let (mut fresh, _) = Editor::init(Flags::default());
-        let made = fresh.update(Msg::Entered { field: opening::FIELD.into(), text: "/tmp/new.typ".into(), when: tau_protocol::When::Now }, 0);
-        assert!(made.contains(&Cmd::Read("/tmp/new.typ".into())), "a file that isn't there is made");
-        let (mut left, _) = Editor::init(Flags::default());
-        let closed = left.update(Msg::Key { field: Some(opening::FIELD.into()), key: Key::Escape }, 0);
-        assert!(closed.contains(&Cmd::Send { to: To::Owner, body: Message::Close }));
+    fn an_editor_without_a_file_closes() {
+        let (_, out) = Editor::init(Flags::default());
+        assert!(out.contains(&Cmd::Send { to: To::Owner, body: Message::Close }));
     }
 
     fn given(path: &str, text: &str) -> (Editor, Vec<Cmd>) {

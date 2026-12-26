@@ -72,7 +72,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | Core | |
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
-| `editor` | A plain text editor for Typst and code: monospaced, line numbers, the syntax coloured by its language, saved as you type and following changes on disk; ⌘O opens a file, ⌘F finds, ⌘L goes to a line. Where there's a language server (rust-analyzer, tinymist, clangd, pyright, …) it's kept in step with what you type: problems are underlined, with the message at the cursor, a word's hover shows as the mouse rests on it, and ⌘-click goes to its definition. The model opens files in it with `editor_open` |
+| `editor` | A plain text editor for Typst and code: monospaced, line numbers, the syntax coloured by its language, saved as you type and following changes on disk; ⌘F finds, ⌘L goes to a line. Where there's a language server (rust-analyzer, tinymist, clangd, pyright, …) it's kept in step with what you type: problems are underlined, with the message at the cursor, a word's hover shows as the mouse rests on it, and ⌘-click goes to its definition. Files open in it from the chat: the model opens them with `editor_open`, and a file a tool read or changed opens when pressed |
 
 ## Writing plugins
 
