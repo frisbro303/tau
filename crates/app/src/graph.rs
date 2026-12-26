@@ -222,7 +222,6 @@ pub fn sized<V: Host>(graph: &Graph, at: u64, theme: &Theme, cx: &mut Context<V>
 
 fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pixels>, hitbox: gpui::Hitbox, window: &mut Window, cx: &mut gpui::App) {
     let fit = fit(graph, bounds);
-    let zoom = crate::zoom::get();
     let selected = graph.selected.filter(|&i| i < graph.dots.len());
     if with(key, cx, |v| {
         follow(graph, &fit, bounds, selected, v);
@@ -230,28 +229,9 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
     }) {
         window.request_animation_frame();
     }
-    let (view_zoom, pan, hover) = with(key, cx, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
-    let focus = hover.or(selected);
-    let view = View { zoom: view_zoom, pan, hover, ..View::default() };
-    let s = fit.scale * view.zoom;
-    let near: BTreeSet<usize> = match focus.filter(|_| !graph.lines.is_empty()) {
-        Some(h) => graph
-            .lines
-            .iter()
-            .filter_map(|l| {
-                if l.from == h {
-                    Some(l.to)
-                } else if l.to == h {
-                    Some(l.from)
-                } else {
-                    None
-                }
-            })
-            .chain([h])
-            .collect(),
-        None => BTreeSet::new(),
-    };
-    let lit = |i: usize| near.is_empty() || near.contains(&i);
+    let (zoom, pan, hover) = with(key, cx, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
+    let view = View { zoom, pan, hover, ..View::default() };
+    let scene = Scene::new(graph, colors, &fit, view, selected);
     window.set_cursor_style(
         match hover.and_then(|h| graph.dots[h].press.as_ref()) {
             Some(_) => CursorStyle::PointingHand,
@@ -259,109 +239,144 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
         },
         &hitbox,
     );
-    let marked = graph.area.filter(|&i| i < graph.areas.len());
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        scene.shapes(window);
+        let placed = scene.labels(window);
+        paint_labels(placed, window, cx);
+    });
+    listen(graph, key, fit, hitbox, window);
+}
+
+/// A graph as it's painted this frame: where it's seen from, and what's picked out.
+struct Scene<'a> {
+    graph: &'a Graph,
+    colors: &'a Colors,
+    fit: &'a Fit,
+    view: View,
+    /// Pixels a unit of the graph's.
+    scale: f32,
+    zoom: f32,
+    hover: Option<usize>,
+    selected: Option<usize>,
+    /// The dot hovered, or else the one selected.
+    focus: Option<usize>,
+    /// The area marked.
+    marked: Option<usize>,
+    /// The focus and the dots a line joins it to: the rest are faint.
+    near: BTreeSet<usize>,
+}
+
+impl<'a> Scene<'a> {
+    fn new(graph: &'a Graph, colors: &'a Colors, fit: &'a Fit, view: View, selected: Option<usize>) -> Self {
+        let (hover, scale) = (view.hover, fit.scale * view.zoom);
+        let focus = hover.or(selected);
+        let near = match focus.filter(|_| !graph.lines.is_empty()) {
+            Some(h) => graph
+                .lines
+                .iter()
+                .filter_map(|l| match (l.from == h, l.to == h) {
+                    (true, _) => Some(l.to),
+                    (_, true) => Some(l.from),
+                    _ => None,
+                })
+                .chain([h])
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let marked = graph.area.filter(|&i| i < graph.areas.len());
+        Self { graph, colors, fit, view, scale, zoom: crate::zoom::get(), hover, selected, focus, marked, near }
+    }
+
+    fn lit(&self, i: usize) -> bool {
+        self.near.is_empty() || self.near.contains(&i)
+    }
+
+    fn area_size(&self, level: u8) -> f32 {
+        f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(level).min(2)]) * self.zoom
+    }
+
+    /// Areas, then lines, then dots over them.
+    fn shapes(&self, window: &mut Window) {
+        let (graph, colors, s) = (self.graph, self.colors, self.scale);
         for (i, (area, c)) in graph.areas.iter().zip(&colors.areas).enumerate() {
-            let (x, y) = fit.at(&view, area.x, area.y);
-            let dim = if near.is_empty() { 1. } else { 0.5 };
-            match Some(i) == marked {
+            let (x, y) = self.fit.at(&self.view, area.x, area.y);
+            let dim = if self.near.is_empty() { 1. } else { 0.5 };
+            match Some(i) == self.marked {
                 true => window.paint_quad(circle(x, y, area.r * s, faint(colors.accent, 0.08), 2., colors.accent)),
                 false => window.paint_quad(circle(x, y, area.r * s, faint(*c, 0.05 * dim), 1., faint(*c, 0.35 * dim))),
             }
         }
         for (line, c) in graph.lines.iter().zip(&colors.lines) {
             let (Some(a), Some(b)) = (graph.dots.get(line.from), graph.dots.get(line.to)) else { continue };
-            let touches = focus.is_some_and(|h| line.from == h || line.to == h);
-            let (c, width) = match (focus, touches) {
+            let touches = self.focus.is_some_and(|h| line.from == h || line.to == h);
+            let (c, width) = match (self.focus, touches) {
                 (None, _) => (faint(*c, 0.45), 1.),
                 (Some(_), true) => (colors.accent, 1.6),
                 (Some(_), false) => (faint(*c, 0.12), 1.),
             };
-            draw_line(window, &fit, &view, a, b, line, s, c, width);
+            draw_line(window, self.fit, &self.view, a, b, line, s, c, width);
         }
         for (i, (dot, c)) in graph.dots.iter().zip(&colors.dots).enumerate() {
-            let (x, y) = fit.at(&view, dot.x, dot.y);
+            let (x, y) = self.fit.at(&self.view, dot.x, dot.y);
             let r = (dot.r * s).max(2.5);
-            let by = if lit(i) { 1. } else { 0.2 };
-            let ring = if Some(i) == focus { 2.5 } else { 1.5 };
+            let by = if self.lit(i) { 1. } else { 0.2 };
+            let ring = if Some(i) == self.focus { 2.5 } else { 1.5 };
             match dot.hollow {
                 true => window.paint_quad(circle(x, y, r, faint(*c, 0.12 * by), ring, faint(*c, by))),
-                false => window.paint_quad(circle(x, y, r, faint(*c, by), if Some(i) == hover { 2. } else { 0. }, colors.text)),
+                false => window.paint_quad(circle(x, y, r, faint(*c, by), if Some(i) == self.hover { 2. } else { 0. }, colors.text)),
             }
-            if Some(i) == selected {
+            if Some(i) == self.selected {
                 window.paint_quad(circle(x, y, r + 5., faint(colors.accent, 0.), 2., colors.accent));
             }
         }
+    }
+
+    /// The labels, most wanted first, so that one placed later gives way to them: the
+    /// focus's name, the marked area's, the areas in the frame, and the dots named.
+    fn labels(&self, window: &mut Window) -> Vec<Placed> {
+        let (graph, colors, s) = (self.graph, self.colors, self.scale);
+        let mut placed: Vec<Placed> = vec![];
+        let mut label = |text: &str, at, size, color, window: &mut Window| {
+            place(Label { text: text.to_string().into(), at, size, color, behind: Some(colors.behind) }, &colors.ui, &mut placed, window)
+        };
+        if let Some(dot) = self.focus.map(|i| &graph.dots[i]).filter(|dot| !dot.name.is_empty()) {
+            let (x, y) = self.fit.at(&self.view, dot.x, dot.y);
+            let size = f32::from(tau_protocol::size::BODY) * self.zoom;
+            label(&dot.name, (x, y - (dot.r * s).max(2.5) - size), size, colors.text, window);
+        }
+        if let Some(i) = self.marked {
+            let area = &graph.areas[i];
+            let (x, y) = self.fit.at(&self.view, area.x, area.y);
+            let (r, size) = (area.r * s, self.area_size(area.level));
+            let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
+            label(&area.name, at, size.max(f32::from(tau_protocol::size::BODY) * self.zoom), colors.text, window);
+        }
         let frame = graph.frame.filter(|&i| i < graph.areas.len());
         let up = parents(graph);
-        let mut placed: Vec<Placed> = vec![];
-        if let Some(dot) = focus.map(|i| &graph.dots[i]).filter(|dot| !dot.name.is_empty()) {
-            let (x, y) = fit.at(&view, dot.x, dot.y);
-            let r = (dot.r * s).max(2.5);
-            let size = f32::from(tau_protocol::size::BODY) * zoom;
-            place(
-                Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.text, behind: Some(colors.behind) },
-                &colors.ui,
-                &mut placed,
-                window,
-            );
-        }
-        if let Some(i) = marked {
-            let area = &graph.areas[i];
-            let (x, y) = fit.at(&view, area.x, area.y);
-            let r = area.r * s;
-            let size = f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(area.level).min(2)]) * zoom;
-            let at = if r < size * 2.5 { (x, y - r - size) } else { (x, y - r + size * 1.2) };
-            place(
-                Label {
-                    text: area.name.clone().into(),
-                    at,
-                    size: size.max(f32::from(tau_protocol::size::BODY) * zoom),
-                    color: colors.text,
-                    behind: Some(colors.behind),
-                },
-                &colors.ui,
-                &mut placed,
-                window,
-            );
-        }
-        let mut level: Vec<usize> = (0..graph.areas.len()).filter(|&i| Some(i) != marked && up[i] == frame).collect();
+        let mut level: Vec<usize> = (0..graph.areas.len()).filter(|&i| Some(i) != self.marked && up[i] == frame).collect();
         level.sort_by(|&a, &b| graph.areas[b].r.total_cmp(&graph.areas[a].r));
         for i in level {
             let (area, c) = (&graph.areas[i], colors.areas[i]);
-            let (x, y) = fit.at(&view, area.x, area.y);
-            let r = area.r * s;
-            let size = f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(area.level).min(2)]) * zoom;
+            let (x, y) = self.fit.at(&self.view, area.x, area.y);
+            let (r, size) = (area.r * s, self.area_size(area.level));
             if r < size * 2.5 {
                 continue;
             }
             let c = if area.level == 0 { colors.text } else { faint(c, 0.9) };
-            let c = if near.is_empty() { c } else { faint(c, 0.5) };
-            place(
-                Label { text: area.name.clone().into(), at: (x, y - r + size * 1.2), size, color: c, behind: Some(colors.behind) },
-                &colors.ui,
-                &mut placed,
-                window,
-            );
+            let c = if self.near.is_empty() { c } else { faint(c, 0.5) };
+            label(&area.name, (x, y - r + size * 1.2), size, c, window);
         }
         for (i, dot) in graph.dots.iter().enumerate() {
-            let shown = Some(i) == hover || Some(i) == selected || near.contains(&i) || (focus.is_none() && dot.named);
-            if !shown || dot.name.is_empty() || Some(i) == focus {
+            let shown = Some(i) == self.hover || Some(i) == self.selected || self.near.contains(&i) || (self.focus.is_none() && dot.named);
+            if !shown || dot.name.is_empty() || Some(i) == self.focus {
                 continue;
             }
-            let (x, y) = fit.at(&view, dot.x, dot.y);
-            let r = (dot.r * s).max(2.5);
-            let size = f32::from(tau_protocol::size::SMALL) * zoom;
-            place(
-                Label { text: dot.name.clone().into(), at: (x, y - r - size), size, color: colors.muted, behind: Some(colors.behind) },
-                &colors.ui,
-                &mut placed,
-                window,
-            );
+            let (x, y) = self.fit.at(&self.view, dot.x, dot.y);
+            let size = f32::from(tau_protocol::size::SMALL) * self.zoom;
+            label(&dot.name, (x, y - (dot.r * s).max(2.5) - size), size, colors.muted, window);
         }
-        paint_labels(placed, window, cx);
-    });
-    listen(graph, key, fit, hitbox, window);
+        placed
+    }
 }
 
 fn follow(graph: &Graph, fit: &Fit, bounds: Bounds<Pixels>, selected: Option<usize>, v: &mut View) {
