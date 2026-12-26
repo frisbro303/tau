@@ -17,8 +17,8 @@ mod tests;
 use std::ops::Range;
 
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Window, actions, div, point, prelude::*, px,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, Window, actions, div, point, prelude::*, px,
 };
 
 use crate::theme::theme;

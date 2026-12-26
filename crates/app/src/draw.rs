@@ -38,7 +38,8 @@ pub fn rich(rich: &Rich, id: u64, theme: &Theme, press: Press) -> AnyElement {
         }
     }
     let styled = StyledText::new(text).with_highlights(highlights).with_font_family_overrides(fonts);
-    let shown = if pressed.is_empty() {
+
+    if pressed.is_empty() {
         styled.into_any_element()
     } else {
         let ranges = pressed.iter().map(|(range, _)| range.clone()).collect();
@@ -48,8 +49,7 @@ pub fn rich(rich: &Rich, id: u64, theme: &Theme, press: Press) -> AnyElement {
                 press(pressed[i].1.clone(), window, cx)
             })
             .into_any_element()
-    };
-    shown
+    }
 }
 
 fn highlight(span: &Span, theme: &Theme) -> HighlightStyle {
@@ -143,10 +143,10 @@ impl Painting {
                         window.paint_quad(boxed(bounds, r * scale, fill.map(color), *stroke, scale, &self.theme));
                     }
                     Shape::Path { segments, closed, fill, stroke } => {
-                        if let Some(fill) = fill {
-                            if let Some(path) = traced(PathBuilder::fill(), segments, *closed, &at) {
-                                window.paint_path(path, color(*fill));
-                            }
+                        if let Some(fill) = fill
+                            && let Some(path) = traced(PathBuilder::fill(), segments, *closed, &at)
+                        {
+                            window.paint_path(path, color(*fill));
                         }
                         if let Some(stroke) = stroke {
                             let width = px(stroke.width * scale);

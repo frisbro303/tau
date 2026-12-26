@@ -102,10 +102,9 @@ impl TextField {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some((got, total)) = progress_rx.next().await {
-                let shown = if total > 0 {
-                    format!("fetching the speech model: {}%", got * 100 / total)
-                } else {
-                    format!("fetching the speech model: {} MB", got >> 20)
+                let shown = match (got * 100).checked_div(total) {
+                    Some(percent) => format!("fetching the speech model: {percent}%"),
+                    None => format!("fetching the speech model: {} MB", got >> 20),
                 };
                 if this
                     .update(cx, |f, cx| {

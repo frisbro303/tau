@@ -495,10 +495,10 @@ mod tests {
     fn a_word_in_linked_code_is_found_with_its_line_and_column() {
         let glyphs: Vec<Glyph> = "    let foo = 1;".chars().enumerate().map(|(i, c)| g(10. + i as f32 * 8., 1, &c.to_string())).collect();
         let link = Link { x: 10., y: 20., w: 200., h: 20., url: "tau-code:42:/p/a.rs".into() };
-        let (target, (x, _, w, _)) = code_word(&glyphs, &[link.clone()], point(10. + 9.5 * 8., 25.)).unwrap();
+        let (target, (x, _, w, _)) = code_word(&glyphs, std::slice::from_ref(&link), point(10. + 9.5 * 8., 25.)).unwrap();
         assert_eq!((target.line, target.path.as_str(), target.column, target.word.as_str()), (42, "/p/a.rs", 8, "foo"));
         assert_eq!((x, w), (10. + 8. * 8., 24.));
-        assert!(code_word(&glyphs, &[link.clone()], point(10. + 12.5 * 8., 25.)).is_none(), "not on a word");
+        assert!(code_word(&glyphs, std::slice::from_ref(&link), point(10. + 12.5 * 8., 25.)).is_none(), "not on a word");
         assert!(code_word(&glyphs, &[Link { url: "https://x".into(), ..link.clone() }], point(10. + 9.5 * 8., 25.)).is_none());
         let (target, _) = code_word(&glyphs, &[Link { url: "tau-word:rust".into(), ..link }], point(10. + 9.5 * 8., 25.)).unwrap();
         assert_eq!((target.word.as_str(), target.lang.as_deref()), ("foo", Some("rust")));

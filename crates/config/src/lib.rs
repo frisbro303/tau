@@ -68,7 +68,7 @@ pub fn settings() -> Settings {
     let raw = raw();
     Settings {
         zoom: raw.get("zoom").and_then(Value::as_f64).map(|zoom| zoom as f32),
-        providers: raw.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| read(entry)).collect(),
+        providers: raw.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(read).collect(),
         remote: raw.get("remote").and_then(read::<Remote>).filter(|remote| !remote.ssh.trim().is_empty()),
         dictation: raw.get("dictation").and_then(read).unwrap_or_default(),
     }

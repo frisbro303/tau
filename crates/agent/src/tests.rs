@@ -18,8 +18,7 @@ fn stand_in(rounds: Vec<Vec<&'static str>>) -> (String, std::thread::JoinHandle<
                 got += stream.read(&mut request[got..]).unwrap();
                 let text = String::from_utf8_lossy(&request[..got]);
                 if let Some(end) = text.find("\r\n\r\n") {
-                    let length =
-                        text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap()));
+                    let length = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap()));
                     if got >= end + 4 + length.unwrap_or(0) {
                         break end + 4;
                     }
@@ -27,8 +26,7 @@ fn stand_in(rounds: Vec<Vec<&'static str>>) -> (String, std::thread::JoinHandle<
             };
             bodies.push(serde_json::from_slice(&request[body_at..got]).unwrap());
             let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len())
-                .unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
         bodies
     });
