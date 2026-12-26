@@ -77,7 +77,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let shown = crate::draw::rich(rich, place.pressed(), theme, presser(place.at, cx));
             crate::style::styled(placed(gpui::div(), &rich.style, place.in_row), &rich.style, theme).child(shown).into_any_element()
         }
-        Node::Image(image) => crate::style::styled(placed(crate::draw::image(image), &image.style, place.in_row), &image.style, theme).into_any_element(),
+        Node::Image(image) => crate::style::styled(placed(crate::draw::image(image, cx), &image.style, place.in_row), &image.style, theme).into_any_element(),
         Node::Canvas(canvas) => draw_canvas(host, canvas, place, theme, cx),
         Node::Clock { since } => gpui::div().child(elapsed(now().saturating_sub(*since), false)).into_any_element(),
         Node::Typst { source, whole: false } => {

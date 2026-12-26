@@ -2,8 +2,6 @@
 //! of what's in it that shows. Drag the thumb to scroll; click the track to go there.
 //! Not shown when everything fits.
 
-use std::cell::Cell;
-
 use gpui::{
     Bounds, CursorStyle, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Styled, canvas,
     point, px, quad, size,
@@ -11,11 +9,12 @@ use gpui::{
 
 const WIDTH: f32 = 10.;
 
-thread_local! {
-    /// While a thumb's dragged: where the mouse went down, and where the content was then.
-    /// The canvas is made anew each frame; this outlasts it.
-    static DRAGGING: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
-}
+/// While a thumb's dragged: where the mouse went down, and where the content was then.
+/// The canvas is made anew each frame; this outlasts it.
+#[derive(Default)]
+struct Dragging(Option<(f32, f32)>);
+
+impl gpui::Global for Dragging {}
 const MIN_THUMB: f32 = 24.;
 
 /// Where the thumb is, and how far it can go: in the track's pixels.
@@ -75,27 +74,27 @@ pub fn scrollbar(handle: &ScrollHandle, color: Hsla) -> impl IntoElement {
                         let y = f32::from(e.position.y - g.track.top()) - f32::from(g.thumb.size.height) / 2.;
                         let offset = (y / g.travel.max(1.)) * g.scroll;
                         to(offset);
-                        DRAGGING.set(Some((f32::from(e.position.y), offset.clamp(0., g.scroll))));
+                        cx.set_global(Dragging(Some((f32::from(e.position.y), offset.clamp(0., g.scroll)))));
                     } else {
-                        DRAGGING.set(Some((f32::from(e.position.y), now)));
+                        cx.set_global(Dragging(Some((f32::from(e.position.y), now))));
                     }
                     cx.stop_propagation();
                     window.refresh();
                 });
             }
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                let Some((from, start)) = DRAGGING.get() else { return };
+                let Some((from, start)) = cx.try_global::<Dragging>().and_then(|d| d.0) else { return };
                 if e.pressed_button != Some(MouseButton::Left) {
-                    return DRAGGING.set(None);
+                    return cx.set_global(Dragging(None));
                 }
                 let moved = f32::from(e.position.y) - from;
                 to(start + moved / g.travel.max(1.) * g.scroll);
                 window.refresh();
             });
-            window.on_mouse_event(|_: &MouseUpEvent, _, _, _| DRAGGING.set(None));
+            window.on_mouse_event(|_: &MouseUpEvent, _, _, cx| cx.set_global(Dragging(None)));
         },
     )
     .absolute()

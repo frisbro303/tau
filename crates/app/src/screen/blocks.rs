@@ -70,7 +70,7 @@ impl Tau {
             scroll.scroll_to_bottom();
             screen.pinned = pending;
         }
-        let copied = crate::pick::notice().map(|what| copied(what, &theme));
+        let copied = crate::pick::notice(cx).map(|what| copied(what, &theme));
         let below = scroll.max_offset().y - from;
         let down = (view > px(0.) && below > view / 2.).then(|| down(at, growing, &theme, cx));
         let column = screen.transcript.column(items, &scroll);

@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
@@ -43,12 +42,13 @@ impl Default for View {
     }
 }
 
-thread_local! {
-    static VIEWS: RefCell<HashMap<(u64, String), View>> = RefCell::new(HashMap::new());
-}
+#[derive(Default)]
+struct Views(HashMap<(u64, String), View>);
 
-fn with<R>(key: &(u64, String), f: impl FnOnce(&mut View) -> R) -> R {
-    VIEWS.with(|v| f(v.borrow_mut().entry(key.clone()).or_default()))
+impl gpui::Global for Views {}
+
+fn with<R>(key: &(u64, String), cx: &mut gpui::App, f: impl FnOnce(&mut View) -> R) -> R {
+    f(cx.default_global::<Views>().0.entry(key.clone()).or_default())
 }
 
 fn xy(p: Point<Pixels>) -> (f32, f32) {
@@ -187,7 +187,7 @@ pub fn draw<V: Host>(graph: &Graph, at: u64, theme: &Theme, cx: &mut Context<V>)
     let clicked = {
         let key = key.clone();
         cx.listener(move |this: &mut V, _: &gpui::ClickEvent, window, cx| {
-            let press = with(&key, |v| if v.dragged { None } else { v.hover });
+            let press = with(&key, cx, |v| if v.dragged { None } else { v.hover });
             if let Some(press) = press.and_then(|i| presses.get(i).cloned().flatten()) {
                 this.press(at, press, window, cx);
             }
@@ -224,13 +224,13 @@ fn paint(graph: &Graph, key: &(u64, String), colors: &Colors, bounds: Bounds<Pix
     let fit = fit(graph, bounds);
     let zoom = crate::zoom::get();
     let selected = graph.selected.filter(|&i| i < graph.dots.len());
-    if with(key, |v| {
+    if with(key, cx, |v| {
         follow(graph, &fit, bounds, selected, v);
         glide(&fit, v)
     }) {
         window.request_animation_frame();
     }
-    let (view_zoom, pan, hover) = with(key, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
+    let (view_zoom, pan, hover) = with(key, cx, |v| (v.zoom, v.pan, v.hover.filter(|&i| i < graph.dots.len())));
     let focus = hover.or(selected);
     let view = View { zoom: view_zoom, pan, hover, ..View::default() };
     let s = fit.scale * view.zoom;
@@ -462,12 +462,12 @@ fn draw_line(window: &mut Window, fit: &Fit, view: &View, a: &Dot, b: &Dot, line
 fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, window: &mut Window) {
     {
         let (key, hitbox) = (key.clone(), hitbox.clone());
-        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !hitbox.is_hovered(window) {
                 return;
             }
             let at = xy(e.position);
-            with(&key, |v| {
+            with(&key, cx, |v| {
                 v.down = Some(at);
                 v.last = at;
                 v.dragged = false;
@@ -476,12 +476,12 @@ fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, wi
     }
     {
         let (key, hitbox, graph) = (key.clone(), hitbox.clone(), graph.clone());
-        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
             let at = xy(e.position);
-            let changed = with(&key, |v| {
+            let changed = with(&key, cx, |v| {
                 if let (Some(down), Some(MouseButton::Left)) = (v.down, e.pressed_button) {
                     v.goal = None;
                     v.pan = (v.pan.0 + at.0 - v.last.0, v.pan.1 + at.1 - v.last.1);
@@ -499,21 +499,21 @@ fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, wi
     }
     {
         let key = key.clone();
-        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                with(&key, |v| v.down = None);
+                with(&key, cx, |v| v.down = None);
             }
         });
     }
     {
         let key = key.clone();
-        window.on_mouse_event(move |e: &ScrollEvent, phase, window, _| {
+        window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
             }
             let dy = f32::from(e.delta.pixel_delta(gpui::px(16.)).y);
             let at = xy(e.position);
-            with(&key, |v| {
+            with(&key, cx, |v| {
                 v.goal = None;
                 let s = fit.scale * v.zoom;
                 let world = ((at.0 - fit.center.0 - v.pan.0) / s, (at.1 - fit.center.1 - v.pan.1) / s);

@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -73,11 +72,12 @@ pub fn family(font: &Font, theme: &Theme) -> SharedString {
     }
 }
 
-thread_local! {
-    static DECODED: RefCell<HashMap<String, Arc<gpui::Image>>> = RefCell::new(HashMap::new());
-}
+#[derive(Default)]
+struct Decoded(HashMap<String, Arc<gpui::Image>>);
 
-pub fn image(image: &Image) -> gpui::Img {
+impl gpui::Global for Decoded {}
+
+pub fn image(image: &Image, cx: &mut App) -> gpui::Img {
     let fit = match image.fit {
         Fit::Contain => ObjectFit::Contain,
         Fit::Cover => ObjectFit::Cover,
@@ -87,32 +87,31 @@ pub fn image(image: &Image) -> gpui::Img {
     };
     let shown = match &image.source {
         Source::Path(path) => img(tau_config::home(path)),
-        Source::Bytes { format, base64 } => img(decoded(*format, base64)),
+        Source::Bytes { format, base64 } => img(decoded(*format, base64, cx)),
     };
     shown.object_fit(fit)
 }
 
-fn decoded(format: Format, base64: &str) -> Arc<gpui::Image> {
-    DECODED.with_borrow_mut(|decoded| {
-        if let Some(image) = decoded.get(base64) {
-            return image.clone();
-        }
-        if decoded.len() >= 64 {
-            decoded.clear();
-        }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(base64.trim()).unwrap_or_default();
-        let format = match format {
-            Format::Png => ImageFormat::Png,
-            Format::Jpeg => ImageFormat::Jpeg,
-            Format::Webp => ImageFormat::Webp,
-            Format::Gif => ImageFormat::Gif,
-            Format::Svg => ImageFormat::Svg,
-            Format::Bmp => ImageFormat::Bmp,
-        };
-        let image = Arc::new(gpui::Image::from_bytes(format, bytes));
-        decoded.insert(base64.to_string(), image.clone());
-        image
-    })
+fn decoded(format: Format, base64: &str, cx: &mut App) -> Arc<gpui::Image> {
+    let decoded = &mut cx.default_global::<Decoded>().0;
+    if let Some(image) = decoded.get(base64) {
+        return image.clone();
+    }
+    if decoded.len() >= 64 {
+        decoded.clear();
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(base64.trim()).unwrap_or_default();
+    let format = match format {
+        Format::Png => ImageFormat::Png,
+        Format::Jpeg => ImageFormat::Jpeg,
+        Format::Webp => ImageFormat::Webp,
+        Format::Gif => ImageFormat::Gif,
+        Format::Svg => ImageFormat::Svg,
+        Format::Bmp => ImageFormat::Bmp,
+    };
+    let image = Arc::new(gpui::Image::from_bytes(format, bytes));
+    decoded.insert(base64.to_string(), image.clone());
+    image
 }
 
 struct Painting {

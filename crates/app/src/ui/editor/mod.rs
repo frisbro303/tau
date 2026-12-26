@@ -450,7 +450,7 @@ impl Editor {
         let at = range.start + text.len();
         (self.selected, self.reversed, self.marked, self.goal, self.reveal) = (at..at, false, None, None, true);
         cx.emit(EditorEvent::Edited { from: range.start, to: range.end, text: text.to_string() });
-        crate::hover::clear();
+        crate::hover::clear(cx);
         self.told(cx);
     }
 

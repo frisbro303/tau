@@ -226,7 +226,7 @@ impl Tau {
             }
         })
         .detach();
-        cx.intercept_keystrokes(|_, _, _| crate::pick::keyed()).detach();
+        cx.intercept_keystrokes(|_, _, cx| crate::pick::keyed(cx)).detach();
         Self { tree, screens: HashMap::new(), settling: Default::default(), switching: false, watching: false }
     }
 
@@ -263,19 +263,22 @@ impl Tau {
     /// with shift held.
     fn show(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
         // A selection is this one's blocks, no one else's.
-        crate::pick::forget();
+        crate::pick::forget(cx);
         match self.focused_field(at) {
             Some(field) => field.view.focus(window, cx),
             None => self.take_keys(at, window, cx),
         }
         if let Some(field) = self.first_field(at).cloned() {
             let tau = cx.entity().downgrade();
-            crate::pick::on_into_prompt(move |text, window, cx| {
-                field.update(cx, |field, cx| field.insert(&text, cx));
-                let handle = field.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
-                tau.update(cx, |_, cx| cx.notify()).ok();
-            });
+            crate::pick::on_into_prompt(
+                move |text, window, cx| {
+                    field.update(cx, |field, cx| field.insert(&text, cx));
+                    let handle = field.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                    tau.update(cx, |_, cx| cx.notify()).ok();
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -382,7 +385,7 @@ impl Tau {
             }
         }
         if let Some(empty) = blocks {
-            crate::pick::frame();
+            crate::pick::frame(cx);
             let width = crate::nodes::blocks_width(&ui, width).unwrap_or(width);
             let drawn = self.draw_blocks(at, empty.cloned().as_ref(), width, window, cx);
             *self.screen(at, cx).drawn_blocks.borrow_mut() = Some(drawn);
@@ -431,7 +434,7 @@ impl Host for Tau {
             return;
         }
         // A drag across its text selects it: that's not a click.
-        if crate::pick::selected().is_some() {
+        if crate::pick::selected(cx).is_some() {
             return;
         }
         if let Some(screen) = self.screens.get(&at) {
@@ -509,13 +512,13 @@ impl Render for Tau {
             .capture_action(cx.listener(move |this, _: &Submit, window, cx| enter(this, window, cx)))
             .capture_action(cx.listener(move |this, _: &Cancel, window, cx| escape(this, window, cx)))
             // A click anywhere drops what's selected (a click on a reply then selects anew).
-            .capture_any_mouse_down(|_, window, _| {
-                if crate::pick::clear() {
+            .capture_any_mouse_down(|_, window, cx| {
+                if crate::pick::clear(cx) {
                     window.refresh();
                 }
             })
             .child(settled(self.settling.clone()))
-            .children(crate::hover::popover(&theme, window))
+            .children(crate::hover::popover(&theme, window, cx))
     }
 }
 

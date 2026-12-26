@@ -5,7 +5,6 @@
 //! `tau-word:<lang>` round its lines instead, and no file: the word's looked for by name in the
 //! projects of the files code was shown from. What's said shows in a box under the word.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -46,8 +45,22 @@ struct State {
     said: HashMap<Target, Option<String>>,
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+impl gpui::Global for State {}
+
+impl State {
+    /// The mouse is over block `id`, on `target` or on nothing: whether what it's on changed,
+    /// and what's to be asked about, if it's new.
+    fn over(&mut self, id: u64, target: Option<(Target, Bounds<Pixels>)>) -> (bool, Option<Target>) {
+        let was = self.on.as_ref().map(|(_, target, _)| target.clone());
+        match target {
+            None if self.on.as_ref().is_some_and(|(block, _, _)| *block == id) => self.on = None,
+            None => return (false, None),
+            Some((target, word)) => self.on = Some((id, target, word)),
+        }
+        let now = self.on.as_ref().map(|(_, target, _)| target.clone());
+        let ask = now.clone().filter(|target| was.as_ref() != Some(target) && !self.said.contains_key(target));
+        (was != now, ask)
+    }
 }
 
 /// A code link's line and file, or language, if it's one.
@@ -74,25 +87,14 @@ pub fn seen(links: &[crate::typeset::Link]) {
 
 /// The mouse is over block `id`, on `target` (at `word`, in the window), or on nothing there.
 pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Window, cx: &mut App) {
-    let (changed, ask) = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let was = s.on.as_ref().map(|(_, target, _)| target.clone());
-        match target {
-            None if s.on.as_ref().is_some_and(|(block, _, _)| *block == id) => s.on = None,
-            None => return (false, None),
-            Some((target, word)) => s.on = Some((id, target, word)),
-        }
-        let now = s.on.as_ref().map(|(_, target, _)| target.clone());
-        let ask = now.clone().filter(|target| was.as_ref() != Some(target) && !s.said.contains_key(target));
-        (was != now, ask)
-    });
+    let (changed, ask) = cx.default_global::<State>().over(id, target);
     if changed {
         window.refresh();
     }
     if let Some(target) = ask {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(REST).await;
-            if !still_on(&target) {
+            if !cx.update(|cx| still_on(&target, cx)) {
                 return;
             }
             let (send, answer) = futures::channel::oneshot::channel();
@@ -111,37 +113,37 @@ pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Wind
                 Err(_) => None,
             };
             let reading = said.as_deref().is_some_and(|said| said.contains("still reading the project"));
-            STATE.with(|s| {
-                let mut s = s.borrow_mut();
+            cx.update(|cx| {
+                let s = cx.default_global::<State>();
                 s.said.insert(target.clone(), said);
                 if reading {
                     s.said.remove(&target);
                 }
+                cx.refresh_windows();
             });
-            cx.update(|cx| cx.refresh_windows());
         })
         .detach();
     }
 }
 
-fn still_on(target: &Target) -> bool {
-    STATE.with(|s| s.borrow().on.as_ref().is_some_and(|(_, on, _)| on == target))
+fn still_on(target: &Target, cx: &App) -> bool {
+    cx.try_global::<State>().and_then(|s| s.on.as_ref()).is_some_and(|(_, on, _)| on == target)
 }
 
 /// The mouse went elsewhere: what's shown goes.
-pub fn clear() -> bool {
-    STATE.with(|s| s.borrow_mut().on.take().is_some())
+pub fn clear(cx: &mut App) -> bool {
+    cx.default_global::<State>().on.take().is_some()
 }
 
 /// The box, under the word the mouse rests on, if there's something to say of it.
-pub fn popover(theme: &Theme, window: &Window) -> Option<AnyElement> {
-    let (source, word) = STATE.with(|s| {
-        let s = s.borrow();
+pub fn popover(theme: &Theme, window: &Window, cx: &App) -> Option<AnyElement> {
+    let (source, word) = {
+        let s = cx.try_global::<State>()?;
         let (_, target, word) = s.on.as_ref()?;
         let waiting = if target.lang.is_some() { None } else { Some("#text(fill: tau-theme.dim)[…]".to_string()) };
         let said = s.said.get(target).cloned();
-        Some((said.unwrap_or(waiting)?, *word))
-    })?;
+        (said.unwrap_or(waiting)?, *word)
+    };
     let width = WIDTH.min(f32::from(window.viewport_size().width) - 40.).max(200.);
     let shown = crate::typeset::whole("hover", &source, width, window, theme);
     let body = crate::nodes::render_shown(BLOCK, shown, theme.foreground, theme, None);

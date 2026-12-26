@@ -11,9 +11,10 @@
 //! a place in one to a place in another, and takes in the ones between. Each says where
 //! it is when it's painted, so a drag knows which block the mouse is over.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
@@ -49,6 +50,18 @@ impl State {
         let anchor = self.anchor?;
         let (from, to) = if anchor <= self.head { (anchor, self.head) } else { (self.head, anchor) };
         (from != to).then_some((from, to))
+    }
+
+    /// The selected text, if there's any: blocks apart by a blank line.
+    fn selected(&self) -> Option<String> {
+        let ((a, _), (b, _)) = self.range()?;
+        let parts: Vec<String> = self
+            .glyphs
+            .range(a..=b)
+            .filter_map(|(&id, glyphs)| self.chosen(id, glyphs.len()).map(|(from, to)| text_of(&glyphs[from..to])))
+            .filter(|t| !t.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     /// What's selected of block `id`.
@@ -97,17 +110,29 @@ impl State {
     }
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
-    /// What was done with a selection, where, and when: it's said there for a moment.
-    static NOTICE: std::cell::Cell<Option<(std::time::Instant, &'static str)>> = const { std::cell::Cell::new(None) };
+#[derive(Default)]
+struct Pick {
+    state: State,
+    /// What was done with a selection, and when: it's said there for a moment.
+    notice: Option<(Instant, &'static str)>,
     /// What puts text into the prompt: the conversation's.
-    static INTO_PROMPT: RefCell<Option<IntoPrompt>> = RefCell::new(None);
-    static SHIFT: std::cell::Cell<(gpui::Modifiers, bool)> = std::cell::Cell::new((gpui::Modifiers::none(), false));
+    into_prompt: Option<Rc<IntoPrompt>>,
+    /// The modifiers held, and whether shift alone went down since a key was typed.
+    shift: (gpui::Modifiers, bool),
 }
 
-pub fn keyed() {
-    SHIFT.set((SHIFT.get().0, false));
+impl gpui::Global for Pick {}
+
+fn pick(cx: &mut App) -> &mut Pick {
+    cx.default_global::<Pick>()
+}
+
+fn state(cx: &mut App) -> &mut State {
+    &mut pick(cx).state
+}
+
+pub fn keyed(cx: &mut App) {
+    pick(cx).shift.1 = false;
 }
 
 fn tap(was: gpui::Modifiers, tapping: bool, now: gpui::Modifiers) -> (bool, bool) {
@@ -116,25 +141,24 @@ fn tap(was: gpui::Modifiers, tapping: bool, now: gpui::Modifiers) -> (bool, bool
 }
 
 pub fn modifiers(now: gpui::Modifiers, window: &mut gpui::Window, cx: &mut App) {
-    let (was, tapping) = SHIFT.get();
+    let (was, tapping) = pick(cx).shift;
     let (starts, tapped) = tap(was, tapping, now);
-    SHIFT.set((now, starts));
+    pick(cx).shift = (now, starts);
     if tapped && let Some(what) = put_selected(window, cx) {
         said(what, window, cx);
     }
 }
 
 fn put_selected(window: &mut gpui::Window, cx: &mut App) -> Option<&'static str> {
-    let text = selected()?;
-    clear();
-    let put = INTO_PROMPT.with(|p| p.borrow_mut().take())?;
+    let text = selected(cx)?;
+    clear(cx);
+    let put = pick(cx).into_prompt.clone()?;
     put(text, window, cx);
-    INTO_PROMPT.with(|p| *p.borrow_mut() = Some(put));
     Some("Added to prompt")
 }
 
 fn said(what: &'static str, window: &mut gpui::Window, cx: &mut App) {
-    NOTICE.set(Some((std::time::Instant::now(), what)));
+    pick(cx).notice = Some((Instant::now(), what));
     window.refresh();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(NOTICE_FOR).await;
@@ -144,59 +168,47 @@ fn said(what: &'static str, window: &mut gpui::Window, cx: &mut App) {
 }
 
 /// What puts text into the prompt.
-type IntoPrompt = Box<dyn Fn(String, &mut gpui::Window, &mut App)>;
+type IntoPrompt = dyn Fn(String, &mut gpui::Window, &mut App);
 
 /// How long the notice shows.
 const NOTICE_FOR: std::time::Duration = std::time::Duration::from_millis(1400);
 
-pub fn notice() -> Option<&'static str> {
-    NOTICE.get().filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(_, what)| what)
+pub fn notice(cx: &App) -> Option<&'static str> {
+    cx.try_global::<Pick>()?.notice.filter(|(when, ..)| when.elapsed() < NOTICE_FOR).map(|(_, what)| what)
 }
 
 /// What a selection made with shift held goes to.
-pub fn on_into_prompt(put: impl Fn(String, &mut gpui::Window, &mut App) + 'static) {
-    INTO_PROMPT.with(|p| *p.borrow_mut() = Some(Box::new(put)));
+pub fn on_into_prompt(put: impl Fn(String, &mut gpui::Window, &mut App) + 'static, cx: &mut App) {
+    pick(cx).into_prompt = Some(Rc::new(put));
 }
 
 /// A new frame: where blocks were painted before is gone.
-pub fn frame() {
-    STATE.with(|s| s.borrow_mut().painted.clear());
+pub fn frame(cx: &mut App) {
+    state(cx).painted.clear();
 }
 
 /// Nothing selected any more. Whether something was.
-pub fn clear() -> bool {
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let had = s.range().is_some();
-        s.anchor = None;
-        s.dragging = false;
-        had
-    })
+pub fn clear(cx: &mut App) -> bool {
+    let s = state(cx);
+    let had = s.range().is_some();
+    s.anchor = None;
+    s.dragging = false;
+    had
 }
 
 /// Forget every block's glyphs: the conversation's started over.
-pub fn forget() {
-    STATE.with(|s| *s.borrow_mut() = State::default());
+pub fn forget(cx: &mut App) {
+    *state(cx) = State::default();
 }
 
 /// The selected text, if there's any: blocks apart by a blank line.
-pub fn selected() -> Option<String> {
-    STATE.with(|s| {
-        let s = s.borrow();
-        let ((a, _), (b, _)) = s.range()?;
-        let parts: Vec<String> = s
-            .glyphs
-            .range(a..=b)
-            .filter_map(|(&id, glyphs)| s.chosen(id, glyphs.len()).map(|(from, to)| text_of(&glyphs[from..to])))
-            .filter(|t| !t.is_empty())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
-    })
+pub fn selected(cx: &App) -> Option<String> {
+    cx.try_global::<Pick>()?.state.selected()
 }
 
 /// The selected text onto the clipboard. Whether there was any.
 pub fn copy(cx: &mut App) -> bool {
-    match selected() {
+    match selected(cx) {
         Some(text) => {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             true
@@ -310,7 +322,7 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
             let on_links: Vec<_> = links.iter().map(|l| window.insert_hitbox(rect(bounds, l.x, l.y, l.w, l.h), gpui::HitboxBehavior::Normal)).collect();
             (text, on_links)
         },
-        move |bounds, (text, on_links), window, _| {
+        move |bounds, (text, on_links), window, cx| {
             window.set_cursor_style(CursorStyle::IBeam, &text);
             for (link, hitbox) in links.iter().zip(&on_links) {
                 if crate::hover::anchor(&link.url).is_none() {
@@ -325,32 +337,29 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
             }
             {
                 let (links, on_links) = (links.clone(), on_links.clone());
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble {
                         return;
                     }
                     let now = link_under(&links, &on_links, window).map(|url| (id, url));
-                    let changed = STATE.with(|s| {
-                        let mut s = s.borrow_mut();
-                        let mine = s.on_link.as_ref().is_some_and(|(block, _)| *block == id);
-                        let changed = (now.is_some() || mine) && s.on_link != now;
-                        if changed {
-                            s.on_link = now;
-                        }
-                        changed
-                    });
+                    let s = state(cx);
+                    let mine = s.on_link.as_ref().is_some_and(|(block, _)| *block == id);
+                    let changed = (now.is_some() || mine) && s.on_link != now;
+                    if changed {
+                        s.on_link = now;
+                    }
                     if changed {
                         window.refresh();
                     }
                 });
             }
             // Where it is, for a drag to find; and what's selected of it, a band a line.
-            let chosen = STATE.with(|s| {
-                let mut s = s.borrow_mut();
+            let chosen = {
+                let s = state(cx);
                 s.painted.insert(id, bounds);
                 s.glyphs.insert(id, glyphs.clone());
                 s.chosen(id, glyphs.len())
-            });
+            };
             if let Some((from, to)) = chosen {
                 let selected = &glyphs[from..to];
                 let mut at = 0;
@@ -366,25 +375,23 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
             let local = move |p: Point<Pixels>| point(f32::from(p.x - bounds.origin.x), f32::from(p.y - bounds.origin.y));
             {
                 let (glyphs, text) = (glyphs.clone(), text.clone());
-                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !text.is_hovered(window) {
                         return;
                     }
                     let at = place(&glyphs, local(e.position));
-                    STATE.with(|s| {
-                        let mut s = s.borrow_mut();
-                        let (from, to) = match e.click_count {
-                            1 => (at, at),
-                            2 => word(&glyphs, at),
-                            _ => line(&glyphs, at),
-                        };
-                        s.anchor = Some((id, from));
-                        s.head = (id, to);
-                        s.into_prompt = e.modifiers.shift;
-                        keyed();
-                        s.dragging = e.click_count == 1;
-                        s.down_at = Some(e.position);
-                    });
+                    let (from, to) = match e.click_count {
+                        1 => (at, at),
+                        2 => word(&glyphs, at),
+                        _ => line(&glyphs, at),
+                    };
+                    keyed(cx);
+                    let s = state(cx);
+                    s.anchor = Some((id, from));
+                    s.head = (id, to);
+                    s.into_prompt = e.modifiers.shift;
+                    s.dragging = e.click_count == 1;
+                    s.down_at = Some(e.position);
                     window.refresh();
                 });
             }
@@ -398,8 +405,8 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                     let on = on.map(|(target, (x, y, w, h))| (target, rect(bounds, x, y, w, h)));
                     crate::hover::over(id, on, window, cx);
                 });
-                window.on_mouse_event(move |_: &ScrollEvent, phase, window, _| {
-                    if phase == DispatchPhase::Bubble && crate::hover::clear() {
+                window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && crate::hover::clear(cx) {
                         window.refresh();
                     }
                 });
@@ -418,19 +425,16 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 });
             }
             // Every block hears a drag; the first to does it, for all.
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || e.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
-                let moved = STATE.with(|s| {
-                    let mut s = s.borrow_mut();
-                    if !s.dragging {
-                        return false;
-                    }
-                    let Some(head) = s.place_at(e.position) else { return false };
-                    std::mem::replace(&mut s.head, head) != head
-                });
-                if moved {
+                let s = state(cx);
+                if !s.dragging {
+                    return;
+                }
+                let Some(head) = s.place_at(e.position) else { return };
+                if std::mem::replace(&mut s.head, head) != head {
                     window.refresh();
                 }
             });
@@ -438,7 +442,7 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
                 if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                     return;
                 }
-                let (clicked, chose, into_prompt) = STATE.with(|s| s.borrow_mut().release(id, e.position));
+                let (clicked, chose, into_prompt) = state(cx).release(id, e.position);
                 // What's selected is copied as the mouse comes up (or with shift, put into the
                 // prompt), and that's said, for a moment.
                 let done = match (chose, into_prompt) {
@@ -525,20 +529,16 @@ mod tests {
     #[test]
     fn a_selection_runs_from_block_to_block() {
         let block = |text: &str| Arc::new(text.chars().enumerate().map(|(i, c)| g(i as f32 * 8., 1, &c.to_string())).collect::<Vec<_>>());
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            *s = State::default();
-            for (id, text) in [(10, "first"), (11, "second"), (20, "third")] {
-                s.glyphs.insert(id, block(text));
-            }
-            s.anchor = Some((10, 2));
-            s.head = (20, 3);
-            assert_eq!(s.chosen(11, 6), Some((0, 6)), "a block between is all selected");
-        });
-        assert_eq!(selected().as_deref(), Some("rst\n\nsecond\n\nthi"));
-        STATE.with(|s| s.borrow_mut().head = (10, 0));
-        assert_eq!(selected().as_deref(), Some("fi"), "backwards, the same");
-        forget();
+        let mut s = State::default();
+        for (id, text) in [(10, "first"), (11, "second"), (20, "third")] {
+            s.glyphs.insert(id, block(text));
+        }
+        s.anchor = Some((10, 2));
+        s.head = (20, 3);
+        assert_eq!(s.chosen(11, 6), Some((0, 6)), "a block between is all selected");
+        assert_eq!(s.selected().as_deref(), Some("rst\n\nsecond\n\nthi"));
+        s.head = (10, 0);
+        assert_eq!(s.selected().as_deref(), Some("fi"), "backwards, the same");
     }
 }
 

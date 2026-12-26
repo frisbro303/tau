@@ -62,7 +62,7 @@ impl Tau {
             }
             Out::Reloaded(at) => {
                 self.screens.remove(&at);
-                crate::pick::forget();
+                crate::pick::forget(cx);
                 self.screen(at, cx).pinned = true;
                 if self.tree.is_shown(at) {
                     self.show(at, window, cx);
