@@ -22,7 +22,9 @@ one card that keeps what matters in it, for spaced repetition.
 
 Reply with the card only: its front, then a line with only `---`, then its back.
 
-- The front asks one thing, answerable without the PDF at hand: a definition, a result, why a step works, what a symbol means.
+- The front asks one thing and one thing only: a single question with a single answer, never two joined by \"and\", \
+never \"what is it and why\". Answerable without the PDF at hand: a definition, a result, why a step works, what a symbol means.
+- If there's more than one thing to ask, that's more than one card.
 - The back answers it briefly: a phrase, a formula, a sentence or two.
 - Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.
 

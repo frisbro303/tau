@@ -69,8 +69,8 @@ impl App for Cards {
         let add = Tool {
             name: "add".into(),
             description: "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, \
-                          and added if they accept it. Front and back are Typst markup: a question that tests one idea, and its short \
-                          answer. Give its `source` if it comes from a PDF."
+                          and added if they accept it. Front and back are Typst markup: a question that asks one thing and one thing only (never two joined by \"and\"; \
+                          more to ask is more cards), and its short answer. Give its `source` if it comes from a PDF."
                 .into(),
             input: json!({
                 "type": "object",
