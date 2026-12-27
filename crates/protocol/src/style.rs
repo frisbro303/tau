@@ -152,6 +152,8 @@ pub enum Overflow {
     Visible,
     Hidden,
     Scroll,
+    /// Scrolls, shown first at its end, and kept there as it grows while it's there.
+    Bottom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

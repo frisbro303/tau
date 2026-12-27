@@ -126,7 +126,8 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
         .collect();
     place.in_row = in_row;
     let holds_floats = node.children.iter().any(floats);
-    let scrolls = [style.overflow_x, style.overflow_y].contains(&Some(Overflow::Scroll));
+    let bottom = style.overflow_y == Some(Overflow::Bottom);
+    let scrolls = [style.overflow_x, style.overflow_y].contains(&Some(Overflow::Scroll)) || bottom;
     let stateful = node.press.is_some() || node.active.is_some() || node.id.is_some() || !node.on.is_empty() || scrolls;
     let key = match (&node.id, stateful) {
         (Some(id), _) => id.clone(),
@@ -147,8 +148,8 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
     let boxed = listened(host, boxed, &key, &node.on, place.at, cx).id(element(&key, place.slot));
     let boxed = boxed
         .when(style.overflow_x == Some(Overflow::Scroll), |d| d.overflow_x_scroll())
-        .when(style.overflow_y == Some(Overflow::Scroll), |d| d.overflow_y_scroll())
-        .when(scrolls, |d| d.track_scroll(&host.scroll_box(place.at, &key)))
+        .when(style.overflow_y == Some(Overflow::Scroll) || bottom, |d| d.overflow_y_scroll())
+        .when(scrolls, |d| d.track_scroll(&scroll_box(host, place.at, &key, bottom)))
         .when_some(node.active.as_deref(), |d, active| d.active(|r| crate::style::styled(r, active, theme)));
     match &node.press {
         Some(press) => {
@@ -174,6 +175,14 @@ fn draw_canvas<V: Host>(host: &V, canvas: &Canvas, place: &mut Place, theme: &Th
     let frame = Frame { view: canvas.view, unit: crate::zoom::get() };
     let layer = crate::events::layer(element(&key, place.slot), &canvas.on, canvas.press.clone(), frame, teller(place.at, cx));
     listened(host, painted.child(layer), &key, &canvas.on, place.at, cx).into_any_element()
+}
+
+fn scroll_box<V: Host>(host: &V, at: u64, key: &str, bottom: bool) -> gpui::ScrollHandle {
+    let handle = host.scroll_box(at, key);
+    if bottom && handle.offset().y <= -handle.max_offset().y + gpui::px(2.) {
+        handle.scroll_to_bottom();
+    }
+    handle
 }
 
 fn element(key: &str, slot: u64) -> gpui::ElementId {

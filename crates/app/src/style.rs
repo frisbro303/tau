@@ -125,13 +125,13 @@ fn flex<E: Styled>(mut e: E, s: &Style) -> E {
     if let Some(overflow) = s.overflow_x {
         e = match overflow {
             Overflow::Visible => e,
-            Overflow::Hidden | Overflow::Scroll => e.overflow_x_hidden(),
+            Overflow::Hidden | Overflow::Scroll | Overflow::Bottom => e.overflow_x_hidden(),
         };
     }
     if let Some(overflow) = s.overflow_y {
         e = match overflow {
             Overflow::Visible => e,
-            Overflow::Hidden | Overflow::Scroll => e.overflow_y_hidden(),
+            Overflow::Hidden | Overflow::Scroll | Overflow::Bottom => e.overflow_y_hidden(),
         };
     }
     e

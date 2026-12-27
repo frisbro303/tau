@@ -107,7 +107,8 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
   `align_self`, `justify`, `gap`, `padding`, `margin`, `width`, `height`, `min_*`/`max_*`,
   `grow`, `shrink`, `basis`, `aspect`, `position` (`Absolute` floats it over the rest, at
   `inset`), `overflow_x`/`overflow_y` (`Hidden`, or `Scroll`: it scrolls, and keeps where it is
-  by its `id`);
+  by its `id`; or `Bottom`, down only: it scrolls, shown first at its end, and kept there as
+  it grows while it's there);
 - look: `background` (a paint, or `Linear { angle, from, to }`), `border` (widths per side,
   colour, `dashed`), `radius` (corners, in rems), `shadows`, `opacity`, `cursor`;
 - text, inherited by what's in it: `color`, `size`, `weight`, `italic`, `font` (`Ui`, `Mono`,

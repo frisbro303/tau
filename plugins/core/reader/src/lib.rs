@@ -40,6 +40,7 @@ pub struct Reader {
     working: Vec<AgentId>,
     pointed: Option<(usize, usize, usize)>,
     wait: bool,
+    opened: u32,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -274,6 +275,7 @@ impl Reader {
                 let agent = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0) + 1;
                 self.threads.push(Thread { agent, page, glyphs: (from, to), turns: vec![] });
                 self.open = Some(self.threads.len() - 1);
+                self.opened += 1;
             }
             (None, None) => return,
         }
@@ -286,6 +288,7 @@ impl Reader {
             let keep = self.threads.get(k).map(|thread| thread.agent);
             self.drop_empty();
             self.open = keep.and_then(|agent| self.threads.iter().position(|thread| thread.agent == agent));
+            self.opened += 1;
         }
     }
 
@@ -590,8 +593,8 @@ impl Reader {
             None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
             None => None,
         };
-        let said_so_far = div().gap(4).children(turns).style(|s| {
-            (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Scroll));
+        let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(4).children(turns).style(|s| {
+            (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
         });
         let card = div().gap(4).pad(12, 6).round(6).fill(Color::Surface).border(Color::Border).shadow().child(said_so_far).child(field).children(said);
         Some(
