@@ -491,7 +491,16 @@ fn a_box_is_told_where_it_is_pressed_dragged_and_scrolled_and_its_keys(cx: &mut 
     use gpui::{Modifiers, MouseButton, point, px};
     use tau_protocol::Pointer;
     let script = Script::default();
-    let area = div().grow().on_drag("pen").on_wheel("zoom").on_secondary("menu").on_double("open").on_hover("near").on_keys("keys").child(text("draw here"));
+    let area = div()
+        .grow()
+        .on_drag("pen")
+        .on_wheel("zoom")
+        .on_secondary("menu")
+        .on_double("open")
+        .on_hover("near")
+        .on_keys("keys")
+        .on_pan("slide")
+        .child(text("draw here"));
     *script.shape.lock().unwrap() = laid(div().grow().child(area).into()).unwrap();
     let (_, _, cx) = scripted(&script, cx);
     let at = point(px(300.), px(300.));
@@ -506,9 +515,23 @@ fn a_box_is_told_where_it_is_pressed_dragged_and_scrolled_and_its_keys(cx: &mut 
         touch_phase: gpui::TouchPhase::Started,
         ..Default::default()
     });
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(-40.), px(2.))),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
     cx.simulate_keystrokes("k");
     cx.run_until_parked();
     let told = script.told();
+    let panned: Vec<f32> = told
+        .iter()
+        .filter_map(|msg| match msg {
+            Msg::Pointer { tag, what: Pointer::Pan { dx }, .. } if tag == "slide" => Some(*dx),
+            _ => None,
+        })
+        .collect();
+    assert!(panned.len() == 1 && panned[0] < 0. && panned[0] > -0.5, "a sideways scroll only, as a share: {panned:?}");
     let pointed = |tag: &str, what: Pointer| {
         told.iter().find_map(|msg| match msg {
             Msg::Pointer { tag: had, what: was, x, y } if had == tag && *was == what => Some((*x, *y)),

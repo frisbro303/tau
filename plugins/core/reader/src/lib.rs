@@ -4,8 +4,8 @@ mod thread;
 use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll, Setup,
-    Shape, Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
+    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll,
+    Setup, Shape, Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
 };
 use tau_sdk::App;
 
@@ -13,6 +13,7 @@ use text::{Line, Page};
 use thread::{Thread, Turn};
 
 const KEYS: &str = "reader";
+const PAN: &str = "pan";
 const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
@@ -86,6 +87,7 @@ impl App for Reader {
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
             Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
+            Msg::Pointer { what: Pointer::Pan { dx }, .. } => self.pan_by(-dx * 100.),
             Msg::Pointer { tag, what, x, y } => {
                 if let Some(page) = tag.strip_prefix(PAGE).and_then(|page| page.parse().ok()) {
                     self.pointer(page, what, x, y, &mut out);
@@ -540,7 +542,7 @@ impl Reader {
             _ => text("It has no pages.").color(Color::Dim).into(),
         };
         let blocks = Node::Blocks { empty: Some(Box::new(empty)) };
-        let pages = div().grow().on_keys(KEYS).child(blocks);
+        let pages = div().grow().on_keys(KEYS).on_pan(PAN).child(blocks);
         div().grow().child(pages).into()
     }
 

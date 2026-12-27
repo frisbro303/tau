@@ -61,7 +61,7 @@ pub fn layer(key: ElementId, on: &On, press: Option<String>, frame: Frame, tell:
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| moved.moved(event, phase, window, cx));
             let up = it.clone();
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| up.up(event, phase, window, cx));
-            if it.on.wheel.is_some() {
+            if it.on.wheel.is_some() || it.on.pan.is_some() {
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| it.wheel(event, phase, window, cx));
             }
         },
@@ -150,6 +150,12 @@ impl Listener {
     }
 
     fn wheel(&self, event: &ScrollEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App) {
+        if let Some(tag) = self.on.pan.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.is_hovered(window)) {
+            let delta = event.delta.pixel_delta(px(16.));
+            if delta.x.abs() > delta.y.abs() && self.bounds.size.width > px(0.) {
+                self.point(tag, Pointer::Pan { dx: f32::from(delta.x) / f32::from(self.bounds.size.width) }, event.position, window, cx);
+            }
+        }
         let Some(tag) = self.on.wheel.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.is_hovered(window)) else { return };
         let (scale, _) = self.frame.fitted(self.bounds);
         let delta = event.delta.pixel_delta(px(16.));

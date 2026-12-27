@@ -132,6 +132,7 @@ fn scrolled(at: Id, column: impl IntoElement, scroll: &ScrollHandle, theme: &cra
                 .id(("blocks", at))
                 .size_full()
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
                 .track_scroll(scroll)
                 .on_scroll(cx.listener(move |this, _, _, _| {
                     if let Some(screen) = this.screens.get_mut(&at) {

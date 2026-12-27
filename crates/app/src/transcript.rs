@@ -140,7 +140,13 @@ impl Element for Column {
         let slots: Vec<Slot> = places
             .iter()
             .zip(&self.items)
-            .map(|(place, item)| Slot { top: place.top() - bounds.top(), height: place.size.height, width: place.size.width, growing: item.growing, laid: true })
+            .map(|(place, item)| Slot {
+                top: place.top() - bounds.top(),
+                height: place.size.height,
+                width: place.size.width,
+                growing: item.growing,
+                laid: true,
+            })
             .collect();
         let mut correction = px(0.);
         {
@@ -239,7 +245,8 @@ mod tests {
     #[gpui::test]
     fn what_grows_or_shrinks_above_is_corrected_in_the_same_frame(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
-        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: false, wide: 150. });
+        let (page, cx) =
+            cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: false, wide: 150. });
         let mut draw = |heights: [f32; 4]| {
             page.update(cx, |page, cx| {
                 page.heights = heights;
@@ -266,7 +273,8 @@ mod tests {
     #[gpui::test]
     fn at_the_end_it_stays_at_the_end_of_what_grew_in_the_same_frame(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
-        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: true, wide: 150. });
+        let (page, cx) =
+            cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: true, wide: 150. });
         let mut draw = |heights: [f32; 4]| {
             page.update(cx, |page, cx| {
                 page.heights = heights;

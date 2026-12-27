@@ -175,6 +175,8 @@ pub struct On {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wheel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub drop: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<String>,
@@ -186,7 +188,7 @@ impl On {
     }
 
     pub fn pointer(&self) -> bool {
-        self.double.is_some() || self.secondary.is_some() || self.hover.is_some() || self.drag.is_some() || self.wheel.is_some()
+        self.double.is_some() || self.secondary.is_some() || self.hover.is_some() || self.drag.is_some() || self.wheel.is_some() || self.pan.is_some()
     }
 }
 
@@ -200,7 +202,14 @@ pub enum Pointer {
     Up,
     Enter,
     Leave,
-    Wheel { dx: f32, dy: f32 },
+    Wheel {
+        dx: f32,
+        dy: f32,
+    },
+    /// A sideways scroll, as a share of its width.
+    Pan {
+        dx: f32,
+    },
 }
 
 macro_rules! listens {
@@ -229,6 +238,10 @@ macro_rules! listens {
 
             pub fn on_wheel(self, tag: impl Into<String>) -> Self {
                 self.on(|on| on.wheel = Some(tag.into()))
+            }
+
+            pub fn on_pan(self, tag: impl Into<String>) -> Self {
+                self.on(|on| on.pan = Some(tag.into()))
             }
 
             pub fn on_drop(self, tag: impl Into<String>) -> Self {

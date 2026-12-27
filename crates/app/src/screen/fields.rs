@@ -19,11 +19,14 @@ impl Tau {
         }
         let node = match inside.is_empty() {
             true => ui,
-            false => tau_protocol::div().child(ui).children(instance.blocks().iter().map(|block| block.node.clone()).filter(|node| {
-                let mut found = vec![];
-                fields_in(node, &mut found);
-                !found.is_empty()
-            })).into(),
+            false => tau_protocol::div()
+                .child(ui)
+                .children(instance.blocks().iter().map(|block| block.node.clone()).filter(|node| {
+                    let mut found = vec![];
+                    fields_in(node, &mut found);
+                    !found.is_empty()
+                }))
+                .into(),
         };
         let mut wanted = vec![];
         fields_in(&node, &mut wanted);

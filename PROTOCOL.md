@@ -159,7 +159,8 @@ or `Canvas` says what else it's told in `on`, each a tag:
 
 - `double`, `secondary` (the other button), `hover` (`Enter`, `Leave`), `drag` (`Down`, `Move`
   while held, wherever the pointer goes, `Up`), `wheel` (`Wheel { dx, dy }`, and the scroll
-  isn't passed on): told as `Msg::Pointer { tag, what, x, y }`, from its top left in rems, or
+  isn't passed on), `pan` (`Pan { dx }`: a sideways scroll, as a share of its width; what
+  scrolls up and down still does): told as `Msg::Pointer { tag, what, x, y }`, from its top left in rems, or
   in a canvas's view-box units. A canvas's `press` is told so too, as `Press`.
 - `keys`: pressed, it's focused (as is one named by `FocusField(id)`), and its keys are told
   as `Key { field: Some(tag), key }`.
