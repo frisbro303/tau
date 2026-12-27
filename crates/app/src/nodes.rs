@@ -145,7 +145,7 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
     if !stateful {
         return boxed.into_any_element();
     }
-    let boxed = listened(host, boxed, &key, &node.on, place.at, cx).id(element(&key, place.slot));
+    let boxed = listened(host, boxed, &node.on, place.at, cx).id(element(&key, place.slot));
     let boxed = boxed
         .when(style.overflow_x == Some(Overflow::Scroll), |d| d.overflow_x_scroll())
         .when(style.overflow_y == Some(Overflow::Scroll) || bottom, |d| d.overflow_y_scroll())
@@ -196,7 +196,7 @@ fn teller<V: Host>(at: u64, cx: &mut Context<V>) -> crate::events::Tell {
     })
 }
 
-fn listened<V: Host>(host: &V, d: gpui::Div, key: &str, on: &On, at: u64, cx: &mut Context<V>) -> gpui::Div {
+fn listened<V: Host>(host: &V, d: gpui::Div, on: &On, at: u64, cx: &mut Context<V>) -> gpui::Div {
     let d = match &on.keys {
         Some(tag) => {
             let tag = tag.clone();
