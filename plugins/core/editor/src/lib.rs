@@ -39,6 +39,7 @@ impl App for Editor {
                 "properties": { "path": { "type": "string", "description": "The file's full path. It's made if it isn't there." } },
                 "required": ["path"],
             }),
+            asks: false,
         };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
         Manifest { tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
