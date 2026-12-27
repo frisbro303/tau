@@ -152,7 +152,7 @@ impl Listener {
     fn wheel(&self, event: &ScrollEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App) {
         if let Some(tag) = self.on.pan.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.is_hovered(window)) {
             let delta = event.delta.pixel_delta(px(16.));
-            if delta.x.abs() > delta.y.abs() && self.bounds.size.width > px(0.) {
+            if delta.x != px(0.) && self.bounds.size.width > px(0.) {
                 self.point(tag, Pointer::Pan { dx: f32::from(delta.x) / f32::from(self.bounds.size.width) }, event.position, window, cx);
             }
         }

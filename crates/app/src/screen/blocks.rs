@@ -122,18 +122,17 @@ fn tail(blocks: &[tau_host::tree::Block], laid: &crate::transcript::Layout, room
 }
 
 fn scrolled(at: Id, column: impl IntoElement, scroll: &ScrollHandle, theme: &crate::theme::Theme, cx: &mut Context<Tau>) -> gpui::Div {
+    // Scrolling both ways, though it's never wider than it is: a sideways scroll isn't taken
+    // for one down, and one across and down at once moves it down as it goes.
+    let mut list = div().id(("blocks", at)).size_full().overflow_scroll();
+    list.interactivity().base_style.allow_concurrent_scroll = Some(true);
     div()
         .relative()
         .flex_1()
         .min_h_0()
         .child(
             // Padded inside: padding on the scrolled box itself would make it overflow by as much.
-            div()
-                .id(("blocks", at))
-                .size_full()
-                .overflow_y_scroll()
-                .restrict_scroll_to_axis()
-                .track_scroll(scroll)
+            list.track_scroll(scroll)
                 .on_scroll(cx.listener(move |this, _, _, _| {
                     if let Some(screen) = this.screens.get_mut(&at) {
                         screen.pinned = false;
