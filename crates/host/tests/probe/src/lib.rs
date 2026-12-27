@@ -8,7 +8,7 @@ use tau_sdk::App;
 struct Probe;
 
 fn tool(name: &str, description: &str, input: serde_json::Value) -> Tool {
-    Tool { name: name.into(), description: description.into(), input }
+    Tool { name: name.into(), description: description.into(), input, asks: false }
 }
 
 impl App for Probe {

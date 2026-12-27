@@ -36,17 +36,25 @@ impl App for Cards {
         let review = Entry { id: "review".into(), name: "Review cards".into(), about: "the flashcards due today".into(), one: true, ..Entry::default() };
         let add = Tool {
             name: "add".into(),
-            description: "Add a flashcard to the user's deck, reviewed in tau's Cards (spaced repetition). Front and back are Typst \
-                          markup: a question that tests one idea, and its short answer."
+            description: "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, \
+                          and added if they accept it. Front and back are Typst markup: a question that tests one idea, and its short \
+                          answer. Give its `source` if it comes from a PDF."
                 .into(),
             input: json!({
                 "type": "object",
                 "properties": {
                     "front": { "type": "string", "description": "The question, in Typst." },
                     "back": { "type": "string", "description": "The answer, in Typst." },
+                    "source": {
+                        "type": "object",
+                        "description": "Where it's from: the PDF's full path, the page (from 1), and a few words copied exactly from that page.",
+                        "properties": { "path": { "type": "string" }, "page": { "type": "integer" }, "quote": { "type": "string" } },
+                        "required": ["path", "page"],
+                    },
                 },
                 "required": ["front", "back"],
             }),
+            asks: true,
         };
         Manifest { commands: vec![review], tools: vec![add], ..tau_sdk::manifest("cards") }
     }
@@ -98,7 +106,9 @@ fn added(input: &Value, now: u64) -> Vec<Cmd> {
     let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else {
         return vec![Cmd::Answer(Err("give both `front` and `back`".into()))];
     };
-    let op = Op::Add { id: format!("tool-{now}-{}", front.len()), front: front.into(), back: back.into(), source: None, t: 0 };
+    let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
+    let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
+    let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
     let line = serde_json::to_string(&op).unwrap_or_default();
     vec![Cmd::Append { path: DECK.into(), text: format!("{line}\n") }, Cmd::Answer(Ok("Added to the deck.".into()))]
 }
@@ -212,7 +222,12 @@ fn escaped(text: &str) -> String {
 
 fn source_link(source: &Source) -> Node {
     let name = source.path.rsplit('/').next().unwrap_or(&source.path);
-    let peek = source.peek.as_deref().map_or(String::new(), |peek| format!("{}{}", PEEK.escape_unicode(), escaped(peek)));
+    let whole = format!(
+        "#set page(width: 360pt, height: auto, margin: 0pt, fill: white)\n#image(\"{}\", page: {}, width: 100%)",
+        escaped(&source.path),
+        source.page.max(1)
+    );
+    let peek = format!("{}{}", PEEK.escape_unicode(), escaped(source.peek.as_deref().unwrap_or(&whole)));
     let shown = format!("{}, p. {}", name, source.page).replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]").replace('#', "\\#");
     let source = format!(
         "#set page(margin: 0pt)\n#set text(size: 0.85em, fill: tau-theme.muted)\n#set align(center)\nFrom #link(\"tau-press:source{peek}\")[_{shown}_]"

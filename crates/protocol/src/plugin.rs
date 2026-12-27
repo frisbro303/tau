@@ -34,6 +34,10 @@ pub struct Tool {
     pub description: String,
     /// The JSON Schema of its input: an object.
     pub input: serde_json::Value,
+    /// A call waits for the user even where other calls run without asking: what it does is
+    /// for them to accept (a flashcard proposed, say).
+    #[serde(default)]
+    pub asks: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

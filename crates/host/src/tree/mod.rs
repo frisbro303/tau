@@ -47,6 +47,8 @@ pub enum Event {
     Agent(Id, Incoming),
     /// Its `Wake`.
     Woke(Id, String),
+    /// What it asked for, come back.
+    Told(Id, Msg),
 }
 
 /// What's for whatever draws the tree.
@@ -406,6 +408,7 @@ impl Tree {
                 }
             }
             Event::Woke(at, tag) => self.queue.push_back((at, Msg::Woke(tag))),
+            Event::Told(at, msg) => self.queue.push_back((at, msg)),
         }
     }
 

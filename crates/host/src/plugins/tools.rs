@@ -17,6 +17,8 @@ pub struct Tool {
     pub description: String,
     /// Its input's JSON Schema.
     pub schema: Value,
+    /// A call waits for the user, always.
+    pub asks: bool,
 }
 
 /// The plugins' tools and skills, and what's wrong with those that can't be had.
@@ -98,6 +100,10 @@ impl tau_agent::extensions::Extensions for Lent {
 
     fn describe(&self, name: &str, input: &Value) -> Option<String> {
         describe(name, input)
+    }
+
+    fn asks(&self, name: &str) -> bool {
+        asks(name)
     }
 
     fn call(&self, name: &str, input: &Value, cancel: &AtomicBool) -> Option<(Result<String, String>, Vec<Start>)> {
@@ -204,6 +210,11 @@ pub fn call(name: &str, input: &Value, cancel: &AtomicBool) -> Option<(Result<St
     Some(tool.call(input, cancel))
 }
 
+/// Whether a call to plugin tool `name` waits for the user, always.
+pub fn asks(name: &str) -> bool {
+    loaded().tools.iter().any(|tool| tool.name == name && tool.asks)
+}
+
 /// A one-line summary of a call to plugin tool `name`, if there's one: its input's first string.
 pub fn describe(name: &str, input: &Value) -> Option<String> {
     loaded().tools.iter().find(|tool| tool.name == name)?;
@@ -233,7 +244,7 @@ pub fn load(plugins: &[Available]) -> Loaded {
             } else if tool.input["type"] != "object" {
                 loaded.problems.push(format!("{file}: tool `{}`: its input schema is of an object", tool.name));
             } else {
-                loaded.tools.push(Tool { name, own: tool.name, plugin: plugin.clone(), description: tool.description, schema: tool.input });
+                loaded.tools.push(Tool { name, own: tool.name, plugin: plugin.clone(), description: tool.description, schema: tool.input, asks: tool.asks });
             }
         }
         for skill in manifest.skills {

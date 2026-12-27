@@ -66,6 +66,11 @@ pub enum Msg {
         from: usize,
         choices: Vec<Completion>,
     },
+    /// What the plugin tool `tool` said to the `Call` of it.
+    Called {
+        tool: String,
+        said: Result<String, String>,
+    },
     /// The `Wake` of this tag.
     Woke(String),
     /// Its blocks were scrolled, and came to rest: the block a third of the way down the
@@ -214,6 +219,9 @@ pub enum Heard {
         call: String,
         name: String,
         input: String,
+        /// Its tool waits for the user whatever else lets calls run (`Tool::asks`).
+        #[serde(default)]
+        always: bool,
     },
     Text(String),
     Thinking(String),

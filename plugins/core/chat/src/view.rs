@@ -42,7 +42,8 @@ impl Chat {
     }
 
     pub(super) fn asked(&self) -> Option<Div> {
-        let (call, name) = self.asking.front()?;
+        let asking = self.asking.front()?;
+        let (call, name) = (&asking.call, &asking.name);
         let summary = self.items.iter().rev().find_map(|item| match item {
             Item::Tool(tool) if tool.id == *call => Some(tool.summary.clone()),
             _ => None,
@@ -52,6 +53,27 @@ impl Chat {
             n => format!(" (and {n} more)"),
         };
         let button = |label: &str, press: &str| div().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
+        if let Some((front, back)) = card(&asking.input) {
+            let side = |body: &str| Node::Typst { source: format!("#set page(margin: 0pt)\n#set align(center)\n{}", body.trim()), whole: true };
+            let card = div()
+                .gap(10)
+                .pad(16, 12)
+                .round(6)
+                .fill(Color::Background)
+                .border(Color::Border)
+                .child(side(&front))
+                .child(div().rule(Color::Border))
+                .child(side(&back));
+            let row = div()
+                .row()
+                .gap(12)
+                .center()
+                .size(size::SMALL)
+                .child(text(format!("Add this flashcard?{more}")).color(Color::Accent).grow())
+                .child(button("add", "allow"))
+                .child(button("discard", "refuse"));
+            return Some(div().gap(8).child(card).child(row));
+        }
         Some(
             div()
                 .row()
@@ -115,4 +137,9 @@ fn tokens(n: u64) -> String {
         100_000..1_000_000 => format!("{}k", n / 1000),
         _ => format!("{:.1}M", n as f64 / 1e6),
     }
+}
+
+fn card(input: &str) -> Option<(String, String)> {
+    let input: serde_json::Value = serde_json::from_str(input).ok()?;
+    Some((input["front"].as_str()?.to_string(), input["back"].as_str()?.to_string()))
 }

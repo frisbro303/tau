@@ -9,6 +9,7 @@ pub trait Extensions: Send + Sync {
     fn start(&self);
     fn schema(&self) -> Vec<Value>;
     fn describe(&self, name: &str, input: &Value) -> Option<String>;
+    fn asks(&self, name: &str) -> bool;
     fn call(&self, name: &str, input: &Value, cancel: &AtomicBool) -> Option<(Result<String, String>, Vec<Start>)>;
     fn skill(&self, name: &str) -> Option<String>;
     fn skill_names(&self) -> Vec<String>;
@@ -37,6 +38,10 @@ pub fn schema() -> Vec<Value> {
 
 pub fn describe(name: &str, input: &Value) -> Option<String> {
     get()?.describe(name, input)
+}
+
+pub fn asks(name: &str) -> bool {
+    get().is_some_and(|extensions| extensions.asks(name))
 }
 
 pub fn call(name: &str, input: &Value, cancel: &AtomicBool) -> Option<(Result<String, String>, Vec<Start>)> {

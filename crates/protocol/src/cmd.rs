@@ -85,6 +85,12 @@ pub enum Cmd {
     Clock,
     /// The computer's time zone, told as `Zone`.
     Zone,
+    /// A plugin's tool, `<plugin>_<name>` as the model knows it, called with `input` as an agent
+    /// would call it, told as `Called` (`Grant::Files`): the user is asked nothing.
+    Call {
+        tool: String,
+        input: serde_json::Value,
+    },
     /// Told `Woke(tag)` after `after` milliseconds.
     Wake {
         after: u64,

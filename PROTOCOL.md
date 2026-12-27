@@ -174,7 +174,7 @@ child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `
 `Scroll` (the transcript), `Reveal { block, at }` (the point `at` of the way down a block, 0 its top and 1 its bottom, brought into view: if it's near an edge of the view or out of it, the transcript's scrolled to put it a third of the way down) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `ReadBytes` for a file that isn't text, told as `Bytes` in base64, `Write`, `Append`, and `List` for what's in a folder:
 `Grant::Files`; `~/` is the user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
 Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
-`root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
+`root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's), `Call { tool, input }` (a plugin's tool called as an agent would, `Grant::Files`, its answer told as `Called`),
 `ListPlugins` and `Save`; and the manager's `Ask(Request)`. What answers, answers as a `Msg`. A
 line set as it was before what's been typed in it since keeps what's typed.
 
@@ -202,7 +202,8 @@ till it's gone to, and closing it only hides it again), `tools` and `skills`.
 
 - **Tools** are every agent's, known as `<plugin>_<name>` (or the plugin's name, if the two are
   the same). A call starts a fresh instance, given nothing, and tells it `Msg::Call { tool, input }`;
-  it answers in that step, `Cmd::Answer(Ok(said))` or `Err(why)`, and is let go of. It may ask
+  it answers in that step, `Cmd::Answer(Ok(said))` or `Err(why)`, and is let go of. A tool that
+  `asks` waits for the user even where other calls run without asking (`Heard::Asks` says `always`). It may ask
   for a session too (`Cmd::Start`), of itself, say, to show what was called for.
 - **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool.
 

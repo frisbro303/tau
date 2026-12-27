@@ -223,7 +223,7 @@ fn in_manual_mode_y_allows_n_refuses_and_reads_can_pass() {
     let mut chat = fresh();
     chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
     send(&mut chat, "go", When::Next);
-    let asks = |call: &str, name: &str| Heard::Asks { call: call.into(), name: name.into(), input: "{}".into() };
+    let asks = |call: &str, name: &str| Heard::Asks { call: call.into(), name: name.into(), input: "{}".into(), always: false };
     hear(&mut chat, asks("a", "bash"), 0);
     assert!(send(&mut chat, "y", When::Next).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "a")));
     hear(&mut chat, asks("b", "bash"), 0);
@@ -240,8 +240,19 @@ fn in_manual_mode_y_allows_n_refuses_and_reads_can_pass() {
 fn out_of_manual_mode_every_call_is_allowed_at_once() {
     let mut chat = fresh();
     send(&mut chat, "write", When::Next);
-    let asks = Heard::Asks { call: "c".into(), name: "bash".into(), input: "{}".into() };
+    let asks = Heard::Asks { call: "c".into(), name: "bash".into(), input: "{}".into(), always: false };
     assert!(matches!(&hear(&mut chat, asks, 0).cmds[..], [Cmd::Agent(_, Command::Allow { .. })]));
+}
+
+#[test]
+fn a_call_that_always_asks_waits_even_out_of_manual_mode() {
+    let mut chat = fresh();
+    send(&mut chat, "write", When::Next);
+    let input = r#"{"front": "What is $x$?", "back": "A variable."}"#;
+    let asks = Heard::Asks { call: "c".into(), name: "cards_add".into(), input: input.into(), always: true };
+    assert!(hear(&mut chat, asks, 0).cmds.iter().all(|cmd| !matches!(cmd, Cmd::Agent(_, Command::Allow { .. }))));
+    let added = send(&mut chat, "", When::Next);
+    assert!(added.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "c")));
 }
 
 #[test]
@@ -249,7 +260,7 @@ fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
     let mut chat = fresh();
     chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
     send(&mut chat, "go", When::Next);
-    let asks = |call: &str| Heard::Asks { call: call.into(), name: "bash".into(), input: "{}".into() };
+    let asks = |call: &str| Heard::Asks { call: call.into(), name: "bash".into(), input: "{}".into(), always: false };
     hear(&mut chat, Heard::ToolCall { id: "a".into(), name: "bash".into(), summary: "rm -rf build".into() }, 0);
     let asked = hear(&mut chat, asks("a"), 0);
     assert!(!asked.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))));

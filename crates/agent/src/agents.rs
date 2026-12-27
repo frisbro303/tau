@@ -272,7 +272,8 @@ impl Agents {
         match from {
             From::Asks { call, name, input, answer } => {
                 hosted.asking.insert(call.clone(), answer);
-                heard.push(Heard::Asks { call, name, input });
+                let always = crate::extensions::asks(&name);
+                heard.push(Heard::Asks { call, name, input, always });
             }
             From::Models { models, current, wanted } => {
                 hosted.model = current.clone();

@@ -65,6 +65,14 @@ enum AfterTurn {
     GiveBack,
 }
 
+/// A tool call waiting for the user.
+struct Asking {
+    call: String,
+    name: String,
+    input: String,
+    always: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {
     #[serde(serialize_with = "items::save_all", deserialize_with = "items::load_all", default)]
@@ -117,7 +125,7 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reads_pass: bool,
     #[serde(skip)]
-    asking: VecDeque<(String, String)>,
+    asking: VecDeque<Asking>,
     #[serde(skip)]
     thinking: bool,
 }
@@ -262,8 +270,8 @@ impl Chat {
             Heard::Jobs(jobs) => self.say(jobs, out),
             Heard::Running(jobs) => self.jobs = jobs,
             Heard::JobFinished { id, ended, command } => self.job_finished(id, ended, &command, out),
-            Heard::Asks { call, name, .. } if self.mode == Mode::Manual && !(self.reads_pass && reading(&name)) => {
-                self.asking.push_back((call, name));
+            Heard::Asks { call, name, input, always } if always || (self.mode == Mode::Manual && !(self.reads_pass && reading(&name))) => {
+                self.asking.push_back(Asking { call, name, input, always });
                 out.push(Cmd::Scroll(Scroll::End));
             }
             Heard::Asks { call, .. } => self.agent(Command::Allow { call }, out),
@@ -416,7 +424,7 @@ impl Chat {
     }
 
     fn answer(&mut self, refused: Option<String>, out: &mut Vec<Cmd>) {
-        let Some((call, _)) = self.asking.pop_front() else { return };
+        let Some(Asking { call, .. }) = self.asking.pop_front() else { return };
         let command = match refused {
             None => Command::Allow { call },
             Some(why) => Command::Refuse { call, why },
@@ -430,7 +438,9 @@ impl Chat {
         }
         self.mode = mode;
         if mode == Mode::Auto {
-            for (call, _) in std::mem::take(&mut self.asking) {
+            let (always, allowed) = std::mem::take(&mut self.asking).into_iter().partition(|asking| asking.always);
+            self.asking = always;
+            for Asking { call, .. } in allowed {
                 self.agent(Command::Allow { call }, out);
             }
         }

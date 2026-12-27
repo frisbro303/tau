@@ -8,6 +8,7 @@ use crate::fsrs::{Rating, State, day};
 pub struct Source {
     pub path: String,
     pub page: usize,
+    #[serde(default)]
     pub quote: String,
     #[serde(default)]
     pub peek: Option<String>,

@@ -108,6 +108,16 @@ impl Tree {
                 Some(refused("read or write files"))
             }
             Cmd::Read(_) | Cmd::ReadBytes(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) => file(cmd),
+            Cmd::Call { .. } if !self.has(at, &Grant::Files) => Some(refused("call plugins' tools")),
+            Cmd::Call { tool, input } => {
+                let inbox = self.inbox.clone();
+                std::thread::spawn(move || {
+                    let said = crate::plugins::call(&tool, &input, &std::sync::atomic::AtomicBool::new(false))
+                        .map_or_else(|| Err(format!("there's no tool `{tool}`")), |(said, _)| said);
+                    inbox.send(Event::Told(at, Msg::Called { tool, said }));
+                });
+                None
+            }
             Cmd::Clock => Some(clock()),
             Cmd::Zone => Some(Msg::Zone(jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_string)))),
             Cmd::Wake { after, tag } => {
