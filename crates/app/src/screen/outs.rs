@@ -121,6 +121,10 @@ impl Tau {
             }
             Cmd::FocusField(id) => self.focus_field(at, &id, window, cx),
             Cmd::Scroll(scroll) => screen.scroll_to(scroll),
+            Cmd::Reveal { block, at } => {
+                (screen.reveal, screen.pinned) = (Some((block, at)), false);
+                cx.notify();
+            }
             Cmd::ScrollIn { id, to } => screen.scroll_in(&id, to),
             Cmd::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             _ => {}

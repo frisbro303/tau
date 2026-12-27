@@ -322,3 +322,38 @@ fn pictures_are_shown_and_nothing_else_is_read() {
     assert!(doc.typeset(&format!("#read(\"{}\")", secret.display()), &look).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn tiny_pdf(width: u32, height: u32) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] >>"),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![];
+    for (ix, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{object}\nendobj\n", ix + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        out.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
+    out
+}
+
+#[test]
+fn a_pdfs_page_is_drawn_from_its_path() {
+    let file = std::env::temp_dir().join(format!("tau-typeset-{}.pdf", std::process::id()));
+    std::fs::write(&file, tiny_pdf(612, 792)).unwrap();
+    let t = palette();
+    let look = Look { bare: true, ..look(600., 2., 1., &t) };
+    let mut doc = world::Doc::new();
+    let source = format!("#set page(margin: 0pt)\n#block(fill: white, image(\"{}\", page: 1, width: 100%))", file.display());
+    let page = doc.typeset(&source, &look);
+    std::fs::remove_file(&file).ok();
+    let page = page.unwrap();
+    assert!((page.height - 600. * 792. / 612.).abs() < 2., "{} x {}", page.width, page.height);
+}

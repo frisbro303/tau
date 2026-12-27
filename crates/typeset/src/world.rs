@@ -286,8 +286,9 @@ fn in_reading_order(mut glyphs: Vec<Glyph>) -> Vec<Glyph> {
     glyphs
 }
 
-const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp"];
+const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp", "pdf"];
 const MAX_PICTURE: u64 = 20 << 20;
+const MAX_PDF: u64 = 500 << 20;
 
 fn picture(path: &str) -> Option<Vec<u8>> {
     let home = std::env::home_dir();
@@ -297,7 +298,8 @@ fn picture(path: &str) -> Option<Vec<u8>> {
     };
     let found = candidates.into_iter().find(|file| file.is_file())?;
     let kind = found.extension()?.to_str()?.to_ascii_lowercase();
-    let small = found.metadata().ok()?.len() <= MAX_PICTURE;
+    let most = if kind == "pdf" { MAX_PDF } else { MAX_PICTURE };
+    let small = found.metadata().ok()?.len() <= most;
     (PICTURES.contains(&kind.as_str()) && small).then(|| std::fs::read(found).ok()).flatten()
 }
 

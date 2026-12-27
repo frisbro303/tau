@@ -122,6 +122,7 @@ pub(crate) struct Screen {
     pinned: bool,
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
+    reveal: Option<(BlockId, f32)>,
     drawn_blocks: RefCell<Option<AnyElement>>,
     boxes: RefCell<HashMap<String, FocusHandle>>,
     scrolls: RefCell<HashMap<String, ScrollHandle>>,
@@ -141,6 +142,7 @@ impl Screen {
             transcript: Default::default(),
             pinned,
             ending: false,
+            reveal: None,
             drawn_blocks: RefCell::default(),
             boxes: RefCell::default(),
             scrolls: RefCell::default(),

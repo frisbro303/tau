@@ -83,6 +83,10 @@ impl Layout {
         self.0.borrow().slots.get(ix).filter(|slot| slot.laid).map(|slot| slot.height)
     }
 
+    pub fn top(&self, ix: usize) -> Option<Pixels> {
+        self.0.borrow().slots.get(ix).filter(|slot| slot.laid).map(|slot| slot.top)
+    }
+
     pub fn column(&self, items: Vec<Item>, scroll: &ScrollHandle) -> Column {
         Column { layout: self.0.clone(), scroll: scroll.clone(), items }
     }

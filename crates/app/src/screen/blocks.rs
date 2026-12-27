@@ -7,6 +7,10 @@ impl Tau {
     pub(super) fn draw_blocks(&mut self, at: Id, empty: Option<&Node>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let scroll = self.ready_blocks(at, cx);
+        let revealing = self.revealing(at);
+        if revealing.is_some() {
+            window.refresh();
+        }
         let (from, view) = (-scroll.offset().y, scroll.bounds().size.height);
         let width = width - 2. * 16. * crate::zoom::get();
         let mut pending = false;
@@ -22,7 +26,8 @@ impl Tau {
             .map(|(ix, block)| {
                 let busy = block.growing;
                 let unseen = (ix < tail && screen.transcript.laid(ix).is_none()).then(|| guess(&block.node));
-                let skipped = (!busy).then(|| screen.transcript.skipped(ix, from, view).or(unseen)).flatten();
+                let kept = busy || revealing == Some(ix);
+                let skipped = (!kept).then(|| screen.transcript.skipped(ix, from, view).or(unseen)).flatten();
                 let content = match skipped {
                     Some(height) => div().h(height).into_any_element(),
                     None => {
@@ -69,8 +74,32 @@ impl Tau {
             offset.y *= ratio;
             screen.scroll.set_offset(offset);
         }
+        Self::reveal(screen, blocks_of(&self.tree, at));
         screen.scroll.clone()
     }
+
+    fn revealing(&self, at: Id) -> Option<usize> {
+        let (block, _) = self.screens.get(&at)?.reveal?;
+        blocks_of(&self.tree, at).iter().position(|shown| shown.id == block)
+    }
+
+    fn reveal(screen: &mut Screen, blocks: &[tau_host::tree::Block]) {
+        let Some((block, at)) = screen.reveal else { return };
+        let Some(ix) = blocks.iter().position(|shown| shown.id == block) else {
+            screen.reveal = None;
+            return;
+        };
+        let (Some(top), Some(height)) = (screen.transcript.top(ix), screen.transcript.laid(ix)) else { return };
+        let view = screen.scroll.bounds().size.height;
+        let to = (top + height * at.clamp(0., 1.) - view / 3.).max(px(0.)).min(screen.scroll.max_offset().y.max(px(0.)));
+        screen.scroll.set_offset(gpui::point(px(0.), -to));
+        screen.transcript.release();
+        screen.reveal = None;
+    }
+}
+
+fn blocks_of(tree: &Tree, at: Id) -> &[tau_host::tree::Block] {
+    tree.get(at).map(|instance| instance.blocks()).unwrap_or_default()
 }
 
 fn tail(blocks: &[tau_host::tree::Block], laid: &crate::transcript::Layout, room: gpui::Pixels, guess: impl Fn(&Node) -> gpui::Pixels) -> usize {
@@ -119,8 +148,23 @@ pub(super) fn placed<'a>(node: &'a Node, children: &mut Vec<String>, blocks: &mu
 }
 
 /// How tall a block not yet drawn might be, from how much text is in it.
+fn sized(node: &Node, width: f32) -> Option<f32> {
+    let Node::Div(div) = node else { return None };
+    let style = &div.style;
+    let width = style.width.and_then(|length| crate::style::pixels(length, width)).unwrap_or(width);
+    match (style.height, style.aspect) {
+        (Some(tau_protocol::Length::Rem(height)), _) => Some(height * crate::style::reference()),
+        (_, Some(aspect)) if aspect > 0. => Some(width / aspect),
+        _ if style.row() => div.children.iter().filter_map(|child| sized(child, width)).reduce(f32::max),
+        _ => None,
+    }
+}
+
 fn estimate(node: &Node, width: f32) -> f32 {
     let zoom = crate::zoom::get();
+    if let Some(height) = sized(node, width) {
+        return height;
+    }
     let per_line = (width / (7.5 * zoom)).max(10.);
     let mut lines = 0.;
     let mut count = |text: &str| {

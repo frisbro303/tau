@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline. Typst packages (`@preview/…`) are downloaded on first use into the cache the `typst` command uses.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat and the editor (a plain text editor for Typst and code) ship with tau; anything else is a plugin you write.
+- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (a plain text editor for Typst and code) and the reader (PDFs, read with the model) ship with tau; anything else is a plugin you write.
 
 ## Quick start
 
@@ -59,7 +59,7 @@ crates/host      the tree of plugin instances and the manager at its root, the p
                  saved sessions
 crates/typeset   Typst: replies and math typeset, code coloured, packages fetched; no UI
 crates/app       the gpui app: the tree drawn in one window, fields, the editor, the transcript
-plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown): chat and the editor
+plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor and the reader
 plugins/extended optional plugins, built and installed yourself
 wit/             the plugin interface (app.wit)
 agent/           Node sidecar for the Claude Agent SDK
@@ -73,6 +73,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
 | `editor` | A plain text editor for Typst and code: monospaced, line numbers, the syntax coloured by its language, saved as you type and following changes on disk; ⌘F finds, ⌘L goes to a line. Where there's a language server (rust-analyzer, tinymist, clangd, pyright, …) it's kept in step with what you type: problems are underlined, with the message at the cursor, a word's hover shows as the mouse rests on it, and ⌘-click goes to its definition. Files open in it from the chat: the model opens them with `editor_open`, and a file a tool read or changed opens when pressed |
+| `reader` | A PDF, page by page, drawn by Typst. Select a passage and press ↵ to ask about it: the model answers with a story, a few stops through the document, each a quote it lights up with a note beside it. Tab goes to the next stop, ⇧Tab back, ↵ says something (the stops still to come follow what you said), Esc Esc ends it. Past questions stay in the margin, and pressing one tells its story again. PDFs open in it from the chat, or when the model calls `reader_open` |
 
 ## Writing plugins
 

@@ -87,7 +87,7 @@ impl Tree {
                 }
                 screen(self, cmd)
             }
-            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::ScrollIn { .. } | Cmd::Edit { .. } | Cmd::Select { .. } => screen(self, cmd),
+            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Reveal { .. } | Cmd::ScrollIn { .. } | Cmd::Edit { .. } | Cmd::Select { .. } => screen(self, cmd),
             Cmd::Mark { id, mut marks } => {
                 for mark in &mut marks {
                     if let tau_protocol::Look::Typeset { root: Some(root), .. } = &mut mark.look {
@@ -104,8 +104,10 @@ impl Tree {
                 let root = self.rooted(at, root);
                 screen(self, Cmd::Complete { tag, source, at: cursor, root })
             }
-            Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
-            Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) => file(cmd),
+            Cmd::Read(_) | Cmd::ReadBytes(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => {
+                Some(refused("read or write files"))
+            }
+            Cmd::Read(_) | Cmd::ReadBytes(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) => file(cmd),
             Cmd::Clock => Some(clock()),
             Cmd::Zone => Some(Msg::Zone(jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_string)))),
             Cmd::Wake { after, tag } => {
@@ -205,6 +207,11 @@ fn clock() -> Msg {
 fn file(cmd: Cmd) -> Option<Msg> {
     match cmd {
         Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(tau_config::home(&path)).map_err(|e| e.to_string()), path }),
+        Cmd::ReadBytes(path) => {
+            use base64::Engine as _;
+            let read = std::fs::read(tau_config::home(&path)).map_err(|e| e.to_string());
+            Some(Msg::Bytes { base64: read.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)), path })
+        }
         Cmd::Write { path, text } => {
             let file = tau_config::home(&path);
             let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &text));

@@ -38,6 +38,10 @@ pub enum Msg {
         path: String,
         text: Result<String, String>,
     },
+    Bytes {
+        path: String,
+        base64: Result<String, String>,
+    },
     Wrote {
         path: String,
         done: Result<(), String>,

@@ -531,7 +531,8 @@ impl Chat {
                 _ => None,
             };
             if let Some(path) = path {
-                out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": path, "show": true }) });
+                let plugin = if path.to_ascii_lowercase().ends_with(".pdf") { "reader" } else { "editor" };
+                out.push(Cmd::Start { plugin: plugin.into(), props: serde_json::json!({ "path": path, "show": true }) });
             }
             return;
         }

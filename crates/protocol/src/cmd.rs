@@ -39,6 +39,10 @@ pub enum Cmd {
         marks: Vec<Mark>,
     },
     Scroll(Scroll),
+    Reveal {
+        block: BlockId,
+        at: f32,
+    },
     ScrollIn {
         id: String,
         to: Scroll,
@@ -46,6 +50,7 @@ pub enum Cmd {
     Copy(String),
     /// A file, told as `Read` (`Grant::Files`).
     Read(String),
+    ReadBytes(String),
     Write {
         path: String,
         text: String,

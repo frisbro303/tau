@@ -133,7 +133,7 @@ The builders (`row`, `gap`, `pad`, `grow`, `width`, `center`, `fill`, `border`, 
   the canvas and centred, and the canvas takes the view's aspect unless it has a height; with
   none, they're in zoomed pixels.
 - `Typst { source, whole }`: typeset, in the theme's colors as `tau.accent`, `tau.passed` and
-  so on. A reply (not `whole`) is shown as far as it compiles while it's written.
+  so on. It can show pictures and PDF pages by their full path: `image("/a/paper.pdf", page: 4)`. A reply (not `whole`) is shown as far as it compiles while it's written.
 - `Graph`: dots, lines between them and areas around them, fitted by tau to the room there is;
   the user pans by dragging and zooms by scrolling; a dot with a `press` is told as `Pressed`.
   The plugin can mark a dot `selected`, an `area`, `frame` one, and zoom by steps (`zooms`) or
@@ -165,7 +165,7 @@ or `Canvas` says what else it's told in `on`, each a tag:
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
 child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
-`Scroll` (the transcript) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `Write`, `Append`, and `List` for what's in a folder:
+`Scroll` (the transcript), `Reveal { block, at }` (the transcript scrolled so that the point `at` of the way down a block, 0 its top and 1 its bottom, is a third of the way down the view) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `ReadBytes` for a file that isn't text, told as `Bytes` in base64, `Write`, `Append`, and `List` for what's in a folder:
 `Grant::Files`; `~/` is the user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
 Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
 `root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
@@ -180,7 +180,7 @@ after it saved something starts a new session; the old one stays.
 
 Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`, `Pointer`, `Dropped`), its agents
 (`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`,
-`Grants`), a tool's `Call`, answers to commands (`Read`, `Wrote`, `Listed`, `Checked`, `Woke`, `Clock`, `Plugins`,
+`Grants`), a tool's `Call`, answers to commands (`Read`, `Bytes`, `Wrote`, `Listed`, `Checked`, `Woke`, `Clock`, `Plugins`,
 `Failed`), and `Closing`. The manager's own: `Open`, `Sessions`, `Commands`, `Start`.
 
 ## Flags: what it starts with
