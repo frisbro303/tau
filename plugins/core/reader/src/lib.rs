@@ -16,7 +16,8 @@ const KEYS: &str = "reader";
 const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const STORY: &str = "story:";
-const PAGE_SHARE: f32 = 68.;
+const PAGE_SHARE: f32 = 66.;
+const MARGIN_SHARE: f32 = 32.;
 const ACCENT: u32 = 0xc2410c00;
 const GREY: u32 = 0x80808000;
 
@@ -89,17 +90,12 @@ impl App for Reader {
                     self.replay(ix, &mut out);
                 }
             }
-            Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
+            Msg::Key { field: Some(field), key } if field == KEYS && !self.asking && !self.saying => self.key(key, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field == ASK => {
                 (self.asking, self.saying) = (false, false);
                 out.push(Cmd::FocusField(KEYS.into()));
             }
-            Msg::Typed { field, text } if field == ASK => {
-                if !text.trim().is_empty() && !self.asking && !self.saying {
-                    self.typing_starts();
-                }
-                self.typed = text;
-            }
+            Msg::Typed { field, text } if field == ASK => self.typed = text,
             Msg::Entered { field, text, .. } if field == ASK => {
                 out.push(Cmd::SetField { id: ASK.into(), text: String::new() });
                 if self.saying_now() {
@@ -232,6 +228,7 @@ impl Reader {
             Key::Enter => {
                 self.typing_starts();
                 out.push(Cmd::FocusField(ASK.into()));
+                self.reveal_typing(out);
             }
             Key::Char('j') | Key::Down => self.go(self.cursor + 1, out),
             Key::Char('k') | Key::Up => self.go(self.cursor.saturating_sub(1), out),
@@ -264,6 +261,16 @@ impl Reader {
         } else {
             self.selection = self.selection.or_else(|| self.chosen());
             (self.visual, self.asking) = (None, self.selection.is_some());
+        }
+    }
+
+    fn reveal_typing(&self, out: &mut Vec<Cmd>) {
+        if let Some((page, from, to)) = self.selection.filter(|_| self.asking) {
+            let on = &self.pages[page];
+            let y = on.boxes(from..to).first().map_or(0., |b| b.y);
+            out.push(Cmd::Reveal { block: block(page), at: y / on.height.max(1.) });
+        } else if self.saying {
+            self.reveal(out);
         }
     }
 
@@ -478,14 +485,8 @@ impl Reader {
             (_, None) if self.pages.is_empty() => return None,
             (_, None) => text("j k lines · J K paragraphs · v select · ↵ ask about this paragraph, or drag to select").color(Color::Dim),
         };
-        let placeholder = if self.saying_now() {
-            "Say something to the story… (↵ sends, Esc back to the page)"
-        } else {
-            "Ask about the selection, or the paragraph at the cursor… (↵ asks, Esc back to the page)"
-        };
-        let field = Node::Field { id: ASK.into(), placeholder: placeholder.into() };
         let hint = div().row().size(size::SMALL).child(said.grow());
-        Some(div().pad(16, 8).gap(6).fill(Color::Surface).rule(Color::Border).child(hint).child(field).into())
+        Some(div().pad(16, 4).fill(Color::Surface).child(hint).into())
     }
 
     fn page(&self, ix: usize) -> Node {
@@ -509,15 +510,14 @@ impl Reader {
             .shadow()
             .child(Node::Typst { source, whole: true })
             .child(marks);
-        let margin = div().grow().style(|s| s.position = Some(Position::Relative)).children(self.notes(ix));
-        div().row().gap(16).child(sheet).child(margin).into()
-    }
-
-    fn typing(&self, hint: &str) -> Node {
-        match self.typed.trim() {
-            "" => text(hint.to_string()).color(Color::Dim).into(),
-            typed => text(typed.to_string()).into(),
-        }
+        let margin = div()
+            .style(|s| {
+                s.width = Some(Length::Percent(MARGIN_SHARE));
+                s.shrink = Some(0.);
+                s.padding.left = Some(Length::of(16.));
+            })
+            .children(self.notes(ix));
+        div().row().child(sheet).child(margin).into()
     }
 
     fn marks(&self, ix: usize) -> Vec<Shape> {
@@ -582,7 +582,8 @@ impl Reader {
         let top = |glyphs: (usize, usize)| page.boxes(glyphs.0..glyphs.1).first().map_or(0., |b| b.y / page.height.max(1.) * 100.);
         let mut stacks: Vec<(f32, Vec<Node>)> = vec![];
         if let Some((_, from, to)) = self.selection.filter(|(page, ..)| *page == ix && self.asking) {
-            stacks.push((top((from, to)), vec![card(Color::Accent, "YOU ASK", self.typing("Type your question below"), 1.)]));
+            let field = Node::Field { id: ASK.into(), placeholder: "Ask about this… (↵ asks, Esc cancels)".into() };
+            stacks.push((top((from, to)), vec![card(Color::Accent, "YOU ASK", field, 1.)]));
         }
         match self.current.and_then(|s| self.stories.get(s)) {
             Some(story) => {
@@ -604,7 +605,8 @@ impl Reader {
                         cards.push(text("…").color(Color::Dim).into());
                     }
                     if self.saying {
-                        cards.push(card(Color::Accent, "YOU SAY", self.typing("Type below"), 1.));
+                        let field = Node::Field { id: ASK.into(), placeholder: "Say something… (↵ sends, Esc cancels)".into() };
+                        cards.push(card(Color::Accent, "YOU SAY", field, 1.));
                     }
                 } else if story.page == ix && story.stops.is_empty() && self.working {
                     cards.push(text("Thinking…").color(Color::Dim).into());
@@ -628,22 +630,13 @@ impl Reader {
                 }
             }
         }
+        let Some((first, _)) = stacks.first() else { return vec![] };
+        let down = first / 100. * PAGE_SHARE * page.height / page.width.max(1.);
         let mut placed: Vec<Node> = vec![];
-        let mut last = -100.;
-        for (y, cards) in stacks {
-            let y = y.clamp(0., 60.).max(last);
-            last = y + 4.;
-            placed.push(
-                div()
-                    .gap(8)
-                    .style(|s| {
-                        s.position = Some(Position::Absolute);
-                        s.inset = Sides { top: Some(Length::Percent(y)), left: Some(Length::Rem(0.)), right: Some(Length::Rem(0.)), bottom: None };
-                    })
-                    .children(cards)
-                    .into(),
-            );
+        if down > 0.001 {
+            placed.push(div().style(|s| (s.width, s.aspect) = (Some(Length::Percent(100.)), Some(MARGIN_SHARE / down))).into());
         }
+        placed.push(div().gap(8).children(stacks.into_iter().flat_map(|(_, cards)| cards)).into());
         placed
     }
 }

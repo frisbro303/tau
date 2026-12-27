@@ -191,8 +191,10 @@ fn listened<V: Host>(host: &V, d: gpui::Div, key: &str, on: &On, at: u64, cx: &m
     let d = match &on.keys {
         Some(tag) => {
             let tag = tag.clone();
-            d.track_focus(&host.focus_box(at, key, cx)).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                let Some(key) = crate::events::key(&event.keystroke) else { return };
+            let handle = host.focus_box(at, key, cx);
+            let own = handle.clone();
+            d.track_focus(&handle).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let Some(key) = crate::events::key(&event.keystroke).filter(|_| own.is_focused(window)) else { return };
                 cx.stop_propagation();
                 this.tell_at(at, tau_protocol::Msg::Key { field: Some(tag.clone()), key }, window, cx);
             }))

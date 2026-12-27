@@ -11,7 +11,20 @@ impl Tau {
     /// Its plugin's layout: the fields it has are made. What's typed goes to the one last asked
     /// for, or else that came last; one gone, to the one that had it before (`focus_order`).
     pub(super) fn lay_out(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.tree.get(at).and_then(|instance| instance.ui()).cloned() else { return };
+        let Some(instance) = self.tree.get(at) else { return };
+        let Some(ui) = instance.ui().cloned() else { return };
+        let mut inside = vec![];
+        for block in instance.blocks() {
+            fields_in(&block.node, &mut inside);
+        }
+        let node = match inside.is_empty() {
+            true => ui,
+            false => tau_protocol::div().child(ui).children(instance.blocks().iter().map(|block| block.node.clone()).filter(|node| {
+                let mut found = vec![];
+                fields_in(node, &mut found);
+                !found.is_empty()
+            })).into(),
+        };
         let mut wanted = vec![];
         fields_in(&node, &mut wanted);
         let mut had = vec![];

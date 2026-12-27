@@ -35,6 +35,7 @@ impl Tree {
     /// moved, what's known of how tall they were goes.
     fn show_blocks(&mut self, at: Id, shown: Vec<Shown>) {
         let Some(instance) = self.instances.get_mut(&at) else { return };
+        let fields_before = instance.blocks.iter().filter(|block| has_field(&block.node)).count();
         let before: Vec<BlockId> = instance.blocks.iter().map(|block| block.id).collect();
         let mut had: HashMap<BlockId, Block> = instance.blocks.drain(..).map(|block| (block.id, block)).collect();
         for Shown { id, growing, node } in shown {
@@ -46,8 +47,12 @@ impl Tree {
             instance.blocks.push(block);
         }
         let now: Vec<BlockId> = instance.blocks.iter().map(|block| block.id).collect();
+        let fields_now = instance.blocks.iter().filter(|block| has_field(&block.node)).count();
         if !now.starts_with(&before) {
             self.out.push(Out::Reset(at));
+        }
+        if fields_before > 0 || fields_now > 0 {
+            self.out.push(Out::Laid(at));
         }
     }
 
@@ -79,5 +84,13 @@ pub fn shown_child(node: &Node) -> Option<String> {
         Node::Child { id, .. } => Some(id.clone()),
         Node::Div(div) => div.children.iter().filter(|child| !matches!(child, Node::Div(over) if over.style.floats())).find_map(shown_child),
         _ => None,
+    }
+}
+
+fn has_field(node: &Node) -> bool {
+    match node {
+        Node::Field { .. } | Node::Editor(_) => true,
+        Node::Div(div) => div.children.iter().any(has_field),
+        _ => false,
     }
 }
