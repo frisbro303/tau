@@ -307,7 +307,7 @@ impl Cards {
     fn empty(&self) -> Node {
         let none = self.deck().cards.is_empty();
         let (said, more) = if none {
-            ("No cards yet.", "Select a passage in the reader and press F: the model writes a card from it.")
+            ("No cards yet.", "Select a passage in the reader and press 3: the model writes a card from it.")
         } else {
             ("No cards due.", "Great work, you're all caught up.")
         };

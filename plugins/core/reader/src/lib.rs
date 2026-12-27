@@ -300,9 +300,9 @@ impl Reader {
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         self.wait = false;
         match key {
-            Key::Enter | Key::Char('a') if self.selection.is_some() => self.start(out),
-            Key::Char('h') if self.selection.is_some() => self.highlight(out),
-            Key::Char('f') if self.selection.is_some() => self.flashcard(out),
+            Key::Enter | Key::Char('1') if self.selection.is_some() => self.start(out),
+            Key::Char('2') if self.selection.is_some() => self.highlight(out),
+            Key::Char('3') if self.selection.is_some() => self.flashcard(out),
             Key::Char('+') | Key::Char('=') => self.zoom_to(self.zoom * ZOOM_STEP, out),
             Key::Char('-') => self.zoom_to(self.zoom / ZOOM_STEP, out),
             Key::Char('0') => self.zoom_to(1., out),
@@ -672,9 +672,9 @@ impl Reader {
             .border(Color::Border)
             .shadow()
             .style(|s| s.align = Some(tau_protocol::Align::Center))
-            .child(chip("A", "Ask", ASK))
-            .child(chip("H", "Highlight", HIGHLIGHT))
-            .child(chip("F", "Flashcard", FLASHCARD));
+            .child(chip("1", "Ask", ASK))
+            .child(chip("2", "Highlight", HIGHLIGHT))
+            .child(chip("3", "Flashcard", FLASHCARD));
         Some(
             div()
                 .row()
