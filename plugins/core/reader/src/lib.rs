@@ -4,7 +4,7 @@ mod thread;
 use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Paint, Pointer, Position, Scroll, Setup,
+    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll, Setup,
     Shape, Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
 };
 use tau_sdk::App;
@@ -463,19 +463,7 @@ impl Reader {
         };
         let blocks = Node::Blocks { empty: Some(Box::new(empty)) };
         let pages = div().grow().on_keys(KEYS).child(blocks);
-        div().grow().child(pages).children(self.bar()).into()
-    }
-
-    fn bar(&self) -> Option<Node> {
-        let said = match &self.failed {
-            Some(failed) if !self.pages.is_empty() => text(failed.clone()).color(Color::Danger),
-            _ if self.wait => text("Wait for the answer, then ask again (what you wrote is kept)").color(Color::Warning),
-            _ if self.pages.is_empty() => return None,
-            _ if self.selection.is_some() || self.visual.is_some() => text("↵ start a thread here · Esc clears it").color(Color::Dim),
-            _ if self.open.is_some() => text("↵ ask · Tab ⇧Tab other threads · x deletes this one · Esc closes it").color(Color::Dim),
-            _ => text("j k lines · J K paragraphs · v select · ↵ start a thread · Tab ⇧Tab threads").color(Color::Dim),
-        };
-        Some(div().pad(16, 4).fill(Color::Surface).child(div().row().size(size::SMALL).child(said.grow())).into())
+        div().grow().child(pages).into()
     }
 
     fn page(&self, ix: usize) -> Node {
@@ -557,7 +545,11 @@ impl Reader {
         let top = boxes.first().map_or(0., |b| b.y / h * 100.);
         let bottom = boxes.iter().map(|b| (b.y + b.height) / h * 100.).fold(top, f32::max);
         let left = boxes.first().map_or(0., |b| b.x / w * 100. - 2.).clamp(3., 100. - CARD_SHARE - 3.);
-        let style = if top > 55. { at(None, Some(100. - top + 1.), left, CARD_SHARE) } else { at(Some(bottom + 1.), None, left, CARD_SHARE) };
+        let (style, room) = if top > 55. {
+            (at(None, Some(100. - top + 1.), left, CARD_SHARE), top - 3.)
+        } else {
+            (at(Some(bottom + 1.), None, left, CARD_SHARE), 100. - bottom - 3.)
+        };
         let working = self.working.contains(&thread.agent);
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
@@ -575,8 +567,19 @@ impl Reader {
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this… (↵ asks, Esc leaves)" } else { "Ask more… (↵ asks, Esc leaves)" };
         let field = Node::Field { id: ASK.into(), placeholder: placeholder.into() };
-        let card = div().gap(6).pad(12, 10).round(8).fill(Color::Surface).border(Color::Accent).shadow().children(turns).child(field);
-        Some(card.style(|s| (s.position, s.inset, s.width) = (style.position, style.inset, style.width)).into())
+        let said = match &self.failed {
+            Some(failed) => Some(text(failed.clone()).size(size::SMALL).color(Color::Danger)),
+            None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
+            None => None,
+        };
+        let card = div().gap(6).pad(12, 10).round(8).fill(Color::Surface).border(Color::Accent).shadow().children(turns).child(field).children(said);
+        Some(
+            card.style(|s| {
+                (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
+                (s.max_height, s.overflow_y) = (Some(Length::Percent(room)), Some(Overflow::Scroll));
+            })
+            .into(),
+        )
     }
 
     fn notes(&self, ix: usize) -> Vec<Node> {
