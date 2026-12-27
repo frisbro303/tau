@@ -17,7 +17,6 @@ const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
-const DELETE: &str = "delete";
 const CARD_SHARE: f32 = 80.;
 const CARD_HEIGHT: f32 = 16.;
 const NOTE_STEP: f32 = 2.6;
@@ -228,9 +227,6 @@ impl Reader {
                 self.reveal_thread(out);
             }
             out.push(Cmd::FocusField(KEYS.into()));
-        } else if press == DELETE {
-            self.delete(out);
-            out.push(Cmd::FocusField(KEYS.into()));
         } else if let Some((page, quote)) = press.strip_prefix(AT).and_then(|rest| rest.split_once(':')) {
             self.go_to(page.parse().unwrap_or(1), quote, out);
         }
@@ -330,8 +326,14 @@ impl Reader {
         }
     }
 
+    fn on_cursor(&self) -> Option<usize> {
+        let line = self.lines.get(self.cursor)?;
+        let here = (line.glyphs.start, line.glyphs.end);
+        self.threads.iter().position(|thread| thread.page == line.page && overlaps(thread.glyphs, here))
+    }
+
     fn delete(&mut self, out: &mut Vec<Cmd>) {
-        let Some(k) = self.open else { return };
+        let Some(k) = self.open.or_else(|| self.on_cursor()) else { return };
         let agent = self.threads[k].agent;
         if self.working.contains(&agent) {
             out.push(Cmd::Agent(agent, Command::Cancel));
@@ -570,6 +572,7 @@ impl Reader {
             .child(Node::Typst { source, whole: true })
             .child(marks)
             .children(self.notes(ix))
+            .children(self.hint(ix))
             .children(self.card(ix));
         sheet.into()
     }
@@ -620,6 +623,17 @@ impl Reader {
         shapes
     }
 
+    fn hint(&self, ix: usize) -> Option<Node> {
+        self.on_cursor().filter(|k| self.open != Some(*k) && self.threads[*k].page == ix)?;
+        let line = self.lines.get(self.cursor)?;
+        let page = &self.pages[ix];
+        let b = page.boxes(line.glyphs.clone()).first().cloned()?;
+        let style = at(Some((b.y + b.height) / page.height.max(1.) * 100. + 0.2), None, b.x / page.width.max(1.) * 100., 30.);
+        let label = text("↵ open · x delete").size(size::SMALL).color(Color::Dim);
+        let pill = div().pad(6, 1).round(4).fill(Color::Surface).border(Color::Border).child(label);
+        Some(div().row().child(pill).style(|s| (s.position, s.inset, s.width) = (style.position, style.inset, style.width)).into())
+    }
+
     fn card(&self, ix: usize) -> Option<Node> {
         let thread = self.open.and_then(|k| self.threads.get(k)).filter(|thread| thread.page == ix)?;
         let page = &self.pages[ix];
@@ -656,10 +670,6 @@ impl Reader {
         let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(4).children(turns).style(|s| {
             (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
         });
-        let delete = (!thread.turns.is_empty()).then(|| {
-            div().pad(6, 2).round(4).size(size::SMALL).press(DELETE).hover(Color::Background).child(text("Delete").color(Color::Dim))
-        });
-        let bottom = div().row().gap(8).style(|s| s.align = Some(tau_protocol::Align::Center)).child(field.grow()).children(delete);
         let card = div()
             .gap(4)
             .pad(12, 6)
@@ -668,7 +678,7 @@ impl Reader {
             .border(Color::Border)
             .shadow()
             .children((!thread.turns.is_empty()).then_some(said_so_far))
-            .child(bottom)
+            .child(field)
             .children(said);
         Some(
             card.style(|s| {
