@@ -27,7 +27,8 @@ impl Tau {
                 let busy = block.growing;
                 let unseen = (ix < tail && screen.transcript.laid(ix).is_none()).then(|| guess(&block.node));
                 let kept = busy || revealing == Some(ix);
-                let skipped = (!kept).then(|| screen.transcript.skipped(ix, from, view).or(unseen)).flatten();
+                let exact = || sized(&block.node, width).map(px);
+                let skipped = (!kept).then(|| screen.transcript.skipped(ix, from, view).map(|was| exact().unwrap_or(was)).or(unseen)).flatten();
                 let content = match skipped {
                     Some(height) => div().h(height).into_any_element(),
                     None => {

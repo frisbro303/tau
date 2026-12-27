@@ -564,6 +564,7 @@ impl Reader {
                 s.width = Some(Length::Percent(100. * self.zoom));
                 s.margin.left = Some(Length::Percent(if self.zoom < 1. { 50. * (1. - self.zoom) } else { -self.pan }));
                 s.aspect = Some(page.width / page.height.max(1.));
+                s.background = Some(tau_protocol::Background::Paint(Paint::Rgba(0xffffffff)));
                 s.position = Some(Position::Relative);
                 s.shrink = Some(0.);
             })
