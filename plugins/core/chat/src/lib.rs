@@ -251,14 +251,7 @@ impl Chat {
         };
         match heard {
             Heard::Created { model } => self.model = model,
-            Heard::Models { models, current } => {
-                if let Some(wanted) = self.wanted.take()
-                    && let Some(model) = of_family(&models, &current, &wanted)
-                {
-                    self.agent(Command::SetModel(model), out);
-                }
-                (self.models, self.model) = (models, current);
-            }
+            Heard::Models { models, current } => self.models(models, current, out),
             Heard::Withdrawn(text) => self.queued.retain(|q| *q != text),
             Heard::ModelSet(Ok(model)) if self.items.is_empty() => self.model = model,
             Heard::ModelSet(Ok(model)) => {
@@ -268,14 +261,7 @@ impl Chat {
             Heard::ModelSet(Err(why)) => self.say(format!("Couldn't switch: {why}."), out),
             Heard::Jobs(jobs) => self.say(jobs, out),
             Heard::Running(jobs) => self.jobs = jobs,
-            Heard::JobFinished { id, ended, command } => {
-                let command = command.lines().next().unwrap_or_default();
-                self.push(Item::Note(format!("Background job {id} finished ({ended}): {command}")));
-                // Idle, the model hears of it now; working, at its next step.
-                if !self.working {
-                    self.start_turn(String::new(), out);
-                }
-            }
+            Heard::JobFinished { id, ended, command } => self.job_finished(id, ended, &command, out),
             Heard::Asks { call, name, .. } if self.mode == Mode::Manual && !(self.reads_pass && reading(&name)) => {
                 self.asking.push_back((call, name));
                 out.push(Cmd::Scroll(Scroll::End));
@@ -283,32 +269,12 @@ impl Chat {
             Heard::Asks { call, .. } => self.agent(Command::Allow { call }, out),
             Heard::Text(text) => self.reply(text),
             Heard::Thinking(more) => self.think(more),
-            Heard::Steered(said) => {
-                for text in said {
-                    if let Some(ix) = self.queued.iter().position(|q| *q == text) {
-                        self.queued.remove(ix);
-                    }
-                    self.user(text);
-                }
-            }
+            Heard::Steered(said) => self.steered(said),
             Heard::ToolCall { id, name, summary } => {
                 let name = if id.starts_with(SHELL) { "!".into() } else { name };
                 self.push(Item::Tool(Tool { id, name, summary, output: None, diff: None, open: false, started: self.now, took: None }));
             }
-            Heard::ToolResult { id, output, error } => {
-                let now = self.now;
-                let mut ran = None;
-                self.change_tool(&id, |tool| {
-                    ran = Some(tool.summary.clone());
-                    (tool.output, tool.took) = (Some((output.clone(), error)), Some(now.saturating_sub(tool.started)));
-                    if error {
-                        tool.diff = None;
-                    }
-                });
-                if let Some(command) = ran.filter(|_| id.starts_with(SHELL)) {
-                    self.shelled.push(format!("<user-shell>\n$ {command}\n{output}\n</user-shell>"));
-                }
-            }
+            Heard::ToolResult { id, output, error } => self.tool_result(id, output, error),
             Heard::Diff { id, diff } => self.change_tool(&id, |tool| tool.diff = Some(diff)),
             Heard::Described(description) => {
                 self.titled = true;
@@ -323,6 +289,48 @@ impl Chat {
             Heard::Done { left } => self.turn_ended(left, out),
             Heard::ShellCompleted { line, from, options } => self.completed(line, from, options, out),
             Heard::Start { .. } => {}
+        }
+    }
+
+    fn models(&mut self, models: Vec<Model>, current: String, out: &mut Vec<Cmd>) {
+        if let Some(wanted) = self.wanted.take()
+            && let Some(model) = of_family(&models, &current, &wanted)
+        {
+            self.agent(Command::SetModel(model), out);
+        }
+        (self.models, self.model) = (models, current);
+    }
+
+    fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {
+        let command = command.lines().next().unwrap_or_default();
+        self.push(Item::Note(format!("Background job {id} finished ({ended}): {command}")));
+        // Idle, the model hears of it now; working, at its next step.
+        if !self.working {
+            self.start_turn(String::new(), out);
+        }
+    }
+
+    fn steered(&mut self, said: Vec<String>) {
+        for text in said {
+            if let Some(ix) = self.queued.iter().position(|q| *q == text) {
+                self.queued.remove(ix);
+            }
+            self.user(text);
+        }
+    }
+
+    fn tool_result(&mut self, id: String, output: String, error: bool) {
+        let now = self.now;
+        let mut ran = None;
+        self.change_tool(&id, |tool| {
+            ran = Some(tool.summary.clone());
+            (tool.output, tool.took) = (Some((output.clone(), error)), Some(now.saturating_sub(tool.started)));
+            if error {
+                tool.diff = None;
+            }
+        });
+        if let Some(command) = ran.filter(|_| id.starts_with(SHELL)) {
+            self.shelled.push(format!("<user-shell>\n$ {command}\n{output}\n</user-shell>"));
         }
     }
 

@@ -23,6 +23,73 @@ pub(super) struct Prepainted {
     current: Option<PaintQuad>,
 }
 
+fn selection(editor: &Editor, laid: &Laid, width: Pixels, theme: &crate::theme::Theme) -> Vec<PaintQuad> {
+    let (from, to) = (editor.selected.start, editor.selected.end);
+    let origin = laid.origin;
+    let mut quads = vec![];
+    for line in laid.lines.iter().filter(|line| line.start <= to && from <= line.end) {
+        let place = |at: usize| line.place(line.shown_at(at.clamp(line.start, line.end))).unwrap_or_default();
+        let (a, b) = (place(from), place(to));
+        let rows = ((b.y - a.y) / line.line_height).round() as usize;
+        for row in 0..=rows {
+            let y = line.top + a.y + line.line_height * row as f32;
+            let left = if row == 0 { a.x } else { line.hang };
+            let right = if row == rows && to <= line.end { b.x } else { width };
+            let corners = (origin + point(left, y), origin + point(right.max(left + px(4.)), y + line.line_height));
+            quads.push(fill(Bounds::from_corners(corners.0, corners.1), theme.selection));
+        }
+    }
+    quads
+}
+
+fn reveal(editor: &Editor, laid: &Laid, window: &mut Window) {
+    let Some((at, height)) = laid.position(editor.cursor()) else { return };
+    let scroll = &editor.scroll;
+    let view = scroll.bounds();
+    let cursor = at.y + pad().y;
+    let top = -scroll.offset().y;
+    let margin = editor.line_height() * MARGIN_LINES;
+    let to = if cursor < top + margin {
+        Some(cursor - margin)
+    } else if cursor + height > top + view.size.height - margin {
+        Some(cursor + height + margin - view.size.height)
+    } else {
+        None
+    };
+    if let Some(to) = to.filter(|_| view.size.height > px(0.)) {
+        let mut offset = scroll.offset();
+        offset.y = -to.max(px(0.)).min(scroll.max_offset().y.max(px(0.)));
+        scroll.set_offset(offset);
+        window.request_animation_frame();
+    }
+}
+
+type Numbers = (Vec<(Point<Pixels>, gpui::ShapedLine, Pixels)>, Option<PaintQuad>);
+
+fn numbers(editor: &Editor, laid: &Laid, bounds: Bounds<Pixels>, inset: Pixels, theme: &crate::theme::Theme, window: &mut Window) -> Numbers {
+    let (origin, at) = (laid.origin, editor.cursor());
+    let (mut numbers, mut current) = (vec![], None);
+    let font = window.text_style().font();
+    let mut number = 1 + editor.text[..laid.lines.first().map_or(0, |line| line.start)].matches('\n').count();
+    let mut last = laid.lines.first().map_or(0, |line| line.start);
+    for line in &laid.lines {
+        number += editor.text[last..line.start].matches('\n').count();
+        last = line.start;
+        let here = line.start <= at && at <= line.end;
+        if here {
+            let top = origin.y + line.top;
+            current = Some(fill(Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), top + line.height())), theme.active_line));
+        }
+        let label: SharedString = number.to_string().into();
+        let color = if here { theme.accent } else { theme.dim };
+        let run = TextRun { len: label.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+        let shaped = window.text_system().shape_line(label, editor.size(), &[run], None);
+        let x = origin.x - inset + (inset - editor.size()) - shaped.width;
+        numbers.push((point(x, origin.y + line.top), shaped, line.line_height));
+    }
+    (numbers, current)
+}
+
 fn gutter(editor: &Editor, window: &Window) -> Pixels {
     if !editor.look.code {
         return px(0.);
@@ -120,66 +187,12 @@ impl Element for EditorElement {
             let cursor = laid.caret(editor.cursor()).map(|(at, height)| fill(Bounds::new(origin + at, size(px(2.), height)), theme.cursor_insert));
             (cursor, vec![])
         } else {
-            let (from, to) = (editor.selected.start, editor.selected.end);
-            let mut quads = vec![];
-            for line in laid.lines.iter().filter(|line| line.start <= to && from <= line.end) {
-                let place = |at: usize| line.place(line.shown_at(at.clamp(line.start, line.end))).unwrap_or_default();
-                let (a, b) = (place(from), place(to));
-                let rows = ((b.y - a.y) / line.line_height).round() as usize;
-                for row in 0..=rows {
-                    let y = line.top + a.y + line.line_height * row as f32;
-                    let left = if row == 0 { a.x } else { line.hang };
-                    let right = if row == rows && to <= line.end { b.x } else { width };
-                    let corners = (origin + point(left, y), origin + point(right.max(left + px(4.)), y + line.line_height));
-                    quads.push(fill(Bounds::from_corners(corners.0, corners.1), theme.selection));
-                }
-            }
-            (None, quads)
+            (None, selection(editor, &laid, width, theme))
         };
-        if editor.reveal
-            && let Some((at, height)) = laid.position(editor.cursor())
-        {
-            let scroll = &editor.scroll;
-            let view = scroll.bounds();
-            let cursor = at.y + pad().y;
-            let top = -scroll.offset().y;
-            let margin = editor.line_height() * MARGIN_LINES;
-            let to = if cursor < top + margin {
-                Some(cursor - margin)
-            } else if cursor + height > top + view.size.height - margin {
-                Some(cursor + height + margin - view.size.height)
-            } else {
-                None
-            };
-            if let Some(to) = to.filter(|_| view.size.height > px(0.)) {
-                let mut offset = scroll.offset();
-                offset.y = -to.max(px(0.)).min(scroll.max_offset().y.max(px(0.)));
-                scroll.set_offset(offset);
-                window.request_animation_frame();
-            }
+        if editor.reveal {
+            reveal(editor, &laid, window);
         }
-        let (mut numbers, mut current) = (vec![], None);
-        if editor.look.code {
-            let at = editor.cursor();
-            let font = window.text_style().font();
-            let mut number = 1 + editor.text[..laid.lines.first().map_or(0, |line| line.start)].matches('\n').count();
-            let mut last = laid.lines.first().map_or(0, |line| line.start);
-            for line in &laid.lines {
-                number += editor.text[last..line.start].matches('\n').count();
-                last = line.start;
-                let here = line.start <= at && at <= line.end;
-                if here {
-                    let top = origin.y + line.top;
-                    current = Some(fill(Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), top + line.height())), theme.active_line));
-                }
-                let label: SharedString = number.to_string().into();
-                let color = if here { theme.accent } else { theme.dim };
-                let run = TextRun { len: label.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
-                let shaped = window.text_system().shape_line(label, editor.size(), &[run], None);
-                let x = origin.x - inset + (inset - editor.size()) - shaped.width;
-                numbers.push((point(x, origin.y + line.top), shaped, line.line_height));
-            }
-        }
+        let (numbers, current) = if editor.look.code { numbers(editor, &laid, bounds, inset, theme, window) } else { (vec![], None) };
         Prepainted { lines: laid.lines, origin, cursor, selection, numbers, current }
     }
 
