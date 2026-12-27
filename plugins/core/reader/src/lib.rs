@@ -84,7 +84,7 @@ impl App for Reader {
             Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field == ASK => {
                 out.push(Cmd::FocusField(KEYS.into()));
-                self.drop_empty();
+                self.close();
             }
             Msg::Entered { field, text, .. } if field == ASK => self.send(text, &mut out),
             Msg::Agent(agent, heard) => self.heard(agent, heard, &mut out),
@@ -255,15 +255,18 @@ impl Reader {
     }
 
     fn start(&mut self, out: &mut Vec<Cmd>) {
-        let chose = self.selection.take().or_else(|| self.chosen());
+        let picked = self.selection.take().or_else(|| self.visual.and_then(|_| self.chosen()));
         self.visual = None;
-        let found = match chose {
-            Some((page, from, to)) => {
-                let open = self.open.filter(|k| self.threads[*k].page == page && overlaps(self.threads[*k].glyphs, (from, to)));
-                open.or_else(|| self.threads.iter().position(|thread| thread.page == page && thread.glyphs == (from, to)))
-            }
-            None => None,
+        let found = match picked {
+            Some((page, from, to)) => self.threads.iter().position(|thread| thread.page == page && thread.glyphs == (from, to)),
+            None => self.lines.get(self.cursor).and_then(|line| {
+                let here = (line.glyphs.start, line.glyphs.end);
+                self.open
+                    .filter(|k| self.threads[*k].page == line.page && overlaps(self.threads[*k].glyphs, here))
+                    .or_else(|| self.threads.iter().position(|thread| thread.page == line.page && overlaps(thread.glyphs, here)))
+            }),
         };
+        let chose = picked.or_else(|| self.chosen());
         match (found, chose) {
             (Some(k), _) => self.show(k),
             (None, Some((page, from, to))) => {
