@@ -297,7 +297,11 @@ impl Tau {
     }
 
     fn key(&mut self, at: Id, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(at, Msg::Key { field: None, key }, window, cx);
+        let field = self.screens.get(&at).and_then(|screen| {
+            let id = screen.keys_to.as_ref()?;
+            screen.boxes.borrow().get(id).filter(|handle| handle.is_focused(window)).map(|_| id.clone())
+        });
+        self.tell(at, Msg::Key { field, key }, window, cx);
     }
 
     /// The one shown: its focused field takes what's typed, and its first line what's selected

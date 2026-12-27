@@ -612,9 +612,10 @@ fn a_field_in_a_block_gone_with_escape_gives_the_keys_back_to_its_box(cx: &mut g
     let (_, _, cx) = session(move || Box::new(Threaded { told: kept.clone(), open: false }), false, cx);
     cx.simulate_keystrokes("j enter x escape");
     cx.run_until_parked();
-    cx.simulate_keystrokes("k");
+    cx.simulate_keystrokes("k escape");
     cx.run_until_parked();
     let told = told.lock().unwrap().clone();
+    assert!(told.ends_with(&[Msg::Key { field: Some("keys".into()), key: Key::Escape }]), "{told:?}");
     assert!(told.contains(&Msg::Key { field: Some("keys".into()), key: Key::Char('j') }), "{told:?}");
     assert!(told.contains(&Msg::Typed { field: "ask".into(), text: "x".into() }), "{told:?}");
     assert!(told.contains(&Msg::Key { field: Some("keys".into()), key: Key::Char('k') }), "{told:?}");
