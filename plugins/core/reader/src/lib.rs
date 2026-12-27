@@ -980,8 +980,9 @@ impl Reader {
             None => None,
         };
         let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(10).children(turns).style(|s| {
-            (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
+            (s.grow, s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
         });
+        let asked = !thread.turns.is_empty();
         let card = div()
             .gap(4)
             .pad(12, 6)
@@ -996,6 +997,9 @@ impl Reader {
             card.style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
                 s.max_height = Some(Length::Rem(CARD_HEIGHT));
+                if asked {
+                    s.height = Some(Length::Rem(CARD_HEIGHT));
+                }
                 s.raised = Some(true);
             })
             .into(),
