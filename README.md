@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline. Typst packages (`@preview/…`) are downloaded on first use into the cache the `typst` command uses.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Dictation, everywhere you type.** In any field and in the editor, hold ctrl-space and speak (tap it to keep listening until you press it again; ctrl-shift-space keeps what's heard as it is). Whisper hears it, and a model revises the text with what you said, corrections and all. Esc stops; ⌘Z undoes it. The mic beside each field (and at the editor's top right) does the same with a click, red while it listens; the arrow beside it sends.
+- **Dictation, everywhere you type.** In any field and in the editor, hold ctrl-space and speak (tap it to keep listening until you press it again; ctrl-shift-space keeps what's heard as it is). Whisper hears it, and a model revises the text with what you said, corrections and all. Esc stops; ⌘Z undoes it. The arrow beside each field sends.
 - **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (a plain text editor for Typst and code), the reader (PDFs, read with the model) and cards (flashcards, reviewed with spaced repetition) ship with tau; anything else is a plugin you write.
 
 ## Quick start

@@ -752,7 +752,6 @@ impl Render for Editor {
         self.keep_server(cx);
         let id = self.hover_id(cx);
         let said = self.problem_here().map(|problem| (problem.error, problem.message.clone()));
-        let mic = crate::ui::icons::button("dictate", crate::ui::icons::mic(self.mic_color()), |editor: &mut Self, cx| editor.listen_clicked(cx), cx);
         let theme = theme(cx);
         let plain = if self.look.code { theme.mono_font.clone() } else { theme.ui_font.clone() };
         let font = self.look.font.clone().map_or(plain, SharedString::from);
@@ -778,7 +777,6 @@ impl Render for Editor {
             })
             .child(div().id("editor").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(EditorElement { editor: cx.entity() }))
             .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
-            .child(div().absolute().top(px(6.)).right(px(14.)).child(mic))
             .children(self.dictation.status.clone().map(|status| {
                 let level = self.dictation.level().map(|l| "●".repeat(1 + ((l * 60.0).sqrt() * 2.0).min(4.0) as usize));
                 let shown = match level {

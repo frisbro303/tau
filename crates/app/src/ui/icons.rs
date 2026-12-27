@@ -1,4 +1,4 @@
-//! Small icons, drawn as shapes on a 24 by 24 grid: the mic that dictates, and send.
+//! Small icons, drawn as shapes on a 24 by 24 grid: send.
 
 use gpui::{AnyElement, Context, MouseButton, div, prelude::*, px};
 use tau_protocol::{Canvas, Color, Segment, Shape, Stroke, ViewBox};
@@ -11,24 +11,6 @@ fn line(color: Color) -> Option<Stroke> {
 
 fn path(segments: Vec<Segment>, color: Color) -> Shape {
     Shape::Path { segments, closed: false, fill: None, stroke: line(color) }
-}
-
-pub fn mic(color: Color) -> Vec<Shape> {
-    use Segment::*;
-    vec![
-        Shape::Rect { x: 9., y: 2., width: 6., height: 12., radius: 3., fill: None, stroke: line(color) },
-        path(
-            vec![
-                Move { x: 19., y: 10. },
-                Line { x: 19., y: 12. },
-                Cubic { c1x: 19., c1y: 15.87, c2x: 15.87, c2y: 19., x: 12., y: 19. },
-                Cubic { c1x: 8.13, c1y: 19., c2x: 5., c2y: 15.87, x: 5., y: 12. },
-                Line { x: 5., y: 10. },
-            ],
-            color,
-        ),
-        path(vec![Move { x: 12., y: 19. }, Line { x: 12., y: 22. }], color),
-    ]
 }
 
 pub fn send(color: Color) -> Vec<Shape> {
