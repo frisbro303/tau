@@ -311,8 +311,7 @@ fn source_link(source: &Source) -> Node {
 
 fn button(label: &str, key: &str, color: Color, press: &str) -> tau_protocol::Div {
     div()
-        .row()
-        .gap(6)
+        .gap(2)
         .pad(14, 8)
         .round(8)
         .press(press)
