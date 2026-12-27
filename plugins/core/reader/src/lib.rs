@@ -18,6 +18,7 @@ const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
 const CARD_SHARE: f32 = 44.;
+const CARD_HEIGHT: f32 = 28.;
 const NOTE_STEP: f32 = 2.6;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
@@ -544,11 +545,7 @@ impl Reader {
         let top = boxes.first().map_or(0., |b| b.y / h * 100.);
         let bottom = boxes.iter().map(|b| (b.y + b.height) / h * 100.).fold(top, f32::max);
         let left = boxes.first().map_or(0., |b| b.x / w * 100. - 2.).clamp(3., 100. - CARD_SHARE - 3.);
-        let (style, room) = if top > 55. {
-            (at(None, Some(100. - top + 1.), left, CARD_SHARE), top - 3.)
-        } else {
-            (at(Some(bottom + 1.), None, left, CARD_SHARE), 100. - bottom - 3.)
-        };
+        let style = if top > 55. { at(None, Some(100. - top + 1.), left, CARD_SHARE) } else { at(Some(bottom + 1.), None, left, CARD_SHARE) };
         let working = self.working.contains(&thread.agent);
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
@@ -575,7 +572,7 @@ impl Reader {
         Some(
             card.style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
-                (s.max_height, s.overflow_y) = (Some(Length::Percent(room)), Some(Overflow::Scroll));
+                (s.max_height, s.overflow_y) = (Some(Length::Rem(CARD_HEIGHT)), Some(Overflow::Scroll));
             })
             .into(),
         )
