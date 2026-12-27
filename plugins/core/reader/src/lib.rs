@@ -20,6 +20,9 @@ const AT: &str = "at:";
 const CARD_SHARE: f32 = 80.;
 const CARD_HEIGHT: f32 = 16.;
 const NOTE_STEP: f32 = 2.6;
+const ZOOM: (f32, f32) = (0.4, 4.);
+const ZOOM_STEP: f32 = 1.25;
+const PAN_STEP: f32 = 20.;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
 const BLUE: u32 = 0x2563eb00;
@@ -41,6 +44,8 @@ pub struct Reader {
     pointed: Option<(usize, usize, usize)>,
     wait: bool,
     opened: u32,
+    zoom: f32,
+    pan: f32,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -65,6 +70,7 @@ impl App for Reader {
         let mut reader = Reader {
             threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(),
             cursor: saved["cursor"].as_u64().unwrap_or(0) as usize,
+            zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
             ..Reader::default()
         };
         let mut out = vec![];
@@ -109,7 +115,7 @@ impl App for Reader {
 
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "cursor": self.cursor }).to_string())
+        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "cursor": self.cursor, "zoom": self.zoom }).to_string())
     }
 }
 
@@ -247,6 +253,11 @@ impl Reader {
             Key::Char('k') | Key::Up => self.go(self.cursor.saturating_sub(1), out),
             Key::Char('J') => self.go(self.paragraph(true), out),
             Key::Char('K') => self.go(self.paragraph(false), out),
+            Key::Char('+') | Key::Char('=') => self.zoom_to(self.zoom * ZOOM_STEP, out),
+            Key::Char('-') => self.zoom_to(self.zoom / ZOOM_STEP, out),
+            Key::Char('0') => self.zoom_to(1., out),
+            Key::Char('h') => self.pan_by(-PAN_STEP),
+            Key::Char('l') => self.pan_by(PAN_STEP),
             Key::Char('v') => {
                 self.visual = if self.visual.is_some() { None } else { Some(self.cursor) };
                 self.selection = None;
@@ -356,9 +367,36 @@ impl Reader {
             out.push(Cmd::Save);
         }
         self.cursor = to;
-        let page = &self.pages[line.page];
-        let y = page.boxes(line.glyphs.clone()).first().map_or(0., |b| b.y + b.height / 2.);
-        out.push(Cmd::Reveal { block: block(line.page), at: y / page.height.max(1.) });
+        let on = line.page;
+        let page = &self.pages[on];
+        let (w, h) = (page.width.max(1.), page.height.max(1.));
+        let first = page.boxes(line.glyphs.clone()).first().map(|b| (b.x / w, (b.x + b.width) / w, (b.y + b.height / 2.) / h));
+        if let Some((from, to, _)) = first {
+            self.follow(from, to);
+        }
+        out.push(Cmd::Reveal { block: block(on), at: first.map_or(0., |(_, _, y)| y) });
+    }
+
+    fn zoom_to(&mut self, zoom: f32, out: &mut Vec<Cmd>) {
+        let zoom = if (zoom - 1.).abs() < 0.05 { 1. } else { zoom.clamp(ZOOM.0, ZOOM.1) };
+        let middle = (self.pan + 50.) / (100. * self.zoom.max(1.));
+        self.zoom = zoom;
+        self.pan_by(middle * 100. * zoom.max(1.) - 50. - self.pan);
+        self.go(self.cursor, out);
+        out.push(Cmd::Save);
+    }
+
+    fn pan_by(&mut self, by: f32) {
+        self.pan = (self.pan + by).clamp(0., (100. * (self.zoom - 1.)).max(0.));
+    }
+
+    fn follow(&mut self, from: f32, to: f32) {
+        let (from, to) = (from * 100. * self.zoom, to * 100. * self.zoom);
+        if from < self.pan || to - from > 96. {
+            self.pan_by(from - 2. - self.pan);
+        } else if to > self.pan + 100. {
+            self.pan_by(to + 2. - 100. - self.pan);
+        }
     }
 
     fn go_to(&mut self, page: usize, quote: &str, out: &mut Vec<Cmd>) {
@@ -518,7 +556,8 @@ impl Reader {
         .on_drag(format!("{PAGE}{ix}"));
         let sheet = div()
             .style(|s| {
-                s.width = Some(Length::Percent(100.));
+                s.width = Some(Length::Percent(100. * self.zoom));
+                s.margin.left = Some(Length::Percent(if self.zoom < 1. { 50. * (1. - self.zoom) } else { -self.pan }));
                 s.aspect = Some(page.width / page.height.max(1.));
                 s.position = Some(Position::Relative);
                 s.shrink = Some(0.);
@@ -584,8 +623,10 @@ impl Reader {
         let (h, w) = (page.height.max(1.), page.width.max(1.));
         let top = boxes.first().map_or(0., |b| b.y / h * 100.);
         let bottom = boxes.iter().map(|b| (b.y + b.height) / h * 100.).fold(top, f32::max);
-        let left = boxes.first().map_or(0., |b| b.x / w * 100. - 2.).clamp(3., 100. - CARD_SHARE - 3.);
-        let style = if top > 55. { at(None, Some(100. - top + 1.), left, CARD_SHARE) } else { at(Some(bottom + 1.), None, left, CARD_SHARE) };
+        let z = self.zoom.max(1.);
+        let (wide, shown) = (CARD_SHARE / z, (self.pan / z, (self.pan + 100.) / z));
+        let left = boxes.first().map_or(0., |b| b.x / w * 100. - 2.).clamp(shown.0 + 3. / z, (shown.1 - wide - 3. / z).max(shown.0));
+        let style = if top > 55. { at(None, Some(100. - top + 1.), left, wide) } else { at(Some(bottom + 1.), None, left, wide) };
         let working = self.working.contains(&thread.agent);
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
