@@ -615,21 +615,18 @@ impl Reader {
                 floor = top + NOTE_STEP;
                 let thread = &self.threads[k];
                 let open = self.open == Some(k);
-                let count = thread.turns.len().max(1);
+                let dot = div().round(4).fill(if open { Color::Accent } else { Color::Dim }).style(|s| {
+                    (s.width, s.height) = (Some(Length::of(7.)), Some(Length::of(7.)));
+                    s.opacity = (!open).then_some(0.6);
+                });
                 div()
                     .center()
-                    .round(9)
-                    .fill(if open { Color::Accent } else { Color::Surface })
-                    .border(if open { Color::Accent } else { Color::Border })
-                    .shadow()
-                    .size(size::SMALL)
                     .press(format!("{THREAD}{k}"))
-                    .hover(Color::Background)
-                    .child(text(count.to_string()).bold().color(if open { Color::Background } else { Color::Muted }))
+                    .child(dot)
                     .style(|s| {
                         s.position = Some(Position::Absolute);
-                        s.inset = Sides { top: Some(Length::Percent(top)), right: Some(Length::Percent(1.)), left: None, bottom: None };
-                        (s.width, s.height) = (Some(Length::of(20.)), Some(Length::of(20.)));
+                        s.inset = Sides { top: Some(Length::Percent(top)), right: Some(Length::Percent(0.6)), left: None, bottom: None };
+                        (s.width, s.height) = (Some(Length::of(16.)), Some(Length::of(16.)));
                     })
                     .into()
             })
