@@ -174,7 +174,7 @@ fn draw_canvas<V: Host>(host: &V, canvas: &Canvas, place: &mut Place, theme: &Th
     let key = format!("#{}", place.pressed());
     let frame = Frame { view: canvas.view, unit: crate::zoom::get() };
     let layer = crate::events::layer(element(&key, place.slot), &canvas.on, canvas.press.clone(), frame, teller(place.at, cx));
-    listened(host, painted.child(layer), &key, &canvas.on, place.at, cx).into_any_element()
+    listened(host, painted.child(layer), &canvas.on, place.at, cx).into_any_element()
 }
 
 fn scroll_box<V: Host>(host: &V, at: u64, key: &str, bottom: bool) -> gpui::ScrollHandle {
