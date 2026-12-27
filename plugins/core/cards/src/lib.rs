@@ -309,7 +309,7 @@ fn source_link(source: &Source) -> Node {
     Node::Typst { source, whole: true }
 }
 
-fn button(label: &str, key: &str, color: Color, press: &str) -> Node {
+fn button(label: &str, key: &str, color: Color, press: &str) -> tau_protocol::Div {
     div()
         .row()
         .gap(6)
@@ -323,7 +323,6 @@ fn button(label: &str, key: &str, color: Color, press: &str) -> Node {
         })
         .child(text(label).bold().color(color))
         .child(text(key).size(size::SMALL).color(Color::Dim))
-        .into()
 }
 
 fn item(label: &str, color: Color, press: &str) -> Node {
@@ -374,7 +373,9 @@ impl Cards {
                 .child(button("Good", "3", Color::Success, "rate:3"))
                 .child(button("Easy", "4", Color::Link, "rate:4"))
         } else {
-            div().row().child(button("Show answer", "Space", Color::Accent, "reveal")).style(|s| s.min_width = Some(Length::Rem(16.)))
+            div().row().style(|s| (s.width, s.justify) = (Some(Length::Percent(100.)), Some(Justify::Center))).child(
+                button("Show answer", "Space", Color::Accent, "reveal").style(|s| (s.grow, s.max_width, s.min_width) = (None, None, Some(Length::Rem(16.)))),
+            )
         };
         let bottom = div().pad(20, 20).style(|s| (s.width, s.max_width) = (Some(Length::Percent(100.)), Some(Length::of(600.)))).center().child(actions);
         shell.child(scroll).child(bottom).child(self.menu())

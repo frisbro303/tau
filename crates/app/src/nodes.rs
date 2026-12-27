@@ -254,7 +254,8 @@ fn floats(node: &Node) -> bool {
 
 fn box_width(style: &Style, width: f32) -> f32 {
     let fixed = style.shrink == Some(0.);
-    style.width.and_then(|set| crate::style::pixels(set, width)).map_or(width, |set| if fixed { set } else { set.min(width) })
+    let set = style.width.and_then(|set| crate::style::pixels(set, width)).map_or(width, |set| if fixed { set } else { set.min(width) });
+    style.max_width.and_then(|most| crate::style::pixels(most, width)).map_or(set, |most| set.min(most))
 }
 
 fn across(style: &Style, width: f32) -> f32 {
