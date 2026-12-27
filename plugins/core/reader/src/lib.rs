@@ -795,7 +795,7 @@ impl Reader {
     fn proposal(&self, k: usize, card: &Proposed) -> Node {
         let style = self.beneath(card.page, card.glyphs);
         let last = k + 1 == self.proposed.len();
-        let side = |body: &str| Node::Typst { source: format!("#set page(margin: 0pt)\n#set align(center)\n{}", body.trim()), whole: true };
+        let side = |body: &str| Node::Typst { source: format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\n{}", body.trim()), whole: true };
         let choice = |key: &str, label: &str, press: String, color: Color| {
             div()
                 .row()

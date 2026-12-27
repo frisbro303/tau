@@ -304,7 +304,7 @@ fn source_link(source: &Source) -> Node {
     let peek = format!("{}{}", PEEK.escape_unicode(), escaped(source.peek.as_deref().unwrap_or(&whole)));
     let shown = format!("{}, p. {}", name, source.page).replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]").replace('#', "\\#");
     let source = format!(
-        "#set page(margin: 0pt)\n#set text(size: 0.85em, fill: tau-theme.muted)\n#set align(center)\nFrom #link(\"tau-press:source{peek}\")[_{shown}_]"
+        "#set page(margin: 0pt)\n#set text(size: 0.85em, fill: tau-theme.muted, top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\nFrom #link(\"tau-press:source{peek}\")[_{shown}_]"
     );
     Node::Typst { source, whole: true }
 }
