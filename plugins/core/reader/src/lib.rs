@@ -17,7 +17,7 @@ const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
-const CARD_SHARE: f32 = 52.;
+const CARD_SHARE: f32 = 44.;
 const NOTE_STEP: f32 = 2.6;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
@@ -557,21 +557,21 @@ impl Reader {
                 turns.push(text(turn.asked.clone()).size(size::SMALL).color(Color::Dim).style(|s| s.lines = Some(1)).into());
                 continue;
             }
-            turns.push(text(turn.asked.clone()).bold().into());
+            turns.push(text(turn.asked.clone()).size(size::SMALL).bold().color(Color::Muted).into());
             if turn.answer.trim().is_empty() {
-                turns.push(text(if working { "…" } else { "No answer." }).color(Color::Dim).into());
+                turns.push(text(if working { "…" } else { "No answer." }).size(size::SMALL).color(Color::Dim).into());
             } else {
                 turns.push(Node::Typst { source: thread::linked(&turn.answer), whole: false });
             }
         }
-        let placeholder = if thread.turns.is_empty() { "Ask about this… (↵ asks, Esc leaves)" } else { "Ask more… (↵ asks, Esc leaves)" };
-        let field = Node::Field { id: ASK.into(), placeholder: placeholder.into() };
+        let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
+        let field = div().size(size::SMALL).child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });
         let said = match &self.failed {
             Some(failed) => Some(text(failed.clone()).size(size::SMALL).color(Color::Danger)),
             None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
             None => None,
         };
-        let card = div().gap(6).pad(12, 10).round(8).fill(Color::Surface).border(Color::Accent).shadow().children(turns).child(field).children(said);
+        let card = div().gap(4).pad(10, 6).round(6).fill(Color::Surface).border(Color::Border).shadow().children(turns).child(field).children(said);
         Some(
             card.style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
