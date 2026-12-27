@@ -43,6 +43,9 @@ pub struct Thread {
     pub page: usize,
     pub glyphs: (usize, usize),
     pub turns: Vec<Turn>,
+    /// Its agent's gone (it was deleted, then undone): what was said is told it again.
+    #[serde(skip)]
+    pub forgotten: bool,
 }
 
 pub fn whole(pages: &[Page], name: &str) -> String {
@@ -53,8 +56,16 @@ pub fn whole(pages: &[Page], name: &str) -> String {
     out
 }
 
-pub fn asked(page: usize, selected: &str, question: &str) -> String {
-    format!("The thread is at page {page}, on: \"{selected}\"\n\nThey ask: {question}")
+pub fn asked(page: usize, selected: &str, said: &str, question: &str) -> String {
+    format!("The thread is at page {page}, on: \"{selected}\"\n\n{said}They ask: {question}")
+}
+
+pub fn said(turns: &[Turn]) -> String {
+    if turns.is_empty() {
+        return String::new();
+    }
+    let said: String = turns.iter().map(|turn| format!("They asked: {}\nYou answered: {}\n\n", turn.asked, turn.answer)).collect();
+    format!("What was said in the thread so far:\n\n{said}")
 }
 
 pub fn carded(page: usize, selected: &str) -> String {

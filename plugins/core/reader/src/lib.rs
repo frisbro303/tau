@@ -42,6 +42,12 @@ struct Making {
     reply: String,
 }
 
+enum Removed {
+    Thread(usize, Thread),
+    Highlight(usize, (usize, (usize, usize))),
+    Carded(usize, (usize, (usize, usize))),
+}
+
 struct Proposed {
     page: usize,
     glyphs: (usize, usize),
@@ -83,6 +89,7 @@ pub struct Reader {
     agents: AgentId,
     highlights: Vec<(usize, (usize, usize))>,
     carded: Vec<(usize, (usize, usize))>,
+    removed: Vec<Removed>,
     making: Vec<Making>,
     proposed: Vec<Proposed>,
     made: Option<Note>,
@@ -297,10 +304,10 @@ impl Reader {
                 if let Some(k) = self.hit(page, glyph) {
                     self.delete(k, out);
                 } else if let Some(k) = self.highlights.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
-                    self.highlights.remove(k);
+                    self.removed.push(Removed::Highlight(k, self.highlights.remove(k)));
                     out.push(Cmd::Save);
                 } else if let Some(k) = self.carded.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
-                    self.carded.remove(k);
+                    self.removed.push(Removed::Carded(k, self.carded.remove(k)));
                     out.push(Cmd::Save);
                 }
             }
@@ -351,6 +358,7 @@ impl Reader {
             Key::Enter | Key::Char('1') if self.selection.is_some() => self.start(out),
             Key::Char('2') if self.selection.is_some() => self.highlight(out),
             Key::Char('3') if self.selection.is_some() => self.flashcard(out),
+            Key::Shortcut(keys) if keys == "cmd-z" => self.undo(out),
             Key::Char('+') | Key::Char('=') => self.zoom_to(self.zoom * ZOOM_STEP, out),
             Key::Char('-') => self.zoom_to(self.zoom / ZOOM_STEP, out),
             Key::Char('0') => self.zoom_to(1., out),
@@ -450,7 +458,7 @@ impl Reader {
             None => {
                 self.drop_empty();
                 let agent = self.new_agent();
-                self.threads.push(Thread { agent, page, glyphs: (from, to), turns: vec![] });
+                self.threads.push(Thread { agent, page, glyphs: (from, to), ..Thread::default() });
                 self.open = Some(self.threads.len() - 1);
                 self.opened += 1;
             }
@@ -490,12 +498,37 @@ impl Reader {
             out.push(Cmd::Agent(agent, Command::Cancel));
             self.working.retain(|a| *a != agent);
         }
-        self.threads.remove(k);
+        let thread = self.threads.remove(k);
+        if !thread.turns.is_empty() {
+            self.removed.push(Removed::Thread(k, thread));
+        }
         self.open = match self.open {
             Some(open) if open == k => None,
             Some(open) if open > k => Some(open - 1),
             open => open,
         };
+        out.push(Cmd::Save);
+    }
+
+    fn undo(&mut self, out: &mut Vec<Cmd>) {
+        let Some(removed) = self.removed.pop() else { return };
+        match removed {
+            Removed::Thread(k, thread) => {
+                self.drop_empty();
+                let k = k.min(self.threads.len());
+                let (page, glyphs) = (thread.page, thread.glyphs);
+                self.threads.insert(k, Thread { forgotten: true, ..thread });
+                self.open = match self.open {
+                    Some(open) if open >= k => Some(open + 1),
+                    open => open,
+                };
+                let on = &self.pages[page.min(self.pages.len().saturating_sub(1))];
+                let y = on.boxes(glyphs.0..glyphs.1).first().map_or(0., |b| b.y);
+                out.push(Cmd::Reveal { block: block(page), at: y / on.height.max(1.) });
+            }
+            Removed::Highlight(k, mark) => self.highlights.insert(k.min(self.highlights.len()), mark),
+            Removed::Carded(k, mark) => self.carded.insert(k.min(self.carded.len()), mark),
+        }
         out.push(Cmd::Save);
     }
 
@@ -545,14 +578,16 @@ impl Reader {
         self.wait = false;
         out.push(Cmd::SetField { id: ASK.into(), text: String::new() });
         let thread = &self.threads[k];
-        let prompt = if thread.turns.is_empty() {
+        let prompt = if thread.turns.is_empty() || thread.forgotten {
             let name = self.path.as_deref().unwrap_or("the PDF");
             let words = self.pages[thread.page].words(thread.glyphs.0..thread.glyphs.1);
-            format!("{}\n\n{}", thread::whole(&self.pages, name), thread::asked(thread.page + 1, &words, &text))
+            let asked = thread::asked(thread.page + 1, &words, &thread::said(&thread.turns), &text);
+            format!("{}\n\n{asked}", thread::whole(&self.pages, name))
         } else {
             text.clone()
         };
         self.threads[k].turns.push(Turn { asked: text, answer: String::new() });
+        self.threads[k].forgotten = false;
         self.working.push(agent);
         self.tick(out);
         self.failed = None;

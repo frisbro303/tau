@@ -169,6 +169,9 @@ pub fn key(stroke: &Keystroke) -> Option<Key> {
     if held.control && !held.platform && !held.alt && !held.shift && !held.function && stroke.key.len() == 1 {
         return Some(Key::Shortcut(format!("ctrl-{}", stroke.key.to_ascii_lowercase())));
     }
+    if held.platform && !held.control && !held.alt && !held.function && stroke.key == "z" {
+        return Some(Key::Shortcut(if held.shift { "cmd-shift-z" } else { "cmd-z" }.into()));
+    }
     if held.platform || held.control || held.function {
         return None;
     }

@@ -164,7 +164,8 @@ or `Canvas` says what else it's told in `on`, each a tag:
   width; what scrolls up and down still does, with the rest): told as `Msg::Pointer { tag, what, x, y }`, from its top left in rems, or
   in a canvas's view-box units. A canvas's `press` is told so too, as `Press`.
 - `keys`: pressed, it's focused (as is one named by `FocusField(id)`), and its keys are told
-  as `Key { field: Some(tag), key }`.
+  as `Key { field: Some(tag), key }` (⌃ and a letter as `Shortcut("ctrl-k")`, ⌘Z and ⌘⇧Z as
+  `Shortcut("cmd-z")` and `Shortcut("cmd-shift-z")`).
 - `drop`: files dropped on it, told as `Dropped { tag, paths }`.
 
 ## Cmd: what it asks for
