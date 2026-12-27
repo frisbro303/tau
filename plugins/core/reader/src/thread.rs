@@ -31,12 +31,6 @@ pub struct Thread {
     pub turns: Vec<Turn>,
 }
 
-impl Thread {
-    pub fn question(&self) -> &str {
-        self.turns.first().map_or("", |turn| turn.asked.as_str())
-    }
-}
-
 pub fn whole(pages: &[Page], name: &str) -> String {
     let mut out = format!("The PDF is `{name}`. Its text, page by page, as extracted (math may come out out of order):\n");
     for (ix, page) in pages.iter().enumerate() {

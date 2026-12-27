@@ -17,10 +17,8 @@ const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
-const PAGE_SHARE: f32 = 74.;
-const MARGIN_SHARE: f32 = 24.;
-const CARD_SHARE: f32 = 66.;
-const NOTE_STEP: f32 = 7.;
+const CARD_SHARE: f32 = 52.;
+const NOTE_STEP: f32 = 2.6;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
 const BLUE: u32 = 0x2563eb00;
@@ -479,7 +477,7 @@ impl Reader {
         .on_drag(format!("{PAGE}{ix}"));
         let sheet = div()
             .style(|s| {
-                s.width = Some(Length::Percent(PAGE_SHARE));
+                s.width = Some(Length::Percent(100.));
                 s.aspect = Some(page.width / page.height.max(1.));
                 s.position = Some(Position::Relative);
                 s.shrink = Some(0.);
@@ -487,8 +485,9 @@ impl Reader {
             .shadow()
             .child(Node::Typst { source, whole: true })
             .child(marks)
+            .children(self.notes(ix))
             .children(self.card(ix));
-        div().row().style(|s| s.position = Some(Position::Relative)).child(sheet).children(self.notes(ix)).into()
+        sheet.into()
     }
 
     fn marks(&self, ix: usize) -> Vec<Shape> {
@@ -600,21 +599,21 @@ impl Reader {
                 floor = top + NOTE_STEP;
                 let thread = &self.threads[k];
                 let open = self.open == Some(k);
-                let said = if thread.turns.is_empty() { "New thread".to_string() } else { thread.question().to_string() };
-                let more = thread.turns.len().saturating_sub(1);
-                let label = text(if more > 0 { format!("{said} · +{more}") } else { said }).color(if open { Color::Accent } else { Color::Muted });
+                let count = thread.turns.len().max(1);
                 div()
-                    .pad(8, 5)
-                    .round(5)
-                    .fill(Color::Surface)
+                    .center()
+                    .round(9)
+                    .fill(if open { Color::Accent } else { Color::Surface })
                     .border(if open { Color::Accent } else { Color::Border })
+                    .shadow()
                     .size(size::SMALL)
                     .press(format!("{THREAD}{k}"))
                     .hover(Color::Background)
-                    .child(label.style(|s| s.lines = Some(3)))
+                    .child(text(count.to_string()).bold().color(if open { Color::Background } else { Color::Muted }))
                     .style(|s| {
-                        let placed = at(Some(top), None, PAGE_SHARE + 2., MARGIN_SHARE - 2.);
-                        (s.position, s.inset, s.width) = (placed.position, placed.inset, placed.width);
+                        s.position = Some(Position::Absolute);
+                        s.inset = Sides { top: Some(Length::Percent(top)), right: Some(Length::Percent(1.)), left: None, bottom: None };
+                        (s.width, s.height) = (Some(Length::of(20.)), Some(Length::of(20.)));
                     })
                     .into()
             })
