@@ -154,6 +154,8 @@ pub struct TextField {
     /// What long pastes are shown as, and what they were.
     pastes: Vec<(String, String)>,
     dictation: dictate::Dictation,
+    /// Where it was last drawn, in the window.
+    drawn: Option<gpui::Bounds<Pixels>>,
 }
 
 /// Pasted text this long shows as a marker.
@@ -199,11 +201,17 @@ impl TextField {
             word_picked: None,
             pastes: vec![],
             dictation: Default::default(),
+            drawn: None,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Where it was last drawn, in the window.
+    pub fn drawn(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.drawn
     }
 
     /// The text, with what long pastes are shown as back to what they were: what's sent.

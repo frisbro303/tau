@@ -196,7 +196,7 @@ impl Element for TextFieldElement {
         cx: &mut App,
     ) {
         let focus = self.field.read(cx).focus.clone();
-        let line_height = window.line_height();
+        let line_height = prepainted.lines.line_height;
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for quad in prepainted.selection.drain(..) {
@@ -212,6 +212,6 @@ impl Element for TextFieldElement {
             }
         });
         let layout = (prepainted.lines.clone(), prepainted.origin);
-        self.field.update(cx, |field, _| field.last_layout = Some(layout));
+        self.field.update(cx, |field, _| (field.last_layout, field.drawn) = (Some(layout), Some(bounds)));
     }
 }
