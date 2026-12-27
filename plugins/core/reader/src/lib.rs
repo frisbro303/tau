@@ -4,8 +4,8 @@ mod text;
 use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, MAIN, Manifest, Message, Msg, Node, Paint, Pointer, Position, Setup, Shape, Shown,
-    Sides, Stroke, To, Tool, View, ViewBox, div, text,
+    Agent, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, MAIN, Manifest, Message, Msg, Node, Paint, Pointer, Position, Scroll, Setup, Shape,
+    Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
 };
 use tau_sdk::App;
 
@@ -122,6 +122,23 @@ fn called(input: &Value) -> Vec<Cmd> {
     }
 }
 
+fn scrolled(key: &Key) -> Option<Scroll> {
+    Some(match key {
+        Key::Up | Key::Char('k') => Scroll::Up,
+        Key::Down | Key::Char('j') => Scroll::Down,
+        Key::FastUp | Key::Char('K') => Scroll::PageUp,
+        Key::FastDown | Key::Char(' ') | Key::Char('J') => Scroll::PageDown,
+        Key::Shortcut(keys) => match keys.as_str() {
+            "ctrl-u" => Scroll::PageUp,
+            "ctrl-d" => Scroll::PageDown,
+            "ctrl-k" => Scroll::Up,
+            "ctrl-j" => Scroll::Down,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 fn block(page: usize) -> BlockId {
     page as BlockId + 1
 }
@@ -202,7 +219,11 @@ impl Reader {
             Key::Escape if self.selection.is_some() => self.selection = None,
             Key::Escape if self.current.is_some() && escaped => self.end(out),
             Key::Escape if self.current.is_some() => self.escaped = true,
-            _ => {}
+            key => {
+                if let Some(scroll) = scrolled(&key) {
+                    out.push(Cmd::Scroll(scroll));
+                }
+            }
         }
     }
 
