@@ -161,6 +161,54 @@ pub struct Instance {
 }
 
 impl Instance {
+    fn new(runner: Runner, agents: Agents, from: Option<Available>, props: Value, given: Vec<Grant>, owner: Option<(Id, String)>, owned: bool) -> Self {
+        Instance {
+            runner,
+            saved: None,
+            closed: None,
+            ended: false,
+            closing: false,
+            turn_end: None,
+            loaded: from.as_ref().and_then(changed),
+            from,
+            asking: None,
+            agents,
+            set_up: vec![],
+            ui: None,
+            blocks: vec![],
+            props,
+            given,
+            owned,
+            listed: false,
+            title: String::new(),
+            presence: None,
+            session: None,
+            children: BTreeMap::new(),
+            declared: vec![],
+            gone: vec![],
+            restorable: BTreeMap::new(),
+            owner,
+            typed: BTreeMap::new(),
+            unseen: false,
+        }
+    }
+
+    fn restore(&mut self, session: u64, saved: &Value) -> Option<String> {
+        self.session = Some(session);
+        self.title = saved["description"].as_str().unwrap_or_default().to_string();
+        self.listed = saved["listed"].as_bool().unwrap_or(false);
+        for child in saved["children"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(session)) = (child["id"].as_str(), child["session"].as_u64()) {
+                self.restorable.insert(name.to_string(), session);
+            }
+        }
+        match &saved["model"] {
+            Value::Null => None,
+            Value::String(model) => Some(model.clone()),
+            model => Some(model.to_string()),
+        }
+    }
+
     pub fn ui(&self) -> Option<&Node> {
         self.ui.as_ref()
     }
@@ -414,50 +462,9 @@ impl Tree {
             }
             false => Runner::inline(plugin),
         };
-        let mut instance = Instance {
-            runner,
-            saved: None,
-            closed: None,
-            ended: false,
-            closing: false,
-            turn_end: None,
-            loaded: from.as_ref().and_then(changed),
-            from: from.clone(),
-            asking: None,
-            agents,
-            set_up: vec![],
-            ui: None,
-            blocks: vec![],
-            props,
-            given,
-            owned: owner.as_ref().is_some_and(|(owner, _)| *owner != self.root),
-            listed: false,
-            title: String::new(),
-            presence: None,
-            session: None,
-            children: BTreeMap::new(),
-            declared: vec![],
-            gone: vec![],
-            restorable: BTreeMap::new(),
-            owner,
-            typed: BTreeMap::new(),
-            unseen: false,
-        };
-        let saved = saved.and_then(|(session, saved)| {
-            instance.session = Some(session);
-            instance.title = saved["description"].as_str().unwrap_or_default().to_string();
-            instance.listed = saved["listed"].as_bool().unwrap_or(false);
-            for child in saved["children"].as_array().into_iter().flatten() {
-                if let (Some(name), Some(session)) = (child["id"].as_str(), child["session"].as_u64()) {
-                    instance.restorable.insert(name.to_string(), session);
-                }
-            }
-            match &saved["model"] {
-                Value::Null => None,
-                Value::String(model) => Some(model.clone()),
-                model => Some(model.to_string()),
-            }
-        });
+        let owned = owner.as_ref().is_some_and(|(owner, _)| *owner != self.root);
+        let mut instance = Instance::new(runner, agents, from.clone(), props, given, owner, owned);
+        let saved = saved.and_then(|(session, saved)| instance.restore(session, &saved));
         let saved = match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => {
                 instance.asking = Some((plugin, saved));

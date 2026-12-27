@@ -166,60 +166,63 @@ impl Manager {
                 self.offered = offered;
                 self.start_background();
             }
-            Msg::Start { plugin, mut props } => {
-                let show = props.as_object_mut().and_then(|props| props.remove("show")) == Some(Value::Bool(true));
-                let without_at = |props: &Value| {
-                    let mut props = props.clone();
-                    props.as_object_mut().map(|props| props.remove("at"));
-                    props
-                };
-                let wanted = without_at(&props);
-                let same = self
-                    .sessions
-                    .iter_mut()
-                    .find(|session| show && session.plugin == plugin && without_at(&session.props) == wanted && self.order.contains(&session.id));
-                if let Some(session) = same {
-                    if props.get("at").is_some() {
-                        session.props = props;
-                    }
-                    let id = session.id.clone();
-                    return self.show(&id);
-                }
-                let one = self.offered.iter().any(|offered| offered.one && offered.plugin == plugin);
-                let had =
-                    self.sessions.iter_mut().find(|session| session.plugin == plugin || self.open.iter().any(|o| o.id == session.id && o.plugin == plugin));
-                if let Some(session) = had.filter(|_| one) {
-                    session.props = props;
-                    let id = session.id.clone();
-                    if show {
-                        self.show(&id);
-                    }
-                    return;
-                }
-                self.made += 1;
-                let id = format!("s{}", self.made);
-                self.sessions.push(Session { id: id.clone(), plugin, session: None, props });
-                self.order.insert(self.order.len().min(1), id.clone());
-                if show {
-                    self.show(&id);
-                }
-            }
-            Msg::Pressed(what) => {
-                if what == "relaunch" {
-                    if !self.relaunching {
-                        self.relaunch(out);
-                    }
-                } else if what == "waiting"
-                    && let Some(id) = self.others().into_iter().find(|id| self.waits(id))
-                {
-                    self.show(&id);
-                } else if let Some(ix) = what.strip_prefix("pick:").and_then(|ix| ix.parse().ok()) {
-                    self.take(ix, out);
-                }
-            }
+            Msg::Start { plugin, props } => self.start(plugin, props),
+            Msg::Pressed(what) => self.pressed(&what, out),
             Msg::Child { id, body: Message::Close } => self.close(&id),
             Msg::Failed(said) | Msg::Plugins(said) => self.say(said, out),
             _ => {}
+        }
+    }
+
+    fn start(&mut self, plugin: String, mut props: Value) {
+        let show = props.as_object_mut().and_then(|props| props.remove("show")) == Some(Value::Bool(true));
+        let without_at = |props: &Value| {
+            let mut props = props.clone();
+            props.as_object_mut().map(|props| props.remove("at"));
+            props
+        };
+        let wanted = without_at(&props);
+        let same = self
+            .sessions
+            .iter_mut()
+            .find(|session| show && session.plugin == plugin && without_at(&session.props) == wanted && self.order.contains(&session.id));
+        if let Some(session) = same {
+            if props.get("at").is_some() {
+                session.props = props;
+            }
+            let id = session.id.clone();
+            return self.show(&id);
+        }
+        let one = self.offered.iter().any(|offered| offered.one && offered.plugin == plugin);
+        let had = self.sessions.iter_mut().find(|session| session.plugin == plugin || self.open.iter().any(|o| o.id == session.id && o.plugin == plugin));
+        if let Some(session) = had.filter(|_| one) {
+            session.props = props;
+            let id = session.id.clone();
+            if show {
+                self.show(&id);
+            }
+            return;
+        }
+        self.made += 1;
+        let id = format!("s{}", self.made);
+        self.sessions.push(Session { id: id.clone(), plugin, session: None, props });
+        self.order.insert(self.order.len().min(1), id.clone());
+        if show {
+            self.show(&id);
+        }
+    }
+
+    fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
+        if what == "relaunch" {
+            if !self.relaunching {
+                self.relaunch(out);
+            }
+        } else if what == "waiting"
+            && let Some(id) = self.others().into_iter().find(|id| self.waits(id))
+        {
+            self.show(&id);
+        } else if let Some(ix) = what.strip_prefix("pick:").and_then(|ix| ix.parse().ok()) {
+            self.take(ix, out);
         }
     }
 

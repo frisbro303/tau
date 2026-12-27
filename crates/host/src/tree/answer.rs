@@ -97,29 +97,15 @@ impl Tree {
                 screen(self, Cmd::Mark { id, marks })
             }
             Cmd::Check { tag, source, root } => {
-                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| tau_config::home(&root).to_string_lossy().into_owned());
+                let root = self.rooted(at, root);
                 screen(self, Cmd::Check { tag, source, root })
             }
             Cmd::Complete { tag, source, at: cursor, root } => {
-                let root = root.filter(|_| self.has(at, &Grant::Files)).map(|root| tau_config::home(&root).to_string_lossy().into_owned());
+                let root = self.rooted(at, root);
                 screen(self, Cmd::Complete { tag, source, at: cursor, root })
             }
             Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) if !self.has(at, &Grant::Files) => Some(refused("read or write files")),
-            Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(tau_config::home(&path)).map_err(|e| e.to_string()), path }),
-            Cmd::Write { path, text } => {
-                let file = tau_config::home(&path);
-                let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &text));
-                Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
-            }
-            Cmd::Append { path, text } => {
-                let file = tau_config::home(&path);
-                let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
-                    use std::io::Write;
-                    std::fs::OpenOptions::new().create(true).append(true).open(&file)?.write_all(text.as_bytes())
-                });
-                Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
-            }
-            Cmd::List(path) => Some(Msg::Listed { files: listed(&tau_config::home(&path)).map_err(|e| e.to_string()), path }),
+            Cmd::Read(_) | Cmd::Write { .. } | Cmd::Append { .. } | Cmd::List(_) => file(cmd),
             Cmd::Clock => Some(clock()),
             Cmd::Zone => Some(Msg::Zone(jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_string)))),
             Cmd::Wake { after, tag } => {
@@ -160,6 +146,10 @@ impl Tree {
             Cmd::Answer(_) => None,
             Cmd::Save => self.save_session(at).err().map(|why| Msg::Failed(format!("Couldn't save the conversation: {why}"))),
         }
+    }
+
+    fn rooted(&self, at: Id, root: Option<String>) -> Option<String> {
+        root.filter(|_| self.has(at, &Grant::Files)).map(|root| tau_config::home(&root).to_string_lossy().into_owned())
     }
 
     /// What the manager asks of tau.
@@ -210,4 +200,25 @@ fn clock() -> Msg {
     let at = utc as libc::time_t;
     let found = !unsafe { libc::localtime_r(&at, &mut local) }.is_null();
     Msg::Clock { utc, offset: if found { (local.tm_gmtoff / 60) as i32 } else { 0 } }
+}
+
+fn file(cmd: Cmd) -> Option<Msg> {
+    match cmd {
+        Cmd::Read(path) => Some(Msg::Read { text: std::fs::read_to_string(tau_config::home(&path)).map_err(|e| e.to_string()), path }),
+        Cmd::Write { path, text } => {
+            let file = tau_config::home(&path);
+            let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &text));
+            Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
+        }
+        Cmd::Append { path, text } => {
+            let file = tau_config::home(&path);
+            let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+                use std::io::Write;
+                std::fs::OpenOptions::new().create(true).append(true).open(&file)?.write_all(text.as_bytes())
+            });
+            Some(Msg::Wrote { done: done.map_err(|e| e.to_string()), path })
+        }
+        Cmd::List(path) => Some(Msg::Listed { files: listed(&tau_config::home(&path)).map_err(|e| e.to_string()), path }),
+        _ => None,
+    }
 }
