@@ -48,6 +48,20 @@ enum Removed {
     Carded(usize, (usize, (usize, usize))),
 }
 
+/// Where it's to open: a passage, by its glyphs if they're known, or else by its words.
+struct At {
+    page: usize,
+    quote: String,
+    glyphs: Option<(usize, usize)>,
+}
+
+fn at_of(props: &Value) -> Option<At> {
+    let at = &props["at"];
+    let quote = at["quote"].as_str().unwrap_or_default().to_string();
+    let glyphs = serde_json::from_value(at["glyphs"].clone()).ok();
+    (!quote.is_empty() || glyphs.is_some()).then(|| At { page: at["page"].as_u64().unwrap_or(1) as usize, quote, glyphs })
+}
+
 struct Proposed {
     page: usize,
     glyphs: (usize, usize),
@@ -93,7 +107,7 @@ pub struct Reader {
     making: Vec<Making>,
     proposed: Vec<Proposed>,
     made: Option<Note>,
-    at: Option<(usize, String)>,
+    at: Option<At>,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -123,7 +137,7 @@ impl App for Reader {
             highlights: serde_json::from_value(saved["highlights"].clone()).unwrap_or_default(),
             carded: serde_json::from_value(saved["carded"].clone()).unwrap_or_default(),
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
-            at: flags.props["at"]["quote"].as_str().map(|quote| (flags.props["at"]["page"].as_u64().unwrap_or(1) as usize, quote.to_string())),
+            at: at_of(&flags.props),
             ..Reader::default()
         };
         let mut out = vec![];
@@ -146,6 +160,14 @@ impl App for Reader {
                 }
             }
             Msg::Woke(tag) if tag == DOTS => self.ticked(&mut out),
+            Msg::Props(props) => {
+                if let Some(at) = at_of(&props) {
+                    match self.pages.is_empty() {
+                        true => self.at = Some(at),
+                        false => self.go_to_passage(at, &mut out),
+                    }
+                }
+            }
             Msg::Woke(tag) if tag == MADE => self.made = self.made.take().filter(|note| matches!(note.said, Said::Adding { .. })),
             Msg::Called { tool, said } if tool == ADD_CARD => {
                 if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
@@ -259,9 +281,8 @@ impl Reader {
         match bytes.and_then(text::pages) {
             Ok(pages) => {
                 self.pages = pages;
-                if let Some((page, quote)) = self.at.take() {
-                    self.go_to(page, &quote, out);
-                    return;
+                if let Some(at) = self.at.take() {
+                    return self.go_to_passage(at, out);
                 }
                 match self.place.filter(|(block, _)| (*block as usize) <= self.pages.len()) {
                     Some((block, at)) => out.push(Cmd::Reveal { block, at }),
@@ -438,6 +459,7 @@ impl Reader {
         let source = json!({
             "path": path,
             "page": page + 1,
+            "glyphs": [glyphs.0, glyphs.1],
             "quote": on.words(range),
             "peek": thread::peek(&path, page + 1, on.width, on.height, &marks),
         });
@@ -555,6 +577,19 @@ impl Reader {
         let y = at.boxes(range).first().map_or(0., |b| b.y);
         out.push(Cmd::Reveal { block: block(on), at: y / at.height.max(1.) });
         out.push(Cmd::FocusField(KEYS.into()));
+    }
+
+    fn go_to_passage(&mut self, at: At, out: &mut Vec<Cmd>) {
+        let on = at.page.saturating_sub(1);
+        match (at.glyphs, self.pages.get(on)) {
+            (Some((from, to)), Some(page)) if from < to && to <= page.glyphs.len() => {
+                self.pointed = Some((on, from, to));
+                let y = page.boxes(from..to).first().map_or(0., |b| b.y);
+                out.push(Cmd::Reveal { block: block(on), at: y / page.height.max(1.) });
+                out.push(Cmd::FocusField(KEYS.into()));
+            }
+            _ => self.go_to(at.page, &at.quote, out),
+        }
     }
 
     fn reveal_thread(&self, out: &mut Vec<Cmd>) {

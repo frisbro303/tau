@@ -271,7 +271,7 @@ impl Cards {
             "delete" => self.apply(Op::Delete { id }, out),
             "source" => {
                 if let Some(source) = self.card().and_then(|card| card.source) {
-                    let at = json!({ "page": source.page, "quote": source.quote });
+                    let at = json!({ "page": source.page, "quote": source.quote, "glyphs": source.glyphs });
                     out.push(Cmd::Start { plugin: "reader".into(), props: json!({ "path": source.path, "show": true, "at": at }) });
                 }
             }

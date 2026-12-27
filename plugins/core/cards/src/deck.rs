@@ -12,6 +12,8 @@ pub struct Source {
     pub quote: String,
     #[serde(default)]
     pub peek: Option<String>,
+    #[serde(default)]
+    pub glyphs: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
