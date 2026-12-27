@@ -19,8 +19,6 @@ struct Slot {
 struct Anchor {
     ix: usize,
     top: Pixels,
-    height: Pixels,
-    width: Pixels,
     from: Pixels,
 }
 
@@ -58,7 +56,7 @@ impl Layout {
         let mut inner = self.0.borrow_mut();
         inner.anchor = from.and_then(|from| {
             let ix = inner.slots.iter().position(|slot| slot.top + slot.height > from)?;
-            Some(Anchor { ix, top: inner.slots[ix].top, height: inner.slots[ix].height, width: inner.slots[ix].width, from })
+            Some(Anchor { ix, top: inner.slots[ix].top, from })
         });
     }
 
@@ -147,16 +145,21 @@ impl Element for Column {
         let mut correction = px(0.);
         {
             let mut inner = self.layout.borrow_mut();
-            if let Some(anchor) = inner.anchor.take()
-                && let Some(slot) = slots.get(anchor.ix)
-            {
-                let into = anchor.from - anchor.top;
-                let resized = !slot.growing && anchor.height > px(0.) && (slot.width - anchor.width).abs() > px(0.5);
-                let into = if resized { into * (slot.height / anchor.height) } else { into };
-                let delta = slot.top + into - anchor.from;
-                if delta.abs() > px(0.01) {
+            if let Some(anchor) = inner.anchor.take() {
+                // Laid out at another width, what's in the middle of the view stays there, as
+                // far into what it's in as it was; else what's at the top stays.
+                let view = self.scroll.bounds().size.height;
+                let mid = anchor.from + view / 2.;
+                let widened = inner.slots.iter().enumerate().find(|(_, was)| was.top + was.height > mid).and_then(|(ix, was)| {
+                    let now = slots.get(ix)?;
+                    let resized = !now.growing && was.height > px(0.) && (now.width - was.width).abs() > px(0.5);
+                    resized.then(|| now.top + (mid - was.top) * (now.height / was.height) - view / 2.)
+                });
+                let target = widened.or_else(|| slots.get(anchor.ix).map(|slot| slot.top + anchor.from - anchor.top));
+                if let Some(target) = target.filter(|target| (*target - anchor.from).abs() > px(0.01)) {
                     let mut offset = self.scroll.offset();
-                    let to = (-anchor.from - delta).max(-self.scroll.max_offset().y).min(px(0.));
+                    let most = (bounds.size.height - view).max(px(0.));
+                    let to = (-target).max(-most).min(px(0.));
                     correction = to - offset.y;
                     offset.y = to;
                     self.scroll.set_offset(offset);
@@ -318,6 +321,6 @@ mod widened {
         draw(100.);
         scroll.set_offset(point(px(0.), px(-(16. + 200. + 12. + 50.))));
         assert_eq!(draw(100.), px(-278.));
-        assert_eq!(draw(200.), px(-(16. + 400. + 12. + 100.)), "a quarter into the second, still");
+        assert_eq!(draw(200.), px(-(16. + 400. + 12. + 200. - 50.)), "the middle of the view half into the second, still");
     }
 }
