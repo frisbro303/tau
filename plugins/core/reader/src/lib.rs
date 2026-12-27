@@ -659,7 +659,10 @@ impl Reader {
                 .round(4)
                 .press(press)
                 .hover(Color::Background)
-                .style(|s| s.align = Some(tau_protocol::Align::Center))
+                .style(|s| {
+                    (s.align, s.justify) = (Some(tau_protocol::Align::Center), Some(tau_protocol::Justify::Center));
+                    s.width = Some(Length::of(96.));
+                })
                 .child(text(key).size(size::SMALL).bold().mono().color(Color::Accent))
                 .child(text(label).size(size::SMALL).color(Color::Muted))
         };
