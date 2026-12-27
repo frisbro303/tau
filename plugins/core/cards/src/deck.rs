@@ -58,6 +58,7 @@ pub struct Card {
 pub struct Deck {
     pub cards: Vec<Card>,
     first_review: HashMap<String, i64>,
+    pub reviews: Vec<(i64, Rating)>,
 }
 
 pub fn parse(text: &str) -> Vec<Op> {
@@ -76,6 +77,7 @@ impl Deck {
                 Op::Review { id, rating, t } => {
                     if let (Some(card), Some(rating)) = (deck.find(id), Rating::from(*rating)) {
                         card.state = card.state.review(retention, *t, offset, rating);
+                        deck.reviews.push((*t, rating));
                         deck.first_review.entry(id.clone()).or_insert(*t);
                     }
                 }
@@ -103,7 +105,11 @@ impl Deck {
         self.cards.iter().find(|card| card.id == id)
     }
 
-    fn new_today(&self, now: i64, offset: i64) -> usize {
+    pub fn introduced(&self, card: &Card) -> bool {
+        self.first_review.contains_key(&card.id)
+    }
+
+    pub fn new_today(&self, now: i64, offset: i64) -> usize {
         self.first_review.values().filter(|t| day(**t, offset) == day(now, offset)).count()
     }
 

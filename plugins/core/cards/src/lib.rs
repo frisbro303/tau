@@ -1,6 +1,9 @@
 mod deck;
 mod fsrs;
+mod pages;
+mod stats;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tau_protocol::{Cmd, Color, Entry, Flags, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Sides, Tool, View, div, size, text};
 use tau_sdk::App;
@@ -12,13 +15,35 @@ pub const DECK: &str = "~/.tau/cards.jsonl";
 const KEYS: &str = "cards";
 const POLL: &str = "poll";
 const POLL_EVERY: u64 = 3000;
-const RETENTION: f64 = 0.9;
-const NEW_PER_DAY: usize = 20;
-const DEFER_DAYS: i64 = 2;
 const PEEK: char = '\u{1f}';
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    retention: u32,
+    new_per_day: usize,
+    defer_days: i64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { retention: 90, new_per_day: 20, defer_days: 2 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Review,
+    Stats,
+    Settings,
+}
 
 #[derive(Default)]
 pub struct Cards {
+    settings: Settings,
+    page: Page,
+    history_days: i64,
+    forecast_days: i64,
     ops: Vec<Op>,
     pending: Vec<Op>,
     read: bool,
@@ -33,7 +58,14 @@ pub struct Cards {
 
 impl App for Cards {
     fn manifest() -> Manifest {
-        let review = Entry { id: "review".into(), name: "Review cards".into(), about: "the flashcards due today".into(), one: true, ..Entry::default() };
+        let review = Entry {
+            id: "review".into(),
+            name: "Review cards".into(),
+            about: "the flashcards due today".into(),
+            keys: Some("cmd-r".into()),
+            one: true,
+            ..Entry::default()
+        };
         let add = Tool {
             name: "add".into(),
             description: "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, \
@@ -59,8 +91,11 @@ impl App for Cards {
         Manifest { commands: vec![review], tools: vec![add], ..tau_sdk::manifest("cards") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
-        (Cards::default(), vec![Cmd::Clock, Cmd::Read(DECK.into()), Cmd::FocusField(KEYS.into())])
+    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
+        let settings =
+            flags.saved.and_then(|saved| serde_json::from_str::<Value>(&saved).ok()).and_then(|saved| serde_json::from_value(saved["settings"].clone()).ok());
+        let cards = Cards { settings: settings.unwrap_or_default(), history_days: 30, forecast_days: 30, ..Cards::default() };
+        (cards, vec![Cmd::Clock, Cmd::Read(DECK.into()), Cmd::FocusField(KEYS.into())])
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
@@ -84,7 +119,9 @@ impl App for Cards {
                 self.polling = false;
                 out.push(Cmd::Read(DECK.into()));
             }
-            Msg::Key { key, .. } => self.key(key, &mut out),
+            Msg::Typed { field, text } => self.typed(&field, &text, &mut out),
+            Msg::Key { field: Some(field), key: Key::Escape } if field.starts_with(pages::SETTING) => self.go(Page::Review, &mut out),
+            Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
             Msg::Pressed(press) => self.pressed(&press, &mut out),
             _ => {}
         }
@@ -92,13 +129,13 @@ impl App for Cards {
     }
 
     fn view(&self) -> View {
-        let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), NEW_PER_DAY));
+        let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
         let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
         View { title, listed: true, ui: Some(self.layout()), ..View::default() }
     }
 
     fn save(&self) -> Option<String> {
-        Some("{}".into())
+        Some(json!({ "settings": self.settings }).to_string())
     }
 }
 
@@ -130,7 +167,7 @@ impl Cards {
     }
 
     fn deck(&self) -> Deck {
-        Deck::replay(self.ops.iter().chain(&self.pending), RETENTION, self.offset())
+        Deck::replay(self.ops.iter().chain(&self.pending), f64::from(self.settings.retention) / 100., self.offset())
     }
 
     fn card(&self) -> Option<Card> {
@@ -147,7 +184,7 @@ impl Cards {
         if self.current.as_ref().is_some_and(|id| deck.get(id).is_some()) {
             return;
         }
-        self.current = deck.next(now, self.offset(), NEW_PER_DAY).map(|card| card.id.clone());
+        self.current = deck.next(now, self.offset(), self.settings.new_per_day).map(|card| card.id.clone());
         (self.revealed, self.menu) = (false, false);
     }
 
@@ -169,8 +206,38 @@ impl Cards {
         self.apply(Op::Review { id, rating: rating as u8, t }, out);
     }
 
+    fn go(&mut self, page: Page, out: &mut Vec<Cmd>) {
+        self.page = if self.page == page { Page::Review } else { page };
+        self.menu = false;
+        out.push(Cmd::FocusField(KEYS.into()));
+        if self.page == Page::Settings {
+            out.extend(pages::fields(&self.settings));
+        }
+    }
+
+    fn typed(&mut self, field: &str, text: &str, out: &mut Vec<Cmd>) {
+        let Some(setting) = field.strip_prefix(pages::SETTING) else { return };
+        let Ok(n) = text.trim().parse::<i64>() else { return };
+        let was = self.settings;
+        match setting {
+            "retention" if (50..=99).contains(&n) => self.settings.retention = n as u32,
+            "new" if (0..=500).contains(&n) => self.settings.new_per_day = n as usize,
+            "defer" if (1..=60).contains(&n) => self.settings.defer_days = n,
+            _ => return,
+        }
+        if was != self.settings {
+            out.push(Cmd::Save);
+        }
+    }
+
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
-        if self.current.is_none() {
+        match key {
+            Key::Char('s') => return self.go(Page::Stats, out),
+            Key::Char(',') => return self.go(Page::Settings, out),
+            Key::Escape if self.page != Page::Review => return self.go(Page::Review, out),
+            _ => {}
+        }
+        if self.current.is_none() || self.page != Page::Review {
             return;
         }
         match key {
@@ -188,12 +255,19 @@ impl Cards {
 
     fn pressed(&mut self, press: &str, out: &mut Vec<Cmd>) {
         out.push(Cmd::FocusField(KEYS.into()));
+        match press {
+            "page:stats" => return self.go(Page::Stats, out),
+            "page:settings" => return self.go(Page::Settings, out),
+            "history" => return self.history_days = pages::longer(self.history_days),
+            "forecast" => return self.forecast_days = pages::longer(self.forecast_days),
+            _ => {}
+        }
         let (Some(id), Some(t)) = (self.current.clone(), self.wall()) else { return };
         match press {
             "reveal" => self.revealed = true,
             "menu" => self.menu = !self.menu,
             "reset" => self.apply(Op::Reset { id, t }, out),
-            "defer" => self.apply(Op::Defer { id, days: DEFER_DAYS, t }, out),
+            "defer" => self.apply(Op::Defer { id, days: self.settings.defer_days, t }, out),
             "delete" => self.apply(Op::Delete { id }, out),
             "source" => {
                 if let Some(source) = self.card().and_then(|card| card.source) {
@@ -258,10 +332,22 @@ fn item(label: &str, color: Color, press: &str) -> Node {
 
 impl Cards {
     fn layout(&self) -> Node {
-        let shell = div().grow().center().style(|s| s.position = Some(Position::Relative)).on_keys(KEYS);
+        let body = div().grow().center().style(|s| {
+            (s.position, s.width, s.min_height) = (Some(Position::Relative), Some(Length::Percent(100.)), Some(Length::Rem(0.)));
+        });
+        let ready = self.read && self.clock.is_some();
+        let body = match (self.page, self.wall().filter(|_| ready)) {
+            (Page::Stats, Some(now)) => body.child(pages::stats(&self.deck(), now, self.offset(), &self.settings, self.history_days, self.forecast_days)),
+            (Page::Settings, _) => body.child(pages::settings()),
+            _ => self.review(body),
+        };
+        div().grow().on_keys(KEYS).child(pages::bar(self.page)).child(body).into()
+    }
+
+    fn review(&self, shell: tau_protocol::Div) -> tau_protocol::Div {
         let card = match (&self.card(), self.read && self.clock.is_some()) {
-            (_, false) => return shell.child(div().pad(0, 48).child(text("Loading…").color(Color::Muted))).into(),
-            (None, true) => return shell.child(self.empty()).into(),
+            (_, false) => return shell.child(div().pad(0, 48).child(text("Loading…").color(Color::Muted))),
+            (None, true) => return shell.child(self.empty()),
             (Some(card), true) => card.clone(),
         };
         let mut area = div().gap(16).center().style(|s| {
@@ -291,7 +377,7 @@ impl Cards {
             div().row().child(button("Show answer", "Space", Color::Accent, "reveal")).style(|s| s.min_width = Some(Length::Rem(16.)))
         };
         let bottom = div().pad(20, 20).style(|s| (s.width, s.max_width) = (Some(Length::Percent(100.)), Some(Length::of(600.)))).center().child(actions);
-        shell.child(scroll).child(bottom).child(self.menu()).into()
+        shell.child(scroll).child(bottom).child(self.menu())
     }
 
     fn menu(&self) -> Node {
@@ -312,7 +398,7 @@ impl Cards {
                 .shadow()
                 .style(|s| s.width = Some(Length::of(180.)))
                 .child(item("Push to learning", Color::Foreground, "reset"))
-                .child(item(&format!("Defer (+{DEFER_DAYS} days)"), Color::Foreground, "defer"))
+                .child(item(&format!("Defer (+{} days)", self.settings.defer_days), Color::Foreground, "defer"))
                 .child(item("Delete", Color::Danger, "delete"));
             menu = menu.child(popover);
         }

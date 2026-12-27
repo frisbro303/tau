@@ -76,7 +76,7 @@ pub fn day(t: i64, offset: i64) -> i64 {
     (t + offset - ROLLOVER_HOURS * 3_600_000).div_euclid(DAY)
 }
 
-fn days_between(from: i64, to: i64, offset: i64) -> i64 {
+pub fn days_between(from: i64, to: i64, offset: i64) -> i64 {
     day(to, offset) - day(from, offset)
 }
 
@@ -88,7 +88,7 @@ fn factor() -> f64 {
     0.9f64.powf(1. / decay()) - 1.
 }
 
-fn retrievability(elapsed: f64, stability: f64) -> f64 {
+pub fn retrievability(elapsed: f64, stability: f64) -> f64 {
     (1. + factor() * elapsed.max(0.) / stability).powf(decay())
 }
 
