@@ -17,6 +17,15 @@ were given it, from one line, with no double quotes in them, so they can be foun
 - Link to the definition, assumption, figure or result your answer rests on, wherever it is in the document.
 - Plain words, precise, no filler.";
 
+pub const CARD: &str = "You write flashcards from a PDF someone is reading in tau's reader: they select a passage, and you write \
+one card that keeps what matters in it, for spaced repetition.
+
+Reply with the card only: its front, then a line with only `---`, then its back.
+
+- The front asks one thing, answerable without the PDF at hand: a definition, a result, why a step works, what a symbol means.
+- The back answers it briefly: a phrase, a formula, a sentence or two.
+- Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.";
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub asked: String,
@@ -41,6 +50,18 @@ pub fn whole(pages: &[Page], name: &str) -> String {
 
 pub fn asked(page: usize, selected: &str, question: &str) -> String {
     format!("The thread is at page {page}, on: \"{selected}\"\n\nThey ask: {question}")
+}
+
+pub fn carded(page: usize, selected: &str) -> String {
+    format!("Write a card from this passage, on page {page}: \"{selected}\"")
+}
+
+pub fn card(reply: &str) -> Option<(String, String)> {
+    let reply = reply.trim().trim_start_matches("```typst").trim_start_matches("```typ").trim_matches('`').trim();
+    let lines: Vec<&str> = reply.lines().collect();
+    let split = lines.iter().position(|line| line.trim() == "---")?;
+    let (front, back) = (lines[..split].join("\n").trim().to_string(), lines[split + 1..].join("\n").trim().to_string());
+    (!front.is_empty() && !back.is_empty()).then_some((front, back))
 }
 
 const PEEK_WIDTH: f32 = 560.;
@@ -145,6 +166,14 @@ mod tests {
     fn a_link_still_coming_is_left_out() {
         assert_eq!(linked("See #at(4, \"divide ea", |_, _| None), "See ");
         assert_eq!(linked("A #at(x) and #at(1, \"y\")[z]", |_, _| None), "A \\#at(x) and #link(\"tau-press:at:1:y\")[z]");
+    }
+
+    #[test]
+    fn a_card_is_its_front_and_back_either_side_of_a_rule() {
+        assert_eq!(card("What is $x$?\n---\nA variable.\n"), Some(("What is $x$?".into(), "A variable.".into())));
+        assert_eq!(card("```typst\nQ\n---\nA\n```"), Some(("Q".into(), "A".into())));
+        assert_eq!(card("No rule here"), None);
+        assert_eq!(card("Q\n---\n"), None);
     }
 
     #[test]

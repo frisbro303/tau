@@ -134,7 +134,7 @@ The builders (`row`, `gap`, `pad`, `grow`, `width`, `center`, `fill`, `border`, 
   `anchor`ed at its start, middle or end). With a `view` box, shapes are in its units, fitted to
   the canvas and centred, and the canvas takes the view's aspect unless it has a height; with
   none, they're in zoomed pixels.
-- `Typst { source, whole }`: typeset, in the theme's colors as `tau.accent`, `tau.passed` and
+- `Typst { source, whole }`: typeset, in the theme's colors as `tau-theme.accent`, `tau-theme.passed` and
   so on. It can show pictures and PDF pages by their full path: `image("/a/paper.pdf", page: 4)`. A reply (not `whole`) is shown as far as it compiles while it's written.
 - `Pdf { path, page }`: a page of a PDF (from 1), filling its box, which should have the page's
   aspect. Drawn at a few sizes and scaled between them, so a page that's zoomed is never blank

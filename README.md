@@ -14,7 +14,7 @@
 - **Any model.** Your Claude login (via the Agent SDK), the Anthropic API, Ollama, or any OpenAI-compatible server. You can switch mid-conversation.
 - **Typeset replies.** Math, code and tables are rendered with Typst. Edits are shown as coloured diffs, and images and plots appear inline. Typst packages (`@preview/…`) are downloaded on first use into the cache the `typst` command uses.
 - **Many sessions.** Hidden sessions keep working, and the status bar tells you which ones need you. Every conversation is saved and can be found by its description (⌘P). New sessions of any plugin are started from the command palette (⌘⇧P).
-- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (a plain text editor for Typst and code) and the reader (PDFs, read with the model) ship with tau; anything else is a plugin you write.
+- **Plugins.** Each session is a WebAssembly plugin that only gets the capabilities it's granted. Chat, the editor (a plain text editor for Typst and code), the reader (PDFs, read with the model) and cards (flashcards, reviewed with spaced repetition) ship with tau; anything else is a plugin you write.
 
 ## Quick start
 
@@ -59,7 +59,7 @@ crates/host      the tree of plugin instances and the manager at its root, the p
                  saved sessions
 crates/typeset   Typst: replies and math typeset, code coloured, packages fetched; no UI
 crates/app       the gpui app: the tree drawn in one window, fields, the editor, the transcript
-plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor and the reader
+plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor, the reader and cards
 plugins/extended optional plugins, built and installed yourself
 wit/             the plugin interface (app.wit)
 agent/           Node sidecar for the Claude Agent SDK
@@ -73,7 +73,8 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
 | `editor` | A plain text editor for Typst and code: monospaced, line numbers, the syntax coloured by its language, saved as you type and following changes on disk; ⌘F finds, ⌘L goes to a line. Where there's a language server (rust-analyzer, tinymist, clangd, pyright, …) it's kept in step with what you type: problems are underlined, with the message at the cursor, a word's hover shows as the mouse rests on it, and ⌘-click goes to its definition. Files open in it from the chat: the model opens them with `editor_open`, and a file a tool read or changed opens when pressed |
-| `reader` | A PDF, page by page. Scroll and swipe to move, + and − to zoom (0 back to the window's width). Select a passage and just type to ask about it, or Highlight it (a right-click takes a highlight away): a thread opens over the page beside it, its answers linking to places in the document (pressing one goes there and lights it up, resting on one shows that part of the page). Esc closes a thread and it stays as a note, its passage lit: pressing it opens the thread again, with all that was said, and a right-click deletes it. It reopens where it was read. PDFs open in it from the chat, or when the model calls `reader_open` |
+| `cards` | Flashcards, reviewed as Ripple reviews them: a card's front, Space (or Enter) shows the answer, then 1–4 rate it Again, Hard, Good or Easy (Space: Good), and FSRS says when it's next due (90% recall wanted, 20 new cards a day; new ones are learnt in two steps first). The ⋯ menu pushes a card back to learning, defers it two days or deletes it. A card from the reader shows its source under the answer: resting on it shows the passage, pressing it opens the PDF there. The deck is a log of what was done, `~/.tau/cards.jsonl`, which the reader adds to; the model can add cards with `cards_add`. ⌘⇧P "Review cards" opens it |
+| `reader` | A PDF, page by page. Scroll and swipe to move, + and − to zoom (0 back to the window's width). Select a passage, then press A (or Enter) to ask about it, H to highlight it (a right-click takes a highlight away) or F to have the model write a flashcard from it, kept in Cards with the passage as its source. Asking opens a thread over the page beside it, its answers linking to places in the document (pressing one goes there and lights it up, resting on one shows that part of the page). Esc closes a thread and it stays as a note, its passage lit: pressing it opens the thread again, with all that was said, and a right-click deletes it. It reopens where it was read. PDFs open in it from the chat, or when the model calls `reader_open` |
 
 ## Writing plugins
 
