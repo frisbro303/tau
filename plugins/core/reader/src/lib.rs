@@ -841,16 +841,12 @@ impl Reader {
                 false => card,
             }
         });
-        let asked = match proposed.cards.len() {
-            1 => "Add this flashcard?".to_string(),
-            n => format!("Add these {n} flashcards?"),
-        };
         let all = if many { " all" } else { "" };
         let choices = div()
             .row()
             .gap(4)
             .style(|s| s.justify = Some(tau_protocol::Justify::End))
-            .child(div().grow().pad(4, 0).child(text(asked).size(size::SMALL).color(Color::Muted)))
+            .child(div().grow())
             .child(choice(keyed("Esc"), &format!("Discard{all}"), format!("{PROPOSED}discard:{k}"), Color::Muted))
             .child(choice(keyed("↵"), &format!("Add{all}"), format!("{PROPOSED}add:{k}"), Color::Accent));
         let list = div().gap(10).children(cards).style(|s| {
