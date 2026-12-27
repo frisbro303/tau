@@ -259,8 +259,15 @@ fn piece(state: &mut State, name: String, typst: String, text: &str, writing: bo
         h.finish()
     };
     let last = state.last.get(&name).cloned().map(|mut page| {
-        let ratio = look.zoom_x100 as f32 / page.zoom_x100 as f32;
+        let wide = look.width as f32 * look.zoom_x100 as f32 / 100.;
+        let ratio = match look.bare && page.width > 0. {
+            true => wide / page.width,
+            false => look.zoom_x100 as f32 / page.zoom_x100 as f32,
+        };
         (page.width, page.height) = (page.width * ratio, page.height * ratio);
+        if (ratio - 1.).abs() > 1e-3 {
+            page.images = Arc::new(page.images.iter().map(|(image, height)| (image.clone(), height * ratio)).collect());
+        }
         page
     });
     match state.done.get(&key).cloned() {
