@@ -18,7 +18,8 @@ const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
-const CARD_SHARE: f32 = 80.;
+const HIGHLIGHT: &str = "highlight";
+const MARKER: u32 = 0xfde04700;
 const CARD_HEIGHT: f32 = 16.;
 const DOTS: &str = "dots";
 const DOTS_EVERY: u64 = 400;
@@ -48,6 +49,7 @@ pub struct Reader {
     dots: u8,
     ticking: bool,
     agents: AgentId,
+    highlights: Vec<(usize, (usize, usize))>,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -73,6 +75,7 @@ impl App for Reader {
             threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(),
             place: serde_json::from_value(saved["place"].clone()).ok(),
             agents: saved["agents"].as_u64().unwrap_or(0) as AgentId,
+            highlights: serde_json::from_value(saved["highlights"].clone()).unwrap_or_default(),
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
             ..Reader::default()
         };
@@ -129,7 +132,10 @@ impl App for Reader {
 
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "zoom": self.zoom }).to_string())
+        self.path.as_ref().map(|path| {
+            json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "zoom": self.zoom })
+                .to_string()
+        })
     }
 }
 
@@ -225,6 +231,9 @@ impl Reader {
             Pointer::Secondary => {
                 if let Some(k) = self.hit(page, glyph) {
                     self.delete(k, out);
+                } else if let Some(k) = self.highlights.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
+                    self.highlights.remove(k);
+                    out.push(Cmd::Save);
                 }
             }
             _ => {}
@@ -232,6 +241,14 @@ impl Reader {
     }
 
     fn pressed(&mut self, press: &str, out: &mut Vec<Cmd>) {
+        if press == HIGHLIGHT {
+            if let Some((page, from, to)) = self.selection.take() {
+                self.highlights.push((page, (from, to)));
+                out.push(Cmd::Save);
+            }
+            out.push(Cmd::FocusField(KEYS.into()));
+            return;
+        }
         if let Some(k) = press.strip_prefix(THREAD).and_then(|k| k.parse().ok()) {
             if self.open == Some(k) {
                 self.close();
@@ -520,6 +537,9 @@ impl Reader {
                 });
             }
         };
+        for (_, glyphs) in self.highlights.iter().filter(|(page, _)| *page == ix) {
+            mark(*glyphs, MARKER, 0x80, 0);
+        }
         for (k, thread) in self.threads.iter().enumerate().filter(|(_, thread)| thread.page == ix) {
             if self.open == Some(k) {
                 mark(thread.glyphs, ACCENT, 0x2c, 0);
@@ -540,10 +560,30 @@ impl Reader {
         let (_, from, to) = self.selection.filter(|(page, ..)| *page == ix)?;
         let page = &self.pages[ix];
         let b = page.boxes(from..to).last().cloned()?;
-        let style = at(Some((b.y + b.height) / page.height.max(1.) * 100. + 0.3), None, b.x / page.width.max(1.) * 100., 30.);
-        let label = text("Type to ask…").size(size::SMALL).color(Color::Dim);
-        let pill = div().pad(6, 1).round(4).fill(Color::Surface).border(Color::Border).child(label);
-        Some(div().row().child(pill).style(|s| (s.position, s.inset, s.width) = (style.position, style.inset, style.width)).into())
+        let style = at(Some((b.y + b.height) / page.height.max(1.) * 100. + 0.3), None, b.x / page.width.max(1.) * 100., 40.);
+        let typing = text("Type to ask…").size(size::SMALL).color(Color::Dim);
+        let mark = div().pad(6, 1).round(4).press(HIGHLIGHT).hover(Color::Background).child(text("Highlight").size(size::SMALL).color(Color::Muted));
+        let bar = div()
+            .row()
+            .gap(6)
+            .pad(4, 2)
+            .round(6)
+            .fill(Color::Surface)
+            .border(Color::Border)
+            .shadow()
+            .style(|s| s.align = Some(tau_protocol::Align::Center))
+            .child(div().pad(4, 0).child(typing))
+            .child(mark);
+        Some(
+            div()
+                .row()
+                .child(bar)
+                .style(|s| {
+                    (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
+                    s.raised = Some(true);
+                })
+                .into(),
+        )
     }
 
     fn card(&self, ix: usize) -> Option<Node> {
@@ -551,12 +591,14 @@ impl Reader {
         let page = &self.pages[ix];
         let boxes = page.boxes(thread.glyphs.0..thread.glyphs.1);
         let (h, w) = (page.height.max(1.), page.width.max(1.));
-        let top = boxes.first().map_or(0., |b| b.y / h * 100.);
-        let bottom = boxes.iter().map(|b| (b.y + b.height) / h * 100.).fold(top, f32::max);
+        let bottom = boxes.iter().map(|b| (b.y + b.height) / h * 100.).fold(0., f32::max);
         let z = self.zoom.max(1.);
-        let (wide, shown) = (CARD_SHARE / z, (self.pan / z, (self.pan + 100.) / z));
-        let left = boxes.first().map_or(0., |b| b.x / w * 100. - 2.).clamp(shown.0 + 3. / z, (shown.1 - wide - 3. / z).max(shown.0));
-        let style = if top > 55. { at(None, Some(100. - top + 1.), left, wide) } else { at(Some(bottom + 1.), None, left, wide) };
+        let shown = (self.pan / z, (self.pan + 100.) / z);
+        let (from, to) = boxes.iter().fold((f32::MAX, 0f32), |(from, to), b| (from.min(b.x), to.max(b.x + b.width)));
+        let column = ((to - from) / w * 100. + 4.).clamp(38., 90.);
+        let wide = column.min(shown.1 - shown.0 - 6. / z);
+        let left = (from / w * 100. - 2.).clamp(shown.0 + 3. / z, (shown.1 - wide - 3. / z).max(shown.0));
+        let style = at(Some(bottom + 1.), None, left, wide);
         let working = self.working.contains(&thread.agent);
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
@@ -598,6 +640,7 @@ impl Reader {
             card.style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
                 s.max_height = Some(Length::Rem(CARD_HEIGHT));
+                s.raised = Some(true);
             })
             .into(),
         )

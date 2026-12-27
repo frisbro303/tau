@@ -107,6 +107,15 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
 }
 
 fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme: &Theme, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    let raised = node.style.raised == Some(true);
+    let drawn = draw_box(host, node, place, width, theme, window, cx);
+    match raised {
+        true => gpui::deferred(drawn).with_priority(1).into_any_element(),
+        false => drawn,
+    }
+}
+
+fn draw_box<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme: &Theme, window: &Window, cx: &mut Context<V>) -> AnyElement {
     let style = &node.style;
     let width = box_width(style, width);
     let inner = width - across(style, width);

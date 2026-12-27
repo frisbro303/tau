@@ -230,6 +230,9 @@ pub struct Style {
     pub overflow_x: Option<Overflow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overflow_y: Option<Overflow>,
+    /// Drawn over all else, what comes after it too (a card over the next block, say).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raised: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
