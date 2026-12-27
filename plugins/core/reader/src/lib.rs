@@ -17,6 +17,7 @@ const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
+const DELETE: &str = "delete";
 const CARD_SHARE: f32 = 80.;
 const CARD_HEIGHT: f32 = 16.;
 const NOTE_STEP: f32 = 2.6;
@@ -226,6 +227,9 @@ impl Reader {
                 self.show(k);
                 self.reveal_thread(out);
             }
+            out.push(Cmd::FocusField(KEYS.into()));
+        } else if press == DELETE {
+            self.delete(out);
             out.push(Cmd::FocusField(KEYS.into()));
         } else if let Some((page, quote)) = press.strip_prefix(AT).and_then(|rest| rest.split_once(':')) {
             self.go_to(page.parse().unwrap_or(1), quote, out);
@@ -652,7 +656,20 @@ impl Reader {
         let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(4).children(turns).style(|s| {
             (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
         });
-        let card = div().gap(4).pad(12, 6).round(6).fill(Color::Surface).border(Color::Border).shadow().child(said_so_far).child(field).children(said);
+        let delete = (!thread.turns.is_empty()).then(|| {
+            div().pad(6, 2).round(4).size(size::SMALL).press(DELETE).hover(Color::Background).child(text("Delete").color(Color::Dim))
+        });
+        let bottom = div().row().gap(8).style(|s| s.align = Some(tau_protocol::Align::Center)).child(field.grow()).children(delete);
+        let card = div()
+            .gap(4)
+            .pad(12, 6)
+            .round(6)
+            .fill(Color::Surface)
+            .border(Color::Border)
+            .shadow()
+            .children((!thread.turns.is_empty()).then_some(said_so_far))
+            .child(bottom)
+            .children(said);
         Some(
             card.style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
