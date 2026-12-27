@@ -76,9 +76,30 @@ impl Tool {
             .filter_map(|cmd| serde_json::from_value(cmd).ok())
             .collect();
         let starts = cmds.iter().filter_map(|cmd| if let Cmd::Start { plugin, props } = cmd { Some((plugin.clone(), props.clone())) } else { None }).collect();
+        let wrote = match super::SHIPPED.contains(&self.plugin.name.as_str()) {
+            true => cmds.iter().try_for_each(written),
+            false => Ok(()),
+        };
         let said = cmds.into_iter().find_map(|cmd| if let Cmd::Answer(said) = cmd { Some(said) } else { None });
-        Ok((said.unwrap_or_else(|| Err(format!("{} didn't answer", self.plugin.name))), starts))
+        let said = said.unwrap_or_else(|| Err(format!("{} didn't answer", self.plugin.name)));
+        Ok((wrote.map_err(|why| format!("couldn't save: {why}")).and(said), starts))
     }
+}
+
+/// What a call of one of tau's own plugins writes, written: theirs may, as their sessions may.
+fn written(cmd: &Cmd) -> Result<(), String> {
+    use std::io::Write;
+    let (path, text, append) = match cmd {
+        Cmd::Write { path, text } => (path, text, false),
+        Cmd::Append { path, text } => (path, text, true),
+        _ => return Ok(()),
+    };
+    let file = tau_config::home(path);
+    let done = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&file)?.write_all(text.as_bytes()));
+    done.map_err(|e| e.to_string())
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);

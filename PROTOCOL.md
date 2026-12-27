@@ -203,7 +203,8 @@ till it's gone to, and closing it only hides it again), `tools` and `skills`.
 - **Tools** are every agent's, known as `<plugin>_<name>` (or the plugin's name, if the two are
   the same). A call starts a fresh instance, given nothing, and tells it `Msg::Call { tool, input }`;
   it answers in that step, `Cmd::Answer(Ok(said))` or `Err(why)`, and is let go of. A tool that
-  `asks` waits for the user even where other calls run without asking (`Heard::Asks` says `always`). It may ask
+  `asks` waits for the user even where other calls run without asking (`Heard::Asks` says `always`). A call of one of
+  tau's own plugins' tools may `Write` and `Append` files too, as their sessions may. It may ask
   for a session too (`Cmd::Start`), of itself, say, to show what was called for.
 - **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool.
 
