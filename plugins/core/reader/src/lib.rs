@@ -9,7 +9,7 @@ use tau_protocol::{
 };
 use tau_sdk::App;
 
-use text::{Line, Page};
+use text::Page;
 use thread::{Thread, Turn};
 
 const KEYS: &str = "reader";
@@ -23,7 +23,6 @@ const CARD_HEIGHT: f32 = 16.;
 const NOTE_STEP: f32 = 2.6;
 const ZOOM: (f32, f32) = (0.4, 4.);
 const ZOOM_STEP: f32 = 1.25;
-const PAN_STEP: f32 = 20.;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
 const BLUE: u32 = 0x2563eb00;
@@ -32,9 +31,6 @@ const BLUE: u32 = 0x2563eb00;
 pub struct Reader {
     path: Option<String>,
     pages: Vec<Page>,
-    lines: Vec<Line>,
-    cursor: usize,
-    visual: Option<usize>,
     loading: bool,
     failed: Option<String>,
     dragging: Option<(usize, usize, usize)>,
@@ -47,6 +43,7 @@ pub struct Reader {
     opened: u32,
     zoom: f32,
     pan: f32,
+    place: Option<(BlockId, f32)>,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -70,7 +67,7 @@ impl App for Reader {
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let mut reader = Reader {
             threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(),
-            cursor: saved["cursor"].as_u64().unwrap_or(0) as usize,
+            place: serde_json::from_value(saved["place"].clone()).ok(),
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
             ..Reader::default()
         };
@@ -88,6 +85,15 @@ impl App for Reader {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
             Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
             Msg::Pointer { what: Pointer::Pan { dx }, .. } => self.pan_by(-dx * 100.),
+            Msg::Pointer { tag, what: Pointer::Secondary, .. } if tag.starts_with(THREAD) => {
+                if let Some(k) = tag.strip_prefix(THREAD).and_then(|k| k.parse().ok()).filter(|k| *k < self.threads.len()) {
+                    self.delete(k, &mut out);
+                }
+            }
+            Msg::Scrolled { block, at } => {
+                self.place = Some((block, at));
+                out.push(Cmd::Save);
+            }
             Msg::Pointer { tag, what, x, y } => {
                 if let Some(page) = tag.strip_prefix(PAGE).and_then(|page| page.parse().ok()) {
                     self.pointer(page, what, x, y, &mut out);
@@ -117,7 +123,7 @@ impl App for Reader {
 
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "cursor": self.cursor, "zoom": self.zoom }).to_string())
+        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "place": self.place, "zoom": self.zoom }).to_string())
     }
 }
 
@@ -172,12 +178,10 @@ impl Reader {
         let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string()));
         match bytes.and_then(text::pages) {
             Ok(pages) => {
-                self.lines = text::lines(&pages);
                 self.pages = pages;
-                self.cursor = self.cursor.min(self.lines.len().saturating_sub(1));
-                match self.cursor {
-                    0 => out.push(Cmd::Scroll(Scroll::Top)),
-                    at => self.go(at, out),
+                match self.place.filter(|(block, _)| (*block as usize) <= self.pages.len()) {
+                    Some((block, at)) => out.push(Cmd::Reveal { block, at }),
+                    None => out.push(Cmd::Scroll(Scroll::Top)),
                 }
             }
             Err(why) => self.failed = Some(format!("Couldn't open it: {why}")),
@@ -203,19 +207,20 @@ impl Reader {
                     let (from, to) = ordered(from, to);
                     self.selection = Some((on, from, to));
                 }
-                Some((on, at, _)) => {
-                    if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&at)) {
-                        (self.cursor, self.visual) = (line, None);
-                        out.push(Cmd::Save);
+                Some((on, at, _)) => match self.hit(on, at) {
+                    Some(k) => {
+                        self.show(k);
+                        out.push(Cmd::FocusField(ASK.into()));
                     }
-                    let hit = self.threads.iter().position(|thread| thread.page == on && overlaps(thread.glyphs, (at, at + 1)));
-                    match hit {
-                        Some(k) => self.show(k),
-                        None => self.close(),
-                    }
-                }
+                    None => self.close(),
+                },
                 None => {}
             },
+            Pointer::Secondary => {
+                if let Some(k) = self.hit(page, glyph) {
+                    self.delete(k, out);
+                }
+            }
             _ => {}
         }
     }
@@ -224,20 +229,18 @@ impl Reader {
         if let Some(k) = press.strip_prefix(THREAD).and_then(|k| k.parse().ok()) {
             if self.open == Some(k) {
                 self.close();
+                out.push(Cmd::FocusField(KEYS.into()));
             } else {
                 self.show(k);
                 self.reveal_thread(out);
+                out.push(Cmd::FocusField(ASK.into()));
             }
-            out.push(Cmd::FocusField(KEYS.into()));
         } else if let Some((page, quote)) = press.strip_prefix(AT).and_then(|rest| rest.split_once(':')) {
             self.go_to(page.parse().unwrap_or(1), quote, out);
         }
     }
 
     fn selected(&self) -> Option<(usize, usize, usize)> {
-        if self.visual.is_some() {
-            return self.chosen();
-        }
         match self.dragging {
             Some((page, from, to)) if from != to => {
                 let (from, to) = ordered(from, to);
@@ -250,24 +253,12 @@ impl Reader {
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         self.wait = false;
         match key {
-            Key::Enter => self.start(out),
-            Key::Char('j') | Key::Down => self.go(self.cursor + 1, out),
-            Key::Char('k') | Key::Up => self.go(self.cursor.saturating_sub(1), out),
-            Key::Char('J') => self.go(self.paragraph(true), out),
-            Key::Char('K') => self.go(self.paragraph(false), out),
+            Key::Enter if self.selection.is_some() => self.start(None, out),
+            Key::Char(c) if self.selection.is_some() && !c.is_control() => self.start(Some(c), out),
             Key::Char('+') | Key::Char('=') => self.zoom_to(self.zoom * ZOOM_STEP, out),
             Key::Char('-') => self.zoom_to(self.zoom / ZOOM_STEP, out),
             Key::Char('0') => self.zoom_to(1., out),
-            Key::Char('h') => self.pan_by(-PAN_STEP),
-            Key::Char('l') => self.pan_by(PAN_STEP),
-            Key::Char('v') => {
-                self.visual = if self.visual.is_some() { None } else { Some(self.cursor) };
-                self.selection = None;
-            }
-            Key::Char('x') => self.delete(out),
-            Key::Tab => self.step(true, out),
-            Key::BackTab => self.step(false, out),
-            Key::Escape if self.selection.is_some() || self.visual.is_some() => (self.selection, self.visual) = (None, None),
+            Key::Escape if self.selection.is_some() => self.selection = None,
             Key::Escape if self.pointed.is_some() => self.pointed = None,
             Key::Escape => self.close(),
             key => {
@@ -278,32 +269,26 @@ impl Reader {
         }
     }
 
-    fn start(&mut self, out: &mut Vec<Cmd>) {
-        let picked = self.selection.take().or_else(|| self.visual.and_then(|_| self.chosen()));
-        self.visual = None;
-        let found = match picked {
-            Some((page, from, to)) => self.threads.iter().position(|thread| thread.page == page && thread.glyphs == (from, to)),
-            None => self.lines.get(self.cursor).and_then(|line| {
-                let here = (line.glyphs.start, line.glyphs.end);
-                self.open
-                    .filter(|k| self.threads[*k].page == line.page && overlaps(self.threads[*k].glyphs, here))
-                    .or_else(|| self.threads.iter().position(|thread| thread.page == line.page && overlaps(thread.glyphs, here)))
-            }),
-        };
-        let chose = picked.or_else(|| self.chosen());
-        match (found, chose) {
-            (Some(k), _) => self.show(k),
-            (None, Some((page, from, to))) => {
+    fn start(&mut self, first: Option<char>, out: &mut Vec<Cmd>) {
+        let Some((page, from, to)) = self.selection.take() else { return };
+        match self.threads.iter().position(|thread| thread.page == page && thread.glyphs == (from, to)) {
+            Some(k) => self.show(k),
+            None => {
                 self.drop_empty();
                 let agent = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0) + 1;
                 self.threads.push(Thread { agent, page, glyphs: (from, to), turns: vec![] });
                 self.open = Some(self.threads.len() - 1);
                 self.opened += 1;
             }
-            (None, None) => return,
         }
         out.push(Cmd::FocusField(ASK.into()));
-        self.reveal_thread(out);
+        if let Some(first) = first {
+            out.push(Cmd::SetField { id: ASK.into(), text: first.to_string() });
+        }
+    }
+
+    fn hit(&self, page: usize, glyph: usize) -> Option<usize> {
+        self.threads.iter().position(|thread| thread.page == page && overlaps(thread.glyphs, (glyph, glyph + 1)))
     }
 
     fn show(&mut self, k: usize) {
@@ -328,61 +313,19 @@ impl Reader {
         }
     }
 
-    fn on_cursor(&self) -> Option<usize> {
-        let line = self.lines.get(self.cursor)?;
-        let here = (line.glyphs.start, line.glyphs.end);
-        self.threads.iter().position(|thread| thread.page == line.page && overlaps(thread.glyphs, here))
-    }
-
-    fn delete(&mut self, out: &mut Vec<Cmd>) {
-        let Some(k) = self.open.or_else(|| self.on_cursor()) else { return };
+    fn delete(&mut self, k: usize, out: &mut Vec<Cmd>) {
         let agent = self.threads[k].agent;
         if self.working.contains(&agent) {
             out.push(Cmd::Agent(agent, Command::Cancel));
             self.working.retain(|a| *a != agent);
         }
         self.threads.remove(k);
-        self.open = None;
-        out.push(Cmd::Save);
-    }
-
-    fn step(&mut self, forward: bool, out: &mut Vec<Cmd>) {
-        let here = self.lines.get(self.cursor).map_or((0, 0), |line| (line.page, line.glyphs.start));
-        let mut order: Vec<usize> = (0..self.threads.len()).collect();
-        order.sort_by_key(|k| (self.threads[*k].page, self.threads[*k].glyphs.0));
-        let at = |k: &usize| (self.threads[*k].page, self.threads[*k].glyphs.0);
-        let next = match (forward, self.open) {
-            (true, Some(open)) => order.iter().skip_while(|k| **k != open).nth(1),
-            (false, Some(open)) => order.iter().rev().skip_while(|k| **k != open).nth(1),
-            (true, None) => order.iter().find(|k| at(k) > here),
-            (false, None) => order.iter().rev().find(|k| at(k) < here),
+        self.open = match self.open {
+            Some(open) if open == k => None,
+            Some(open) if open > k => Some(open - 1),
+            open => open,
         };
-        let Some(&k) = next else { return };
-        let agent = self.threads[k].agent;
-        self.show(k);
-        let Some(k) = self.threads.iter().position(|thread| thread.agent == agent) else { return };
-        let thread = &self.threads[k];
-        if let Some(line) = self.lines.iter().position(|line| line.page == thread.page && line.glyphs.contains(&thread.glyphs.0)) {
-            self.cursor = line;
-            out.push(Cmd::Save);
-        }
-        self.reveal_thread(out);
-    }
-
-    fn go(&mut self, to: usize, out: &mut Vec<Cmd>) {
-        let Some(line) = self.lines.get(to) else { return };
-        if self.lines.get(self.cursor).is_some_and(|was| was.page != line.page) {
-            out.push(Cmd::Save);
-        }
-        self.cursor = to;
-        let on = line.page;
-        let page = &self.pages[on];
-        let (w, h) = (page.width.max(1.), page.height.max(1.));
-        let first = page.boxes(line.glyphs.clone()).first().map(|b| (b.x / w, (b.x + b.width) / w, (b.y + b.height / 2.) / h));
-        if let Some((from, to, _)) = first {
-            self.follow(from, to);
-        }
-        out.push(Cmd::Reveal { block: block(on), at: first.map_or(0., |(_, _, y)| y) });
+        out.push(Cmd::Save);
     }
 
     fn zoom_to(&mut self, zoom: f32, out: &mut Vec<Cmd>) {
@@ -397,15 +340,6 @@ impl Reader {
         self.pan = (self.pan + by).clamp(0., (100. * (self.zoom - 1.)).max(0.));
     }
 
-    fn follow(&mut self, from: f32, to: f32) {
-        let (from, to) = (from * 100. * self.zoom, to * 100. * self.zoom);
-        if from < self.pan || to - from > 96. {
-            self.pan_by(from - 2. - self.pan);
-        } else if to > self.pan + 100. {
-            self.pan_by(to + 2. - 100. - self.pan);
-        }
-    }
-
     fn go_to(&mut self, page: usize, quote: &str, out: &mut Vec<Cmd>) {
         let Some((on, range)) = find(&self.pages, page.saturating_sub(1), quote) else {
             self.failed = Some(format!("Couldn't find “{quote}” near page {page}."));
@@ -413,10 +347,6 @@ impl Reader {
         };
         self.failed = None;
         self.pointed = Some((on, range.start, range.end));
-        if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&range.start)) {
-            self.cursor = line;
-            out.push(Cmd::Save);
-        }
         let at = &self.pages[on];
         let y = at.boxes(range).first().map_or(0., |b| b.y);
         out.push(Cmd::Reveal { block: block(on), at: y / at.height.max(1.) });
@@ -428,29 +358,6 @@ impl Reader {
         let on = &self.pages[thread.page];
         let y = on.boxes(thread.glyphs.0..thread.glyphs.1).first().map_or(0., |b| b.y);
         out.push(Cmd::Reveal { block: block(thread.page), at: y / on.height.max(1.) });
-    }
-
-    fn paragraph(&self, down: bool) -> usize {
-        let Some(here) = self.lines.get(self.cursor) else { return 0 };
-        let start = |ix: usize| self.lines.iter().position(|line| line.paragraph == self.lines[ix].paragraph).unwrap_or(ix);
-        if down {
-            self.lines.iter().skip(self.cursor).position(|line| line.paragraph != here.paragraph).map_or(self.cursor, |k| self.cursor + k)
-        } else {
-            let first = start(self.cursor);
-            if first < self.cursor { first } else { first.checked_sub(1).map_or(0, start) }
-        }
-    }
-
-    fn chosen(&self) -> Option<(usize, usize, usize)> {
-        let here = self.lines.get(self.cursor)?;
-        let lines: Vec<&Line> = match self.visual {
-            Some(anchor) => {
-                let (a, b) = (anchor.min(self.cursor), anchor.max(self.cursor));
-                self.lines[a..=b.min(self.lines.len() - 1)].iter().filter(|line| line.page == here.page).collect()
-            }
-            None => self.lines.iter().filter(|line| line.page == here.page && line.paragraph == here.paragraph).collect(),
-        };
-        Some((here.page, lines.first()?.glyphs.start, lines.last()?.glyphs.end))
     }
 
     fn send(&mut self, text: String, out: &mut Vec<Cmd>) {
@@ -555,7 +462,8 @@ impl Reader {
             shapes: self.marks(ix),
             ..Canvas::default()
         }
-        .on_drag(format!("{PAGE}{ix}"));
+        .on_drag(format!("{PAGE}{ix}"))
+        .on_secondary(format!("{PAGE}{ix}"));
         let sheet = div()
             .style(|s| {
                 s.width = Some(Length::Percent(100. * self.zoom));
@@ -577,20 +485,6 @@ impl Reader {
     fn marks(&self, ix: usize) -> Vec<Shape> {
         let page = &self.pages[ix];
         let mut shapes = vec![];
-        if let Some(line) = self.lines.get(self.cursor).filter(|line| line.page == ix)
-            && let Some(b) = page.boxes(line.glyphs.clone()).first()
-        {
-            shapes.push(Shape::Rect { x: b.x - 9., y: b.y - 1., width: 2.5, height: b.height + 2., radius: 1., fill: Some(paint(ACCENT, 0xff)), stroke: None });
-            shapes.push(Shape::Rect {
-                x: b.x - 2.,
-                y: b.y - 1.,
-                width: b.width + 4.,
-                height: b.height + 2.,
-                radius: 1.5,
-                fill: Some(paint(ACCENT, 0x14)),
-                stroke: None,
-            });
-        }
         let mut mark = |range: (usize, usize), rgb: u32, fill: u8, line: u8| {
             for b in page.boxes(range.0..range.1) {
                 shapes.push(Shape::Rect {
@@ -621,12 +515,11 @@ impl Reader {
     }
 
     fn hint(&self, ix: usize) -> Option<Node> {
-        self.on_cursor().filter(|k| self.open != Some(*k) && self.threads[*k].page == ix)?;
-        let line = self.lines.get(self.cursor)?;
+        let (_, from, to) = self.selection.filter(|(page, ..)| *page == ix)?;
         let page = &self.pages[ix];
-        let b = page.boxes(line.glyphs.clone()).first().cloned()?;
-        let style = at(Some((b.y + b.height) / page.height.max(1.) * 100. + 0.2), None, b.x / page.width.max(1.) * 100., 30.);
-        let label = text("↵ open · x delete").size(size::SMALL).color(Color::Dim);
+        let b = page.boxes(from..to).last().cloned()?;
+        let style = at(Some((b.y + b.height) / page.height.max(1.) * 100. + 0.3), None, b.x / page.width.max(1.) * 100., 30.);
+        let label = text("Type to ask…").size(size::SMALL).color(Color::Dim);
         let pill = div().pad(6, 1).round(4).fill(Color::Surface).border(Color::Border).child(label);
         Some(div().row().child(pill).style(|s| (s.position, s.inset, s.width) = (style.position, style.inset, style.width)).into())
     }
@@ -710,6 +603,7 @@ impl Reader {
                 div()
                     .center()
                     .press(format!("{THREAD}{k}"))
+                    .on_secondary(format!("{THREAD}{k}"))
                     .child(dot)
                     .style(|s| {
                         s.position = Some(Position::Absolute);

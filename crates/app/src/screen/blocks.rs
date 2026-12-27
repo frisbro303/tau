@@ -133,10 +133,11 @@ fn scrolled(at: Id, column: impl IntoElement, scroll: &ScrollHandle, theme: &cra
         .child(
             // Padded inside: padding on the scrolled box itself would make it overflow by as much.
             list.track_scroll(scroll)
-                .on_scroll(cx.listener(move |this, _, _, _| {
+                .on_scroll(cx.listener(move |this, _, window, cx| {
                     if let Some(screen) = this.screens.get_mut(&at) {
                         screen.pinned = false;
                     }
+                    this.scrolling(at, window, cx);
                 }))
                 .child(column),
         )
@@ -230,4 +231,36 @@ fn down(at: Id, growing: bool, theme: &Theme, cx: &mut Context<Tau>) -> gpui::Di
                 window.refresh();
             })),
     )
+}
+
+const REST: Duration = Duration::from_millis(400);
+
+impl Tau {
+    /// Its blocks are being scrolled: once they've come to rest, its plugin's told where.
+    fn scrolling(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(screen) = self.screens.get_mut(&at) else { return };
+        screen.moved = Some(Instant::now());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            this.update_in(cx, |this, window, cx| this.rested(at, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn rested(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(screen) = self.screens.get_mut(&at) else { return };
+        if screen.moved.is_none_or(|moved| moved.elapsed() < REST - Duration::from_millis(20)) {
+            return;
+        }
+        screen.moved = None;
+        let view = screen.scroll.bounds().size.height;
+        let Some((ix, share)) = screen.transcript.at(-screen.scroll.offset().y + view / 3.) else { return };
+        let Some(block) = self.tree.get(at).and_then(|instance| instance.blocks().get(ix).map(|block| block.id)) else { return };
+        let screen = self.screens.get_mut(&at).expect("it's there");
+        if screen.rested.is_some_and(|(was, share_was)| was == block && (share_was - share).abs() < 0.005) {
+            return;
+        }
+        screen.rested = Some((block, share));
+        self.tell(at, Msg::Scrolled { block, at: share }, window, cx);
+    }
 }

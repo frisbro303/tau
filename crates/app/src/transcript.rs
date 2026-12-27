@@ -84,6 +84,14 @@ impl Layout {
         self.0.borrow().slots.get(ix).filter(|slot| slot.laid).map(|slot| slot.height)
     }
 
+    /// What's at `y` down the column: which one, and how far into it, as a share of its height.
+    pub fn at(&self, y: Pixels) -> Option<(usize, f32)> {
+        let inner = self.0.borrow();
+        let ix = inner.slots.iter().position(|slot| slot.laid && slot.top + slot.height > y)?;
+        let slot = inner.slots[ix];
+        Some((ix, ((y - slot.top) / slot.height.max(px(1.))).clamp(0., 1.)))
+    }
+
     pub fn top(&self, ix: usize) -> Option<Pixels> {
         self.0.borrow().slots.get(ix).filter(|slot| slot.laid).map(|slot| slot.top)
     }

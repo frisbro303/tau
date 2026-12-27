@@ -68,6 +68,12 @@ pub enum Msg {
     },
     /// The `Wake` of this tag.
     Woke(String),
+    /// Its blocks were scrolled, and came to rest: the block a third of the way down the
+    /// view, and how far into it that is (a share of its height), as `Reveal` takes it.
+    Scrolled {
+        block: BlockId,
+        at: f32,
+    },
     /// The time, as `Clock` asked: seconds since 1970 (UTC), and the local zone's minutes
     /// ahead of UTC.
     Clock {

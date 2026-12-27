@@ -128,6 +128,9 @@ pub(crate) struct Screen {
     /// The box last asked to take what's typed: given it whenever no field has it.
     keys_to: Option<String>,
     scrolls: RefCell<HashMap<String, ScrollHandle>>,
+    /// When its blocks were last scrolled, and where they last came to rest, as told.
+    moved: Option<Instant>,
+    rested: Option<(BlockId, f32)>,
 }
 
 impl Screen {
@@ -148,6 +151,8 @@ impl Screen {
             drawn_blocks: RefCell::default(),
             boxes: RefCell::default(),
             keys_to: None,
+            moved: None,
+            rested: None,
             scrolls: RefCell::default(),
         }
     }
