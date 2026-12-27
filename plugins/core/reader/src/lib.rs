@@ -17,8 +17,8 @@ const ASK: &str = "ask";
 const PAGE: &str = "page:";
 const THREAD: &str = "thread:";
 const AT: &str = "at:";
-const CARD_SHARE: f32 = 44.;
-const CARD_HEIGHT: f32 = 28.;
+const CARD_SHARE: f32 = 80.;
+const CARD_HEIGHT: f32 = 16.;
 const NOTE_STEP: f32 = 2.6;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
@@ -587,11 +587,14 @@ impl Reader {
             None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
             None => None,
         };
-        let card = div().gap(4).pad(10, 6).round(6).fill(Color::Surface).border(Color::Border).shadow().children(turns).child(field).children(said);
+        let said_so_far = div().gap(4).children(turns).style(|s| {
+            (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Scroll));
+        });
+        let card = div().gap(4).pad(12, 6).round(6).fill(Color::Surface).border(Color::Border).shadow().child(said_so_far).child(field).children(said);
         Some(
             card.style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
-                (s.max_height, s.overflow_y) = (Some(Length::Rem(CARD_HEIGHT)), Some(Overflow::Scroll));
+                s.max_height = Some(Length::Rem(CARD_HEIGHT));
             })
             .into(),
         )
