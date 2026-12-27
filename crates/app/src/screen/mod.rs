@@ -26,7 +26,7 @@ use gpui::{
 };
 use tau_host::plugins::Available;
 use tau_host::tree::{Id, Out, Tree};
-use tau_protocol::{BlockId, Color, Key, Msg, Node, div as boxed, text};
+use tau_protocol::{BlockId, Color, Key, Msg, Node, Scroll, div as boxed, text};
 
 mod blocks;
 mod fields;
@@ -152,6 +152,42 @@ impl Screen {
         let mut offset = self.scroll.offset();
         offset.y = (offset.y + by).max(-self.scroll.max_offset().y).min(px(0.));
         self.scroll.set_offset(offset);
+    }
+
+    fn scroll_to(&mut self, to: Scroll) {
+        let page = self.scroll.bounds().size.height * 0.5;
+        match to {
+            Scroll::Up => self.scroll_by(px(60.)),
+            Scroll::Down => self.scroll_by(-px(60.)),
+            Scroll::PageUp => self.scroll_by(page),
+            Scroll::PageDown => self.scroll_by(-page),
+            Scroll::Top => {
+                self.pinned = false;
+                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
+            Scroll::End => {
+                self.scroll.scroll_to_bottom();
+                self.ending = true;
+            }
+        }
+    }
+
+    fn scroll_in(&self, id: &str, to: Scroll) {
+        let handle = self.scrolls.borrow().get(id).cloned().unwrap_or_default();
+        let page = handle.bounds().size.height * 0.5;
+        let by = |by: gpui::Pixels| {
+            let mut offset = handle.offset();
+            offset.y = (offset.y + by).max(-handle.max_offset().y).min(px(0.));
+            handle.set_offset(offset);
+        };
+        match to {
+            Scroll::Up => by(px(60.)),
+            Scroll::Down => by(-px(60.)),
+            Scroll::PageUp => by(page),
+            Scroll::PageDown => by(-page),
+            Scroll::Top => handle.set_offset(gpui::point(px(0.), px(0.))),
+            Scroll::End => handle.scroll_to_bottom(),
+        }
     }
 }
 

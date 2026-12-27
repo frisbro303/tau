@@ -299,68 +299,71 @@ impl TextField {
         });
         cx.spawn(async move |this, cx| {
             let heard = heard.await.unwrap_or(Err("stopped".into()));
-            let next = this.update(cx, |f, cx| {
-                if !f.dictation.working {
-                    return None;
-                }
-                match heard {
-                    Ok(said) if said.is_empty() => {
-                        f.drop_heard();
-                        f.dictation.working = false;
-                        f.dictation.status = Some("heard nothing".into());
-                        None
-                    }
-                    Ok(said) => {
-                        f.show_heard(&said, cx);
-                        if verbatim {
-                            f.keep_heard(cx);
-                            return None;
-                        }
-                        f.dictation.status = Some("revising…".into());
-                        let heard = f.dictation.heard.clone().unwrap_or(at..at);
-                        let mut draft = f.text.clone();
-                        draft.replace_range(heard, "");
-                        Some((draft, at.min(f.text.len()), said))
-                    }
-                    Err(e) => {
-                        f.drop_heard();
-                        f.dictation.working = false;
-                        f.dictation.status = Some(e);
-                        None
-                    }
-                }
-            });
+            let next = this.update(cx, |f, cx| f.heard(heard, verbatim, at, cx));
             let Ok(Some((draft, cursor, said))) = next else { return };
-            let asked = (draft.clone(), cursor, said.clone());
+            let asked = (draft.clone(), cursor, said);
             let revised = cx.background_executor().spawn(async move { secretary::revise(&asked.0, asked.1, &asked.2) }).await;
-            this.update(cx, |f, cx| {
-                if !f.dictation.working {
-                    return;
-                }
-                f.dictation.working = false;
-                match revised {
-                    Ok(revised) => {
-                        f.dictation.heard = None;
-                        f.dictation.history.push((draft, cursor));
-                        f.dictation.status = None;
-                        f.text = revised.text;
-                        let at = revised.cursor.min(f.text.len());
-                        let at = (0..=at).rev().find(|&i| f.text.is_char_boundary(i)).unwrap_or(0);
-                        f.selected = at..at;
-                        f.reversed = false;
-                        f.marked = None;
-                        cx.emit(TextFieldEvent::Changed);
-                    }
-                    Err(e) => {
-                        f.keep_heard(cx);
-                        f.dictation.status = Some(format!("kept as heard; the secretary: {e}"));
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |f, cx| f.revised(revised, draft, cursor, cx)).ok();
         })
         .detach();
+    }
+
+    fn heard(&mut self, heard: Result<String, String>, verbatim: bool, at: usize, cx: &mut Context<Self>) -> Option<(String, usize, String)> {
+        if !self.dictation.working {
+            return None;
+        }
+        match heard {
+            Ok(said) if said.is_empty() => {
+                self.drop_heard();
+                self.dictation.working = false;
+                self.dictation.status = Some("heard nothing".into());
+                None
+            }
+            Ok(said) => {
+                self.show_heard(&said, cx);
+                if verbatim {
+                    self.keep_heard(cx);
+                    return None;
+                }
+                self.dictation.status = Some("revising…".into());
+                let heard = self.dictation.heard.clone().unwrap_or(at..at);
+                let mut draft = self.text.clone();
+                draft.replace_range(heard, "");
+                Some((draft, at.min(self.text.len()), said))
+            }
+            Err(e) => {
+                self.drop_heard();
+                self.dictation.working = false;
+                self.dictation.status = Some(e);
+                None
+            }
+        }
+    }
+
+    fn revised(&mut self, revised: Result<secretary::Revised, String>, draft: String, cursor: usize, cx: &mut Context<Self>) {
+        if !self.dictation.working {
+            return;
+        }
+        self.dictation.working = false;
+        match revised {
+            Ok(revised) => {
+                self.dictation.heard = None;
+                self.dictation.history.push((draft, cursor));
+                self.dictation.status = None;
+                self.text = revised.text;
+                let at = revised.cursor.min(self.text.len());
+                let at = (0..=at).rev().find(|&i| self.text.is_char_boundary(i)).unwrap_or(0);
+                self.selected = at..at;
+                self.reversed = false;
+                self.marked = None;
+                cx.emit(TextFieldEvent::Changed);
+            }
+            Err(e) => {
+                self.keep_heard(cx);
+                self.dictation.status = Some(format!("kept as heard; the secretary: {e}"));
+            }
+        }
+        cx.notify();
     }
 
     fn keep_heard(&mut self, cx: &mut Context<Self>) {

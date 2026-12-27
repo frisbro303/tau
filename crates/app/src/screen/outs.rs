@@ -2,7 +2,7 @@
 //! what's been typed since they were told), scrolling, the clipboard, Typst's checks; fields laid
 //! out, the shown session shown, the keys bound, tau relaunched.
 
-use tau_protocol::{Cmd, Mark, Scroll};
+use tau_protocol::{Cmd, Mark};
 
 use super::*;
 
@@ -109,62 +109,31 @@ impl Tau {
             Cmd::Check { tag, source, root } => {
                 let (send, found) = futures::channel::oneshot::channel();
                 crate::typeset::check(screen.slot, source, root.map(Into::into), move |problems| drop(send.send(problems)));
-                cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(problems) = found.await {
-                        this.update_in(cx, |this, window, cx| this.tell(at, Msg::Checked { tag, problems }, window, cx)).ok();
-                    }
-                })
-                .detach();
+                self.tell_when(at, window, cx, async move { Some(Msg::Checked { tag, problems: found.await.ok()? }) });
             }
             Cmd::Complete { tag, source, at: cursor, root } => {
                 let (send, found) = futures::channel::oneshot::channel();
                 crate::typeset::complete(screen.slot, source, cursor, root.map(Into::into), move |offered| drop(send.send(offered)));
-                cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(offered) = found.await {
-                        let (from, choices) = offered.unwrap_or((cursor, vec![]));
-                        this.update_in(cx, |this, window, cx| this.tell(at, Msg::Completed { tag, from, choices }, window, cx)).ok();
-                    }
-                })
-                .detach();
+                self.tell_when(at, window, cx, async move {
+                    let (from, choices) = found.await.ok()?.unwrap_or((cursor, vec![]));
+                    Some(Msg::Completed { tag, from, choices })
+                });
             }
             Cmd::FocusField(id) => self.focus_field(at, &id, window, cx),
-            Cmd::Scroll(scroll) => {
-                let page = screen.scroll.bounds().size.height * 0.5;
-                match scroll {
-                    Scroll::Up => screen.scroll_by(px(60.)),
-                    Scroll::Down => screen.scroll_by(-px(60.)),
-                    Scroll::PageUp => screen.scroll_by(page),
-                    Scroll::PageDown => screen.scroll_by(-page),
-                    Scroll::Top => {
-                        screen.pinned = false;
-                        screen.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    }
-                    Scroll::End => {
-                        screen.scroll.scroll_to_bottom();
-                        screen.ending = true;
-                    }
-                }
-            }
-            Cmd::ScrollIn { id, to } => {
-                let handle = screen.scrolls.borrow().get(&id).cloned().unwrap_or_default();
-                let page = handle.bounds().size.height * 0.5;
-                let by = |by: gpui::Pixels| {
-                    let mut offset = handle.offset();
-                    offset.y = (offset.y + by).max(-handle.max_offset().y).min(px(0.));
-                    handle.set_offset(offset);
-                };
-                match to {
-                    Scroll::Up => by(px(60.)),
-                    Scroll::Down => by(-px(60.)),
-                    Scroll::PageUp => by(page),
-                    Scroll::PageDown => by(-page),
-                    Scroll::Top => handle.set_offset(gpui::point(px(0.), px(0.))),
-                    Scroll::End => handle.scroll_to_bottom(),
-                }
-            }
+            Cmd::Scroll(scroll) => screen.scroll_to(scroll),
+            Cmd::ScrollIn { id, to } => screen.scroll_in(&id, to),
             Cmd::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             _ => {}
         }
+    }
+
+    fn tell_when(&self, at: Id, window: &mut Window, cx: &mut Context<Self>, msg: impl std::future::Future<Output = Option<Msg>> + 'static) {
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(msg) = msg.await {
+                this.update_in(cx, |this, window, cx| this.tell(at, msg, window, cx)).ok();
+            }
+        })
+        .detach();
     }
 
     /// Tau quits and opens again from its app as it is now, the sessions `open` (by name, the

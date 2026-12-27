@@ -42,15 +42,7 @@ pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
 
 fn main() {
     tau_agent::remote::start();
-    // Compiled ahead, so the first session needn't wait for it.
-    std::thread::spawn(|| {
-        for name in tau_host::plugins::SHIPPED {
-            if let Ok(wasm) = std::fs::read(tau_host::plugins::ours(name).file) {
-                drop(tau_host::plugins::Resident::open(&wasm));
-            }
-        }
-    });
-
+    std::thread::spawn(compile_plugins);
     gpui_platform::application().run(move |cx| {
         dock_icon();
         option_shift_tab();
@@ -64,74 +56,96 @@ fn main() {
         cx.on_action(|_: &Quit, cx| {
             cx.quit();
         });
-        cx.set_menus(vec![
-            Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)], disabled: false },
-            Menu {
-                name: "Session".into(),
-                items: vec![
-                    MenuItem::action("New Session", screen::Shortcut { keys: "cmd-t".into() }),
-                    MenuItem::action("Open Session…", screen::Shortcut { keys: "cmd-p".into() }),
-                    MenuItem::action("Commands…", screen::Shortcut { keys: "cmd-shift-p".into() }),
-                    MenuItem::action("Close Session", screen::Shortcut { keys: "cmd-w".into() }),
-                ],
-                disabled: false,
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![
-                    MenuItem::action("Zoom In", zoom::ZoomIn),
-                    MenuItem::action("Zoom Out", zoom::ZoomOut),
-                    MenuItem::action("Actual Size", zoom::ActualSize),
-                ],
-                disabled: false,
-            },
-        ]);
+        cx.set_menus(menus());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-
-        let bounds = Bounds::centered(None, size(px(860.), px(780.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("tau".into()), ..Default::default() }),
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| {
-            theme::observe(window);
-            cx.new(|cx| screen::Tau::window(window, cx))
-        })
-        .detach_and_log_err(cx);
-        // Replies are typeset in the background: when one is ready, the windows redraw to show it.
-        let mut ready = typeset::ready();
-        cx.spawn(async move |cx| {
-            use futures::StreamExt as _;
-            while ready.next().await.is_some() {
-                if typeset::take_dirty() {
-                    cx.update(|cx| cx.refresh_windows());
-                }
-                let unused = typeset::unused();
-                if !unused.is_empty() {
-                    cx.update(|cx| {
-                        for handle in cx.windows() {
-                            handle
-                                .update(cx, |_, window, _| {
-                                    for image in &unused {
-                                        window.drop_image(image.clone()).ok();
-                                    }
-                                })
-                                .ok();
-                        }
-                    });
-                }
-                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-            }
-        })
-        .detach();
+        open_window(cx);
+        redraw_when_typeset(cx);
         cx.activate(true);
     });
+}
+
+// Compiled ahead, so the first session needn't wait for it.
+fn compile_plugins() {
+    for name in tau_host::plugins::SHIPPED {
+        if let Ok(wasm) = std::fs::read(tau_host::plugins::ours(name).file) {
+            drop(tau_host::plugins::Resident::open(&wasm));
+        }
+    }
+}
+
+fn menus() -> Vec<Menu> {
+    vec![
+        Menu { name: "Tau".into(), items: vec![MenuItem::action("Quit Tau", Quit)], disabled: false },
+        Menu {
+            name: "Session".into(),
+            items: vec![
+                MenuItem::action("New Session", screen::Shortcut { keys: "cmd-t".into() }),
+                MenuItem::action("Open Session…", screen::Shortcut { keys: "cmd-p".into() }),
+                MenuItem::action("Commands…", screen::Shortcut { keys: "cmd-shift-p".into() }),
+                MenuItem::action("Close Session", screen::Shortcut { keys: "cmd-w".into() }),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Zoom In", zoom::ZoomIn),
+                MenuItem::action("Zoom Out", zoom::ZoomOut),
+                MenuItem::action("Actual Size", zoom::ActualSize),
+            ],
+            disabled: false,
+        },
+    ]
+}
+
+fn open_window(cx: &mut gpui::App) {
+    let bounds = Bounds::centered(None, size(px(860.), px(780.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some("tau".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        theme::observe(window);
+        cx.new(|cx| screen::Tau::window(window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+// Replies are typeset in the background: when one is ready, the windows redraw to show it.
+fn redraw_when_typeset(cx: &mut gpui::App) {
+    let mut ready = typeset::ready();
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        while ready.next().await.is_some() {
+            if typeset::take_dirty() {
+                cx.update(|cx| cx.refresh_windows());
+            }
+            let unused = typeset::unused();
+            if !unused.is_empty() {
+                cx.update(|cx| drop_images(&unused, cx));
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+        }
+    })
+    .detach();
+}
+
+fn drop_images(unused: &[std::sync::Arc<gpui::RenderImage>], cx: &mut gpui::App) {
+    for handle in cx.windows() {
+        handle
+            .update(cx, |_, window, _| {
+                for image in unused {
+                    window.drop_image(image.clone()).ok();
+                }
+            })
+            .ok();
+    }
 }
 
 /// The Dock's icon: τ (`assets/icon.png`, drawn by `script/icon.swift`). In the app bundle

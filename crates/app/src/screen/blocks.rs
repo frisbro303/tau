@@ -6,18 +6,7 @@ impl Tau {
     /// Its blocks, scrolled: as many as are in view, typeset; the others as tall as they were.
     pub(super) fn draw_blocks(&mut self, at: Id, empty: Option<&Node>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
-        let count = self.tree.get(at).map_or(0, |instance| instance.blocks().len());
-        self.screen(at, cx);
-        let screen = self.screens.get_mut(&at).expect("made");
-        for id in self.tree.get(at).into_iter().flat_map(|instance| instance.blocks()).map(|block| block.id) {
-            screen.slots.entry(id).or_insert_with(crate::nodes::next_slot);
-        }
-        if let Some(ratio) = screen.transcript.fit(count, crate::zoom::get()) {
-            let mut offset = screen.scroll.offset();
-            offset.y *= ratio;
-            screen.scroll.set_offset(offset);
-        }
-        let scroll = screen.scroll.clone();
+        let scroll = self.ready_blocks(at, cx);
         let (from, view) = (-scroll.offset().y, scroll.bounds().size.height);
         let width = width - 2. * 16. * crate::zoom::get();
         let mut pending = false;
@@ -26,16 +15,7 @@ impl Tau {
         let blocks = this.tree.get(at).map(|instance| instance.blocks()).unwrap_or_default();
         let room = if view > px(0.) { view } else { window.viewport_size().height } * 2.;
         let guess = |node: &Node| px(estimate(node, width));
-        let mut below = px(0.);
-        let tail = blocks
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(ix, block)| {
-                below += screen.transcript.laid(*ix).unwrap_or_else(|| guess(&block.node));
-                below > room
-            })
-            .map_or(0, |(ix, _)| ix);
+        let tail = tail(blocks, &screen.transcript, room, guess);
         let items = blocks
             .iter()
             .enumerate()
@@ -74,30 +54,58 @@ impl Tau {
         let below = scroll.max_offset().y - from;
         let down = (view > px(0.) && below > view / 2.).then(|| down(at, growing, &theme, cx));
         let column = screen.transcript.column(items, &scroll);
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(
-                // Padded inside: padding on the scrolled box itself would make it overflow by as much.
-                div()
-                    .id(("blocks", at))
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .on_scroll(cx.listener(move |this, _, _, _| {
-                        if let Some(screen) = this.screens.get_mut(&at) {
-                            screen.pinned = false;
-                        }
-                    }))
-                    .child(column),
-            )
-            .child(crate::ui::scrollbar::scrollbar(&scroll, theme.muted_foreground))
-            .children(empty)
-            .children(down)
-            .children(copied)
-            .into_any_element()
+        scrolled(at, column, &scroll, &theme, cx).children(empty).children(down).children(copied).into_any_element()
     }
+
+    fn ready_blocks(&mut self, at: Id, cx: &mut Context<Self>) -> ScrollHandle {
+        let count = self.tree.get(at).map_or(0, |instance| instance.blocks().len());
+        self.screen(at, cx);
+        let screen = self.screens.get_mut(&at).expect("made");
+        for id in self.tree.get(at).into_iter().flat_map(|instance| instance.blocks()).map(|block| block.id) {
+            screen.slots.entry(id).or_insert_with(crate::nodes::next_slot);
+        }
+        if let Some(ratio) = screen.transcript.fit(count, crate::zoom::get()) {
+            let mut offset = screen.scroll.offset();
+            offset.y *= ratio;
+            screen.scroll.set_offset(offset);
+        }
+        screen.scroll.clone()
+    }
+}
+
+fn tail(blocks: &[tau_host::tree::Block], laid: &crate::transcript::Layout, room: gpui::Pixels, guess: impl Fn(&Node) -> gpui::Pixels) -> usize {
+    let mut below = px(0.);
+    blocks
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(ix, block)| {
+            below += laid.laid(*ix).unwrap_or_else(|| guess(&block.node));
+            below > room
+        })
+        .map_or(0, |(ix, _)| ix)
+}
+
+fn scrolled(at: Id, column: impl IntoElement, scroll: &ScrollHandle, theme: &crate::theme::Theme, cx: &mut Context<Tau>) -> gpui::Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(
+            // Padded inside: padding on the scrolled box itself would make it overflow by as much.
+            div()
+                .id(("blocks", at))
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .on_scroll(cx.listener(move |this, _, _, _| {
+                    if let Some(screen) = this.screens.get_mut(&at) {
+                        screen.pinned = false;
+                    }
+                }))
+                .child(column),
+        )
+        .child(crate::ui::scrollbar::scrollbar(scroll, theme.muted_foreground))
 }
 
 /// The instances `node` places; and where its blocks are, what's shown while there are none.
