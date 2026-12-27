@@ -388,7 +388,13 @@ impl Reader {
         let middle = (self.pan + 50.) / (100. * self.zoom.max(1.));
         self.zoom = zoom;
         self.pan_by(middle * 100. * zoom.max(1.) - 50. - self.pan);
-        self.go(self.cursor, out);
+        if let Some(line) = self.lines.get(self.cursor)
+            && let Some(b) = self.pages[line.page].boxes(line.glyphs.clone()).first()
+        {
+            let w = self.pages[line.page].width.max(1.);
+            let (from, to) = (b.x / w, (b.x + b.width) / w);
+            self.follow(from, to);
+        }
         out.push(Cmd::Save);
     }
 

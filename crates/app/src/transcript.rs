@@ -10,6 +10,7 @@ use gpui::{
 struct Slot {
     top: Pixels,
     height: Pixels,
+    width: Pixels,
     growing: bool,
     laid: bool,
 }
@@ -18,6 +19,8 @@ struct Slot {
 struct Anchor {
     ix: usize,
     top: Pixels,
+    height: Pixels,
+    width: Pixels,
     from: Pixels,
 }
 
@@ -55,7 +58,7 @@ impl Layout {
         let mut inner = self.0.borrow_mut();
         inner.anchor = from.and_then(|from| {
             let ix = inner.slots.iter().position(|slot| slot.top + slot.height > from)?;
-            Some(Anchor { ix, top: inner.slots[ix].top, from })
+            Some(Anchor { ix, top: inner.slots[ix].top, height: inner.slots[ix].height, width: inner.slots[ix].width, from })
         });
     }
 
@@ -139,7 +142,7 @@ impl Element for Column {
         let slots: Vec<Slot> = places
             .iter()
             .zip(&self.items)
-            .map(|(place, item)| Slot { top: place.top() - bounds.top(), height: place.size.height, growing: item.growing, laid: true })
+            .map(|(place, item)| Slot { top: place.top() - bounds.top(), height: place.size.height, width: place.size.width, growing: item.growing, laid: true })
             .collect();
         let mut correction = px(0.);
         {
@@ -147,7 +150,10 @@ impl Element for Column {
             if let Some(anchor) = inner.anchor.take()
                 && let Some(slot) = slots.get(anchor.ix)
             {
-                let delta = slot.top - anchor.top;
+                let into = anchor.from - anchor.top;
+                let resized = !slot.growing && anchor.height > px(0.) && (slot.width - anchor.width).abs() > px(0.5);
+                let into = if resized { into * (slot.height / anchor.height) } else { into };
+                let delta = slot.top + into - anchor.from;
                 if delta.abs() > px(0.01) {
                     let mut offset = self.scroll.offset();
                     let to = (-anchor.from - delta).max(-self.scroll.max_offset().y).min(px(0.));
@@ -207,6 +213,7 @@ mod tests {
         scroll: ScrollHandle,
         heights: [f32; 4],
         end: bool,
+        wide: f32,
     }
 
     impl Render for Page {
@@ -219,7 +226,7 @@ mod tests {
             let items = self
                 .heights
                 .iter()
-                .map(|height| Item { content: div().flex_none().h(px(*height)).into_any_element(), skipped: false, growing: false })
+                .map(|height| Item { content: div().flex_none().w(px(self.wide)).h(px(*height)).into_any_element(), skipped: false, growing: false })
                 .collect();
             let column = self.layout.column(items, &self.scroll);
             div().w(px(200.)).h(px(100.)).child(div().id("scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(column))
@@ -229,7 +236,7 @@ mod tests {
     #[gpui::test]
     fn what_grows_or_shrinks_above_is_corrected_in_the_same_frame(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
-        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: false });
+        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: false, wide: 150. });
         let mut draw = |heights: [f32; 4]| {
             page.update(cx, |page, cx| {
                 page.heights = heights;
@@ -256,7 +263,7 @@ mod tests {
     #[gpui::test]
     fn at_the_end_it_stays_at_the_end_of_what_grew_in_the_same_frame(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
-        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: true });
+        let (page, cx) = cx.add_window_view(|_, _| Page { layout: Layout::default(), scroll: scroll.clone(), heights: [300., 100., 100., 100.], end: true, wide: 150. });
         let mut draw = |heights: [f32; 4]| {
             page.update(cx, |page, cx| {
                 page.heights = heights;
@@ -269,5 +276,48 @@ mod tests {
         let bottom = scroll.max_offset().y;
         assert_eq!(draw([300., 100., 100., 100.]), -bottom);
         assert_eq!(draw([300., 100., 100., 340.]), -(bottom + px(240.)), "the last one's growth is shown, and the room under it");
+    }
+}
+
+#[cfg(test)]
+mod widened {
+    use gpui::{Context, Render, TestAppContext, div, prelude::*};
+
+    use super::*;
+
+    struct Pages {
+        layout: Layout,
+        scroll: ScrollHandle,
+        wide: f32,
+    }
+
+    impl Render for Pages {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.layout.fit(4, 1.);
+            self.layout.hold(Some(-self.scroll.offset().y));
+            let items = (0..4)
+                .map(|_| Item { content: div().flex_none().w(px(self.wide)).h(px(self.wide * 2.)).into_any_element(), skipped: false, growing: false })
+                .collect();
+            let column = self.layout.column(items, &self.scroll);
+            div().w(px(400.)).h(px(100.)).child(div().id("scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(column))
+        }
+    }
+
+    #[gpui::test]
+    fn one_laid_out_wider_keeps_the_share_of_it_scrolled_past(cx: &mut TestAppContext) {
+        let scroll = ScrollHandle::new();
+        let (pages, cx) = cx.add_window_view(|_, _| Pages { layout: Layout::default(), scroll: scroll.clone(), wide: 100. });
+        let mut draw = |wide: f32| {
+            pages.update(cx, |pages, cx| {
+                pages.wide = wide;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            scroll.offset().y
+        };
+        draw(100.);
+        scroll.set_offset(point(px(0.), px(-(16. + 200. + 12. + 50.))));
+        assert_eq!(draw(100.), px(-278.));
+        assert_eq!(draw(200.), px(-(16. + 400. + 12. + 100.)), "a quarter into the second, still");
     }
 }
