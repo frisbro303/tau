@@ -33,6 +33,7 @@ const ZOOM_STEP: f32 = 1.25;
 const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
 const BLUE: u32 = 0x2563eb00;
+const CARDED: u32 = 0x16a34a00;
 
 struct Making {
     agent: AgentId,
@@ -81,6 +82,7 @@ pub struct Reader {
     ticking: bool,
     agents: AgentId,
     highlights: Vec<(usize, (usize, usize))>,
+    carded: Vec<(usize, (usize, usize))>,
     making: Vec<Making>,
     proposed: Vec<Proposed>,
     made: Option<Note>,
@@ -112,6 +114,7 @@ impl App for Reader {
             place: serde_json::from_value(saved["place"].clone()).ok(),
             agents: saved["agents"].as_u64().unwrap_or(0) as AgentId,
             highlights: serde_json::from_value(saved["highlights"].clone()).unwrap_or_default(),
+            carded: serde_json::from_value(saved["carded"].clone()).unwrap_or_default(),
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
             at: flags.props["at"]["quote"].as_str().map(|quote| (flags.props["at"]["page"].as_u64().unwrap_or(1) as usize, quote.to_string())),
             ..Reader::default()
@@ -139,6 +142,10 @@ impl App for Reader {
             Msg::Woke(tag) if tag == MADE => self.made = self.made.take().filter(|note| matches!(note.said, Said::Adding { .. })),
             Msg::Called { tool, said } if tool == ADD_CARD => {
                 if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
+                    if said.is_ok() && !self.carded.contains(&(page, glyphs)) {
+                        self.carded.push((page, glyphs));
+                        out.push(Cmd::Save);
+                    }
                     let said = match said {
                         Err(why) => Said::Failed(format!("Couldn't add it: {why}")),
                         Ok(_) if left > 1 => Said::Adding { left: left - 1, added: added + 1 },
@@ -187,7 +194,7 @@ impl App for Reader {
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
         self.path.as_ref().map(|path| {
-            json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "zoom": self.zoom })
+            json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "carded": self.carded, "zoom": self.zoom })
                 .to_string()
         })
     }
@@ -291,6 +298,9 @@ impl Reader {
                     self.delete(k, out);
                 } else if let Some(k) = self.highlights.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
                     self.highlights.remove(k);
+                    out.push(Cmd::Save);
+                } else if let Some(k) = self.carded.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
+                    self.carded.remove(k);
                     out.push(Cmd::Save);
                 }
             }
@@ -690,6 +700,9 @@ impl Reader {
         };
         for (_, glyphs) in self.highlights.iter().filter(|(page, _)| *page == ix) {
             mark(*glyphs, MARKER, 0x80, 0);
+        }
+        for (_, glyphs) in self.carded.iter().filter(|(page, _)| *page == ix) {
+            mark(*glyphs, CARDED, 0x30, 0);
         }
         for (k, thread) in self.threads.iter().enumerate().filter(|(_, thread)| thread.page == ix) {
             if self.open == Some(k) {
