@@ -200,7 +200,7 @@ fn listened<V: Host>(host: &V, d: gpui::Div, key: &str, on: &On, at: u64, cx: &m
     let d = match &on.keys {
         Some(tag) => {
             let tag = tag.clone();
-            let handle = host.focus_box(at, key, cx);
+            let handle = host.focus_box(at, &tag, cx);
             let own = handle.clone();
             d.track_focus(&handle).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let Some(key) = crate::events::key(&event.keystroke).filter(|_| own.is_focused(window)) else { return };

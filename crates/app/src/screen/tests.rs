@@ -565,3 +565,57 @@ fn a_box_that_scrolls_keeps_where_it_is_and_goes_where_it_is_told(cx: &mut gpui:
     go(&tau, at, &script, vec![Cmd::ScrollIn { id: "list".into(), to: Scroll::Top }], None, cx);
     assert_eq!(tau.read_with(cx, |tau, _| tau.screens[&at].scrolls.borrow()["list"].offset().y), gpui::px(0.));
 }
+
+struct Threaded {
+    told: Arc<Mutex<Vec<Msg>>>,
+    open: bool,
+}
+
+impl Threaded {
+    fn shape(&self) -> Shape {
+        let field = self.open.then(|| Node::Field { id: "ask".into(), placeholder: String::new() });
+        let page = div().child(text("page")).children(field);
+        let blocks = vec![tau_protocol::Shown { id: 1, growing: false, node: Some(page.into()) }];
+        Shape { ui: Some(div().grow().child(div().grow().on_keys("keys").child(Node::Blocks { empty: None })).into()), blocks, ..Shape::default() }
+    }
+}
+
+impl Plugin for Threaded {
+    fn name(&self) -> &str {
+        "threaded"
+    }
+
+    fn init(&mut self, _: Flags, _: u64) -> Step {
+        Step { cmds: vec![Cmd::FocusField("keys".into())], view: Some(self.shape()) }
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Step {
+        self.told.lock().unwrap().push(msg.clone());
+        let focus = match msg {
+            Msg::Key { field: Some(field), key: Key::Enter } if field == "keys" => "ask",
+            Msg::Key { field: Some(field), key: Key::Escape } if field == "ask" => "keys",
+            _ => return Step::default(),
+        };
+        self.open = focus == "ask";
+        Step { cmds: vec![Cmd::FocusField(focus.into())], view: Some(self.shape()) }
+    }
+
+    fn save(&self) -> Option<String> {
+        None
+    }
+}
+
+#[gpui::test]
+fn a_field_in_a_block_gone_with_escape_gives_the_keys_back_to_its_box(cx: &mut gpui::TestAppContext) {
+    let told = Arc::new(Mutex::new(vec![]));
+    let kept = told.clone();
+    let (_, _, cx) = session(move || Box::new(Threaded { told: kept.clone(), open: false }), false, cx);
+    cx.simulate_keystrokes("j enter x escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("k");
+    cx.run_until_parked();
+    let told = told.lock().unwrap().clone();
+    assert!(told.contains(&Msg::Key { field: Some("keys".into()), key: Key::Char('j') }), "{told:?}");
+    assert!(told.contains(&Msg::Typed { field: "ask".into(), text: "x".into() }), "{told:?}");
+    assert!(told.contains(&Msg::Key { field: Some("keys".into()), key: Key::Char('k') }), "{told:?}");
+}

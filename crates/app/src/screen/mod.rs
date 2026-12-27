@@ -125,6 +125,8 @@ pub(crate) struct Screen {
     reveal: Option<(BlockId, f32)>,
     drawn_blocks: RefCell<Option<AnyElement>>,
     boxes: RefCell<HashMap<String, FocusHandle>>,
+    /// The box last asked to take what's typed: given it whenever no field has it.
+    keys_to: Option<String>,
     scrolls: RefCell<HashMap<String, ScrollHandle>>,
 }
 
@@ -145,6 +147,7 @@ impl Screen {
             reveal: None,
             drawn_blocks: RefCell::default(),
             boxes: RefCell::default(),
+            keys_to: None,
             scrolls: RefCell::default(),
         }
     }
@@ -324,7 +327,8 @@ impl Tau {
     /// Its keys, its own: the root's are the window's.
     fn take_keys(&self, at: Id, window: &mut Window, cx: &mut App) {
         if let Some(screen) = self.screens.get(&at).filter(|_| at != self.tree.root()) {
-            window.focus(&screen.keys, cx);
+            let asked = screen.keys_to.as_ref().and_then(|id| screen.boxes.borrow().get(id).cloned());
+            window.focus(asked.as_ref().unwrap_or(&screen.keys), cx);
         }
     }
 

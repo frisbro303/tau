@@ -83,8 +83,9 @@ impl Tau {
         let shown = self.tree.is_shown(at);
         let screen = self.screen(at, cx);
         if !screen.fields.contains_key(id) {
-            let handle = screen.boxes.borrow().get(id).cloned();
-            if let Some(handle) = handle.filter(|_| shown) {
+            let handle = screen.boxes.borrow_mut().entry(id.to_string()).or_insert_with(|| cx.focus_handle()).clone();
+            screen.keys_to = Some(id.to_string());
+            if shown {
                 window.focus(&handle, cx);
             }
             return;
