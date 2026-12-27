@@ -44,14 +44,13 @@ struct Making {
 struct Proposed {
     page: usize,
     glyphs: (usize, usize),
-    front: String,
-    back: String,
+    cards: Vec<(String, String)>,
 }
 
 #[derive(PartialEq)]
 enum Said {
-    Adding,
-    Added,
+    Adding { left: usize, added: usize },
+    Added(usize),
     Failed(String),
 }
 
@@ -137,12 +136,13 @@ impl App for Reader {
                 }
             }
             Msg::Woke(tag) if tag == DOTS => self.ticked(&mut out),
-            Msg::Woke(tag) if tag == MADE => self.made = self.made.take().filter(|note| note.said == Said::Adding),
+            Msg::Woke(tag) if tag == MADE => self.made = self.made.take().filter(|note| matches!(note.said, Said::Adding { .. })),
             Msg::Called { tool, said } if tool == ADD_CARD => {
-                if let Some(Note { page, glyphs, .. }) = self.made.take() {
+                if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
                     let said = match said {
-                        Ok(_) => Said::Added,
                         Err(why) => Said::Failed(format!("Couldn't add it: {why}")),
+                        Ok(_) if left > 1 => Said::Adding { left: left - 1, added: added + 1 },
+                        Ok(_) => Said::Added(added + 1),
                     };
                     self.note(page, glyphs, said, &mut out);
                 }
@@ -299,8 +299,9 @@ impl Reader {
     }
 
     fn pressed(&mut self, press: &str, out: &mut Vec<Cmd>) {
-        if let Some((what, k)) = press.strip_prefix(PROPOSED).and_then(|rest| rest.split_once(':')) {
-            return self.accept(k.parse().unwrap_or(usize::MAX), what == "add", out);
+        if let Some((what, at)) = press.strip_prefix(PROPOSED).and_then(|rest| rest.split_once(':')) {
+            let (k, one) = at.split_once(':').map_or((at, None), |(k, i)| (k, i.parse().ok()));
+            return self.accept(k.parse().unwrap_or(usize::MAX), one, what == "add", out);
         }
         match press {
             HIGHLIGHT => return self.highlight(out),
@@ -335,8 +336,8 @@ impl Reader {
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         self.wait = false;
         match key {
-            Key::Enter if self.selection.is_none() && !self.proposed.is_empty() => self.accept(self.proposed.len() - 1, true, out),
-            Key::Escape if self.selection.is_none() && !self.proposed.is_empty() => self.accept(self.proposed.len() - 1, false, out),
+            Key::Enter if self.selection.is_none() && !self.proposed.is_empty() => self.accept(self.proposed.len() - 1, None, true, out),
+            Key::Escape if self.selection.is_none() && !self.proposed.is_empty() => self.accept(self.proposed.len() - 1, None, false, out),
             Key::Enter | Key::Char('1') if self.selection.is_some() => self.start(out),
             Key::Char('2') if self.selection.is_some() => self.highlight(out),
             Key::Char('3') if self.selection.is_some() => self.flashcard(out),
@@ -383,40 +384,53 @@ impl Reader {
     }
 
     fn made(&mut self, making: Making, out: &mut Vec<Cmd>) {
-        match thread::card(&making.reply) {
-            Some((front, back)) => self.proposed.push(Proposed { page: making.page, glyphs: making.glyphs, front, back }),
-            None => self.note(making.page, making.glyphs, Said::Failed("The model didn't write a card".into()), out),
+        let cards = thread::cards(&making.reply);
+        match cards.is_empty() {
+            false => self.proposed.push(Proposed { page: making.page, glyphs: making.glyphs, cards }),
+            true => self.note(making.page, making.glyphs, Said::Failed("The model didn't write a card".into()), out),
         }
     }
 
     fn note(&mut self, page: usize, glyphs: (usize, usize), said: Said, out: &mut Vec<Cmd>) {
-        if said != Said::Adding {
+        if !matches!(said, Said::Adding { .. }) {
             out.push(Cmd::Wake { after: MADE_FOR, tag: MADE.into() });
         }
         self.made = Some(Note { page, glyphs, said });
     }
 
-    fn accept(&mut self, k: usize, add: bool, out: &mut Vec<Cmd>) {
+    fn accept(&mut self, k: usize, one: Option<usize>, add: bool, out: &mut Vec<Cmd>) {
         out.push(Cmd::FocusField(KEYS.into()));
-        if k >= self.proposed.len() {
-            return;
+        let Some(proposed) = self.proposed.get_mut(k) else { return };
+        let taken: Vec<(String, String)> = match one {
+            Some(i) if i < proposed.cards.len() => vec![proposed.cards.remove(i)],
+            Some(_) => return,
+            None => std::mem::take(&mut proposed.cards),
+        };
+        let (page, glyphs) = (proposed.page, proposed.glyphs);
+        if proposed.cards.is_empty() {
+            self.proposed.remove(k);
         }
-        let card = self.proposed.remove(k);
-        if !add {
+        if !add || taken.is_empty() {
             return;
         }
         let path = self.path.clone().unwrap_or_default();
-        let page = &self.pages[card.page];
-        let range = card.glyphs.0..card.glyphs.1;
-        let marks: Vec<(f32, f32, f32, f32)> = page.boxes(range.clone()).iter().map(|b| (b.x, b.y, b.width, b.height)).collect();
+        let on = &self.pages[page];
+        let range = glyphs.0..glyphs.1;
+        let marks: Vec<(f32, f32, f32, f32)> = on.boxes(range.clone()).iter().map(|b| (b.x, b.y, b.width, b.height)).collect();
         let source = json!({
             "path": path,
-            "page": card.page + 1,
-            "quote": page.words(range),
-            "peek": thread::peek(&path, card.page + 1, page.width, page.height, &marks),
+            "page": page + 1,
+            "quote": on.words(range),
+            "peek": thread::peek(&path, page + 1, on.width, on.height, &marks),
         });
-        out.push(Cmd::Call { tool: ADD_CARD.into(), input: json!({ "front": card.front, "back": card.back, "source": source }) });
-        self.note(card.page, card.glyphs, Said::Adding, out);
+        let (left, added) = match &self.made {
+            Some(Note { said: Said::Adding { left, added }, .. }) => (*left, *added),
+            _ => (0, 0),
+        };
+        for (front, back) in &taken {
+            out.push(Cmd::Call { tool: ADD_CARD.into(), input: json!({ "front": front, "back": back, "source": source }) });
+        }
+        self.note(page, glyphs, Said::Adding { left: left + taken.len(), added }, out);
     }
 
     fn start(&mut self, out: &mut Vec<Cmd>) {
@@ -766,8 +780,9 @@ impl Reader {
             .collect();
         if let Some(note) = self.made.as_ref().filter(|note| note.page == ix) {
             let said = match &note.said {
-                Said::Adding => text("Adding it…").size(size::SMALL).color(Color::Muted),
-                Said::Added => text("Flashcard added").size(size::SMALL).color(Color::Success),
+                Said::Adding { .. } => text("Adding…").size(size::SMALL).color(Color::Muted),
+                Said::Added(1) => text("Flashcard added").size(size::SMALL).color(Color::Success),
+                Said::Added(n) => text(format!("{n} flashcards added")).size(size::SMALL).color(Color::Success),
                 Said::Failed(why) => text(why.clone()).size(size::SMALL).color(Color::Danger),
             };
             notes.extend(below(note.glyphs, said.into()));
@@ -792,11 +807,15 @@ impl Reader {
         at(Some(bottom + 1.), None, left, wide)
     }
 
-    fn proposal(&self, k: usize, card: &Proposed) -> Node {
-        let style = self.beneath(card.page, card.glyphs);
+    fn proposal(&self, k: usize, proposed: &Proposed) -> Node {
+        let style = self.beneath(proposed.page, proposed.glyphs);
         let last = k + 1 == self.proposed.len();
-        let side = |body: &str| Node::Typst { source: format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\n{}", body.trim()), whole: true };
-        let choice = |key: &str, label: &str, press: String, color: Color| {
+        let many = proposed.cards.len() > 1;
+        let side = |body: &str| Node::Typst {
+            source: format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\n{}", body.trim()),
+            whole: true,
+        };
+        let choice = |key: Option<&str>, label: &str, press: String, color: Color| {
             div()
                 .row()
                 .gap(5)
@@ -805,16 +824,38 @@ impl Reader {
                 .press(press)
                 .hover(Color::Background)
                 .style(|s| s.align = Some(tau_protocol::Align::Center))
-                .children(last.then(|| text(key).size(size::SMALL).bold().mono().color(Color::Dim)))
+                .children(key.map(|key| text(key).size(size::SMALL).bold().mono().color(Color::Dim)))
                 .child(text(label).size(size::SMALL).bold().color(color))
         };
+        let keyed = |key| last.then_some(key);
+        let cards = proposed.cards.iter().enumerate().map(|(i, (front, back))| {
+            let own = div()
+                .row()
+                .gap(4)
+                .style(|s| s.justify = Some(tau_protocol::Justify::End))
+                .child(choice(None, "Discard", format!("{PROPOSED}discard:{k}:{i}"), Color::Muted))
+                .child(choice(None, "Add", format!("{PROPOSED}add:{k}:{i}"), Color::Accent));
+            let card = div().gap(10).child(side(front)).child(div().rule(Color::Border)).child(side(back));
+            match many {
+                true => div().gap(6).pad(12, 10).round(6).border(Color::Border).fill(Color::Background).child(card).child(own),
+                false => card,
+            }
+        });
+        let asked = match proposed.cards.len() {
+            1 => "Add this flashcard?".to_string(),
+            n => format!("Add these {n} flashcards?"),
+        };
+        let all = if many { " all" } else { "" };
         let choices = div()
             .row()
             .gap(4)
             .style(|s| s.justify = Some(tau_protocol::Justify::End))
-            .child(div().grow().pad(4, 0).child(text("Add this flashcard?").size(size::SMALL).color(Color::Muted)))
-            .child(choice("Esc", "Discard", format!("{PROPOSED}discard:{k}"), Color::Muted))
-            .child(choice("↵", "Add", format!("{PROPOSED}add:{k}"), Color::Accent));
+            .child(div().grow().pad(4, 0).child(text(asked).size(size::SMALL).color(Color::Muted)))
+            .child(choice(keyed("Esc"), &format!("Discard{all}"), format!("{PROPOSED}discard:{k}"), Color::Muted))
+            .child(choice(keyed("↵"), &format!("Add{all}"), format!("{PROPOSED}add:{k}"), Color::Accent));
+        let list = div().gap(10).children(cards).style(|s| {
+            (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Scroll));
+        });
         div()
             .gap(10)
             .pad(14, 10)
@@ -822,12 +863,11 @@ impl Reader {
             .fill(Color::Surface)
             .border(Color::Border)
             .shadow()
-            .child(side(&card.front))
-            .child(div().rule(Color::Border))
-            .child(side(&card.back))
+            .child(list)
             .child(choices)
             .style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
+                s.max_height = Some(Length::Rem(28.));
                 s.raised = Some(true);
             })
             .into()

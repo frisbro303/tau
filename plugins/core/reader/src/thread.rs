@@ -24,7 +24,10 @@ Reply with the card only: its front, then a line with only `---`, then its back.
 
 - The front asks one thing, answerable without the PDF at hand: a definition, a result, why a step works, what a symbol means.
 - The back answers it briefly: a phrase, a formula, a sentence or two.
-- Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.";
+- Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.
+
+One card is usual. Only if the passage holds a few separate things worth remembering, write up to three, one after \
+another, with a line with only `===` between them.";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
@@ -54,6 +57,20 @@ pub fn asked(page: usize, selected: &str, question: &str) -> String {
 
 pub fn carded(page: usize, selected: &str) -> String {
     format!("Write a card from this passage, on page {page}: \"{selected}\"")
+}
+
+pub fn cards(reply: &str) -> Vec<(String, String)> {
+    let mut all = vec![];
+    let mut one = vec![];
+    for line in reply.lines().chain(["==="]) {
+        if line.trim() == "===" {
+            all.extend(card(&one.join("\n")));
+            one.clear();
+        } else {
+            one.push(line);
+        }
+    }
+    all
 }
 
 pub fn card(reply: &str) -> Option<(String, String)> {
@@ -174,6 +191,13 @@ mod tests {
         assert_eq!(card("```typst\nQ\n---\nA\n```"), Some(("Q".into(), "A".into())));
         assert_eq!(card("No rule here"), None);
         assert_eq!(card("Q\n---\n"), None);
+    }
+
+    #[test]
+    fn a_reply_may_hold_a_few_cards() {
+        assert_eq!(cards("A\n---\nB\n===\nC\n---\nD"), vec![("A".into(), "B".into()), ("C".into(), "D".into())]);
+        assert_eq!(cards("```typst\nA\n---\nB\n```"), vec![("A".into(), "B".into())]);
+        assert!(cards("nothing").is_empty());
     }
 
     #[test]
