@@ -94,6 +94,10 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             let shown = crate::typeset::whole(&name, source, width, window, theme);
             gpui::div().child(render_shown(id, shown, theme.foreground, theme, Some(presser(place.at, cx)))).into_any_element()
         }
+        Node::Pdf { path, page } => {
+            let (name, _) = place.typeset();
+            draw_pdf(&name, path, *page, width, window, theme)
+        }
         Node::Field { id, .. } => host.field(place.at, id),
         Node::Editor(look) => host.field(place.at, &look.id),
         Node::Child { id } => host.child(place.at, id, theme, window, cx),
@@ -343,6 +347,31 @@ fn presser<V: Host>(at: u64, cx: &mut Context<V>) -> crate::pick::Press {
 }
 
 /// A typeset block, selectable as block `id`; until it's typeset, its text in `color`.
+/// A PDF's page drawn at the size of the steps of √2 just above `width`, so zooming within
+/// one isn't drawn again, and scaled to fill its box: what was drawn last shows until the new
+/// size is.
+fn draw_pdf(name: &str, path: &str, page: u32, width: f32, window: &Window, theme: &Theme) -> AnyElement {
+    let drawn = pdf_width(width, window.scale_factor());
+    let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+    let source = format!("#set page(margin: 0pt)\n#block(fill: white, image(\"{path}\", page: {page}, width: 100%))");
+    let strips = match crate::typeset::whole(name, &source, drawn, window, theme) {
+        crate::typeset::Shown::Page(shown) => {
+            let total = shown.height.max(1.);
+            let strips = shown.images.iter().filter_map(|(image, height)| Some(img(crate::typeset::image(image)?).w_full().h(gpui::relative(height / total))));
+            strips.collect::<Vec<_>>()
+        }
+        _ => vec![],
+    };
+    div().size_full().flex().flex_col().children(strips).into_any_element()
+}
+
+/// How wide a PDF's page `width` wide is drawn: the step of √2 (in the screen's pixels) at
+/// or above it, at most 4800 pixels.
+fn pdf_width(width: f32, scale: f32) -> f32 {
+    let need = (width * scale).max(64.);
+    2f32.powf((need.log2() * 2.).ceil() / 2.).min(4800.) / scale
+}
+
 pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &Theme, press: Option<crate::pick::Press>) -> AnyElement {
     match shown {
         crate::typeset::Shown::Page(page) => div()
@@ -369,5 +398,19 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
             )
             .child(div().text_size(px(f32::from(tau_protocol::size::SMALL))).text_color(theme.danger).child(format!("Couldn't typeset this: {why}")))
             .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::pdf_width;
+
+    #[test]
+    fn a_pdf_page_is_drawn_at_steps_at_least_as_wide_as_it_is() {
+        let at = |width: f32| pdf_width(width, 2.);
+        assert!(at(1000.) >= 1000. && at(1000.) < 1000. * 1.42);
+        assert_eq!(at(1100.), at(1400.), "zoomed a little, it's not drawn again");
+        assert!(at(1500.) > at(1000.));
+        assert_eq!(at(5000.), 2400., "at most 4800 pixels");
     }
 }

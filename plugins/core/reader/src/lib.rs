@@ -523,10 +523,6 @@ fn paint(rgb: u32, alpha: u8) -> Paint {
     Paint::Rgba(rgb | alpha as u32)
 }
 
-fn quoted(path: &str) -> String {
-    format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
 fn at(top: Option<f32>, bottom: Option<f32>, left: f32, width: f32) -> tau_protocol::Style {
     tau_protocol::Style {
         position: Some(Position::Absolute),
@@ -551,7 +547,6 @@ impl Reader {
     fn page(&self, ix: usize) -> Node {
         let page = &self.pages[ix];
         let path = self.path.as_deref().unwrap_or_default();
-        let source = format!("#set page(margin: 0pt)\n#block(fill: white, image({}, page: {}, width: 100%))", quoted(path), ix + 1);
         let marks = Canvas {
             style: tau_protocol::Style { height: Some(Length::Percent(100.)), ..at(Some(0.), None, 0., 100.) },
             view: Some(ViewBox { x: 0., y: 0., width: page.width, height: page.height }),
@@ -569,7 +564,7 @@ impl Reader {
                 s.shrink = Some(0.);
             })
             .shadow()
-            .child(Node::Typst { source, whole: true })
+            .child(Node::Pdf { path: path.to_string(), page: ix as u32 + 1 })
             .child(marks)
             .children(self.notes(ix))
             .children(self.hint(ix))

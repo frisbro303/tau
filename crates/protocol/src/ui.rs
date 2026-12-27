@@ -47,6 +47,13 @@ pub enum Node {
         source: String,
         whole: bool,
     },
+    /// Page `page` (from 1) of the PDF at `path`, filling the box it's in (give the box the
+    /// page's aspect). Drawn at a few sizes only and scaled between them, so it can be zoomed
+    /// smoothly; what was drawn shows until what's sharper is.
+    Pdf {
+        path: String,
+        page: u32,
+    },
     /// How long since `since` (milliseconds since tau started), going on.
     Clock {
         since: u64,
@@ -344,7 +351,7 @@ impl Node {
             Node::Image(image) => image.style.grows(),
             Node::Canvas(canvas) => canvas.style.grows(),
             Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } | Node::Graph(_) => true,
-            Node::Clock { .. } => false,
+            Node::Clock { .. } | Node::Pdf { .. } => false,
         }
     }
 }
