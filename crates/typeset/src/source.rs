@@ -105,15 +105,40 @@ pub fn blocks(source: &str) -> Vec<std::ops::Range<usize>> {
 /// `source` cut off mid-reply, with what's open closed, so it compiles as far as it goes:
 /// raw text, math, strong and emphasis, brackets and strings, closed innermost first.
 pub fn repair(source: &str) -> String {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Open {
-        Raw(usize),
-        Math,
-        Strong,
-        Emph,
-        Bracket(char),
-        Str,
+    let mut out = source.to_string();
+    for open in still_open(source).iter().rev() {
+        open.close(&mut out);
     }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Raw(usize),
+    Math,
+    Strong,
+    Emph,
+    Bracket(char),
+    Str,
+}
+
+impl Open {
+    fn close(self, out: &mut String) {
+        match self {
+            Open::Raw(n) if n >= 3 => out.push_str(&format!("\n{}", "`".repeat(n))),
+            Open::Raw(n) => out.push_str(&"`".repeat(n)),
+            Open::Math => out.push('$'),
+            Open::Strong => out.push('*'),
+            Open::Emph => out.push('_'),
+            Open::Bracket('(') => out.push(')'),
+            Open::Bracket('[') => out.push(']'),
+            Open::Bracket(_) => out.push('}'),
+            Open::Str => out.push('"'),
+        }
+    }
+}
+
+fn still_open(source: &str) -> Vec<Open> {
     let mut open: Vec<Open> = vec![];
     let chars: Vec<char> = source.chars().collect();
     let in_code = |open: &[Open]| open.iter().any(|o| matches!(o, Open::Bracket('(') | Open::Bracket('{')));
@@ -180,19 +205,5 @@ pub fn repair(source: &str) -> String {
         }
         i += 1;
     }
-    let mut out = source.to_string();
-    for o in open.iter().rev() {
-        match o {
-            Open::Raw(n) if *n >= 3 => out.push_str(&format!("\n{}", "`".repeat(*n))),
-            Open::Raw(n) => out.push_str(&"`".repeat(*n)),
-            Open::Math => out.push('$'),
-            Open::Strong => out.push('*'),
-            Open::Emph => out.push('_'),
-            Open::Bracket('(') => out.push(')'),
-            Open::Bracket('[') => out.push(']'),
-            Open::Bracket(_) => out.push('}'),
-            Open::Str => out.push('"'),
-        }
-    }
-    out
+    open
 }
