@@ -108,9 +108,7 @@ pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Wind
             });
             let said = match answer.await {
                 Ok(Ok(said)) => said.map(|markdown| typst(&markdown)),
-                Ok(Err(_)) if target.lang.is_some() => None,
-                Ok(Err(why)) => Some(format!("#text(fill: tau-theme.dim, {})", string(&why))),
-                Err(_) => None,
+                Ok(Err(_)) | Err(_) => None,
             };
             let reading = said.as_deref().is_some_and(|said| said.contains("still reading the project"));
             cx.update(|cx| {
@@ -140,9 +138,7 @@ pub fn popover(theme: &Theme, window: &Window, cx: &App) -> Option<AnyElement> {
     let (source, word) = {
         let s = cx.try_global::<State>()?;
         let (_, target, word) = s.on.as_ref()?;
-        let waiting = if target.lang.is_some() { None } else { Some("#text(fill: tau-theme.dim)[…]".to_string()) };
-        let said = s.said.get(target).cloned();
-        (said.unwrap_or(waiting)?, *word)
+        (s.said.get(target).cloned().flatten()?, *word)
     };
     let width = WIDTH.min(f32::from(window.viewport_size().width) - 40.).max(200.);
     let shown = crate::typeset::whole("hover", &source, width, window, theme);
