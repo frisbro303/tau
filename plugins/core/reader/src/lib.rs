@@ -10,7 +10,7 @@ use tau_protocol::{
 use tau_sdk::App;
 
 use story::{Stop, Story};
-use text::Page;
+use text::{Line, Page};
 
 const KEYS: &str = "reader";
 const ASK: &str = "ask";
@@ -25,6 +25,10 @@ const GREY: u32 = 0x80808000;
 pub struct Reader {
     path: Option<String>,
     pages: Vec<Page>,
+    lines: Vec<Line>,
+    cursor: usize,
+    visual: Option<usize>,
+    typed: String,
     loading: bool,
     failed: Option<String>,
     dragging: Option<(usize, usize, usize)>,
@@ -89,8 +93,10 @@ impl App for Reader {
             Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field == ASK || field == SAY => {
                 (self.asking, self.saying) = (false, false);
+                self.typed.clear();
                 out.push(Cmd::FocusField(KEYS.into()));
             }
+            Msg::Typed { field, text } if field == ASK || field == SAY => self.typed = text,
             Msg::Entered { field, text, .. } if field == ASK => self.ask(text, &mut out),
             Msg::Entered { field, text, .. } if field == SAY => self.say(text, &mut out),
             Msg::Agent(MAIN, heard) => self.heard(heard, &mut out),
@@ -124,10 +130,8 @@ fn called(input: &Value) -> Vec<Cmd> {
 
 fn scrolled(key: &Key) -> Option<Scroll> {
     Some(match key {
-        Key::Up | Key::Char('k') => Scroll::Up,
-        Key::Down | Key::Char('j') => Scroll::Down,
-        Key::FastUp | Key::Char('K') => Scroll::PageUp,
-        Key::FastDown | Key::Char(' ') | Key::Char('J') => Scroll::PageDown,
+        Key::FastUp => Scroll::PageUp,
+        Key::FastDown | Key::Char(' ') => Scroll::PageDown,
         Key::Shortcut(keys) => match keys.as_str() {
             "ctrl-u" => Scroll::PageUp,
             "ctrl-d" => Scroll::PageDown,
@@ -158,7 +162,10 @@ impl Reader {
         self.loading = false;
         let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string()));
         match bytes.and_then(text::pages) {
-            Ok(pages) => self.pages = pages,
+            Ok(pages) => {
+                self.lines = text::lines(&pages);
+                self.pages = pages;
+            }
             Err(why) => self.failed = Some(format!("Couldn't open it: {why}")),
         }
         if let Some(story) = self.current.and_then(|ix| self.stories.get(ix)) {
@@ -181,19 +188,26 @@ impl Reader {
                     self.dragging = Some((on, from, glyph));
                 }
             }
-            Pointer::Up => {
-                if let Some((on, from, to)) = self.dragging.take()
-                    && from != to
-                {
+            Pointer::Up => match self.dragging.take() {
+                Some((on, from, to)) if from != to => {
                     let (from, to) = ordered(from, to);
                     self.selection = Some((on, from, to));
                 }
-            }
+                Some((on, at, _)) => {
+                    if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&at)) {
+                        (self.cursor, self.visual) = (line, None);
+                    }
+                }
+                None => {}
+            },
             _ => {}
         }
     }
 
     fn selected(&self) -> Option<(usize, usize, usize)> {
+        if self.visual.is_some() {
+            return self.chosen();
+        }
         match self.dragging {
             Some((page, from, to)) if from != to => {
                 let (from, to) = ordered(from, to);
@@ -206,17 +220,29 @@ impl Reader {
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         let escaped = std::mem::take(&mut self.escaped);
         match key {
-            Key::Enter if self.selection.is_some() => {
-                self.asking = true;
-                out.push(Cmd::FocusField(ASK.into()));
+            Key::Enter if self.selection.is_some() || self.visual.is_some() || self.current.is_none() => {
+                self.selection = self.selection.or_else(|| self.chosen());
+                self.visual = None;
+                if self.selection.is_some() {
+                    (self.asking, self.typed) = (true, String::new());
+                    out.push(Cmd::FocusField(ASK.into()));
+                }
             }
-            Key::Enter if self.current.is_some() => {
-                self.saying = true;
+            Key::Enter => {
+                (self.saying, self.typed) = (true, String::new());
                 out.push(Cmd::FocusField(SAY.into()));
+            }
+            Key::Char('j') | Key::Down => self.go(self.cursor + 1, out),
+            Key::Char('k') | Key::Up => self.go(self.cursor.saturating_sub(1), out),
+            Key::Char('J') => self.go(self.paragraph(true), out),
+            Key::Char('K') => self.go(self.paragraph(false), out),
+            Key::Char('v') => {
+                self.visual = if self.visual.is_some() { None } else { Some(self.cursor) };
+                self.selection = None;
             }
             Key::Tab => self.step(1, out),
             Key::BackTab => self.step(-1, out),
-            Key::Escape if self.selection.is_some() => self.selection = None,
+            Key::Escape if self.selection.is_some() || self.visual.is_some() => (self.selection, self.visual) = (None, None),
             Key::Escape if self.current.is_some() && escaped => self.end(out),
             Key::Escape if self.current.is_some() => self.escaped = true,
             key => {
@@ -227,10 +253,42 @@ impl Reader {
         }
     }
 
+    fn go(&mut self, to: usize, out: &mut Vec<Cmd>) {
+        let Some(line) = self.lines.get(to) else { return };
+        self.cursor = to;
+        let page = &self.pages[line.page];
+        let y = page.boxes(line.glyphs.clone()).first().map_or(0., |b| b.y + b.height / 2.);
+        out.push(Cmd::Reveal { block: block(line.page), at: y / page.height.max(1.) });
+    }
+
+    fn paragraph(&self, down: bool) -> usize {
+        let Some(here) = self.lines.get(self.cursor) else { return 0 };
+        let start = |ix: usize| self.lines.iter().position(|line| line.paragraph == self.lines[ix].paragraph).unwrap_or(ix);
+        if down {
+            self.lines.iter().skip(self.cursor).position(|line| line.paragraph != here.paragraph).map_or(self.cursor, |k| self.cursor + k)
+        } else {
+            let first = start(self.cursor);
+            if first < self.cursor { first } else { first.checked_sub(1).map_or(0, start) }
+        }
+    }
+
+    fn chosen(&self) -> Option<(usize, usize, usize)> {
+        let here = self.lines.get(self.cursor)?;
+        let lines: Vec<&Line> = match self.visual {
+            Some(anchor) => {
+                let (a, b) = (anchor.min(self.cursor), anchor.max(self.cursor));
+                self.lines[a..=b.min(self.lines.len() - 1)].iter().filter(|line| line.page == here.page).collect()
+            }
+            None => self.lines.iter().filter(|line| line.page == here.page && line.paragraph == here.paragraph).collect(),
+        };
+        Some((here.page, lines.first()?.glyphs.start, lines.last()?.glyphs.end))
+    }
+
     fn ask(&mut self, question: String, out: &mut Vec<Cmd>) {
         let question = question.trim().to_string();
         let Some((page, from, to)) = self.selection.take() else { return };
         self.asking = false;
+        self.typed.clear();
         out.push(Cmd::FocusField(KEYS.into()));
         if question.is_empty() {
             return;
@@ -250,6 +308,7 @@ impl Reader {
 
     fn say(&mut self, text: String, out: &mut Vec<Cmd>) {
         self.saying = false;
+        self.typed.clear();
         out.push(Cmd::FocusField(KEYS.into()));
         let text = text.trim().to_string();
         let Some(story) = self.current.and_then(|ix| self.stories.get_mut(ix)) else { return };
@@ -404,10 +463,16 @@ impl Reader {
                 ))
                 .color(Color::Dim)
             }
-            (_, None) if self.selection.is_some() => text("↵ ask about the selection · Esc clears it").color(Color::Dim),
+            (_, None) if self.selection.is_some() || self.visual.is_some() => text("↵ ask about the selection · Esc clears it").color(Color::Dim),
             (_, None) if self.pages.is_empty() => return None,
-            (_, None) => text("Select a passage to ask about it").color(Color::Dim),
+            (_, None) => text("j k lines · J K paragraphs · v select · ↵ ask about this paragraph, or drag to select").color(Color::Dim),
         };
+        if self.asking || self.saying {
+            let (id, placeholder) =
+                if self.asking { (ASK, "Ask about this… (↵ asks, Esc cancels)") } else { (SAY, "Say something… (↵ sends, Esc cancels)") };
+            let field = Node::Field { id: id.into(), placeholder: placeholder.into() };
+            return Some(div().pad(16, 8).fill(Color::Surface).child(field).into());
+        }
         Some(div().row().pad(16, 4).size(size::SMALL).fill(Color::Surface).child(said.grow()).into())
     }
 
@@ -436,9 +501,30 @@ impl Reader {
         div().row().gap(16).child(sheet).child(margin).into()
     }
 
+    fn typing(&self, hint: &str) -> Node {
+        match self.typed.trim() {
+            "" => text(hint.to_string()).color(Color::Dim).into(),
+            typed => text(typed.to_string()).into(),
+        }
+    }
+
     fn marks(&self, ix: usize) -> Vec<Shape> {
         let page = &self.pages[ix];
         let mut shapes = vec![];
+        if let Some(line) = self.lines.get(self.cursor).filter(|line| line.page == ix && !self.pages.is_empty())
+            && let Some(b) = page.boxes(line.glyphs.clone()).first()
+        {
+            shapes.push(Shape::Rect { x: b.x - 9., y: b.y - 1., width: 2.5, height: b.height + 2., radius: 1., fill: Some(paint(ACCENT, 0xff)), stroke: None });
+            shapes.push(Shape::Rect {
+                x: b.x - 2.,
+                y: b.y - 1.,
+                width: b.width + 4.,
+                height: b.height + 2.,
+                radius: 1.5,
+                fill: Some(paint(ACCENT, 0x14)),
+                stroke: None,
+            });
+        }
         let mut mark = |range: (usize, usize), rgb: u32, fill: u8, line: u8| {
             for b in page.boxes(range.0..range.1) {
                 shapes.push(Shape::Rect {
@@ -484,8 +570,7 @@ impl Reader {
         let top = |glyphs: (usize, usize)| page.boxes(glyphs.0..glyphs.1).first().map_or(0., |b| b.y / page.height.max(1.) * 100.);
         let mut stacks: Vec<(f32, Vec<Node>)> = vec![];
         if let Some((_, from, to)) = self.selection.filter(|(page, ..)| *page == ix && self.asking) {
-            let field = Node::Field { id: ASK.into(), placeholder: "Ask about this…".into() };
-            stacks.push((top((from, to)), vec![card(Color::Accent, "YOU ASK", field, 1.)]));
+            stacks.push((top((from, to)), vec![card(Color::Accent, "YOU ASK", self.typing("Type your question below"), 1.)]));
         }
         match self.current.and_then(|s| self.stories.get(s)) {
             Some(story) => {
@@ -493,7 +578,7 @@ impl Reader {
                 let mut at = None;
                 if story.page == ix {
                     at = Some(top(story.glyphs));
-                    cards.push(card(Color::Accent, "YOU ASKED", typst(&story.question), 1.));
+                    cards.push(card(Color::Accent, "YOU ASKED", text(story.question.clone()).into(), 1.));
                 }
                 if let Some(stop) = story.stops.get(story.at).filter(|stop| stop.page == ix + 1) {
                     at = at.or_else(|| stop.glyphs.map(top));
@@ -507,8 +592,7 @@ impl Reader {
                         cards.push(text("…").color(Color::Dim).into());
                     }
                     if self.saying {
-                        let field = Node::Field { id: SAY.into(), placeholder: "Say something…".into() };
-                        cards.push(card(Color::Accent, "YOU SAY", field, 1.));
+                        cards.push(card(Color::Accent, "YOU SAY", self.typing("Type below"), 1.));
                     }
                 } else if story.page == ix && story.stops.is_empty() && self.working {
                     cards.push(text("Thinking…").color(Color::Dim).into());

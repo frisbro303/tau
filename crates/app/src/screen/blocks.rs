@@ -91,10 +91,15 @@ impl Tau {
         };
         let (Some(top), Some(height)) = (screen.transcript.top(ix), screen.transcript.laid(ix)) else { return };
         let view = screen.scroll.bounds().size.height;
-        let to = (top + height * at.clamp(0., 1.) - view / 3.).max(px(0.)).min(screen.scroll.max_offset().y.max(px(0.)));
+        let point = top + height * at.clamp(0., 1.);
+        let from = -screen.scroll.offset().y;
+        screen.reveal = None;
+        if point > from + view * 0.15 && point < from + view * 0.85 {
+            return;
+        }
+        let to = (point - view / 3.).max(px(0.)).min(screen.scroll.max_offset().y.max(px(0.)));
         screen.scroll.set_offset(gpui::point(px(0.), -to));
         screen.transcript.release();
-        screen.reveal = None;
     }
 }
 

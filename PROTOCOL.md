@@ -165,7 +165,7 @@ or `Canvas` says what else it's told in `on`, each a tag:
 
 What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
 child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
-`Scroll` (the transcript), `Reveal { block, at }` (the transcript scrolled so that the point `at` of the way down a block, 0 its top and 1 its bottom, is a third of the way down the view) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `ReadBytes` for a file that isn't text, told as `Bytes` in base64, `Write`, `Append`, and `List` for what's in a folder:
+`Scroll` (the transcript), `Reveal { block, at }` (the point `at` of the way down a block, 0 its top and 1 its bottom, brought into view: if it's near an edge of the view or out of it, the transcript's scrolled to put it a third of the way down) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `ReadBytes` for a file that isn't text, told as `Bytes` in base64, `Write`, `Append`, and `List` for what's in a folder:
 `Grant::Files`; `~/` is the user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
 Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
 `root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's),
