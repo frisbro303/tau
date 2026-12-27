@@ -150,13 +150,13 @@ impl Listener {
     }
 
     fn wheel(&self, event: &ScrollEvent, phase: DispatchPhase, window: &mut Window, cx: &mut App) {
-        if let Some(tag) = self.on.pan.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.is_hovered(window)) {
+        if let Some(tag) = self.on.pan.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.should_handle_scroll(window)) {
             let delta = event.delta.pixel_delta(px(16.));
             if delta.x != px(0.) && self.bounds.size.width > px(0.) {
                 self.point(tag, Pointer::Pan { dx: f32::from(delta.x) / f32::from(self.bounds.size.width) }, event.position, window, cx);
             }
         }
-        let Some(tag) = self.on.wheel.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.is_hovered(window)) else { return };
+        let Some(tag) = self.on.wheel.as_ref().filter(|_| phase == DispatchPhase::Bubble && self.hitbox.should_handle_scroll(window)) else { return };
         let (scale, _) = self.frame.fitted(self.bounds);
         let delta = event.delta.pixel_delta(px(16.));
         self.point(tag, Pointer::Wheel { dx: f32::from(delta.x) / scale, dy: f32::from(delta.y) / scale }, event.position, window, cx);

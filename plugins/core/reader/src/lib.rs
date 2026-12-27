@@ -20,7 +20,8 @@ const THREAD: &str = "thread:";
 const AT: &str = "at:";
 const CARD_SHARE: f32 = 80.;
 const CARD_HEIGHT: f32 = 16.;
-const NOTE_STEP: f32 = 2.6;
+const DOTS: &str = "dots";
+const DOTS_EVERY: u64 = 400;
 const ZOOM: (f32, f32) = (0.4, 4.);
 const ZOOM_STEP: f32 = 1.25;
 const ACCENT: u32 = 0xc2410c00;
@@ -44,6 +45,9 @@ pub struct Reader {
     zoom: f32,
     pan: f32,
     place: Option<(BlockId, f32)>,
+    dots: u8,
+    ticking: bool,
+    agents: AgentId,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -68,6 +72,7 @@ impl App for Reader {
         let mut reader = Reader {
             threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(),
             place: serde_json::from_value(saved["place"].clone()).ok(),
+            agents: saved["agents"].as_u64().unwrap_or(0) as AgentId,
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
             ..Reader::default()
         };
@@ -90,6 +95,7 @@ impl App for Reader {
                     self.delete(k, &mut out);
                 }
             }
+            Msg::Woke(tag) if tag == DOTS => self.ticked(&mut out),
             Msg::Scrolled { block, at } => {
                 self.place = Some((block, at));
                 out.push(Cmd::Save);
@@ -123,7 +129,7 @@ impl App for Reader {
 
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "place": self.place, "zoom": self.zoom }).to_string())
+        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "zoom": self.zoom }).to_string())
     }
 }
 
@@ -275,7 +281,8 @@ impl Reader {
             Some(k) => self.show(k),
             None => {
                 self.drop_empty();
-                let agent = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0) + 1;
+                let agent = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0).max(self.agents) + 1;
+                self.agents = agent;
                 self.threads.push(Thread { agent, page, glyphs: (from, to), turns: vec![] });
                 self.open = Some(self.threads.len() - 1);
                 self.opened += 1;
@@ -383,8 +390,24 @@ impl Reader {
         };
         self.threads[k].turns.push(Turn { asked: text, answer: String::new() });
         self.working.push(agent);
+        self.tick(out);
         self.failed = None;
         out.push(Cmd::Agent(agent, Command::Run(prompt)));
+    }
+
+    fn tick(&mut self, out: &mut Vec<Cmd>) {
+        if !self.ticking {
+            self.ticking = true;
+            out.push(Cmd::Wake { after: DOTS_EVERY, tag: DOTS.into() });
+        }
+    }
+
+    fn ticked(&mut self, out: &mut Vec<Cmd>) {
+        self.ticking = false;
+        self.dots = (self.dots + 1) % 3;
+        if !self.working.is_empty() {
+            self.tick(out);
+        }
     }
 
     fn heard(&mut self, agent: AgentId, heard: Heard, out: &mut Vec<Cmd>) {
@@ -476,7 +499,6 @@ impl Reader {
             .shadow()
             .child(Node::Pdf { path: path.to_string(), page: ix as u32 + 1 })
             .child(marks)
-            .children(self.notes(ix))
             .children(self.hint(ix))
             .children(self.card(ix));
         sheet.into()
@@ -539,15 +561,16 @@ impl Reader {
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
         for (i, turn) in thread.turns.iter().enumerate() {
-            if i < last {
-                turns.push(text(turn.asked.clone()).size(size::SMALL).color(Color::Dim).style(|s| s.lines = Some(1)).into());
-                continue;
-            }
             turns.push(text(turn.asked.clone()).size(size::SMALL).bold().color(Color::Muted).into());
-            if turn.answer.trim().is_empty() {
-                turns.push(text(if working { "…" } else { "No answer." }).size(size::SMALL).color(Color::Dim).into());
-            } else {
+            let working = working && i == last;
+            if !turn.answer.trim().is_empty() {
                 turns.push(Node::Typst { source: thread::linked(&turn.answer, |page, quote| self.peek(page, quote)), whole: false });
+            }
+            if working {
+                let dots = &"..."[..self.dots as usize % 3 + 1];
+                turns.push(text(dots).bold().color(Color::Dim).into());
+            } else if turn.answer.trim().is_empty() {
+                turns.push(text("No answer.").size(size::SMALL).color(Color::Dim).into());
             }
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
@@ -577,42 +600,6 @@ impl Reader {
             })
             .into(),
         )
-    }
-
-    fn notes(&self, ix: usize) -> Vec<Node> {
-        let page = &self.pages[ix];
-        let mut placed: Vec<(f32, usize)> = self
-            .threads
-            .iter()
-            .enumerate()
-            .filter(|(_, thread)| thread.page == ix)
-            .map(|(k, thread)| (page.boxes(thread.glyphs.0..thread.glyphs.1).first().map_or(0., |b| b.y / page.height.max(1.) * 100.), k))
-            .collect();
-        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut floor = 0f32;
-        placed
-            .into_iter()
-            .map(|(top, k)| {
-                let top = top.max(floor);
-                floor = top + NOTE_STEP;
-                let open = self.open == Some(k);
-                let dot = div().round(4).fill(if open { Color::Accent } else { Color::Dim }).style(|s| {
-                    (s.width, s.height) = (Some(Length::of(7.)), Some(Length::of(7.)));
-                    s.opacity = (!open).then_some(0.6);
-                });
-                div()
-                    .center()
-                    .press(format!("{THREAD}{k}"))
-                    .on_secondary(format!("{THREAD}{k}"))
-                    .child(dot)
-                    .style(|s| {
-                        s.position = Some(Position::Absolute);
-                        s.inset = Sides { top: Some(Length::Percent(top)), right: Some(Length::Percent(0.6)), left: None, bottom: None };
-                        (s.width, s.height) = (Some(Length::of(16.)), Some(Length::of(16.)));
-                    })
-                    .into()
-            })
-            .collect()
     }
 }
 

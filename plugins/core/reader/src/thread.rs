@@ -43,6 +43,8 @@ pub fn asked(page: usize, selected: &str, question: &str) -> String {
     format!("The thread is at page {page}, on: \"{selected}\"\n\nThey ask: {question}")
 }
 
+const PEEK_WIDTH: f32 = 560.;
+
 pub fn linked(source: &str, peek: impl Fn(usize, &str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = source;
@@ -74,6 +76,7 @@ fn escaped(text: &str) -> String {
 }
 
 pub fn peek(path: &str, page: usize, width: f32, height: f32, marks: &[(f32, f32, f32, f32)]) -> String {
+    let k = PEEK_WIDTH / width.max(1.);
     let top = marks.iter().map(|m| m.1).fold(f32::MAX, f32::min);
     let bottom = marks.iter().map(|m| m.1 + m.3).fold(0f32, f32::max);
     let band = (bottom - top + 90.).clamp(90., height);
@@ -82,17 +85,18 @@ pub fn peek(path: &str, page: usize, width: f32, height: f32, marks: &[(f32, f32
         .iter()
         .map(|(x, y, w, h)| {
             format!(
-                "place(dx: {:.1}pt * k, dy: {:.1}pt * k, rect(width: {:.1}pt * k, height: {:.1}pt * k, radius: 1pt, fill: rgb(194, 65, 12, 70)))\n",
-                x - 1.5,
-                y - from - 1.,
-                w + 3.,
-                h + 2.
+                "#place(top + left, dx: {:.1}pt, dy: {:.1}pt, rect(width: {:.1}pt, height: {:.1}pt, radius: 1pt, fill: rgb(194, 65, 12, 70)))\n",
+                (x - 1.5) * k,
+                (y - 1.) * k,
+                (w + 3.) * k,
+                (h + 2.) * k
             )
         })
         .collect();
     format!(
-        "#set page(margin: 0pt)\n#layout(size => {{\nlet k = size.width / {width:.1}pt\nbox(clip: true, fill: white, width: size.width, height: {band:.1}pt * k, {{\nplace(dy: {:.1}pt * k, image(\"{}\", page: {page}, width: size.width))\n{lit}}})\n}})",
-        -from,
+        "#set page(width: {PEEK_WIDTH}pt, height: {:.1}pt, margin: (top: {:.1}pt, rest: 0pt), fill: white)\n#image(\"{}\", page: {page}, width: 100%)\n{lit}",
+        band * k,
+        -from * k,
         escaped(path)
     )
 }
