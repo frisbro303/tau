@@ -14,7 +14,6 @@ use text::{Line, Page};
 
 const KEYS: &str = "reader";
 const ASK: &str = "ask";
-const SAY: &str = "say";
 const PAGE: &str = "page:";
 const STORY: &str = "story:";
 const PAGE_SHARE: f32 = 68.;
@@ -91,14 +90,24 @@ impl App for Reader {
                 }
             }
             Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
-            Msg::Key { field: Some(field), key: Key::Escape } if field == ASK || field == SAY => {
+            Msg::Key { field: Some(field), key: Key::Escape } if field == ASK => {
                 (self.asking, self.saying) = (false, false);
-                self.typed.clear();
                 out.push(Cmd::FocusField(KEYS.into()));
             }
-            Msg::Typed { field, text } if field == ASK || field == SAY => self.typed = text,
-            Msg::Entered { field, text, .. } if field == ASK => self.ask(text, &mut out),
-            Msg::Entered { field, text, .. } if field == SAY => self.say(text, &mut out),
+            Msg::Typed { field, text } if field == ASK => {
+                if !text.trim().is_empty() && !self.asking && !self.saying {
+                    self.typing_starts();
+                }
+                self.typed = text;
+            }
+            Msg::Entered { field, text, .. } if field == ASK => {
+                out.push(Cmd::SetField { id: ASK.into(), text: String::new() });
+                if self.saying_now() {
+                    self.say(text, &mut out);
+                } else {
+                    self.ask(text, &mut out);
+                }
+            }
             Msg::Agent(MAIN, heard) => self.heard(heard, &mut out),
             _ => {}
         }
@@ -220,17 +229,9 @@ impl Reader {
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         let escaped = std::mem::take(&mut self.escaped);
         match key {
-            Key::Enter if self.selection.is_some() || self.visual.is_some() || self.current.is_none() => {
-                self.selection = self.selection.or_else(|| self.chosen());
-                self.visual = None;
-                if self.selection.is_some() {
-                    (self.asking, self.typed) = (true, String::new());
-                    out.push(Cmd::FocusField(ASK.into()));
-                }
-            }
             Key::Enter => {
-                (self.saying, self.typed) = (true, String::new());
-                out.push(Cmd::FocusField(SAY.into()));
+                self.typing_starts();
+                out.push(Cmd::FocusField(ASK.into()));
             }
             Key::Char('j') | Key::Down => self.go(self.cursor + 1, out),
             Key::Char('k') | Key::Up => self.go(self.cursor.saturating_sub(1), out),
@@ -250,6 +251,19 @@ impl Reader {
                     out.push(Cmd::Scroll(scroll));
                 }
             }
+        }
+    }
+
+    fn saying_now(&self) -> bool {
+        self.saying || (self.current.is_some() && !self.asking && self.selection.is_none() && self.visual.is_none())
+    }
+
+    fn typing_starts(&mut self) {
+        if self.saying_now() {
+            self.saying = true;
+        } else {
+            self.selection = self.selection.or_else(|| self.chosen());
+            (self.visual, self.asking) = (None, self.selection.is_some());
         }
     }
 
@@ -286,7 +300,7 @@ impl Reader {
 
     fn ask(&mut self, question: String, out: &mut Vec<Cmd>) {
         let question = question.trim().to_string();
-        let Some((page, from, to)) = self.selection.take() else { return };
+        let Some((page, from, to)) = self.selection.take().or_else(|| self.chosen()) else { return };
         self.asking = false;
         self.typed.clear();
         out.push(Cmd::FocusField(KEYS.into()));
@@ -442,11 +456,8 @@ impl Reader {
             _ => text("It has no pages.").color(Color::Dim).into(),
         };
         let blocks = Node::Blocks { empty: Some(Box::new(empty)) };
-        let mut reader = div().grow().on_keys(KEYS).child(blocks);
-        if let Some(bar) = self.bar() {
-            reader = reader.child(bar);
-        }
-        reader.into()
+        let pages = div().grow().on_keys(KEYS).child(blocks);
+        div().grow().child(pages).children(self.bar()).into()
     }
 
     fn bar(&self) -> Option<Node> {
@@ -467,13 +478,14 @@ impl Reader {
             (_, None) if self.pages.is_empty() => return None,
             (_, None) => text("j k lines · J K paragraphs · v select · ↵ ask about this paragraph, or drag to select").color(Color::Dim),
         };
-        if self.asking || self.saying {
-            let (id, placeholder) =
-                if self.asking { (ASK, "Ask about this… (↵ asks, Esc cancels)") } else { (SAY, "Say something… (↵ sends, Esc cancels)") };
-            let field = Node::Field { id: id.into(), placeholder: placeholder.into() };
-            return Some(div().pad(16, 8).fill(Color::Surface).child(field).into());
-        }
-        Some(div().row().pad(16, 4).size(size::SMALL).fill(Color::Surface).child(said.grow()).into())
+        let placeholder = if self.saying_now() {
+            "Say something to the story… (↵ sends, Esc back to the page)"
+        } else {
+            "Ask about the selection, or the paragraph at the cursor… (↵ asks, Esc back to the page)"
+        };
+        let field = Node::Field { id: ASK.into(), placeholder: placeholder.into() };
+        let hint = div().row().size(size::SMALL).child(said.grow());
+        Some(div().pad(16, 8).gap(6).fill(Color::Surface).rule(Color::Border).child(hint).child(field).into())
     }
 
     fn page(&self, ix: usize) -> Node {
