@@ -613,7 +613,6 @@ impl Reader {
             .map(|(top, k)| {
                 let top = top.max(floor);
                 floor = top + NOTE_STEP;
-                let thread = &self.threads[k];
                 let open = self.open == Some(k);
                 let dot = div().round(4).fill(if open { Color::Accent } else { Color::Dim }).style(|s| {
                     (s.width, s.height) = (Some(Length::of(7.)), Some(Length::of(7.)));
