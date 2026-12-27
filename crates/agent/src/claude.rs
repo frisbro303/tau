@@ -36,6 +36,14 @@ impl Pulse {
     fn stalled(&self) -> bool {
         !self.in_tool.load(Ordering::SeqCst) && self.last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > STALL
     }
+
+    fn in_tool<T>(&self, run: impl FnOnce() -> T) -> T {
+        self.in_tool.store(true, Ordering::SeqCst);
+        let out = run();
+        self.beat();
+        self.in_tool.store(false, Ordering::SeqCst);
+        out
+    }
 }
 
 /// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
@@ -152,23 +160,7 @@ impl Claude {
         let stalled = AtomicBool::new(false);
         let mut heard = (None, 0);
         let finished = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut interrupted = false;
-                while !done.load(Ordering::SeqCst) {
-                    if cancel.load(Ordering::SeqCst) && !interrupted {
-                        send(&stdin, &json!({ "type": "interrupt" })).ok();
-                        interrupted = true;
-                    }
-                    if pulse.stalled() {
-                        stalled.store(true, Ordering::SeqCst);
-                        unsafe {
-                            libc::kill(pid, libc::SIGKILL);
-                        }
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            });
+            scope.spawn(|| watch(&stdin, pid, cancel, &done, &pulse, &stalled));
             let finished = read_turn(&mut sidecar.lines, &sidecar.stdin, with, cancel, &mut heard, &pulse, emit);
             done.store(true, Ordering::SeqCst);
             finished
@@ -217,6 +209,24 @@ impl Provider for Claude {
     }
 }
 
+fn watch(stdin: &Mutex<ChildStdin>, pid: i32, cancel: &AtomicBool, done: &AtomicBool, pulse: &Pulse, stalled: &AtomicBool) {
+    let mut interrupted = false;
+    while !done.load(Ordering::SeqCst) {
+        if cancel.load(Ordering::SeqCst) && !interrupted {
+            send(stdin, &json!({ "type": "interrupt" })).ok();
+            interrupted = true;
+        }
+        if pulse.stalled() {
+            stalled.store(true, Ordering::SeqCst);
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Read one turn, running the tools it calls, up to `done`. False if the sidecar went away.
 fn read_turn(
     lines: &mut impl Iterator<Item = std::io::Result<String>>,
@@ -237,35 +247,15 @@ fn read_turn(
             "text" => emit(Event::Text(s("text"))),
             "thinking" => emit(Event::Thinking(s("text"))),
             "tool_call" => {
-                let (id, name, input) = (s("id"), s("name"), &message["input"]);
-                pulse.in_tool.store(true, Ordering::SeqCst);
-                let (output, picture, error) = crate::provider::call_tool(&id, &name, input, with, cancel, emit);
-                pulse.beat();
-                pulse.in_tool.store(false, Ordering::SeqCst);
-                let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
-                if send(stdin, &json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })).is_err() {
+                let answer = pulse.in_tool(|| tool_result(&s("id"), &s("name"), &message["input"], with, cancel, emit));
+                if send(stdin, &answer).is_err() {
                     return false;
                 }
             }
             "web_call" => {
                 let (id, name, input) = (s("id"), s("name"), &message["input"]);
                 emit(Event::ToolCall { id: id.clone(), name: name.clone(), summary: crate::tools::describe(&name, input) });
-                pulse.in_tool.store(true, Ordering::SeqCst);
-                let verdict = match () {
-                    _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
-                    _ if !WEB.contains(&name.as_str()) || !with.has(&name) => Verdict::Refuse(format!("there's no tool `{name}` here")),
-                    _ if with.setup.approve => (with.gate)(&id, &name, input),
-                    _ => Verdict::Run,
-                };
-                pulse.beat();
-                pulse.in_tool.store(false, Ordering::SeqCst);
-                let answer = match &verdict {
-                    Verdict::Run => json!({ "type": "web_verdict", "id": id, "allow": true }),
-                    Verdict::Refuse(why) => {
-                        emit(Event::ToolResult { id: id.clone(), output: why.clone(), error: true });
-                        json!({ "type": "web_verdict", "id": id, "allow": false, "why": why })
-                    }
-                };
+                let answer = pulse.in_tool(|| web_verdict(&id, &name, input, with, cancel, emit));
                 if send(stdin, &answer).is_err() {
                     return false;
                 }
@@ -285,6 +275,28 @@ fn read_turn(
         }
     }
     false
+}
+
+fn tool_result(id: &str, name: &str, input: &Value, with: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Value {
+    let (output, picture, error) = crate::provider::call_tool(id, name, input, with, cancel, emit);
+    let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
+    json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })
+}
+
+fn web_verdict(id: &str, name: &str, input: &Value, with: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Value {
+    let verdict = match () {
+        _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
+        _ if !WEB.contains(&name) || !with.has(name) => Verdict::Refuse(format!("there's no tool `{name}` here")),
+        _ if with.setup.approve => (with.gate)(id, name, input),
+        _ => Verdict::Run,
+    };
+    match verdict {
+        Verdict::Run => json!({ "type": "web_verdict", "id": id, "allow": true }),
+        Verdict::Refuse(why) => {
+            emit(Event::ToolResult { id: id.to_string(), output: why.clone(), error: true });
+            json!({ "type": "web_verdict", "id": id, "allow": false, "why": why })
+        }
+    }
 }
 
 fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> std::io::Result<()> {

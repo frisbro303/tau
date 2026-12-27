@@ -27,6 +27,7 @@ pub mod openai;
 pub mod provider;
 pub mod reaper;
 pub mod remote;
+mod sse;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
@@ -256,7 +257,7 @@ impl Agent {
         self.run_gated(prompt, cancel, &|_, _, _| Verdict::Run, emit);
     }
 
-    pub fn run_gated(&mut self, prompt: &str, cancel: &AtomicBool, gate: &Gate, emit: &mut dyn FnMut(Event)) {
+    fn with_waiting(&self, prompt: &str, emit: &mut dyn FnMut(Event)) -> String {
         // The tools it runs hand over from this conversation's inbox.
         // What came in since the last turn goes with this one.
         let waiting = self.inbox.take();
@@ -264,11 +265,15 @@ impl Agent {
         if !users.is_empty() {
             emit(Event::Steered(users));
         }
-        let said = match (prompt.is_empty(), waiting.is_empty()) {
+        match (prompt.is_empty(), waiting.is_empty()) {
             (_, true) => prompt.to_string(),
             (true, false) => inbox::render(&waiting),
             (false, false) => format!("{}\n\n{prompt}", inbox::render(&waiting)),
-        };
+        }
+    }
+
+    pub fn run_gated(&mut self, prompt: &str, cancel: &AtomicBool, gate: &Gate, emit: &mut dyn FnMut(Event)) {
+        let said = self.with_waiting(prompt, emit);
         let Some(provider) = self.providers.get_mut(self.current.0) else {
             emit(Event::Error("there's no provider to run turns on".into()));
             return emit(Event::Done { left: self.inbox.take_back() });

@@ -1,7 +1,6 @@
 //! Claude's Messages API, streamed: one request, and the reply assembled from
 //! its server-sent events, its text handed over as it comes.
 
-use std::io::{BufRead as _, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -45,8 +44,7 @@ impl Client {
     }
 
     pub fn at(key: &str, model: &str, url: &str) -> Self {
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(600))).build().into();
-        Self { agent, key: key.to_string(), model: model.to_string(), url: url.to_string() }
+        Self { agent: crate::sse::client(Duration::from_secs(600)), key: key.to_string(), model: model.to_string(), url: url.to_string() }
     }
 
     /// Ask once: `on_text` hears the text as it streams, and the thinking, marked `true`. Returns what's been
@@ -69,72 +67,78 @@ impl Client {
             .header("anthropic-version", VERSION)
             .send_json(&body)
             .map_err(|e| format!("couldn't reach the Claude API: {e}"))?;
-        let status = response.status();
-        let mut reader = BufReader::new(response.into_body().into_reader());
-        if !status.is_success() {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut reader, &mut text).ok();
-            let message = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or(text);
-            return Err(format!("Claude API {status}: {message}"));
-        }
-
-        let mut blocks: Vec<Block> = vec![];
-        let mut reply = Reply::default();
-        for line in reader.lines() {
+        let mut stream = Stream::default();
+        for data in crate::sse::data(response, "Claude API")? {
             if cancel.load(Ordering::SeqCst) {
-                reply.stop_reason = "cancelled".into();
+                stream.reply.stop_reason = "cancelled".into();
                 break;
             }
-            let line = line.map_err(|e| e.to_string())?;
-            let Some(event) = line.strip_prefix("data:").and_then(|data| serde_json::from_str::<Value>(data.trim()).ok()) else { continue };
-            match event["type"].as_str().unwrap_or_default() {
-                "message_start" => reply.usage.0 = tokens_in(&event["message"]["usage"]),
-                "content_block_start" => {
-                    let block = &event["content_block"];
-                    if matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")) {
-                        on_text("", true);
-                    }
-                    blocks.push(match block["type"].as_str() {
-                        Some("text") => Block::Text(block["text"].as_str().unwrap_or_default().to_string()),
-                        Some("tool_use") => Block::ToolUse {
-                            id: block["id"].as_str().unwrap_or_default().to_string(),
-                            name: block["name"].as_str().unwrap_or_default().to_string(),
-                            json: String::new(),
-                        },
-                        _ => Block::Other(block.clone()),
-                    });
-                }
-                "content_block_delta" => {
-                    let delta = &event["delta"];
-                    match (blocks.last_mut(), delta["type"].as_str()) {
-                        (Some(Block::Text(text)), Some("text_delta")) => {
-                            let piece = delta["text"].as_str().unwrap_or_default();
-                            text.push_str(piece);
-                            on_text(piece, false);
-                        }
-                        (Some(Block::ToolUse { json, .. }), Some("input_json_delta")) => json.push_str(delta["partial_json"].as_str().unwrap_or_default()),
-                        (Some(Block::Other(block)), Some("thinking_delta")) => {
-                            on_text(delta["thinking"].as_str().unwrap_or_default(), true);
-                            append(block, "thinking", delta["thinking"].as_str());
-                        }
-                        (Some(Block::Other(block)), Some("signature_delta")) => append(block, "signature", delta["signature"].as_str()),
-                        _ => {}
-                    }
-                }
-                "message_delta" => {
-                    if let Some(reason) = event["delta"]["stop_reason"].as_str() {
-                        reply.stop_reason = reason.to_string();
-                    }
-                    if let Some(written) = event["usage"]["output_tokens"].as_u64() {
-                        reply.usage.1 = written;
-                    }
-                }
-                "error" => return Err(event["error"]["message"].as_str().unwrap_or("Claude API error").to_string()),
-                _ => {}
+            if let Ok(event) = serde_json::from_str::<Value>(&data?) {
+                stream.take(&event, on_text)?;
             }
         }
+        let Stream { blocks, mut reply } = stream;
         reply.content = blocks.into_iter().filter_map(into_json).collect();
         Ok(reply)
+    }
+}
+
+#[derive(Default)]
+struct Stream {
+    blocks: Vec<Block>,
+    reply: Reply,
+}
+
+impl Stream {
+    fn take(&mut self, event: &Value, on_text: &mut dyn FnMut(&str, bool)) -> Result<(), String> {
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => self.reply.usage.0 = tokens_in(&event["message"]["usage"]),
+            "content_block_start" => self.start(&event["content_block"], on_text),
+            "content_block_delta" => self.delta(&event["delta"], on_text),
+            "message_delta" => {
+                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
+                    self.reply.stop_reason = reason.to_string();
+                }
+                if let Some(written) = event["usage"]["output_tokens"].as_u64() {
+                    self.reply.usage.1 = written;
+                }
+            }
+            "error" => return Err(event["error"]["message"].as_str().unwrap_or("Claude API error").to_string()),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, block: &Value, on_text: &mut dyn FnMut(&str, bool)) {
+        if matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")) {
+            on_text("", true);
+        }
+        self.blocks.push(match block["type"].as_str() {
+            Some("text") => Block::Text(block["text"].as_str().unwrap_or_default().to_string()),
+            Some("tool_use") => Block::ToolUse {
+                id: block["id"].as_str().unwrap_or_default().to_string(),
+                name: block["name"].as_str().unwrap_or_default().to_string(),
+                json: String::new(),
+            },
+            _ => Block::Other(block.clone()),
+        });
+    }
+
+    fn delta(&mut self, delta: &Value, on_text: &mut dyn FnMut(&str, bool)) {
+        match (self.blocks.last_mut(), delta["type"].as_str()) {
+            (Some(Block::Text(text)), Some("text_delta")) => {
+                let piece = delta["text"].as_str().unwrap_or_default();
+                text.push_str(piece);
+                on_text(piece, false);
+            }
+            (Some(Block::ToolUse { json, .. }), Some("input_json_delta")) => json.push_str(delta["partial_json"].as_str().unwrap_or_default()),
+            (Some(Block::Other(block)), Some("thinking_delta")) => {
+                on_text(delta["thinking"].as_str().unwrap_or_default(), true);
+                append(block, "thinking", delta["thinking"].as_str());
+            }
+            (Some(Block::Other(block)), Some("signature_delta")) => append(block, "signature", delta["signature"].as_str()),
+            _ => {}
+        }
     }
 }
 

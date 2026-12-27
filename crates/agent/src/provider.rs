@@ -104,18 +104,10 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
     let had = turn.has(name);
     // Not shown as a call: what it changes is what's seen.
     if name == tools::DESCRIBE && had {
-        let description = input["description"].as_str().and_then(|d| d.trim().lines().next());
-        let (output, error) = match description {
-            Some(description) => {
-                emit(Event::Described(description.chars().take(60).collect()));
-                ("described".to_string(), false)
-            }
-            None => ("missing `description`".to_string(), true),
-        };
+        let (output, error) = describe(input, emit);
         return (hand_over(&turn.inbox, output, cancel, emit), None, error);
     }
     emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, input) });
-    let mut picture = None;
     let verdict = match () {
         _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
         _ if !had => Verdict::Refuse(format!("there's no tool `{name}` here")),
@@ -127,41 +119,54 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
         }
         _ => Verdict::Run,
     };
-    let run = matches!(verdict, Verdict::Run);
-    let before = run.then(|| tools::changes(name, input, cwd)).flatten();
-    let (output, error) = if let Verdict::Refuse(why) = verdict {
-        (why, true)
-    } else if let Some(looked) = tools::look(name, input, cwd) {
-        match looked {
-            Ok((said, image)) => {
-                picture = Some(image);
-                (said, false)
+    let (output, picture, error) = match verdict {
+        Verdict::Refuse(why) => (why, None, true),
+        Verdict::Run => {
+            let before = tools::changes(name, input, cwd);
+            let ran = execute(name, input, turn, cancel, emit);
+            if !ran.2
+                && let Some((path, before)) = before
+                && let Some(diff) = tools::diff(&path, &before)
+            {
+                emit(Event::Diff { id: id.into(), diff });
             }
-            Err(why) => (why, true),
-        }
-    } else {
-        let said = match crate::extensions::call(name, input, cancel) {
-            Some((said, starts)) => {
-                for (plugin, props) in starts {
-                    emit(Event::Start { plugin, props });
-                }
-                said
-            }
-            None => tools::run(name, input, cwd, &turn.jobs, cancel),
-        };
-        match said {
-            Ok(out) => (out, false),
-            Err(out) => (out, true),
+            ran
         }
     };
-    if !error
-        && let Some((path, before)) = before
-        && let Some(diff) = tools::diff(&path, &before)
-    {
-        emit(Event::Diff { id: id.into(), diff });
-    }
     emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
     (hand_over(&turn.inbox, output, cancel, emit), picture, error)
+}
+
+fn describe(input: &Value, emit: &mut dyn FnMut(Event)) -> (String, bool) {
+    match input["description"].as_str().and_then(|d| d.trim().lines().next()) {
+        Some(description) => {
+            emit(Event::Described(description.chars().take(60).collect()));
+            ("described".to_string(), false)
+        }
+        None => ("missing `description`".to_string(), true),
+    }
+}
+
+fn execute(name: &str, input: &Value, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<tools::Picture>, bool) {
+    if let Some(looked) = tools::look(name, input, &turn.cwd) {
+        return match looked {
+            Ok((said, image)) => (said, Some(image), false),
+            Err(why) => (why, None, true),
+        };
+    }
+    let said = match crate::extensions::call(name, input, cancel) {
+        Some((said, starts)) => {
+            for (plugin, props) in starts {
+                emit(Event::Start { plugin, props });
+            }
+            said
+        }
+        None => tools::run(name, input, &turn.cwd, &turn.jobs, cancel),
+    };
+    match said {
+        Ok(out) => (out, None, false),
+        Err(out) => (out, None, true),
+    }
 }
 
 /// A tool's `output`, with what's waiting to be handed to the model.

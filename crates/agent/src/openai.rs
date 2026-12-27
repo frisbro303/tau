@@ -1,7 +1,6 @@
 //! Servers that speak OpenAI's chat completions: Ollama, LM Studio, vLLM, OpenRouter,
 //! OpenAI itself. Streamed, with tau's tools as functions; the loop is tau's.
 
-use std::io::{BufRead as _, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -30,14 +29,14 @@ struct Call {
 
 impl OpenAi {
     pub fn new(name: &str, url: &str, key: Option<String>) -> Self {
-        let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(600))).build().into();
+        let agent = crate::sse::client(Duration::from_secs(600));
         Self { name: name.to_string(), url: url.trim_end_matches('/').to_string(), key, agent, messages: vec![], written: 0 }
     }
 
     /// The local Ollama, if it's running and has models.
     pub fn ollama() -> Option<Self> {
         let mut ollama = Self::new("ollama", "http://localhost:11434/v1", None);
-        ollama.agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_millis(400))).build().into();
+        ollama.agent = crate::sse::client(Duration::from_millis(400));
         let has = ollama.models().is_ok_and(|m| !m.is_empty());
         has.then(|| Self::new("ollama", "http://localhost:11434/v1", None))
     }
@@ -68,25 +67,16 @@ impl OpenAi {
             body["tools"] = json!(functions);
         }
         let response = self.post("/chat/completions", &body)?;
-        let status = response.status();
-        let mut reader = BufReader::new(response.into_body().into_reader());
-        if !status.is_success() {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut reader, &mut text).ok();
-            let message = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or(text);
-            return Err(format!("{} {status}: {message}", self.name));
-        }
-        let (mut text, mut calls, mut stop) = (String::new(), Vec::<Call>::new(), String::new());
-        for line in reader.lines() {
+        let mut stream = Stream::default();
+        for data in crate::sse::data(response, &self.name)? {
             if cancel.load(Ordering::SeqCst) {
-                return Ok((text, calls, "cancelled".into()));
+                return Ok((stream.text, stream.calls, "cancelled".into()));
             }
-            let line = line.map_err(|e| e.to_string())?;
-            let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+            let data = data?;
             if data == "[DONE]" {
                 break;
             }
-            let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
+            let Ok(chunk) = serde_json::from_str::<Value>(&data) else { continue };
             if let Some(error) = chunk["error"]["message"].as_str() {
                 return Err(error.to_string());
             }
@@ -95,33 +85,47 @@ impl OpenAi {
                 self.written += wrote;
                 emit(Event::Usage { context: read + wrote, written: self.written });
             }
-            let Some(choice) = chunk["choices"].get(0) else { continue };
-            let delta = &choice["delta"];
-            if let Some(piece) = delta["content"].as_str().filter(|p| !p.is_empty()) {
-                text.push_str(piece);
-                emit(Event::Text(piece.to_string()));
-            }
-            for call in delta["tool_calls"].as_array().into_iter().flatten() {
-                let at = call["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
-                while calls.len() <= at {
-                    calls.push(Call::default());
-                }
-                let slot = &mut calls[at];
-                if let Some(id) = call["id"].as_str() {
-                    slot.id = id.to_string();
-                }
-                if let Some(name) = call["function"]["name"].as_str() {
-                    slot.name.push_str(name);
-                }
-                if let Some(arguments) = call["function"]["arguments"].as_str() {
-                    slot.arguments.push_str(arguments);
-                }
-            }
-            if let Some(reason) = choice["finish_reason"].as_str() {
-                stop = reason.to_string();
+            if let Some(choice) = chunk["choices"].get(0) {
+                stream.take(choice, emit);
             }
         }
-        Ok((text, calls, stop))
+        Ok((stream.text, stream.calls, stream.stop))
+    }
+}
+
+#[derive(Default)]
+struct Stream {
+    text: String,
+    calls: Vec<Call>,
+    stop: String,
+}
+
+impl Stream {
+    fn take(&mut self, choice: &Value, emit: &mut dyn FnMut(Event)) {
+        let delta = &choice["delta"];
+        if let Some(piece) = delta["content"].as_str().filter(|p| !p.is_empty()) {
+            self.text.push_str(piece);
+            emit(Event::Text(piece.to_string()));
+        }
+        for call in delta["tool_calls"].as_array().into_iter().flatten() {
+            let at = call["index"].as_u64().unwrap_or(self.calls.len() as u64) as usize;
+            while self.calls.len() <= at {
+                self.calls.push(Call::default());
+            }
+            let slot = &mut self.calls[at];
+            if let Some(id) = call["id"].as_str() {
+                slot.id = id.to_string();
+            }
+            if let Some(name) = call["function"]["name"].as_str() {
+                slot.name.push_str(name);
+            }
+            if let Some(arguments) = call["function"]["arguments"].as_str() {
+                slot.arguments.push_str(arguments);
+            }
+        }
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.stop = reason.to_string();
+        }
     }
 }
 
