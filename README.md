@@ -73,7 +73,7 @@ A plugin is written the Elm way: it keeps a model, updates it with what happens,
 | --- | --- |
 | `chat` | The conversation and its agent, with tau's tools |
 | `editor` | A plain text editor for Typst and code: monospaced, line numbers, the syntax coloured by its language, saved as you type and following changes on disk; ⌘F finds, ⌘L goes to a line. Where there's a language server (rust-analyzer, tinymist, clangd, pyright, …) it's kept in step with what you type: problems are underlined, with the message at the cursor, a word's hover shows as the mouse rests on it, and ⌘-click goes to its definition. Files open in it from the chat: the model opens them with `editor_open`, and a file a tool read or changed opens when pressed |
-| `reader` | A PDF, page by page, drawn by Typst. Select a passage and press ↵ to ask about it: the model answers with a story, a few stops through the document, each a quote it lights up with a note beside it. Tab goes to the next stop, ⇧Tab back, ↵ says something (the stops still to come follow what you said), Esc Esc ends it. Past questions stay in the margin, and pressing one tells its story again. PDFs open in it from the chat, or when the model calls `reader_open` |
+| `reader` | A PDF, page by page, drawn by Typst. j k move by line, J K by paragraph, v or a drag selects. ↵ starts a thread at the paragraph or selection: it floats over the page beside the passage, and its answers link to places in the document (pressing one goes there and lights it up). Esc closes a thread and it stays as a note in the margin; pressing the note, or the passage, opens it again. Tab ⇧Tab go from thread to thread, x deletes one. PDFs open in it from the chat, or when the model calls `reader_open` |
 
 ## Writing plugins
 

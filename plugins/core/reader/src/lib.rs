@@ -1,25 +1,29 @@
-mod story;
 mod text;
+mod thread;
 
 use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, MAIN, Manifest, Message, Msg, Node, Paint, Pointer, Position, Scroll, Setup, Shape,
-    Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
+    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Paint, Pointer, Position, Scroll, Setup,
+    Shape, Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
 };
 use tau_sdk::App;
 
-use story::{Stop, Story};
 use text::{Line, Page};
+use thread::{Thread, Turn};
 
 const KEYS: &str = "reader";
 const ASK: &str = "ask";
 const PAGE: &str = "page:";
-const STORY: &str = "story:";
-const PAGE_SHARE: f32 = 66.;
-const MARGIN_SHARE: f32 = 32.;
+const THREAD: &str = "thread:";
+const AT: &str = "at:";
+const PAGE_SHARE: f32 = 74.;
+const MARGIN_SHARE: f32 = 24.;
+const CARD_SHARE: f32 = 66.;
+const NOTE_STEP: f32 = 7.;
 const ACCENT: u32 = 0xc2410c00;
-const GREY: u32 = 0x80808000;
+const NOTE: u32 = 0xca8a0400;
+const BLUE: u32 = 0x2563eb00;
 
 #[derive(Default)]
 pub struct Reader {
@@ -28,28 +32,23 @@ pub struct Reader {
     lines: Vec<Line>,
     cursor: usize,
     visual: Option<usize>,
-    typed: String,
     loading: bool,
     failed: Option<String>,
     dragging: Option<(usize, usize, usize)>,
     selection: Option<(usize, usize, usize)>,
-    asking: bool,
-    saying: bool,
-    stories: Vec<Story>,
-    current: Option<usize>,
-    working: bool,
-    told: bool,
-    escaped: bool,
-    waiting: Option<String>,
-    following: Option<usize>,
+    threads: Vec<Thread>,
+    open: Option<usize>,
+    working: Vec<AgentId>,
+    pointed: Option<(usize, usize, usize)>,
+    wait: bool,
 }
 
 impl App for Reader {
     fn manifest() -> Manifest {
         let open = Tool {
             name: "open".into(),
-            description: "Open a PDF in tau's reader, a session of its own beside this one that the user goes to with ⌥Tab. There they select \
-                          a passage and ask about it, and the answer is a story of stops through the document."
+            description: "Open a PDF in tau's reader, a session of its own beside this one that the user goes to with ⌥Tab. There they \
+                          start threads at passages and ask about them; the answers link to the text, and the threads stay as notes."
                 .into(),
             input: json!({
                 "type": "object",
@@ -62,11 +61,7 @@ impl App for Reader {
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
-        let mut reader = Reader {
-            stories: serde_json::from_value(saved["stories"].clone()).unwrap_or_default(),
-            told: saved["told"].as_bool().unwrap_or(false),
-            ..Reader::default()
-        };
+        let mut reader = Reader { threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(), ..Reader::default() };
         let mut out = vec![];
         match saved["path"].as_str().or(flags.props["path"].as_str()) {
             Some(path) => reader.open(path.to_string(), &mut out),
@@ -79,32 +74,20 @@ impl App for Reader {
         let mut out = vec![];
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
-            Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
+            Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64),
             Msg::Pointer { tag, what, x, y } => {
                 if let Some(page) = tag.strip_prefix(PAGE).and_then(|page| page.parse().ok()) {
-                    self.pointed(page, what, x, y, &mut out);
+                    self.pointer(page, what, x, y, &mut out);
                 }
             }
-            Msg::Pressed(press) => {
-                if let Some(ix) = press.strip_prefix(STORY).and_then(|ix| ix.parse().ok()) {
-                    self.replay(ix, &mut out);
-                }
-            }
-            Msg::Key { field: Some(field), key } if field == KEYS && !self.asking && !self.saying => self.key(key, &mut out),
+            Msg::Pressed(press) => self.pressed(&press, &mut out),
+            Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field == ASK => {
-                (self.asking, self.saying) = (false, false);
                 out.push(Cmd::FocusField(KEYS.into()));
+                self.drop_empty();
             }
-            Msg::Typed { field, text } if field == ASK => self.typed = text,
-            Msg::Entered { field, text, .. } if field == ASK => {
-                out.push(Cmd::SetField { id: ASK.into(), text: String::new() });
-                if self.saying_now() {
-                    self.say(text, &mut out);
-                } else {
-                    self.ask(text, &mut out);
-                }
-            }
-            Msg::Agent(MAIN, heard) => self.heard(heard, &mut out),
+            Msg::Entered { field, text, .. } if field == ASK => self.send(text, &mut out),
+            Msg::Agent(agent, heard) => self.heard(agent, heard, &mut out),
             _ => {}
         }
         out
@@ -112,13 +95,16 @@ impl App for Reader {
 
     fn view(&self) -> View {
         let title = self.path.as_deref().map_or("Reader", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
-        let blocks = (0..self.pages.len()).map(|ix| Shown { id: block(ix), growing: false, node: Some(self.page(ix)) }).collect();
-        let agent = Agent { id: MAIN, setup: Setup { instructions: story::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false } };
-        View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, agents: vec![agent], ..View::default() }
+        let growing = self.open.and_then(|k| self.threads.get(k)).filter(|thread| self.working.contains(&thread.agent)).map(|thread| thread.page);
+        let blocks = (0..self.pages.len()).map(|ix| Shown { id: block(ix), growing: growing == Some(ix), node: Some(self.page(ix)) }).collect();
+        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false };
+        let agents = self.threads.iter().map(|thread| Agent { id: thread.agent, setup: setup.clone() }).collect();
+        View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, agents, ..View::default() }
     }
 
     fn save(&self) -> Option<String> {
-        self.path.as_ref().map(|path| json!({ "path": path, "stories": self.stories, "told": self.told }).to_string())
+        let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
+        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads }).to_string())
     }
 }
 
@@ -156,13 +142,17 @@ fn ordered(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b) + 1)
 }
 
+fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
 impl Reader {
     fn open(&mut self, path: String, out: &mut Vec<Cmd>) {
         (self.path, self.loading, self.failed) = (Some(path.clone()), true, None);
         out.extend([Cmd::ReadBytes(path), Cmd::FocusField(KEYS.into()), Cmd::Save]);
     }
 
-    fn loaded(&mut self, base64: Result<String, String>, out: &mut Vec<Cmd>) {
+    fn loaded(&mut self, base64: Result<String, String>) {
         use base64::Engine as _;
         self.loading = false;
         let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string()));
@@ -173,17 +163,13 @@ impl Reader {
             }
             Err(why) => self.failed = Some(format!("Couldn't open it: {why}")),
         }
-        if let Some(story) = self.current.and_then(|ix| self.stories.get(ix)) {
-            let page = story.stops.get(story.at).map_or(story.page, |stop| stop.page.saturating_sub(1));
-            out.push(Cmd::Reveal { block: block(page), at: 0. });
-        }
     }
 
-    fn pointed(&mut self, page: usize, what: Pointer, x: f32, y: f32, out: &mut Vec<Cmd>) {
+    fn pointer(&mut self, page: usize, what: Pointer, x: f32, y: f32, out: &mut Vec<Cmd>) {
         let Some(glyph) = self.pages.get(page).and_then(|p| p.nearest(x, y)) else { return };
         match what {
             Pointer::Down => {
-                (self.dragging, self.selection, self.asking) = (Some((page, glyph, glyph)), None, false);
+                (self.dragging, self.selection, self.pointed) = (Some((page, glyph, glyph)), None, None);
                 out.push(Cmd::FocusField(KEYS.into()));
             }
             Pointer::Move => {
@@ -202,10 +188,29 @@ impl Reader {
                     if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&at)) {
                         (self.cursor, self.visual) = (line, None);
                     }
+                    let hit = self.threads.iter().position(|thread| thread.page == on && overlaps(thread.glyphs, (at, at + 1)));
+                    match hit {
+                        Some(k) => self.show(k),
+                        None => self.close(),
+                    }
                 }
                 None => {}
             },
             _ => {}
+        }
+    }
+
+    fn pressed(&mut self, press: &str, out: &mut Vec<Cmd>) {
+        if let Some(k) = press.strip_prefix(THREAD).and_then(|k| k.parse().ok()) {
+            if self.open == Some(k) {
+                self.close();
+            } else {
+                self.show(k);
+                self.reveal_thread(out);
+            }
+            out.push(Cmd::FocusField(KEYS.into()));
+        } else if let Some((page, quote)) = press.strip_prefix(AT).and_then(|rest| rest.split_once(':')) {
+            self.go_to(page.parse().unwrap_or(1), quote, out);
         }
     }
 
@@ -223,13 +228,9 @@ impl Reader {
     }
 
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
-        let escaped = std::mem::take(&mut self.escaped);
+        self.wait = false;
         match key {
-            Key::Enter => {
-                self.typing_starts();
-                out.push(Cmd::FocusField(ASK.into()));
-                self.reveal_typing(out);
-            }
+            Key::Enter => self.start(out),
             Key::Char('j') | Key::Down => self.go(self.cursor + 1, out),
             Key::Char('k') | Key::Up => self.go(self.cursor.saturating_sub(1), out),
             Key::Char('J') => self.go(self.paragraph(true), out),
@@ -238,11 +239,12 @@ impl Reader {
                 self.visual = if self.visual.is_some() { None } else { Some(self.cursor) };
                 self.selection = None;
             }
-            Key::Tab => self.step(1, out),
-            Key::BackTab => self.step(-1, out),
+            Key::Char('x') => self.delete(out),
+            Key::Tab => self.step(true, out),
+            Key::BackTab => self.step(false, out),
             Key::Escape if self.selection.is_some() || self.visual.is_some() => (self.selection, self.visual) = (None, None),
-            Key::Escape if self.current.is_some() && escaped => self.end(out),
-            Key::Escape if self.current.is_some() => self.escaped = true,
+            Key::Escape if self.pointed.is_some() => self.pointed = None,
+            Key::Escape => self.close(),
             key => {
                 if let Some(scroll) = scrolled(&key) {
                     out.push(Cmd::Scroll(scroll));
@@ -251,27 +253,83 @@ impl Reader {
         }
     }
 
-    fn saying_now(&self) -> bool {
-        self.saying || (self.current.is_some() && !self.asking && self.selection.is_none() && self.visual.is_none())
+    fn start(&mut self, out: &mut Vec<Cmd>) {
+        let chose = self.selection.take().or_else(|| self.chosen());
+        self.visual = None;
+        let found = match chose {
+            Some((page, from, to)) => {
+                let open = self.open.filter(|k| self.threads[*k].page == page && overlaps(self.threads[*k].glyphs, (from, to)));
+                open.or_else(|| self.threads.iter().position(|thread| thread.page == page && thread.glyphs == (from, to)))
+            }
+            None => None,
+        };
+        match (found, chose) {
+            (Some(k), _) => self.show(k),
+            (None, Some((page, from, to))) => {
+                self.drop_empty();
+                let agent = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0) + 1;
+                self.threads.push(Thread { agent, page, glyphs: (from, to), turns: vec![] });
+                self.open = Some(self.threads.len() - 1);
+            }
+            (None, None) => return,
+        }
+        out.push(Cmd::FocusField(ASK.into()));
+        self.reveal_thread(out);
     }
 
-    fn typing_starts(&mut self) {
-        if self.saying_now() {
-            self.saying = true;
-        } else {
-            self.selection = self.selection.or_else(|| self.chosen());
-            (self.visual, self.asking) = (None, self.selection.is_some());
+    fn show(&mut self, k: usize) {
+        if self.open != Some(k) {
+            let keep = self.threads.get(k).map(|thread| thread.agent);
+            self.drop_empty();
+            self.open = keep.and_then(|agent| self.threads.iter().position(|thread| thread.agent == agent));
         }
     }
 
-    fn reveal_typing(&self, out: &mut Vec<Cmd>) {
-        if let Some((page, from, to)) = self.selection.filter(|_| self.asking) {
-            let on = &self.pages[page];
-            let y = on.boxes(from..to).first().map_or(0., |b| b.y);
-            out.push(Cmd::Reveal { block: block(page), at: y / on.height.max(1.) });
-        } else if self.saying {
-            self.reveal(out);
+    fn close(&mut self) {
+        self.drop_empty();
+        self.open = None;
+    }
+
+    fn drop_empty(&mut self) {
+        let Some(k) = self.open else { return };
+        if self.threads[k].turns.is_empty() && !self.working.contains(&self.threads[k].agent) {
+            self.threads.remove(k);
+            self.open = None;
         }
+    }
+
+    fn delete(&mut self, out: &mut Vec<Cmd>) {
+        let Some(k) = self.open else { return };
+        let agent = self.threads[k].agent;
+        if self.working.contains(&agent) {
+            out.push(Cmd::Agent(agent, Command::Cancel));
+            self.working.retain(|a| *a != agent);
+        }
+        self.threads.remove(k);
+        self.open = None;
+        out.push(Cmd::Save);
+    }
+
+    fn step(&mut self, forward: bool, out: &mut Vec<Cmd>) {
+        let here = self.lines.get(self.cursor).map_or((0, 0), |line| (line.page, line.glyphs.start));
+        let mut order: Vec<usize> = (0..self.threads.len()).collect();
+        order.sort_by_key(|k| (self.threads[*k].page, self.threads[*k].glyphs.0));
+        let at = |k: &usize| (self.threads[*k].page, self.threads[*k].glyphs.0);
+        let next = match (forward, self.open) {
+            (true, Some(open)) => order.iter().skip_while(|k| **k != open).nth(1),
+            (false, Some(open)) => order.iter().rev().skip_while(|k| **k != open).nth(1),
+            (true, None) => order.iter().find(|k| at(k) > here),
+            (false, None) => order.iter().rev().find(|k| at(k) < here),
+        };
+        let Some(&k) = next else { return };
+        let agent = self.threads[k].agent;
+        self.show(k);
+        let Some(k) = self.threads.iter().position(|thread| thread.agent == agent) else { return };
+        let thread = &self.threads[k];
+        if let Some(line) = self.lines.iter().position(|line| line.page == thread.page && line.glyphs.contains(&thread.glyphs.0)) {
+            self.cursor = line;
+        }
+        self.reveal_thread(out);
     }
 
     fn go(&mut self, to: usize, out: &mut Vec<Cmd>) {
@@ -280,6 +338,29 @@ impl Reader {
         let page = &self.pages[line.page];
         let y = page.boxes(line.glyphs.clone()).first().map_or(0., |b| b.y + b.height / 2.);
         out.push(Cmd::Reveal { block: block(line.page), at: y / page.height.max(1.) });
+    }
+
+    fn go_to(&mut self, page: usize, quote: &str, out: &mut Vec<Cmd>) {
+        let Some((on, range)) = find(&self.pages, page.saturating_sub(1), quote) else {
+            self.failed = Some(format!("Couldn't find “{quote}” near page {page}."));
+            return;
+        };
+        self.failed = None;
+        self.pointed = Some((on, range.start, range.end));
+        if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&range.start)) {
+            self.cursor = line;
+        }
+        let at = &self.pages[on];
+        let y = at.boxes(range).first().map_or(0., |b| b.y);
+        out.push(Cmd::Reveal { block: block(on), at: y / at.height.max(1.) });
+        out.push(Cmd::FocusField(KEYS.into()));
+    }
+
+    fn reveal_thread(&self, out: &mut Vec<Cmd>) {
+        let Some(thread) = self.open.and_then(|k| self.threads.get(k)) else { return };
+        let on = &self.pages[thread.page];
+        let y = on.boxes(thread.glyphs.0..thread.glyphs.1).first().map_or(0., |b| b.y);
+        out.push(Cmd::Reveal { block: block(thread.page), at: y / on.height.max(1.) });
     }
 
     fn paragraph(&self, down: bool) -> usize {
@@ -305,146 +386,55 @@ impl Reader {
         Some((here.page, lines.first()?.glyphs.start, lines.last()?.glyphs.end))
     }
 
-    fn ask(&mut self, question: String, out: &mut Vec<Cmd>) {
-        let question = question.trim().to_string();
-        let Some((page, from, to)) = self.selection.take().or_else(|| self.chosen()) else { return };
-        self.asking = false;
-        self.typed.clear();
-        out.push(Cmd::FocusField(KEYS.into()));
-        if question.is_empty() {
-            return;
-        }
-        let selected = self.pages[page].words(from..to);
-        let mut prompt = story::asked(page + 1, &selected, &question);
-        if !self.told {
-            let name = self.path.as_deref().unwrap_or("the PDF");
-            prompt = format!("{}\n\n{prompt}", story::whole(&self.pages, name));
-            self.told = true;
-        }
-        self.stories.push(Story { page, glyphs: (from, to), question, ..Story::default() });
-        self.current = Some(self.stories.len() - 1);
-        self.following = Some(0);
-        self.run(prompt, out);
-    }
-
-    fn say(&mut self, text: String, out: &mut Vec<Cmd>) {
-        self.saying = false;
-        self.typed.clear();
-        out.push(Cmd::FocusField(KEYS.into()));
+    fn send(&mut self, text: String, out: &mut Vec<Cmd>) {
         let text = text.trim().to_string();
-        let Some(story) = self.current.and_then(|ix| self.stories.get_mut(ix)) else { return };
+        let Some(k) = self.open else { return };
         if text.is_empty() {
             return;
         }
-        let prompt = story::said(story, &text);
-        story.stops.truncate(story.at + 1);
-        story.said.push(text);
-        (story.from, story.heard) = (story.stops.len(), String::new());
-        self.following = Some(story.at + 1);
-        self.run(prompt, out);
-    }
-
-    fn run(&mut self, prompt: String, out: &mut Vec<Cmd>) {
-        self.failed = None;
-        if self.working {
-            self.waiting = Some(prompt);
-            out.push(Cmd::Agent(MAIN, Command::Cancel));
-        } else {
-            self.working = true;
-            out.push(Cmd::Agent(MAIN, Command::Run(prompt)));
+        let agent = self.threads[k].agent;
+        if self.working.contains(&agent) {
+            self.wait = true;
+            return;
         }
+        self.wait = false;
+        out.push(Cmd::SetField { id: ASK.into(), text: String::new() });
+        let thread = &self.threads[k];
+        let prompt = if thread.turns.is_empty() {
+            let name = self.path.as_deref().unwrap_or("the PDF");
+            let words = self.pages[thread.page].words(thread.glyphs.0..thread.glyphs.1);
+            format!("{}\n\n{}", thread::whole(&self.pages, name), thread::asked(thread.page + 1, &words, &text))
+        } else {
+            text.clone()
+        };
+        self.threads[k].turns.push(Turn { asked: text, answer: String::new() });
+        self.working.push(agent);
+        self.failed = None;
+        out.push(Cmd::Agent(agent, Command::Run(prompt)));
     }
 
-    fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) {
+    fn heard(&mut self, agent: AgentId, heard: Heard, out: &mut Vec<Cmd>) {
+        let thread = self.threads.iter_mut().find(|thread| thread.agent == agent);
         match heard {
-            Heard::Text(more) if self.waiting.is_none() => self.more(&more, out),
+            Heard::Text(more) => {
+                if let Some(turn) = thread.and_then(|thread| thread.turns.last_mut()) {
+                    turn.answer.push_str(&more);
+                }
+            }
             Heard::Error(why) => self.failed = Some(why),
             Heard::Done { .. } => {
-                self.working = false;
-                if let Some(prompt) = self.waiting.take() {
-                    self.working = true;
-                    out.push(Cmd::Agent(MAIN, Command::Run(prompt)));
-                } else {
-                    out.push(Cmd::Save);
-                }
+                self.working.retain(|a| *a != agent);
+                out.push(Cmd::Save);
             }
             _ => {}
         }
     }
-
-    fn more(&mut self, more: &str, out: &mut Vec<Cmd>) {
-        let Some(ix) = self.current else { return };
-        let pages = &self.pages;
-        let story = &mut self.stories[ix];
-        story.heard.push_str(more);
-        let mut stops = story::stops(&story.heard);
-        for stop in &mut stops {
-            place(stop, pages);
-        }
-        story.stops.truncate(story.from);
-        story.stops.extend(stops);
-        if let Some(wanted) = self.following.filter(|wanted| *wanted < story.stops.len()) {
-            story.at = wanted;
-            self.following = None;
-            self.reveal(out);
-        }
-    }
-
-    fn step(&mut self, by: isize, out: &mut Vec<Cmd>) {
-        let Some(story) = self.current.and_then(|ix| self.stories.get_mut(ix)) else { return };
-        let to = story.at as isize + by;
-        if to < 0 {
-            return;
-        }
-        if to as usize >= story.stops.len() {
-            if self.working && by > 0 {
-                self.following = Some(to as usize);
-            }
-            return;
-        }
-        story.at = to as usize;
-        self.reveal(out);
-    }
-
-    fn reveal(&self, out: &mut Vec<Cmd>) {
-        let Some(story) = self.current.and_then(|ix| self.stories.get(ix)) else { return };
-        let Some(stop) = story.stops.get(story.at) else { return };
-        let page = stop.page.saturating_sub(1).min(self.pages.len().saturating_sub(1));
-        let Some(on) = self.pages.get(page) else { return };
-        let y = stop.glyphs.and_then(|(from, to)| on.boxes(from..to).first().map(|b| b.y)).unwrap_or(0.);
-        out.push(Cmd::Reveal { block: block(page), at: y / on.height.max(1.) });
-    }
-
-    fn replay(&mut self, ix: usize, out: &mut Vec<Cmd>) {
-        if ix >= self.stories.len() {
-            return;
-        }
-        self.stories[ix].at = 0;
-        (self.current, self.escaped, self.selection) = (Some(ix), false, None);
-        self.reveal(out);
-        out.push(Cmd::FocusField(KEYS.into()));
-    }
-
-    fn end(&mut self, out: &mut Vec<Cmd>) {
-        (self.current, self.saying, self.following) = (None, false, None);
-        if self.working {
-            out.push(Cmd::Agent(MAIN, Command::Cancel));
-        }
-        out.push(Cmd::Save);
-    }
 }
 
-fn place(stop: &mut Stop, pages: &[Page]) {
-    let wanted = stop.page.saturating_sub(1);
-    let found = pages.get(wanted).and_then(|page| page.find(&stop.quote).map(|range| (wanted, range))).or_else(|| {
-        let mut order: Vec<usize> = (0..pages.len()).collect();
-        order.sort_by_key(|ix| ix.abs_diff(wanted));
-        order.into_iter().find_map(|ix| pages[ix].find(&stop.quote).map(|range| (ix, range)))
-    });
-    if let Some((page, range)) = found {
-        stop.page = page + 1;
-        stop.glyphs = Some((range.start, range.end));
-    }
+fn find(pages: &[Page], wanted: usize, quote: &str) -> Option<(usize, std::ops::Range<usize>)> {
+    let mut order: Vec<usize> = (0..pages.len()).collect();
+    order.sort_by_key(|ix| ix.abs_diff(wanted));
+    order.into_iter().find_map(|ix| pages[ix].find(quote).map(|range| (ix, range)))
 }
 
 fn paint(rgb: u32, alpha: u8) -> Paint {
@@ -453,6 +443,15 @@ fn paint(rgb: u32, alpha: u8) -> Paint {
 
 fn quoted(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn at(top: Option<f32>, bottom: Option<f32>, left: f32, width: f32) -> tau_protocol::Style {
+    tau_protocol::Style {
+        position: Some(Position::Absolute),
+        inset: Sides { top: top.map(Length::Percent), left: Some(Length::Percent(left)), right: None, bottom: bottom.map(Length::Percent) },
+        width: Some(Length::Percent(width)),
+        ..tau_protocol::Style::default()
+    }
 }
 
 impl Reader {
@@ -468,25 +467,15 @@ impl Reader {
     }
 
     fn bar(&self) -> Option<Node> {
-        let story = self.current.and_then(|ix| self.stories.get(ix));
-        let said = match (&self.failed, story) {
-            (Some(failed), _) if !self.pages.is_empty() => text(failed.clone()).color(Color::Danger),
-            _ if self.escaped => text("Esc again to end this story").color(Color::Warning),
-            (_, Some(story)) => {
-                let more = if self.working { " · more coming" } else { "" };
-                text(format!(
-                    "Stop {} of {}{more} · Tab next · ⇧Tab back · ↵ say something · Esc Esc end",
-                    (story.at + 1).min(story.stops.len()),
-                    story.stops.len()
-                ))
-                .color(Color::Dim)
-            }
-            (_, None) if self.selection.is_some() || self.visual.is_some() => text("↵ ask about the selection · Esc clears it").color(Color::Dim),
-            (_, None) if self.pages.is_empty() => return None,
-            (_, None) => text("j k lines · J K paragraphs · v select · ↵ ask about this paragraph, or drag to select").color(Color::Dim),
+        let said = match &self.failed {
+            Some(failed) if !self.pages.is_empty() => text(failed.clone()).color(Color::Danger),
+            _ if self.wait => text("Wait for the answer, then ask again (what you wrote is kept)").color(Color::Warning),
+            _ if self.pages.is_empty() => return None,
+            _ if self.selection.is_some() || self.visual.is_some() => text("↵ start a thread here · Esc clears it").color(Color::Dim),
+            _ if self.open.is_some() => text("↵ ask · Tab ⇧Tab other threads · x deletes this one · Esc closes it").color(Color::Dim),
+            _ => text("j k lines · J K paragraphs · v select · ↵ start a thread · Tab ⇧Tab threads").color(Color::Dim),
         };
-        let hint = div().row().size(size::SMALL).child(said.grow());
-        Some(div().pad(16, 4).fill(Color::Surface).child(hint).into())
+        Some(div().pad(16, 4).fill(Color::Surface).child(div().row().size(size::SMALL).child(said.grow())).into())
     }
 
     fn page(&self, ix: usize) -> Node {
@@ -494,7 +483,7 @@ impl Reader {
         let path = self.path.as_deref().unwrap_or_default();
         let source = format!("#set page(margin: 0pt)\n#block(fill: white, image({}, page: {}, width: 100%))", quoted(path), ix + 1);
         let marks = Canvas {
-            style: overlay(),
+            style: tau_protocol::Style { height: Some(Length::Percent(100.)), ..at(Some(0.), None, 0., 100.) },
             view: Some(ViewBox { x: 0., y: 0., width: page.width, height: page.height }),
             shapes: self.marks(ix),
             ..Canvas::default()
@@ -509,21 +498,15 @@ impl Reader {
             })
             .shadow()
             .child(Node::Typst { source, whole: true })
-            .child(marks);
-        let margin = div()
-            .style(|s| {
-                s.width = Some(Length::Percent(MARGIN_SHARE));
-                s.shrink = Some(0.);
-                s.padding.left = Some(Length::of(16.));
-            })
-            .children(self.notes(ix));
-        div().row().child(sheet).child(margin).into()
+            .child(marks)
+            .children(self.card(ix));
+        div().row().style(|s| s.position = Some(Position::Relative)).child(sheet).children(self.notes(ix)).into()
     }
 
     fn marks(&self, ix: usize) -> Vec<Shape> {
         let page = &self.pages[ix];
         let mut shapes = vec![];
-        if let Some(line) = self.lines.get(self.cursor).filter(|line| line.page == ix && !self.pages.is_empty())
+        if let Some(line) = self.lines.get(self.cursor).filter(|line| line.page == ix)
             && let Some(b) = page.boxes(line.glyphs.clone()).first()
         {
             shapes.push(Shape::Rect { x: b.x - 9., y: b.y - 1., width: 2.5, height: b.height + 2., radius: 1., fill: Some(paint(ACCENT, 0xff)), stroke: None });
@@ -550,121 +533,89 @@ impl Reader {
                 });
             }
         };
-        match self.current.and_then(|s| self.stories.get(s)) {
-            Some(story) => {
-                if story.page == ix {
-                    mark(story.glyphs, ACCENT, 0x24, 0);
-                }
-                for (at, stop) in story.stops.iter().enumerate() {
-                    if let Some(glyphs) = stop.glyphs.filter(|_| stop.page == ix + 1) {
-                        match at.cmp(&story.at) {
-                            std::cmp::Ordering::Equal => mark(glyphs, ACCENT, 0x40, 0xff),
-                            std::cmp::Ordering::Greater => mark(glyphs, GREY, 0x30, 0x90),
-                            std::cmp::Ordering::Less => {}
-                        }
-                    }
-                }
-            }
-            None => {
-                for story in self.stories.iter().filter(|story| story.page == ix) {
-                    mark(story.glyphs, GREY, 0x22, 0);
-                }
+        for (k, thread) in self.threads.iter().enumerate().filter(|(_, thread)| thread.page == ix) {
+            if self.open == Some(k) {
+                mark(thread.glyphs, ACCENT, 0x2c, 0);
+            } else {
+                mark(thread.glyphs, NOTE, 0x26, 0);
             }
         }
+        if let Some((_, from, to)) = self.pointed.filter(|(page, ..)| *page == ix) {
+            mark((from, to), ACCENT, 0x40, 0xff);
+        }
         if let Some((_, from, to)) = self.selected().filter(|(page, ..)| *page == ix) {
-            mark((from, to), 0x2563eb00, 0x38, 0);
+            mark((from, to), BLUE, 0x38, 0);
         }
         shapes
     }
 
+    fn card(&self, ix: usize) -> Option<Node> {
+        let thread = self.open.and_then(|k| self.threads.get(k)).filter(|thread| thread.page == ix)?;
+        let page = &self.pages[ix];
+        let boxes = page.boxes(thread.glyphs.0..thread.glyphs.1);
+        let (h, w) = (page.height.max(1.), page.width.max(1.));
+        let top = boxes.first().map_or(0., |b| b.y / h * 100.);
+        let bottom = boxes.iter().map(|b| (b.y + b.height) / h * 100.).fold(top, f32::max);
+        let left = boxes.first().map_or(0., |b| b.x / w * 100. - 2.).clamp(3., 100. - CARD_SHARE - 3.);
+        let style = if top > 55. { at(None, Some(100. - top + 1.), left, CARD_SHARE) } else { at(Some(bottom + 1.), None, left, CARD_SHARE) };
+        let working = self.working.contains(&thread.agent);
+        let last = thread.turns.len().saturating_sub(1);
+        let mut turns: Vec<Node> = vec![];
+        for (i, turn) in thread.turns.iter().enumerate() {
+            if i < last {
+                turns.push(text(turn.asked.clone()).size(size::SMALL).color(Color::Dim).style(|s| s.lines = Some(1)).into());
+                continue;
+            }
+            turns.push(text(turn.asked.clone()).bold().into());
+            if turn.answer.trim().is_empty() {
+                turns.push(text(if working { "…" } else { "No answer." }).color(Color::Dim).into());
+            } else {
+                turns.push(Node::Typst { source: thread::linked(&turn.answer), whole: false });
+            }
+        }
+        let placeholder = if thread.turns.is_empty() { "Ask about this… (↵ asks, Esc leaves)" } else { "Ask more… (↵ asks, Esc leaves)" };
+        let field = Node::Field { id: ASK.into(), placeholder: placeholder.into() };
+        let card = div().gap(6).pad(12, 10).round(8).fill(Color::Surface).border(Color::Accent).shadow().children(turns).child(field);
+        Some(card.style(|s| (s.position, s.inset, s.width) = (style.position, style.inset, style.width)).into())
+    }
+
     fn notes(&self, ix: usize) -> Vec<Node> {
         let page = &self.pages[ix];
-        let top = |glyphs: (usize, usize)| page.boxes(glyphs.0..glyphs.1).first().map_or(0., |b| b.y / page.height.max(1.) * 100.);
-        let mut stacks: Vec<(f32, Vec<Node>)> = vec![];
-        if let Some((_, from, to)) = self.selection.filter(|(page, ..)| *page == ix && self.asking) {
-            let field = Node::Field { id: ASK.into(), placeholder: "Ask about this… (↵ asks, Esc cancels)".into() };
-            stacks.push((top((from, to)), vec![card(Color::Accent, "YOU ASK", field, 1.)]));
-        }
-        match self.current.and_then(|s| self.stories.get(s)) {
-            Some(story) => {
-                let mut cards = vec![];
-                let mut at = None;
-                if story.page == ix {
-                    at = Some(top(story.glyphs));
-                    cards.push(card(Color::Accent, "YOU ASKED", text(story.question.clone()).into(), 1.));
-                }
-                if let Some(stop) = story.stops.get(story.at).filter(|stop| stop.page == ix + 1) {
-                    at = at.or_else(|| stop.glyphs.map(top));
-                    let label = format!("{} / {} · {}", story.at + 1, story.stops.len(), place_name(stop, ix + 1));
-                    cards.push(card(Color::Border, &label, typst(&stop.note), 1.));
-                    for (k, next) in story.stops.iter().enumerate().skip(story.at + 1) {
-                        let label = format!("{} / {} · {}", k + 1, story.stops.len(), place_name(next, ix + 1));
-                        cards.push(card(Color::Border, &label, text("").into(), 0.55));
-                    }
-                    if self.working {
-                        cards.push(text("…").color(Color::Dim).into());
-                    }
-                    if self.saying {
-                        let field = Node::Field { id: ASK.into(), placeholder: "Say something… (↵ sends, Esc cancels)".into() };
-                        cards.push(card(Color::Accent, "YOU SAY", field, 1.));
-                    }
-                } else if story.page == ix && story.stops.is_empty() && self.working {
-                    cards.push(text("Thinking…").color(Color::Dim).into());
-                }
-                if !cards.is_empty() {
-                    stacks.push((at.unwrap_or(0.), cards));
-                }
-            }
-            None => {
-                for (k, story) in self.stories.iter().enumerate().filter(|(_, story)| story.page == ix) {
-                    let chip = div()
-                        .pad(8, 4)
-                        .round(4)
-                        .fill(Color::Surface)
-                        .border(Color::Border)
-                        .size(size::SMALL)
-                        .press(format!("{STORY}{k}"))
-                        .hover(Color::Background)
-                        .child(text(format!("? {}", story.question)).color(Color::Muted).style(|s| s.lines = Some(2)));
-                    stacks.push((top(story.glyphs), vec![chip.into()]));
-                }
-            }
-        }
-        let Some((first, _)) = stacks.first() else { return vec![] };
-        let down = first / 100. * PAGE_SHARE * page.height / page.width.max(1.);
-        let mut placed: Vec<Node> = vec![];
-        if down > 0.001 {
-            placed.push(div().style(|s| (s.width, s.aspect) = (Some(Length::Percent(100.)), Some(MARGIN_SHARE / down))).into());
-        }
-        placed.push(div().gap(8).children(stacks.into_iter().flat_map(|(_, cards)| cards)).into());
+        let mut placed: Vec<(f32, usize)> = self
+            .threads
+            .iter()
+            .enumerate()
+            .filter(|(_, thread)| thread.page == ix)
+            .map(|(k, thread)| (page.boxes(thread.glyphs.0..thread.glyphs.1).first().map_or(0., |b| b.y / page.height.max(1.) * 100.), k))
+            .collect();
+        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut floor = 0f32;
         placed
-    }
-}
-
-fn place_name(stop: &Stop, here: usize) -> String {
-    let page = if stop.page == here { "here".to_string() } else { format!("p. {}", stop.page) };
-    match &stop.title {
-        Some(title) => format!("{title}, {page}").to_uppercase(),
-        None => page.to_uppercase(),
-    }
-}
-
-fn typst(source: &str) -> Node {
-    Node::Typst { source: source.to_string(), whole: true }
-}
-
-fn card(edge: Color, label: &str, body: Node, opacity: f32) -> Node {
-    let label = text(label.to_string()).size(size::SMALL).bold().color(if edge == Color::Accent { Color::Accent } else { Color::Dim });
-    div().gap(4).pad(10, 8).round(6).fill(Color::Surface).border(edge).style(|s| s.opacity = (opacity < 1.).then_some(opacity)).child(label).child(body).into()
-}
-
-fn overlay() -> tau_protocol::Style {
-    tau_protocol::Style {
-        position: Some(Position::Absolute),
-        inset: Sides { top: Some(Length::Rem(0.)), left: Some(Length::Rem(0.)), right: None, bottom: None },
-        width: Some(Length::Percent(100.)),
-        height: Some(Length::Percent(100.)),
-        ..tau_protocol::Style::default()
+            .into_iter()
+            .map(|(top, k)| {
+                let top = top.max(floor);
+                floor = top + NOTE_STEP;
+                let thread = &self.threads[k];
+                let open = self.open == Some(k);
+                let said = if thread.turns.is_empty() { "New thread".to_string() } else { thread.question().to_string() };
+                let more = thread.turns.len().saturating_sub(1);
+                let label = text(if more > 0 { format!("{said} · +{more}") } else { said }).color(if open { Color::Accent } else { Color::Muted });
+                div()
+                    .pad(8, 5)
+                    .round(5)
+                    .fill(Color::Surface)
+                    .border(if open { Color::Accent } else { Color::Border })
+                    .size(size::SMALL)
+                    .press(format!("{THREAD}{k}"))
+                    .hover(Color::Background)
+                    .child(label.style(|s| s.lines = Some(3)))
+                    .style(|s| {
+                        let placed = at(Some(top), None, PAGE_SHARE + 2., MARGIN_SHARE - 2.);
+                        (s.position, s.inset, s.width) = (placed.position, placed.inset, placed.width);
+                    })
+                    .into()
+            })
+            .collect()
     }
 }
 
