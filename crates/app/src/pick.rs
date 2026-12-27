@@ -5,7 +5,8 @@
 //! cursor is: a quick way to quote the agent back to itself. A block is a picture, so this is drawn over it:
 //! where its glyphs are ([`Glyph`]s, from the typesetter) says what's under the mouse and
 //! what to highlight. A click on a link opens it, if it's a web page; one to `tau-press:<what>`
-//! presses `what` in the plugin that drew it.
+//! presses `what` in the plugin that drew it, and if it goes on with U+001F and Typst after
+//! it, that's shown as the mouse rests on it.
 //!
 //! Blocks are known by numbers that grow down the conversation, so a selection is from
 //! a place in one to a place in another, and takes in the ones between. Each says where
@@ -301,10 +302,18 @@ fn code_word(glyphs: &[Glyph], links: &[Link], at: Point<f32>) -> Option<(crate:
     let column = if first.w > 0. { ((first.x - start) / first.w).round().max(0.) as usize } else { 0 };
     let right = glyphs[to - 1].x + glyphs[to - 1].w;
     let target = match anchor {
-        crate::hover::Anchor::Line(line, path) => crate::hover::Target { path: path.to_string(), line, column, word, lang: None },
-        crate::hover::Anchor::Word(lang) => crate::hover::Target { path: String::new(), line: 0, column: 0, word, lang: Some(lang.to_string()) },
+        crate::hover::Anchor::Line(line, path) => crate::hover::Target { path: path.to_string(), line, column, word, lang: None, peek: None },
+        crate::hover::Anchor::Word(lang) => crate::hover::Target { path: String::new(), line: 0, column: 0, word, lang: Some(lang.to_string()), peek: None },
     };
     Some((target, (first.x, first.y, right - first.x, first.h)))
+}
+
+/// The link at `at` that says what to show as the mouse rests on it, and its box.
+fn peek_link(links: &[Link], at: Point<f32>) -> Option<(crate::hover::Target, (f32, f32, f32, f32))> {
+    let link = links.iter().find(|l| at.x >= l.x && at.x <= l.x + l.w && at.y >= l.y && at.y <= l.y + l.h)?;
+    let source = crate::hover::peek(&link.url)?;
+    let target = crate::hover::Target { path: String::new(), line: 0, column: 0, word: String::new(), lang: None, peek: Some(source.to_string()) };
+    Some((target, (link.x, link.y, link.w, link.h)))
 }
 
 pub const PRESS: &str = "tau-press:";
@@ -438,7 +447,7 @@ impl Overlay {
 
     /// The mouse resting on a word in code asks what it is.
     fn hover_code(&self, window: &mut Window) {
-        if !self.links.iter().any(|link| crate::hover::anchor(&link.url).is_some()) {
+        if !self.links.iter().any(|link| crate::hover::anchor(&link.url).is_some() || crate::hover::peek(&link.url).is_some()) {
             return;
         }
         let block = self.clone();
@@ -446,7 +455,8 @@ impl Overlay {
             if phase != DispatchPhase::Bubble || e.pressed_button.is_some() {
                 return;
             }
-            let on = block.text.is_hovered(window).then(|| code_word(&block.glyphs, &block.links, block.local(e.position))).flatten();
+            let at = block.local(e.position);
+            let on = block.text.is_hovered(window).then(|| code_word(&block.glyphs, &block.links, at).or_else(|| peek_link(&block.links, at))).flatten();
             let on = on.map(|(target, (x, y, w, h))| (target, rect(block.bounds, x, y, w, h)));
             crate::hover::over(block.id, on, window, cx);
         });
@@ -470,7 +480,8 @@ impl Overlay {
             let hit = block.links.iter().zip(block.on_links.iter()).find(|(link, hitbox)| link.url.starts_with(PRESS) && hitbox.is_hovered(window));
             if let Some((link, _)) = hit {
                 cx.stop_propagation();
-                press(link.url[PRESS.len()..].to_string(), window, cx);
+                let what = &link.url[PRESS.len()..];
+                press(what.split(crate::hover::PEEK).next().unwrap_or(what).to_string(), window, cx);
             }
         });
     }

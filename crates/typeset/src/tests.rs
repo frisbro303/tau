@@ -357,3 +357,22 @@ fn a_pdfs_page_is_drawn_from_its_path() {
     let page = page.unwrap();
     assert!((page.height - 600. * 792. / 612.).abs() < 2., "{} x {}", page.width, page.height);
 }
+
+#[test]
+fn a_band_of_a_pdfs_page_is_shown_from_a_link() {
+    let file = std::env::temp_dir().join(format!("tau-typeset-band-{}.pdf", std::process::id()));
+    std::fs::write(&file, tiny_pdf(612, 792)).unwrap();
+    let t = palette();
+    let look = Look { bare: true, ..look(600., 1., 1., &t) };
+    let mut doc = world::Doc::new();
+    let peek = format!(
+        "#set page(margin: 0pt)\n#layout(size => {{\nlet k = size.width / 612.0pt\nbox(clip: true, fill: white, width: size.width, height: 120.0pt * k, {{\nplace(dy: -300.0pt * k, image(\"{}\", page: 1, width: size.width))\nplace(dx: 10.0pt * k, dy: 30.0pt * k, rect(width: 50.0pt * k, height: 12.0pt * k, fill: rgb(194, 65, 12, 70)))\n}})\n}})",
+        file.display()
+    );
+    let band = doc.typeset(&peek, &look);
+    let link = doc.typeset("#link(\"tau-press:at:1:y\\u{1f}#image()\")[z]", &look).unwrap();
+    std::fs::remove_file(&file).ok();
+    let band = band.unwrap();
+    assert!((band.height - 600. * 120. / 612.).abs() < 2., "{} x {}", band.width, band.height);
+    assert!(link.links.iter().all(|l| l.url == "tau-press:at:1:y\u{1f}#image()"), "{:?}", link.links.iter().map(|l| &l.url).collect::<Vec<_>>());
+}

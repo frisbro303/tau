@@ -43,7 +43,7 @@ pub fn asked(page: usize, selected: &str, question: &str) -> String {
     format!("The thread is at page {page}, on: \"{selected}\"\n\nThey ask: {question}")
 }
 
-pub fn linked(source: &str) -> String {
+pub fn linked(source: &str, peek: impl Fn(usize, &str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = source;
     while let Some(at) = rest.find("#at(") {
@@ -51,8 +51,8 @@ pub fn linked(source: &str) -> String {
         let after = &rest[at + 4..];
         match link(after) {
             Some((page, quote, used)) => {
-                let quote = quote.replace('\\', "\\\\").replace('"', "\\\"");
-                out.push_str(&format!("#link(\"tau-press:at:{page}:{quote}\")"));
+                let shown = peek(page, &quote).map_or(String::new(), |peek| format!("\\u{{1f}}{}", escaped(&peek)));
+                out.push_str(&format!("#link(\"tau-press:at:{page}:{}{shown}\")", escaped(&quote.replace('\u{1f}', ""))));
                 rest = &after[used..];
                 if !rest.starts_with('[') {
                     out.push_str(&format!("[p. {page}]"));
@@ -67,6 +67,34 @@ pub fn linked(source: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+}
+
+pub fn peek(path: &str, page: usize, width: f32, height: f32, marks: &[(f32, f32, f32, f32)]) -> String {
+    let top = marks.iter().map(|m| m.1).fold(f32::MAX, f32::min);
+    let bottom = marks.iter().map(|m| m.1 + m.3).fold(0f32, f32::max);
+    let band = (bottom - top + 90.).clamp(90., height);
+    let from = (top - (band - (bottom - top)) / 2.).clamp(0., (height - band).max(0.));
+    let lit: String = marks
+        .iter()
+        .map(|(x, y, w, h)| {
+            format!(
+                "place(dx: {:.1}pt * k, dy: {:.1}pt * k, rect(width: {:.1}pt * k, height: {:.1}pt * k, radius: 1pt, fill: rgb(194, 65, 12, 70)))\n",
+                x - 1.5,
+                y - from - 1.,
+                w + 3.,
+                h + 2.
+            )
+        })
+        .collect();
+    format!(
+        "#set page(margin: 0pt)\n#layout(size => {{\nlet k = size.width / {width:.1}pt\nbox(clip: true, fill: white, width: size.width, height: {band:.1}pt * k, {{\nplace(dy: {:.1}pt * k, image(\"{}\", page: {page}, width: size.width))\n{lit}}})\n}})",
+        -from,
+        escaped(path)
+    )
 }
 
 fn link(after: &str) -> Option<(usize, String, usize)> {
@@ -97,14 +125,20 @@ mod tests {
     fn links_to_the_text_press_the_reader() {
         let source = "As #at(4, \"divide each by\")[footnote 4] says, and #at(2, \"the \\\"best\\\" one\") too.";
         assert_eq!(
-            linked(source),
+            linked(source, |_, _| None),
             "As #link(\"tau-press:at:4:divide each by\")[footnote 4] says, and #link(\"tau-press:at:2:the \\\"best\\\" one\")[p. 2] too."
         );
     }
 
     #[test]
     fn a_link_still_coming_is_left_out() {
-        assert_eq!(linked("See #at(4, \"divide ea"), "See ");
-        assert_eq!(linked("A #at(x) and #at(1, \"y\")[z]"), "A \\#at(x) and #link(\"tau-press:at:1:y\")[z]");
+        assert_eq!(linked("See #at(4, \"divide ea", |_, _| None), "See ");
+        assert_eq!(linked("A #at(x) and #at(1, \"y\")[z]", |_, _| None), "A \\#at(x) and #link(\"tau-press:at:1:y\")[z]");
+    }
+
+    #[test]
+    fn a_link_may_say_what_to_show_as_the_mouse_rests_on_it() {
+        let shown = linked("#at(1, \"y\")[z]", |page, quote| Some(format!("#image(\"{quote}\", page: {page})")));
+        assert_eq!(shown, "#link(\"tau-press:at:1:y\\u{1f}#image(\\\"y\\\", page: 1)\")[z]");
     }
 }

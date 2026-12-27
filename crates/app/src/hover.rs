@@ -13,6 +13,8 @@ use gpui::{AnyElement, App, Bounds, Pixels, Window, anchored, deferred, div, poi
 use crate::theme::Theme;
 
 pub const ANCHOR: &str = "tau-code:";
+/// After this in a `tau-press:` link, what's shown as the mouse rests on it: Typst.
+pub const PEEK: char = '\u{1f}';
 pub const WORD: &str = tau_typeset::WORD;
 const REST: Duration = Duration::from_millis(350);
 const WIDTH: f32 = 560.;
@@ -28,6 +30,8 @@ pub struct Target {
     pub word: String,
     /// In code with no file: its language, if it's said ("" if not).
     pub lang: Option<String>,
+    /// Not code: what a link says to show, as Typst.
+    pub peek: Option<String>,
 }
 
 /// Where a link round code says the code's from.
@@ -91,7 +95,10 @@ pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Wind
     if changed {
         window.refresh();
     }
-    if let Some(target) = ask {
+    if let Some(target) = ask.as_ref().filter(|target| target.peek.is_some()) {
+        cx.default_global::<State>().said.insert(target.clone(), target.peek.clone());
+        window.refresh();
+    } else if let Some(target) = ask {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(REST).await;
             if !cx.update(|cx| still_on(&target, cx)) {
@@ -126,6 +133,11 @@ pub fn over(id: u64, target: Option<(Target, Bounds<Pixels>)>, window: &mut Wind
 
 fn still_on(target: &Target, cx: &App) -> bool {
     cx.try_global::<State>().and_then(|s| s.on.as_ref()).is_some_and(|(_, on, _)| on == target)
+}
+
+/// What link `url` says to show as the mouse rests on it.
+pub fn peek(url: &str) -> Option<&str> {
+    url.split_once(PEEK).map(|(_, source)| source).filter(|source| !source.is_empty())
 }
 
 /// The mouse went elsewhere: what's shown goes.

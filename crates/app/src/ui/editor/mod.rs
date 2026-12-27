@@ -650,7 +650,7 @@ impl Editor {
             hovered.contains(&position).then_some(())?;
             let (line, column, _) = crate::ui::code::place(&self.text, word.start);
             let target =
-                crate::hover::Target { path: path.to_string_lossy().into_owned(), line: line + 1, column, word: self.text[word].to_string(), lang: None };
+                crate::hover::Target { path: path.to_string_lossy().into_owned(), line: line + 1, column, word: self.text[word].to_string(), lang: None, peek: None };
             Some((target, hovered))
         })();
         crate::hover::over(id, found, window, cx);

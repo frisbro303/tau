@@ -40,6 +40,7 @@ pub struct Reader {
     working: Vec<AgentId>,
     pointed: Option<(usize, usize, usize)>,
     wait: bool,
+    peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
 impl App for Reader {
@@ -154,6 +155,7 @@ impl Reader {
     fn loaded(&mut self, base64: Result<String, String>) {
         use base64::Engine as _;
         self.loading = false;
+        self.peeks.borrow_mut().clear();
         let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string()));
         match bytes.and_then(text::pages) {
             Ok(pages) => {
@@ -430,6 +432,23 @@ impl Reader {
     }
 }
 
+impl Reader {
+    fn peek(&self, page: usize, quote: &str) -> Option<String> {
+        let key = (page, quote.to_string());
+        if let Some(known) = self.peeks.borrow().get(&key) {
+            return known.clone();
+        }
+        let path = self.path.as_deref()?;
+        let shown = find(&self.pages, page.saturating_sub(1), quote).map(|(on, range)| {
+            let at = &self.pages[on];
+            let marks: Vec<(f32, f32, f32, f32)> = at.boxes(range).iter().map(|b| (b.x, b.y, b.width, b.height)).collect();
+            thread::peek(path, on + 1, at.width, at.height, &marks)
+        });
+        self.peeks.borrow_mut().insert(key, shown.clone());
+        shown
+    }
+}
+
 fn find(pages: &[Page], wanted: usize, quote: &str) -> Option<(usize, std::ops::Range<usize>)> {
     let mut order: Vec<usize> = (0..pages.len()).collect();
     order.sort_by_key(|ix| ix.abs_diff(wanted));
@@ -558,7 +577,7 @@ impl Reader {
             if turn.answer.trim().is_empty() {
                 turns.push(text(if working { "…" } else { "No answer." }).size(size::SMALL).color(Color::Dim).into());
             } else {
-                turns.push(Node::Typst { source: thread::linked(&turn.answer), whole: false });
+                turns.push(Node::Typst { source: thread::linked(&turn.answer, |page, quote| self.peek(page, quote)), whole: false });
             }
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
