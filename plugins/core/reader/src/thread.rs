@@ -71,6 +71,13 @@ pub fn linked(source: &str, peek: impl Fn(usize, &str) -> Option<String>) -> Str
     out
 }
 
+pub fn plain(text: &str) -> String {
+    format!(
+        "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#\"{}\"",
+        text.trim_end().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "")
+    )
+}
+
 fn escaped(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }

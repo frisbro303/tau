@@ -561,26 +561,27 @@ impl Reader {
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
         for (i, turn) in thread.turns.iter().enumerate() {
-            turns.push(text(turn.asked.clone()).size(size::SMALL).bold().color(Color::Muted).into());
+            turns.push(div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: thread::plain(&turn.asked), whole: true }).into());
             let working = working && i == last;
             if !turn.answer.trim().is_empty() {
-                turns.push(Node::Typst { source: thread::linked(&turn.answer, |page, quote| self.peek(page, quote)), whole: false });
+                let answer = Node::Typst { source: thread::linked(&turn.answer, |page, quote| self.peek(page, quote)), whole: false };
+                turns.push(div().pad(4, 0).child(answer).into());
             }
             if working {
                 let dots = &"..."[..self.dots as usize % 3 + 1];
-                turns.push(text(dots).bold().color(Color::Dim).into());
+                turns.push(div().pad(4, 0).child(text(dots).bold().color(Color::Dim)).into());
             } else if turn.answer.trim().is_empty() {
-                turns.push(text("No answer.").size(size::SMALL).color(Color::Dim).into());
+                turns.push(div().pad(4, 0).child(text("No answer.").color(Color::Dim)).into());
             }
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
-        let field = div().size(size::SMALL).child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });
+        let field = div().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });
         let said = match &self.failed {
             Some(failed) => Some(text(failed.clone()).size(size::SMALL).color(Color::Danger)),
             None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
             None => None,
         };
-        let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(4).children(turns).style(|s| {
+        let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(10).children(turns).style(|s| {
             (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
         });
         let card = div()
