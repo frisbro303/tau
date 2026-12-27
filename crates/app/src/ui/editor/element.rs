@@ -144,7 +144,8 @@ impl Element for EditorElement {
             look: Look::Style(MarkStyle { underline: Some(if problem.error { Color::Danger } else { Color::Warning }), wavy: true, ..MarkStyle::default() }),
         });
         let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).cloned().chain(problems).collect();
-        let plans = Rc::new(plan(&editor.text, &marks, editor.marked.as_ref(), &base, theme));
+        let heard = editor.dictation.heard().filter(|heard| heard.end <= editor.text.len());
+        let plans = Rc::new(plan(&editor.text, &marks, editor.marked.as_ref().or(heard.as_ref()), &base, theme));
         let (measured, look) = (plans.clone(), editor.look.width);
         let line_height = base.line_height;
         let mut layout_style = gpui::Style::default();

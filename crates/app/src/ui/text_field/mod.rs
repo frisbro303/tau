@@ -8,7 +8,6 @@
 //! `[pasted 33 lines]`, so the field stays small; [`TextField::expanded`] is the text
 //! with each marker back to what was pasted.
 
-mod dictate;
 mod element;
 mod input;
 #[cfg(test)]
@@ -22,6 +21,7 @@ use gpui::{
 };
 
 use crate::theme::theme;
+use crate::ui::dictate::{self, Dictated};
 
 use element::{Lines, TextFieldElement};
 
@@ -492,5 +492,61 @@ impl Render for TextField {
                 };
                 div().text_color(theme(cx).muted_foreground).child(shown)
             }))
+    }
+}
+
+impl Dictated for TextField {
+    fn dictation(&self) -> &dictate::Dictation {
+        &self.dictation
+    }
+
+    fn dictation_mut(&mut self) -> &mut dictate::Dictation {
+        &mut self.dictation
+    }
+
+    fn dictated(&self) -> &str {
+        &self.text
+    }
+
+    fn collapse(&mut self) -> usize {
+        let at = self.selected.end.min(self.text.len());
+        (self.selected, self.reversed) = (at..at, false);
+        at
+    }
+
+    fn show(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.text.replace_range(range.clone(), text);
+        let end = range.start + text.len();
+        (self.selected, self.reversed) = (end..end, false);
+        cx.notify();
+    }
+
+    fn keep(&mut self, _: String, now: String, at: usize, cx: &mut Context<Self>) {
+        self.text = now;
+        (self.selected, self.reversed, self.marked) = (at..at, false, None);
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+}
+
+impl TextField {
+    fn undo_dictation(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.active() {
+            return;
+        }
+        if let Some((text, at)) = self.dictation.history.pop() {
+            self.text = text;
+            let at = at.min(self.text.len());
+            self.selected = at..at;
+            self.reversed = false;
+            self.marked = None;
+            self.dictation.status = None;
+            cx.emit(TextFieldEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn forget_dictation(&mut self) {
+        self.dictation.history.clear();
     }
 }
