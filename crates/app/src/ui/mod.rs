@@ -3,6 +3,7 @@
 pub mod code;
 pub mod dictate;
 pub mod editor;
+pub mod icons;
 pub mod scrollbar;
 pub mod text_field;
 

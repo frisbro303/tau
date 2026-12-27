@@ -89,6 +89,34 @@ pub trait Dictated: Sized + 'static {
         self.start_listening(verbatim, cx);
     }
 
+    /// The mic pressed: listening till it's pressed again, then what's heard is kept.
+    fn listen_clicked(&mut self, cx: &mut Context<Self>) {
+        let d = self.dictation();
+        if d.working {
+            return;
+        }
+        if d.recorder.is_some() || d.opening {
+            self.finish_listening(true, cx);
+            return;
+        }
+        self.listen_pressed(false, cx);
+        let d = self.dictation_mut();
+        if d.opening {
+            d.latched = true;
+            d.status = Some("listening… press the mic again to stop".into());
+        }
+    }
+
+    /// Its color: red while it listens, the accent while what's heard is worked on.
+    fn mic_color(&self) -> tau_protocol::Color {
+        let d = self.dictation();
+        match () {
+            _ if d.recorder.is_some() || d.opening => tau_protocol::Color::Danger,
+            _ if d.working || d.fetching => tau_protocol::Color::Accent,
+            _ => tau_protocol::Color::Muted,
+        }
+    }
+
     fn fetch_model(&mut self, cx: &mut Context<Self>) {
         if self.dictation_mut().fetching {
             return;
