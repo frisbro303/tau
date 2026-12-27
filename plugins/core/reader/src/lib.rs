@@ -62,7 +62,11 @@ impl App for Reader {
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
-        let mut reader = Reader { threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(), ..Reader::default() };
+        let mut reader = Reader {
+            threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(),
+            cursor: saved["cursor"].as_u64().unwrap_or(0) as usize,
+            ..Reader::default()
+        };
         let mut out = vec![];
         match saved["path"].as_str().or(flags.props["path"].as_str()) {
             Some(path) => reader.open(path.to_string(), &mut out),
@@ -75,7 +79,7 @@ impl App for Reader {
         let mut out = vec![];
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
-            Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64),
+            Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
             Msg::Pointer { tag, what, x, y } => {
                 if let Some(page) = tag.strip_prefix(PAGE).and_then(|page| page.parse().ok()) {
                     self.pointer(page, what, x, y, &mut out);
@@ -105,7 +109,7 @@ impl App for Reader {
 
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads }).to_string())
+        self.path.as_ref().map(|path| json!({ "path": path, "threads": threads, "cursor": self.cursor }).to_string())
     }
 }
 
@@ -153,7 +157,7 @@ impl Reader {
         out.extend([Cmd::ReadBytes(path), Cmd::FocusField(KEYS.into()), Cmd::Save]);
     }
 
-    fn loaded(&mut self, base64: Result<String, String>) {
+    fn loaded(&mut self, base64: Result<String, String>, out: &mut Vec<Cmd>) {
         use base64::Engine as _;
         self.loading = false;
         self.peeks.borrow_mut().clear();
@@ -162,6 +166,11 @@ impl Reader {
             Ok(pages) => {
                 self.lines = text::lines(&pages);
                 self.pages = pages;
+                self.cursor = self.cursor.min(self.lines.len().saturating_sub(1));
+                match self.cursor {
+                    0 => out.push(Cmd::Scroll(Scroll::Top)),
+                    at => self.go(at, out),
+                }
             }
             Err(why) => self.failed = Some(format!("Couldn't open it: {why}")),
         }
@@ -189,6 +198,7 @@ impl Reader {
                 Some((on, at, _)) => {
                     if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&at)) {
                         (self.cursor, self.visual) = (line, None);
+                        out.push(Cmd::Save);
                     }
                     let hit = self.threads.iter().position(|thread| thread.page == on && overlaps(thread.glyphs, (at, at + 1)));
                     match hit {
@@ -335,12 +345,16 @@ impl Reader {
         let thread = &self.threads[k];
         if let Some(line) = self.lines.iter().position(|line| line.page == thread.page && line.glyphs.contains(&thread.glyphs.0)) {
             self.cursor = line;
+            out.push(Cmd::Save);
         }
         self.reveal_thread(out);
     }
 
     fn go(&mut self, to: usize, out: &mut Vec<Cmd>) {
         let Some(line) = self.lines.get(to) else { return };
+        if self.lines.get(self.cursor).is_some_and(|was| was.page != line.page) {
+            out.push(Cmd::Save);
+        }
         self.cursor = to;
         let page = &self.pages[line.page];
         let y = page.boxes(line.glyphs.clone()).first().map_or(0., |b| b.y + b.height / 2.);
@@ -356,6 +370,7 @@ impl Reader {
         self.pointed = Some((on, range.start, range.end));
         if let Some(line) = self.lines.iter().position(|line| line.page == on && line.glyphs.contains(&range.start)) {
             self.cursor = line;
+            out.push(Cmd::Save);
         }
         let at = &self.pages[on];
         let y = at.boxes(range).first().map_or(0., |b| b.y);
