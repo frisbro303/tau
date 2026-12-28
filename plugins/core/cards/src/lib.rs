@@ -397,7 +397,7 @@ impl Cards {
                 .border(Color::Border)
                 .shadow()
                 .style(|s| s.width = Some(Length::of(180.)))
-                .child(item("Push to learning", Color::Foreground, "reset"))
+                .child(item("Reset as new", Color::Foreground, "reset"))
                 .child(item(&format!("Defer (+{} days)", self.settings.defer_days), Color::Foreground, "defer"))
                 .child(item("Delete", Color::Danger, "delete"));
             menu = menu.child(popover);
@@ -408,14 +408,11 @@ impl Cards {
     fn empty(&self) -> Node {
         let deck = self.deck();
         let now = self.wall().unwrap_or_default();
-        let soon = deck.cards.iter().filter(|card| card.state.learning.is_some() && deck.introduced(card)).map(|card| card.state.due).min();
-        let (said, more) = match (deck.cards.is_empty(), soon) {
-            (true, _) => ("No cards yet.", "Select a passage in the reader and press 3: the model writes a card from it.".to_string()),
-            (false, Some(due)) => {
-                let minutes = ((due - now).max(0) + 59_999) / 60_000;
-                ("No cards due right now.", format!("One you're learning comes back in {} min.", minutes.max(1)))
-            }
-            (false, None) => ("No cards due.", "Great work, you're all caught up.".to_string()),
+        let new_left = deck.cards.iter().any(|card| card.state.due <= now && !deck.introduced(card));
+        let (said, more) = match (deck.cards.is_empty(), new_left) {
+            (true, _) => ("No cards yet.", "Select a passage in the reader and press 3: the model writes a card from it."),
+            (false, true) => ("No cards due.", "That's today's new cards: the rest come tomorrow."),
+            (false, false) => ("No cards due.", "Great work, you're all caught up."),
         };
         let failed = self.failed.as_ref().map(|failed| text(failed.clone()).size(size::SMALL).color(Color::Danger));
         div()

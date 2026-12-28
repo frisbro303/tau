@@ -191,7 +191,7 @@ pub fn stats(deck: &Deck, now: i64, offset: i64, settings: &Settings, history_da
     let row = |a: Node, b: Node, c: Node| div().row().gap(8).child(a).child(b).child(c);
     let general = div()
         .gap(8)
-        .child(row(tile(summary.total.to_string(), "Total cards"), tile(summary.due.to_string(), "Due now"), tile(summary.learning.to_string(), "Learning")))
+        .child(row(tile(summary.total.to_string(), "Total cards"), tile(summary.due.to_string(), "Due now"), tile(summary.today.to_string(), "Reviewed today")))
         .child(row(tile(summary.new.to_string(), "New"), tile(streak, "Daily streak"), tile(retained, "Retained now")));
 
     let history = stats::history(deck, now, offset, history_days);

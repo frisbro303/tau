@@ -6,7 +6,7 @@ use crate::fsrs::{Rating, day, days_between, retrievability};
 pub struct Summary {
     pub total: usize,
     pub due: usize,
-    pub learning: usize,
+    pub today: usize,
     pub new: usize,
     pub streak: usize,
     pub retained: Option<u32>,
@@ -37,7 +37,6 @@ impl Counts {
 
 pub fn summary(deck: &Deck, now: i64, offset: i64, new_per_day: usize) -> Summary {
     let (unlearnt, reviewed): (Vec<_>, Vec<_>) = deck.cards.iter().partition(|card| card.state.difficulty == 0.);
-    let learning = unlearnt.iter().filter(|card| deck.introduced(card)).count();
     let retained = (!reviewed.is_empty()).then(|| {
         let sum: f64 = reviewed.iter().map(|card| retrievability(days_between(card.state.last, now, offset).max(0) as f64, card.state.stability)).sum();
         (100. * sum / reviewed.len() as f64).round() as u32
@@ -45,8 +44,8 @@ pub fn summary(deck: &Deck, now: i64, offset: i64, new_per_day: usize) -> Summar
     Summary {
         total: deck.cards.len(),
         due: deck.due(now, offset, new_per_day),
-        learning,
-        new: unlearnt.len() - learning,
+        today: deck.reviews.iter().filter(|(t, _)| day(*t, offset) == day(now, offset)).count(),
+        new: unlearnt.len(),
         streak: streak(deck, now, offset),
         retained,
     }
