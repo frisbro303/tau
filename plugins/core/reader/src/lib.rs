@@ -1,3 +1,4 @@
+mod deck;
 mod text;
 mod thread;
 
@@ -111,6 +112,8 @@ pub struct Reader {
     proposed: Vec<Proposed>,
     made: Option<Note>,
     at: Option<At>,
+    deck: Vec<deck::Made>,
+    seeing: Option<(usize, (usize, usize))>,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
 
@@ -157,6 +160,7 @@ impl App for Reader {
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
             Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
+            Msg::Read { path, text } if path == deck::FILE => self.deck = text.map(|text| deck::cards(&text)).unwrap_or_default(),
             Msg::Pointer { what: Pointer::Pan { dx }, .. } => self.pan_by(-dx * 100.),
             Msg::Pointer { tag, what: Pointer::Secondary, .. } if tag.starts_with(THREAD) => {
                 if let Some(k) = tag.strip_prefix(THREAD).and_then(|k| k.parse().ok()).filter(|k| *k < self.threads.len()) {
@@ -178,6 +182,9 @@ impl App for Reader {
                     if said.is_ok() && !self.carded.contains(&(page, glyphs)) {
                         self.carded.push((page, glyphs));
                         out.push(Cmd::Save);
+                    }
+                    if said.is_ok() {
+                        out.push(Cmd::Read(deck::FILE.into()));
                     }
                     let said = match said {
                         Err(why) => Said::Failed(format!("Couldn't add it: {why}")),
@@ -285,6 +292,7 @@ impl Reader {
         match bytes.and_then(text::pages) {
             Ok(doc) => {
                 (self.pages, self.outline) = (doc.pages, doc.outline);
+                out.push(Cmd::Read(deck::FILE.into()));
                 if let Some(at) = self.at.take() {
                     return self.go_to_passage(at, out);
                 }
@@ -318,10 +326,17 @@ impl Reader {
                 }
                 Some((on, at, _)) => match self.hit(on, at) {
                     Some(k) => {
+                        self.seeing = None;
                         self.show(k);
                         out.push(Cmd::FocusField(ASK.into()));
                     }
-                    None => self.close(),
+                    None => {
+                        self.close();
+                        self.seeing = self.carded.iter().find(|(page, glyphs)| *page == on && overlaps(*glyphs, (at, at + 1))).copied();
+                        if self.seeing.is_some() {
+                            out.push(Cmd::Read(deck::FILE.into()));
+                        }
+                    }
                 },
                 None => {}
             },
@@ -391,6 +406,7 @@ impl Reader {
             Key::Char('0') => self.zoom_to(1., out),
             Key::Escape if self.selection.is_some() => self.selection = None,
             Key::Escape if self.pointed.is_some() => self.pointed = None,
+            Key::Escape if self.seeing.is_some() => self.seeing = None,
             Key::Char('o') if self.selection.is_none() => self.toggle_outline(out),
             Key::Escape if self.open.is_none() && self.outlining => self.toggle_outline(out),
             Key::Escape => self.close(),
@@ -437,6 +453,7 @@ impl Reader {
 
     fn made(&mut self, making: Making, out: &mut Vec<Cmd>) {
         let cards = thread::cards(&making.reply);
+        out.push(Cmd::Read(deck::FILE.into()));
         match cards.is_empty() {
             false => self.proposed.push(Proposed { page: making.page, glyphs: making.glyphs, cards }),
             true => self.note(making.page, making.glyphs, Said::Failed("The model didn't write a card".into()), out),
@@ -462,6 +479,11 @@ impl Reader {
         if proposed.cards.is_empty() {
             self.proposed.remove(k);
         }
+        let all = taken.len();
+        let taken: Vec<(String, String)> = taken.into_iter().filter(|(front, _)| !self.known(front)).collect();
+        if add && all > 0 && taken.is_empty() {
+            return self.note(page, glyphs, Said::Failed(if all > 1 { "They're in the deck already" } else { "It's in the deck already" }.into()), out);
+        }
         if !add || taken.is_empty() {
             return;
         }
@@ -484,6 +506,10 @@ impl Reader {
             out.push(Cmd::Call { tool: ADD_CARD.into(), input: json!({ "front": front, "back": back, "source": source }) });
         }
         self.note(page, glyphs, Said::Adding { left: left + taken.len(), added }, out);
+    }
+
+    fn known(&self, front: &str) -> bool {
+        self.deck.iter().any(|made| deck::alike(&made.front, front))
     }
 
     fn start(&mut self, out: &mut Vec<Cmd>) {
@@ -710,6 +736,16 @@ fn find(pages: &[Page], wanted: usize, quote: &str) -> Option<(usize, std::ops::
     order.into_iter().find_map(|ix| pages[ix].find(quote).map(|range| (ix, range)))
 }
 
+fn side(body: &str) -> Node {
+    Node::Typst {
+        source: format!(
+            "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
+            body.trim()
+        ),
+        whole: true,
+    }
+}
+
 fn paint(rgb: u32, alpha: u8) -> Paint {
     Paint::Rgba(rgb | alpha as u32)
 }
@@ -933,6 +969,9 @@ impl Reader {
         for (k, card) in self.proposed.iter().enumerate().filter(|(_, card)| card.page == ix) {
             notes.push(self.proposal(k, card));
         }
+        if let Some((_, glyphs)) = self.seeing.filter(|(on, _)| *on == ix) {
+            notes.push(self.seen(ix, glyphs));
+        }
         notes
     }
 
@@ -950,17 +989,52 @@ impl Reader {
         at(Some(bottom + 1.), None, left, wide)
     }
 
+    fn seen(&self, ix: usize, glyphs: (usize, usize)) -> Node {
+        let style = self.beneath(ix, glyphs);
+        let path = self.path.as_deref().unwrap_or_default();
+        let cards: Vec<&deck::Made> =
+            self.deck.iter().filter(|made| made.path == path && made.page == ix + 1 && made.glyphs.is_some_and(|had| overlaps(had, glyphs))).collect();
+        let list = div().gap(10).style(|s| {
+            (s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Scroll));
+        });
+        let list = match cards.is_empty() {
+            true => list.child(text("Its card isn't in the deck any more.").size(size::SMALL).color(Color::Dim)),
+            false => list.children(cards.iter().enumerate().map(|(i, made)| {
+                let card = div().gap(10).child(side(&made.front)).child(div().rule(Color::Border)).child(side(&made.back));
+                match i {
+                    0 => card,
+                    _ => card.rule(Color::Border).pad(0, 10),
+                }
+            })),
+        };
+        let title = if cards.len() > 1 { format!("{} flashcards", cards.len()) } else { "Flashcard".into() };
+        let head = div()
+            .row()
+            .child(text(title).size(size::SMALL).bold().color(Color::Muted))
+            .child(div().grow())
+            .child(text("Esc").size(size::SMALL).bold().mono().color(Color::Dim));
+        div()
+            .gap(10)
+            .pad(14, 10)
+            .round(6)
+            .fill(Color::Surface)
+            .border(Color::Border)
+            .shadow()
+            .child(head)
+            .child(list)
+            .id(format!("seeing:{ix}:{}:{}", glyphs.0, glyphs.1))
+            .style(|s| {
+                (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
+                s.max_height = Some(Length::Rem(28.));
+                s.raised = Some(true);
+            })
+            .into()
+    }
+
     fn proposal(&self, k: usize, proposed: &Proposed) -> Node {
         let style = self.beneath(proposed.page, proposed.glyphs);
         let last = k + 1 == self.proposed.len();
         let many = proposed.cards.len() > 1;
-        let side = |body: &str| Node::Typst {
-            source: format!(
-                "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
-                body.trim()
-            ),
-            whole: true,
-        };
         let choice = |key: Option<&str>, label: &str, press: String, color: Color| {
             div()
                 .row()
@@ -975,13 +1049,22 @@ impl Reader {
         };
         let keyed = |key| last.then_some(key);
         let cards = proposed.cards.iter().enumerate().map(|(i, (front, back))| {
+            let known = self.known(front);
+            let add = match known {
+                true => div().pad(8, 3).child(text("In the deck already").size(size::SMALL).color(Color::Dim)),
+                false => choice(None, "Add", format!("{PROPOSED}add:{k}:{i}"), Color::Accent),
+            };
             let own = div()
                 .row()
                 .gap(4)
                 .style(|s| s.justify = Some(tau_protocol::Justify::End))
                 .child(choice(None, "Discard", format!("{PROPOSED}discard:{k}:{i}"), Color::Muted))
-                .child(choice(None, "Add", format!("{PROPOSED}add:{k}:{i}"), Color::Accent));
+                .child(add);
             let card = div().gap(10).child(side(front)).child(div().rule(Color::Border)).child(side(back));
+            let card = match known && !many {
+                true => card.child(text("In the deck already: adding skips it").size(size::SMALL).color(Color::Dim)),
+                false => card,
+            };
             match many {
                 true => div().gap(6).pad(12, 10).round(6).border(Color::Border).fill(Color::Background).child(card).child(own),
                 false => card,

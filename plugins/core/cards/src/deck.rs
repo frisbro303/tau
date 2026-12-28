@@ -64,6 +64,19 @@ pub struct Deck {
     pub weights: Weights,
 }
 
+/// Whether two fronts ask the same: the same words, or nearly all of them shared.
+pub fn alike(a: &str, b: &str) -> bool {
+    let words = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() > 2).map(str::to_lowercase).collect()
+    };
+    let (a, b) = (words(a), words(b));
+    if a.is_empty() || b.is_empty() {
+        return a == b;
+    }
+    let shared = a.intersection(&b).count() as f64;
+    shared / a.union(&b).count() as f64 >= 0.8
+}
+
 pub fn parse(text: &str) -> Vec<Op> {
     text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
@@ -136,6 +149,14 @@ impl Deck {
 mod tests {
     use super::*;
     use crate::fsrs::DAY;
+
+    #[test]
+    fn fronts_alike_are_those_asking_the_same() {
+        assert!(alike("What is a simplicial complex?", "what is a *simplicial complex*"));
+        assert!(alike("In algorithm analysis, what does amortized time mean?", "In algorithm analysis what does _amortized_ time mean"));
+        assert!(!alike("What is a simplicial complex?", "What is a simplicial map?"));
+        assert!(!alike("What does the nerve theorem state?", "Who proved the nerve theorem?"));
+    }
 
     fn add(id: &str) -> Op {
         Op::Add { id: id.into(), front: "Q".into(), back: "A".into(), source: None, t: 0 }

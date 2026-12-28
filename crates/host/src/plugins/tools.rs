@@ -51,6 +51,7 @@ impl Tool {
         resident.patience = TIMEOUT;
         let stop = resident.store.data().stop.clone();
         let done = AtomicBool::new(false);
+        let mut kept: Vec<String> = vec![];
         let answered = std::thread::scope(|scope| {
             let watcher = scope.spawn(|| {
                 while !done.load(Ordering::SeqCst) {
@@ -64,17 +65,32 @@ impl Tool {
             let now = crate::now();
             let flags = serde_json::to_string(&Flags::default()).unwrap_or_default();
             let call = serde_json::to_string(&Msg::Call { tool: self.own.clone(), input: input.clone() }).unwrap_or_default();
-            let answered = resident.init(&flags, now).and_then(|first| Ok([first, resident.update(&call, now)?]));
+            let shipped = super::SHIPPED.contains(&self.plugin.name.as_str());
+            let answered = resident.init(&flags, now).and_then(|first| {
+                let mut steps = vec![first, resident.update(&call, now)?];
+                for _ in 0..READS {
+                    let asked = steps.iter().flat_map(|step| cmds_of(step)).collect::<Vec<_>>();
+                    let reads: Vec<String> = asked.iter().filter_map(|cmd| if let Cmd::Read(path) = cmd { Some(path.clone()) } else { None }).collect();
+                    if !shipped || reads.is_empty() || asked.iter().any(|cmd| matches!(cmd, Cmd::Answer(_))) {
+                        break;
+                    }
+                    let fresh = steps.len();
+                    for path in reads {
+                        let text = std::fs::read_to_string(tau_config::home(&path)).map_err(|e| e.to_string());
+                        let read = serde_json::to_string(&Msg::Read { path, text }).unwrap_or_default();
+                        steps.push(resident.update(&read, now)?);
+                    }
+                    steps.drain(..fresh).for_each(|step| kept.push(step));
+                }
+                kept.extend(steps);
+                Ok(())
+            });
             done.store(true, Ordering::SeqCst);
             watcher.thread().unpark();
             answered
-        })?;
-        let cmds: Vec<Cmd> = answered
-            .iter()
-            .filter_map(|step| serde_json::from_str::<Value>(step).ok())
-            .flat_map(|step| step["cmds"].as_array().cloned().unwrap_or_default())
-            .filter_map(|cmd| serde_json::from_value(cmd).ok())
-            .collect();
+        });
+        answered?;
+        let cmds: Vec<Cmd> = kept.iter().flat_map(|step| cmds_of(step)).filter(|cmd| !matches!(cmd, Cmd::Read(_))).collect();
         let starts = cmds.iter().filter_map(|cmd| if let Cmd::Start { plugin, props } = cmd { Some((plugin.clone(), props.clone())) } else { None }).collect();
         let wrote = match super::SHIPPED.contains(&self.plugin.name.as_str()) {
             true => cmds.iter().try_for_each(written),
@@ -84,6 +100,14 @@ impl Tool {
         let said = said.unwrap_or_else(|| Err(format!("{} didn't answer", self.plugin.name)));
         Ok((wrote.map_err(|why| format!("couldn't save: {why}")).and(said), starts))
     }
+}
+
+/// How many times a call of one of tau's own plugins may read before it answers.
+const READS: usize = 4;
+
+fn cmds_of(step: &str) -> Vec<Cmd> {
+    let step: Value = serde_json::from_str(step).unwrap_or_default();
+    step["cmds"].as_array().into_iter().flatten().filter_map(|cmd| serde_json::from_value(cmd.clone()).ok()).collect()
 }
 
 /// What a call of one of tau's own plugins writes, written: theirs may, as their sessions may.

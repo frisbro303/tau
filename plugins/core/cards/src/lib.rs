@@ -74,6 +74,7 @@ pub struct Cards {
     failed: Option<String>,
     learnt: Option<Learnt>,
     training: Option<Training>,
+    adding: Option<Value>,
 }
 
 impl App for Cards {
@@ -125,7 +126,14 @@ impl App for Cards {
         self.now = now;
         let mut out = vec![];
         match msg {
-            Msg::Call { tool, input } if tool == "add" => return added(&input, now),
+            Msg::Call { tool, input } if tool == "add" => {
+                self.adding = Some(input);
+                return vec![Cmd::Read(DECK.into())];
+            }
+            Msg::Read { path, text } if path == DECK && self.adding.is_some() => {
+                let ops = text.map(|text| deck::parse(&text)).unwrap_or_default();
+                return added(&self.adding.take().unwrap_or_default(), &ops, now);
+            }
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc * 1000, i64::from(offset) * 60_000, now));
                 self.pick();
@@ -165,10 +173,14 @@ impl App for Cards {
     }
 }
 
-fn added(input: &Value, now: u64) -> Vec<Cmd> {
+fn added(input: &Value, ops: &[Op], now: u64) -> Vec<Cmd> {
     let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else {
         return vec![Cmd::Answer(Err("give both `front` and `back`".into()))];
     };
+    let deck = Deck::replay(ops, &Weights::default(), 0.9, 0);
+    if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
+        return vec![Cmd::Answer(Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim())))];
+    }
     let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
     let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
     let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
