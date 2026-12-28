@@ -918,7 +918,13 @@ impl Reader {
             .making
             .iter()
             .filter(|making| making.page == ix)
-            .filter_map(|making| below(making.glyphs, text(format!("Writing a flashcard{dots}")).size(size::SMALL).color(Color::Muted).into()))
+            .filter_map(|making| {
+                let writing = div()
+                    .row()
+                    .child(text("Writing a flashcard").size(size::SMALL).color(Color::Muted))
+                    .child(div().style(|s| s.width = Some(Length::of(14.))).child(text(dots).size(size::SMALL).color(Color::Muted)));
+                below(making.glyphs, writing.into())
+            })
             .collect();
         if let Some(note) = self.made.as_ref().filter(|note| note.page == ix) {
             let said = match &note.said {
