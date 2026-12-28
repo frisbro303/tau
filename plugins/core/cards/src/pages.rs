@@ -148,7 +148,13 @@ fn bars(n: usize, labels: impl Fn(usize) -> String, stacks: impl Fn(usize) -> Ve
         }
         if k % every == 0 {
             let color: Paint = Color::Muted.into();
-            shapes.push(Shape::Text { x: x + width / 2., y: CHART.1 - 3., text: labels(k), size: 9., color, anchor: Anchor::Middle, font: None, weight: None });
+            let middle = x + width / 2.;
+            let (x, anchor) = match middle {
+                m if m < 16. => (x, Anchor::Start),
+                m if m > CHART.0 - 16. => (x + width, Anchor::End),
+                m => (m, Anchor::Middle),
+            };
+            shapes.push(Shape::Text { x, y: CHART.1 - 3., text: labels(k), size: 9., color, anchor, font: None, weight: None });
         }
     }
     shapes
