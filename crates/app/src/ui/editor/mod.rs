@@ -8,6 +8,7 @@
 //! else). Each line is laid out as it's shown (unchanged
 //! ones come from the text system's cache); only those in view are painted.
 
+mod complete;
 mod editing;
 mod element;
 mod input;
@@ -197,6 +198,9 @@ pub struct Editor {
     sent: u64,
     sending: Option<gpui::Task<()>>,
     problems: Vec<crate::ui::code::Problem>,
+    completing: Option<complete::Completing>,
+    completion_asked: u64,
+    asking_completion: Option<gpui::Task<()>>,
     dictation: dictate::Dictation,
     _intercepting: Subscription,
 }
@@ -244,6 +248,26 @@ impl Editor {
                     cx.stop_propagation();
                     return;
                 }
+                if editor.completing.is_some() {
+                    let done = if is("up") || is("ctrl-p") {
+                        editor.completing.as_mut().map(|c| c.step(-1)).is_some()
+                    } else if is("down") || is("ctrl-n") {
+                        editor.completing.as_mut().map(|c| c.step(1)).is_some()
+                    } else if is("tab") || is("enter") {
+                        editor.accept_completion(cx);
+                        true
+                    } else if is("escape") {
+                        editor.close_completion();
+                        true
+                    } else {
+                        false
+                    };
+                    if done {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 let owners = editor.look.keys.iter().find(|keys| {
                     Keystroke::parse_with_os(keys, os).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key))
                 });
@@ -283,6 +307,9 @@ impl Editor {
             sent: 0,
             sending: None,
             problems: vec![],
+            completing: None,
+            completion_asked: 0,
+            asking_completion: None,
             dictation: Default::default(),
             _intercepting: intercepting,
         };
@@ -359,6 +386,9 @@ impl Editor {
     }
 
     fn act(&mut self, act: Act, cx: &mut Context<Self>) {
+        if act != Act::Backspace {
+            self.close_completion();
+        }
         let at = self.cursor();
         match act {
             Act::Backspace => match editing::backspace(&self.text, &self.selected).filter(|_| self.look.code) {
@@ -428,6 +458,9 @@ impl Editor {
             }
             Act::Undo => self.travel(true, cx),
             Act::Redo => self.travel(false, cx),
+        }
+        if act == Act::Backspace && self.look.code {
+            self.complete_after(cx);
         }
     }
 
@@ -640,6 +673,7 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_completion();
         window.focus(&self.focus, cx);
         let Some(origin) = self.laid.as_ref().map(|laid| laid.origin) else { return };
         let at = self.index_at(event.position - origin);
@@ -792,6 +826,9 @@ fn difference<'a>(was: &str, now: &'a str) -> (usize, usize, &'a str) {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_server(cx);
+        if self.completing.as_ref().is_some_and(|c| c.start > self.cursor() || complete::word_start(&self.text, self.cursor()) != c.start) {
+            self.close_completion();
+        }
         let id = self.hover_id(cx);
         let said = self.problem_here().map(|problem| (problem.error, problem.message.clone()));
         let theme = theme(cx);
@@ -819,6 +856,7 @@ impl Render for Editor {
             })
             .child(div().id("editor").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(EditorElement { editor: cx.entity() }))
             .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
+            .children(self.completion_list(cx))
             .children(self.dictation.status.clone().map(|status| {
                 let level = self.dictation.level().map(|l| "●".repeat(1 + ((l * 60.0).sqrt() * 2.0).min(4.0) as usize));
                 let shown = match level {

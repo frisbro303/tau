@@ -62,6 +62,10 @@ pub(super) fn start(language: &'static Language, root: &Path) -> Result<Arc<Serv
         "textDocument": {
             "hover": { "contentFormat": ["markdown", "plaintext"] },
             "definition": { "linkSupport": true },
+            "completion": {
+                "completionItem": { "snippetSupport": false, "documentationFormat": ["plaintext"], "labelDetailsSupport": true },
+                "contextSupport": true,
+            },
             "publishDiagnostics": { "relatedInformation": false },
             "synchronization": { "didSave": false },
         },

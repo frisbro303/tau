@@ -137,6 +137,50 @@ pub fn definition(path: &Path, line: usize, character: usize) -> Result<Option<(
     Ok(path_of(uri).map(|file| (file, at("line"), at("character"))))
 }
 
+/// What could be typed at a place, as its language server says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Completion {
+    pub label: String,
+    /// What accepting it puts in, from `from` (if the server says where it starts) to the cursor.
+    pub insert: String,
+    pub from: Option<(usize, usize)>,
+    pub detail: String,
+    /// What's typed is matched against.
+    pub filter: String,
+}
+
+/// What could be typed at `line` (from 0) and `character` (UTF-16 units) in `path`, its text
+/// `text` now: the server's order, at most a few hundred.
+pub fn complete(path: &Path, text: &str, line: usize, character: usize) -> Result<Vec<Completion>, String> {
+    let path = resolve(path);
+    let language = language_of(&path).ok_or("no language server for this kind of file")?;
+    edit(&path, text)?;
+    let server = server(language, &path)?;
+    let params = json!({ "textDocument": { "uri": uri(&path) }, "position": { "line": line, "character": character }, "context": { "triggerKind": 1 } });
+    let found = server.ask("textDocument/completion", params)?;
+    let items = match &found {
+        Value::Array(items) => items.clone(),
+        Value::Object(list) => list.get("items").and_then(Value::as_array).cloned().unwrap_or_default(),
+        _ => vec![],
+    };
+    let mut items: Vec<(String, Completion)> = items
+        .iter()
+        .map(|item| {
+            let label = item["label"].as_str().unwrap_or_default().to_string();
+            let edit = &item["textEdit"];
+            let insert = edit["newText"].as_str().or(item["insertText"].as_str()).unwrap_or(&label).to_string();
+            let range = if edit["range"].is_object() { &edit["range"] } else { &edit["replace"] };
+            let from = range["start"]["line"].as_u64().map(|line| (line as usize, range["start"]["character"].as_u64().unwrap_or(0) as usize));
+            let detail = item["labelDetails"]["detail"].as_str().or(item["detail"].as_str()).unwrap_or_default().to_string();
+            let filter = item["filterText"].as_str().unwrap_or(&label).to_string();
+            let sort = item["sortText"].as_str().unwrap_or(&label).to_string();
+            (sort, Completion { label, insert, from, detail, filter })
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(items.into_iter().map(|(_, item)| item).take(400).collect())
+}
+
 fn heard_diagnostics(params: &Value) {
     let Some(path) = params["uri"].as_str().and_then(path_of) else { return };
     let at = |position: &Value| (position["line"].as_u64().unwrap_or(0) as usize, position["character"].as_u64().unwrap_or(0) as usize);

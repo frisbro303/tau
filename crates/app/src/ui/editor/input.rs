@@ -28,7 +28,15 @@ impl EntityInputHandler for Editor {
         let range = range.map(|r| crate::ui::from_utf16(&self.text, r.start)..crate::ui::from_utf16(&self.text, r.end));
         match range.or(self.marked.clone()) {
             Some(range) => self.replace(range, text, false, cx),
-            None => self.type_in(text, cx),
+            None => {
+                self.type_in(text, cx);
+                let mut chars = text.chars();
+                if let (Some(_), None, true) = (chars.next(), chars.next(), self.look.code) {
+                    self.complete_after(cx);
+                } else {
+                    self.close_completion();
+                }
+            }
         }
     }
 
