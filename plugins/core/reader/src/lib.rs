@@ -827,6 +827,7 @@ impl Reader {
             .child(chip("3", "Flashcard", FLASHCARD));
         Some(
             div()
+                .id(format!("hint:{ix}:{from}:{to}"))
                 .row()
                 .child(bar)
                 .style(|s| {
@@ -944,6 +945,7 @@ impl Reader {
             .shadow()
             .child(list)
             .child(choices)
+            .id(format!("proposed:{}:{}:{}", proposed.page, proposed.glyphs.0, proposed.glyphs.1))
             .style(|s| {
                 (s.position, s.inset, s.width) = (style.position, style.inset, style.width);
                 s.max_height = Some(Length::Rem(28.));
@@ -984,6 +986,7 @@ impl Reader {
         });
         let asked = !thread.turns.is_empty();
         let card = div()
+            .id(format!("card:{}:{}", thread.agent, self.opened))
             .gap(4)
             .pad(12, 6)
             .round(6)

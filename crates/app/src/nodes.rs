@@ -110,7 +110,7 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
     let raised = node.style.raised == Some(true);
     let drawn = draw_box(host, node, place, width, theme, window, cx);
     match raised {
-        true => gpui::deferred(Kept { child: drawn }).with_priority(1).into_any_element(),
+        true => gpui::deferred(Kept { child: drawn, id: node.id.clone().map(|id| format!("{}:{id}", place.at)) }).with_priority(1).into_any_element(),
         false => drawn,
     }
 }
@@ -118,6 +118,9 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
 thread_local! {
     /// Where the blocks shown are seen, as last drawn: what's raised over them is kept inside it.
     static SEEN: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
+    /// How far each raised box with an id was moved up, and how tall it was then: kept, so it
+    /// stays put as it's scrolled, till it grows past the view.
+    static MOVED: std::cell::RefCell<std::collections::HashMap<String, (gpui::Pixels, gpui::Pixels)>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Where the blocks shown are seen, for what's raised over them.
@@ -126,9 +129,11 @@ pub fn seen(bounds: gpui::Bounds<gpui::Pixels>) {
 }
 
 /// What's raised, moved up as far as it takes to be seen whole (over what's above it, if need
-/// be) rather than run off the bottom of the view.
+/// be) rather than run off the bottom of the view: once, where it has an id, and again only if
+/// it grows past the view.
 struct Kept {
     child: AnyElement,
+    id: Option<String>,
 }
 
 impl gpui::Element for Kept {
@@ -163,11 +168,30 @@ impl gpui::Element for Kept {
         cx: &mut gpui::App,
     ) {
         let margin = crate::zoom::px(8.);
-        let shift = SEEN.with(|seen| seen.get()).map_or(gpui::px(0.), |seen| {
-            let over = bounds.bottom() - (seen.bottom() - margin);
-            let room = bounds.top() - (seen.top() + margin);
-            over.min(room).max(gpui::px(0.))
-        });
+        let fitted = || {
+            SEEN.with(|seen| seen.get()).map_or(gpui::px(0.), |seen| {
+                let over = bounds.bottom() - (seen.bottom() - margin);
+                let room = bounds.top() - (seen.top() + margin);
+                over.min(room).max(gpui::px(0.))
+            })
+        };
+        let shift = match &self.id {
+            None => fitted(),
+            Some(id) => MOVED.with(|moved| {
+                let mut moved = moved.borrow_mut();
+                let tall = bounds.size.height;
+                let shift = match moved.get(id) {
+                    Some((shift, was)) if *was >= tall - gpui::px(1.) => *shift,
+                    Some((shift, _)) => fitted().max(*shift),
+                    None => fitted(),
+                };
+                if moved.len() > 256 {
+                    moved.clear();
+                }
+                moved.insert(id.clone(), (shift, tall));
+                shift
+            }),
+        };
         window.with_element_offset(gpui::point(gpui::px(0.), -shift), |window| {
             self.child.prepaint(window, cx);
         });

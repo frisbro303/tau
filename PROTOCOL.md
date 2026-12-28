@@ -109,7 +109,7 @@ div().row().gap(8).pad(12, 8).fill(Color::Surface).round(6).press("open")
   `inset`), `overflow_x`/`overflow_y` (`Hidden`, or `Scroll`: it scrolls, and keeps where it is
   by its `id`; or `Bottom`, down only: it scrolls, shown first at its end, and kept there as
   it grows while it's there);
-  `raised` (drawn over all else, what comes after it too: a card over the next block; in the blocks, moved up to be seen whole rather than run off the bottom of the view);
+  `raised` (drawn over all else, what comes after it too: a card over the next block; in the blocks, moved up to be seen whole rather than run off the bottom of the view: with an `id`, once, as it first shows, and again only if it grows past the view);
 - look: `background` (a paint, or `Linear { angle, from, to }`), `border` (widths per side,
   colour, `dashed`), `radius` (corners, in rems), `shadows`, `opacity`, `cursor`;
 - text, inherited by what's in it: `color`, `size`, `weight`, `italic`, `font` (`Ui`, `Mono`,
