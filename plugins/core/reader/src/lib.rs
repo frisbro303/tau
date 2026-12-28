@@ -9,7 +9,7 @@ use tau_protocol::{
 };
 use tau_sdk::App;
 
-use text::Page;
+use text::{Entry, Page};
 use thread::{Thread, Turn};
 
 const KEYS: &str = "reader";
@@ -34,6 +34,8 @@ const ACCENT: u32 = 0xc2410c00;
 const NOTE: u32 = 0xca8a0400;
 const BLUE: u32 = 0x2563eb00;
 const CARDED: u32 = 0x16a34a00;
+const ENTRY: &str = "entry:";
+const OUTLINE: &str = "outline";
 
 struct Making {
     agent: AgentId,
@@ -85,6 +87,8 @@ struct Note {
 pub struct Reader {
     path: Option<String>,
     pages: Vec<Page>,
+    outline: Vec<Entry>,
+    outlining: bool,
     loading: bool,
     failed: Option<String>,
     dragging: Option<(usize, usize, usize)>,
@@ -136,6 +140,7 @@ impl App for Reader {
             agents: saved["agents"].as_u64().unwrap_or(0) as AgentId,
             highlights: serde_json::from_value(saved["highlights"].clone()).unwrap_or_default(),
             carded: serde_json::from_value(saved["carded"].clone()).unwrap_or_default(),
+            outlining: saved["outline"].as_bool().unwrap_or(false),
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
             at: at_of(&flags.props),
             ..Reader::default()
@@ -223,7 +228,7 @@ impl App for Reader {
     fn save(&self) -> Option<String> {
         let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
         self.path.as_ref().map(|path| {
-            json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "carded": self.carded, "zoom": self.zoom })
+            json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "carded": self.carded, "zoom": self.zoom, "outline": self.outlining })
                 .to_string()
         })
     }
@@ -279,8 +284,8 @@ impl Reader {
         self.peeks.borrow_mut().clear();
         let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string()));
         match bytes.and_then(text::pages) {
-            Ok(pages) => {
-                self.pages = pages;
+            Ok(doc) => {
+                (self.pages, self.outline) = (doc.pages, doc.outline);
                 if let Some(at) = self.at.take() {
                     return self.go_to_passage(at, out);
                 }
@@ -345,7 +350,12 @@ impl Reader {
             HIGHLIGHT => return self.highlight(out),
             FLASHCARD => return self.flashcard(out),
             ASK => return self.start(out),
+            OUTLINE => return self.toggle_outline(out),
             _ => {}
+        }
+        if let Some(entry) = press.strip_prefix(ENTRY).and_then(|i| i.parse::<usize>().ok()).and_then(|i| self.outline.get(i)) {
+            out.extend([Cmd::Reveal { block: block(entry.page), at: entry.at }, Cmd::FocusField(KEYS.into())]);
+            return;
         }
         if let Some(k) = press.strip_prefix(THREAD).and_then(|k| k.parse().ok()) {
             if self.open == Some(k) {
@@ -385,6 +395,8 @@ impl Reader {
             Key::Char('0') => self.zoom_to(1., out),
             Key::Escape if self.selection.is_some() => self.selection = None,
             Key::Escape if self.pointed.is_some() => self.pointed = None,
+            Key::Char('o') if self.selection.is_none() => self.toggle_outline(out),
+            Key::Escape if self.open.is_none() && self.outlining => self.toggle_outline(out),
             Key::Escape => self.close(),
             key => {
                 if let Some(scroll) = scrolled(&key) {
@@ -392,6 +404,11 @@ impl Reader {
                 }
             }
         }
+    }
+
+    fn toggle_outline(&mut self, out: &mut Vec<Cmd>) {
+        self.outlining = !self.outlining && !self.outline.is_empty();
+        out.extend([Cmd::Save, Cmd::FocusField(KEYS.into())]);
     }
 
     fn highlight(&mut self, out: &mut Vec<Cmd>) {
@@ -720,7 +737,56 @@ impl Reader {
         };
         let blocks = Node::Blocks { empty: Some(Box::new(empty)) };
         let pages = div().grow().on_keys(KEYS).on_pan(PAN).child(blocks);
-        div().grow().child(pages).into()
+        let mut layout = div().grow().row();
+        if self.outlining && !self.outline.is_empty() {
+            layout = layout.child(self.contents());
+        }
+        layout.child(pages).into()
+    }
+
+    fn current(&self) -> Option<usize> {
+        let (block_at, at) = self.place?;
+        self.outline.iter().rposition(|entry| (block(entry.page), entry.at) <= (block_at, at + 0.02))
+    }
+
+    fn contents(&self) -> Node {
+        let current = self.current();
+        let entries = self.outline.iter().enumerate().map(|(i, entry)| {
+            let here = current == Some(i);
+            let title = text(entry.title.clone()).size(size::SMALL).color(if here { Color::Foreground } else { Color::Muted });
+            let title = if here || entry.depth == 0 { title.bold() } else { title };
+            div()
+                .row()
+                .gap(8)
+                .pad(8, 3)
+                .round(4)
+                .press(format!("{ENTRY}{i}"))
+                .hover(Color::Background)
+                .fill(here.then_some(Color::Background))
+                .style(|s| s.margin.left = Some(Length::of(12. * entry.depth.min(4) as f32)))
+                .child(div().grow().child(title))
+                .child(text((entry.page + 1).to_string()).size(size::SMALL).color(Color::Dim))
+        });
+        let list = div().gap(1).pad(6, 8).children(entries).style(|s| {
+            (s.grow, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Scroll));
+        });
+        div()
+            .fill(Color::Surface)
+            .style(|s| {
+                (s.width, s.shrink) = (Some(Length::of(260.)), Some(0.));
+                s.border =
+                    Some(tau_protocol::Border { width: Sides { right: Some(Length::Px(1.)), ..Sides::default() }, color: Color::Border.into(), dashed: false });
+            })
+            .child(
+                div()
+                    .row()
+                    .pad(14, 10)
+                    .child(text("Contents").size(size::SMALL).bold().color(Color::Muted))
+                    .child(div().grow())
+                    .child(text("O").size(size::SMALL).mono().bold().color(Color::Dim)),
+            )
+            .child(list)
+            .into()
     }
 
     fn page(&self, ix: usize) -> Node {
