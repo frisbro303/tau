@@ -295,6 +295,15 @@ fn escaped(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
+fn mended(peek: &str) -> String {
+    let Some((head, body)) = peek.split_once('\n') else { return peek.to_string() };
+    let Some((before, rest)) = head.split_once(", margin: (top: ") else { return peek.to_string() };
+    let Some((top, after)) = rest.split_once(", rest: 0pt)") else { return peek.to_string() };
+    let Some((image, lit)) = body.split_once('\n') else { return peek.to_string() };
+    let image = image.strip_prefix('#').unwrap_or(image);
+    format!("{before}, margin: 0pt{after}\n#place(top + left, dy: {top}, box(width: 100%, height: 4000pt)[\n#place(top + left, {image})\n{lit}])")
+}
+
 fn source_link(source: &Source) -> Node {
     let name = source.path.rsplit('/').next().unwrap_or(&source.path);
     let whole = format!(
@@ -302,7 +311,8 @@ fn source_link(source: &Source) -> Node {
         escaped(&source.path),
         source.page.max(1)
     );
-    let peek = format!("{}{}", PEEK.escape_unicode(), escaped(source.peek.as_deref().unwrap_or(&whole)));
+    let peek = source.peek.as_deref().map(mended);
+    let peek = format!("{}{}", PEEK.escape_unicode(), escaped(peek.as_deref().unwrap_or(&whole)));
     let shown = format!("{}, p. {}", name, source.page).replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]").replace('#', "\\#");
     let source = format!(
         "#set page(margin: 0pt)\n#set text(size: 0.85em, fill: tau-theme.muted, top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\nFrom #link(\"tau-press:source{peek}\")[_{shown}_]"
@@ -429,3 +439,14 @@ impl Cards {
 }
 
 tau_sdk::app!(Cards);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_peek_cropped_by_a_negative_margin_is_mended_to_a_clip() {
+        let old = "#set page(width: 560pt, height: 132.4pt, margin: (top: -426.5pt, rest: 0pt), fill: white)\n#image(\"/a.pdf\", page: 4, width: 100%)\n#place(top + left, dx: 1pt, dy: 2pt, rect())\n";
+        let new = "#set page(width: 560pt, height: 132.4pt, margin: 0pt, fill: white)\n#place(top + left, dy: -426.5pt, box(width: 100%, height: 4000pt)[\n#place(top + left, image(\"/a.pdf\", page: 4, width: 100%))\n#place(top + left, dx: 1pt, dy: 2pt, rect())\n])";
+        assert_eq!(super::mended(old), new);
+        assert_eq!(super::mended(new), new);
+    }
+}

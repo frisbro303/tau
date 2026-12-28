@@ -152,9 +152,10 @@ pub fn peek(path: &str, page: usize, width: f32, height: f32, marks: &[(f32, f32
         })
         .collect();
     format!(
-        "#set page(width: {PEEK_WIDTH}pt, height: {:.1}pt, margin: (top: {:.1}pt, rest: 0pt), fill: white)\n#image(\"{}\", page: {page}, width: 100%)\n{lit}",
+        "#set page(width: {PEEK_WIDTH}pt, height: {:.1}pt, margin: 0pt, fill: white)\n#place(top + left, dy: {:.1}pt, box(width: 100%, height: {:.1}pt)[\n#place(top + left, image(\"{}\", page: {page}, width: 100%))\n{lit}])",
         band * k,
         -from * k,
+        height * k,
         escaped(path)
     )
 }
