@@ -34,7 +34,6 @@ pub struct Settings {
     pub zoom: Option<f32>,
     pub providers: Vec<Provider>,
     pub remote: Option<Remote>,
-    pub dictation: Dictation,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -53,24 +52,12 @@ pub struct Remote {
     pub forward: Vec<Value>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Dictation {
-    pub model: Option<String>,
-    pub key: Option<String>,
-    pub verbatim_key: Option<String>,
-    pub language: Option<String>,
-    pub whisper: Option<String>,
-    pub whisper_url: Option<String>,
-}
-
 pub fn settings() -> Settings {
     let raw = raw();
     Settings {
         zoom: raw.get("zoom").and_then(Value::as_f64).map(|zoom| zoom as f32),
         providers: raw.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(read).collect(),
         remote: raw.get("remote").and_then(read::<Remote>).filter(|remote| !remote.ssh.trim().is_empty()),
-        dictation: raw.get("dictation").and_then(read).unwrap_or_default(),
     }
 }
 
@@ -101,10 +88,9 @@ mod tests {
 
     #[test]
     fn a_bad_section_leaves_the_others() {
-        let raw: Value = serde_json::json!({ "providers": [{ "name": "box", "url": "http://x" }, { "url": 3 }], "dictation": { "key": "ctrl-space" } });
+        let raw: Value = serde_json::json!({ "providers": [{ "name": "box", "url": "http://x" }, { "url": 3 }] });
         let providers: Vec<Provider> = raw["providers"].as_array().unwrap().iter().filter_map(read).collect();
         assert_eq!(providers.len(), 1);
-        assert_eq!(read::<Dictation>(&raw["dictation"]).unwrap().key.as_deref(), Some("ctrl-space"));
         assert!(read::<Remote>(&serde_json::json!({ "forward": [8080, "8178"] })).is_some_and(|remote| remote.ssh.is_empty()));
     }
 

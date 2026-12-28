@@ -11,5 +11,3 @@ tau-agent.workspace = true
 tau-config.workspace = true
 ureq.workspace = true
 
-cpal = "0.18"
-whisper-rs = { version = "0.16", features = ["metal"] }

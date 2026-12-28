@@ -27,7 +27,6 @@ use gpui::{
 use tau_protocol::{Color, Mark};
 
 use crate::theme::theme;
-use crate::ui::dictate::{self, Dictated};
 
 use element::EditorElement;
 use layout::*;
@@ -206,7 +205,6 @@ pub struct Editor {
     ghost: Option<(usize, String)>,
     ghost_asked: u64,
     ghost_task: Option<gpui::Task<()>>,
-    dictation: dictate::Dictation,
     _intercepting: Subscription,
 }
 
@@ -243,16 +241,6 @@ impl Editor {
                 let is = |keys: &str| {
                     Keystroke::parse_with_os(keys, os).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key))
                 };
-                let (listen, verbatim) = dictate::keys();
-                if is(&listen) || is(&verbatim) {
-                    editor.listen_pressed(is(&verbatim) && !is(&listen), cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if is("escape") && editor.cancel_listening(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
                 if editor.completing.is_some() {
                     let done = if is("up") || is("ctrl-p") {
                         editor.completing.as_mut().map(|c| c.step(-1)).is_some()
@@ -330,7 +318,6 @@ impl Editor {
             ghost: None,
             ghost_asked: 0,
             ghost_task: None,
-            dictation: Default::default(),
             _intercepting: intercepting,
         };
         editor.set_look(look, cx);
@@ -869,8 +856,6 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_key_up(cx.listener(|editor, event, _, cx| editor.listen_key_up(event, cx)))
-            .on_modifiers_changed(cx.listener(|editor, event, _, cx| editor.listen_modifiers(event, cx)))
             .on_hover(move |hovered, window, cx| {
                 if !hovered {
                     crate::hover::over(id, None, window, cx);
@@ -879,26 +864,6 @@ impl Render for Editor {
             .child(div().id("editor").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(EditorElement { editor: cx.entity() }))
             .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
             .children(self.completion_list(cx))
-            .children(self.dictation.status.clone().map(|status| {
-                let level = self.dictation.level().map(|l| "●".repeat(1 + ((l * 60.0).sqrt() * 2.0).min(4.0) as usize));
-                let shown = match level {
-                    Some(level) => format!("{level} {status}"),
-                    None => status,
-                };
-                div()
-                    .absolute()
-                    .bottom(px(8.))
-                    .left(px(16.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .bg(theme.surface)
-                    .shadow_md()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(crate::zoom::px(13.))
-                    .text_color(theme.muted_foreground)
-                    .child(shown)
-            }))
             .children(said.map(|(error, message)| {
                 let shown: String = message.lines().take(6).collect::<Vec<_>>().join("\n");
                 div()
@@ -919,40 +884,5 @@ impl Render for Editor {
                     .text_color(theme.foreground)
                     .child(shown)
             }))
-    }
-}
-
-impl Dictated for Editor {
-    fn dictation(&self) -> &dictate::Dictation {
-        &self.dictation
-    }
-
-    fn dictation_mut(&mut self) -> &mut dictate::Dictation {
-        &mut self.dictation
-    }
-
-    fn dictated(&self) -> &str {
-        &self.text
-    }
-
-    fn collapse(&mut self) -> usize {
-        let at = self.cursor().min(self.text.len());
-        (self.selected, self.reversed) = (at..at, false);
-        at
-    }
-
-    fn show(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
-        self.text.replace_range(range.clone(), text);
-        self.shift_marks(range.start, range.end, text.len());
-        let end = range.start + text.len();
-        (self.selected, self.reversed, self.goal, self.reveal) = (end..end, false, None, true);
-        cx.notify();
-    }
-
-    fn keep(&mut self, was: String, now: String, at: usize, cx: &mut Context<Self>) {
-        let (from, to, text) = difference(&was, &now);
-        self.replace(from..to, text, false, cx);
-        let at = self.boundary(at.min(self.text.len()));
-        self.move_to(at, cx);
     }
 }

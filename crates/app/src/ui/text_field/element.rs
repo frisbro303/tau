@@ -85,12 +85,7 @@ pub(super) fn shown(field: &TextField, window: &Window, cx: &App) -> (SharedStri
     let style = window.text_style();
     let (shown, color) = if field.text.is_empty() { (field.placeholder.clone(), theme(cx).muted_foreground) } else { (field.text.clone().into(), style.color) };
     let run = TextRun { len: shown.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
-    let heard = field.dictation.heard();
-    let (marked, marked_color) = match (field.marked.clone(), heard) {
-        (Some(marked), _) => (Some(marked), color),
-        (None, Some(heard)) if heard.end <= field.text.len() => (Some(heard), theme(cx).muted_foreground),
-        _ => (None, color),
-    };
+    let (marked, marked_color) = (field.marked.clone(), color);
     let runs = match marked.as_ref().filter(|_| !field.text.is_empty()) {
         Some(marked) => [
             TextRun { len: marked.start, ..run.clone() },

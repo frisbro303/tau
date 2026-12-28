@@ -1,7 +1,6 @@
 //! Shared widgets.
 
 pub mod code;
-pub mod dictate;
 pub mod editor;
 pub mod scrollbar;
 pub mod text_field;
