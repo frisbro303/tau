@@ -22,10 +22,15 @@ one card that keeps what matters in it, for spaced repetition.
 
 Reply with the card only: its front, then a line with only `---`, then its back.
 
+- Cards are for what's worth knowing by heart: definitions, statements (theorems, lemmas, propositions, formulas), \
+named results and what a notation means. Not the paper's narrative, its examples or its asides: if the passage holds \
+none of that, card the definition or statement it rests on.
 - The front asks one thing and one thing only: a single question with a single answer, never two joined by \"and\", \
-never \"what is it and why\". Answerable without the PDF at hand: a definition, a result, why a step works, what a symbol means.
+never \"what is it and why\". Answerable without the PDF at hand: \"What is a simplicial complex?\", \"What does \
+the nerve theorem state?\", \"What does $Omega_i$ denote?\"
+- A statement's back gives it whole and exactly, with its hypotheses; a definition's back gives the definition.
 - If there's more than one thing to ask, that's more than one card.
-- The back answers it briefly: a phrase, a formula, a sentence or two.
+- The back is no longer than that needs: a phrase, a formula, the statement itself.
 - Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.
 
 One card is usual. Only if the passage holds a few separate things worth remembering, write up to three, one after \

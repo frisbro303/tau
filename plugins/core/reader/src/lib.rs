@@ -47,7 +47,6 @@ struct Making {
 enum Removed {
     Thread(usize, Thread),
     Highlight(usize, (usize, (usize, usize))),
-    Carded(usize, (usize, (usize, usize))),
 }
 
 /// Where it's to open: a passage, by its glyphs if they're known, or else by its words.
@@ -332,9 +331,6 @@ impl Reader {
                 } else if let Some(k) = self.highlights.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
                     self.removed.push(Removed::Highlight(k, self.highlights.remove(k)));
                     out.push(Cmd::Save);
-                } else if let Some(k) = self.carded.iter().position(|(on, glyphs)| *on == page && overlaps(*glyphs, (glyph, glyph + 1))) {
-                    self.removed.push(Removed::Carded(k, self.carded.remove(k)));
-                    out.push(Cmd::Save);
                 }
             }
             _ => {}
@@ -566,7 +562,6 @@ impl Reader {
                 out.push(Cmd::Reveal { block: block(page), at: y / on.height.max(1.) });
             }
             Removed::Highlight(k, mark) => self.highlights.insert(k.min(self.highlights.len()), mark),
-            Removed::Carded(k, mark) => self.carded.insert(k.min(self.carded.len()), mark),
         }
         out.push(Cmd::Save);
     }
