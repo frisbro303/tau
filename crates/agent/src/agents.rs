@@ -146,6 +146,16 @@ impl Agents {
             Command::Clear if idle => lock(&hosted.agent).clear(),
             Command::Clear => return Some(busy()),
             Command::Jobs => return Some(Heard::Jobs(hosted.jobs_of.list())),
+            Command::ListJobs => return Some(Heard::JobList(hosted.jobs_of.shown())),
+            Command::KillJob(job) => {
+                hosted.jobs_of.act("kill", Some(job)).ok();
+                return Some(Heard::JobList(hosted.jobs_of.shown()));
+            }
+            Command::JobOutput(job) => {
+                let text = hosted.jobs_of.act("output", Some(job)).unwrap_or_else(|why| why);
+                let text = text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string());
+                return Some(Heard::JobOutput { id: job, text });
+            }
             Command::KillJobs => {
                 hosted.jobs_of.kill();
                 hosted.jobs = hosted.jobs_of.running();

@@ -27,9 +27,54 @@ impl Chat {
             .rule(if self.working { Color::Accent } else { Color::Border })
             .children(self.asked())
             .children(self.waiting())
+            .children(self.jobs_panel())
             .children(self.completion_list())
             .child(Node::Field { id: PROMPT.into(), placeholder: placeholder.into() });
         div().grow().child(Node::Blocks { empty: Some(Box::new(empty)) }).child(footer).into()
+    }
+
+    pub(super) fn jobs_panel(&self) -> Option<Div> {
+        let list = self.job_list.as_ref()?;
+        let button = |label: &str, press: String, color: Color| div().child(text(label)).press(press).pad(8, 0).round(3).color(color).hover(Color::User);
+        let running = list.iter().filter(|job| job.ended.is_none()).count();
+        let head = div()
+            .row()
+            .gap(12)
+            .center()
+            .child(text("Background jobs").bold().color(Color::Muted))
+            .child(div().grow())
+            .children((running > 1).then(|| button("kill all", "jobs-kill-all".into(), Color::Danger)))
+            .child(button("×", "jobs-close".into(), Color::Dim));
+        let rows = list.iter().rev().map(|job| {
+            let command = job.command.lines().next().unwrap_or_default().to_string();
+            let state: Node = match &job.ended {
+                None => div().row().child(text("running ").color(Color::Accent)).child(Node::Clock { since: self.now.saturating_sub(job.secs * 1000) }).into(),
+                Some(ended) => text(ended.clone()).color(Color::Dim).into(),
+            };
+            let shown = self.job_output.as_ref().is_some_and(|(id, _)| *id == job.id);
+            let row = div()
+                .row()
+                .gap(12)
+                .center()
+                .child(text(job.id.to_string()).mono().color(Color::Dim).width(20))
+                .child(div().width(110).child(state))
+                .child(text(command).mono().color(Color::Foreground).grow().style(|s| s.min_width = Some(tau_protocol::Length::of(0.))))
+                .child(button(if shown { "hide output" } else { "output" }, format!("job-output:{}", job.id), Color::Accent))
+                .children(job.ended.is_none().then(|| button("kill", format!("job-kill:{}", job.id), Color::Danger)));
+            let output = self.job_output.as_ref().filter(|(id, _)| *id == job.id).map(|(_, said)| {
+                let said = if said.trim().is_empty() { "(no output yet)".to_string() } else { said.clone() };
+                div()
+                    .pad(10, 6)
+                    .round(4)
+                    .fill(Color::Background)
+                    .child(text(said).mono().color(Color::Muted))
+                    .style(|s| (s.max_height, s.overflow_y) = (Some(tau_protocol::Length::Rem(14.)), Some(tau_protocol::Overflow::Bottom)))
+                    .id(format!("job-output:{}", job.id))
+            });
+            div().gap(6).child(row).children(output)
+        });
+        let empty = list.is_empty().then(|| text("No background jobs in this session.").color(Color::Dim));
+        Some(div().gap(8).size(size::SMALL).child(head).children(empty).children(rows))
     }
 
     pub(super) fn completion_list(&self) -> Option<Div> {
@@ -113,7 +158,10 @@ impl Chat {
     }
 
     pub(super) fn status(&self) -> Node {
-        let jobs = (self.jobs > 0).then(|| text(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" })).color(Color::Accent).into());
+        let jobs = (self.jobs > 0).then(|| {
+            let said = text(format!("{} job{} running", self.jobs, if self.jobs == 1 { "" } else { "s" })).color(Color::Accent);
+            div().child(said).press("do:jobs").pad(4, 0).round(3).hover(Color::User).into()
+        });
         let status: Option<Node> = match (self.working, self.usage) {
             (true, _) if self.stopping.is_some() => Some(text("stopping…").into()),
             (true, _) if self.thinking => Some(div().row().child(text("thinking… ")).child(Node::Clock { since: self.turn_started }).into()),

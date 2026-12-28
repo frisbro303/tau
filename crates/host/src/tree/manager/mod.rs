@@ -224,6 +224,10 @@ impl Manager {
             self.show(&id);
         } else if let Some(ix) = what.strip_prefix("pick:").and_then(|ix| ix.parse().ok()) {
             self.take(ix, out);
+        } else if let Some(action) = what.strip_prefix("do:")
+            && let Some(id) = self.order.first()
+        {
+            out.push(Cmd::Send { to: To::Child(id.clone()), body: Message::Do(action.into()) });
         }
     }
 

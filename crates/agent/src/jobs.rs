@@ -150,6 +150,14 @@ impl Jobs {
         }
     }
 
+    /// Each, as a list shows it.
+    pub fn shown(&self) -> Vec<tau_protocol::JobShown> {
+        self.all()
+            .into_iter()
+            .map(|job| tau_protocol::JobShown { id: job.id, command: job.command.clone(), ended: job.ended.clone(), secs: job.started.elapsed().as_secs() })
+            .collect()
+    }
+
     /// A line each.
     pub fn list(&self) -> String {
         let jobs = self.all();

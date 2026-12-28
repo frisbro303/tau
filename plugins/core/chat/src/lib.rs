@@ -31,13 +31,17 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use tau_protocol::{Agent, Cmd, Command, Entry, Flags, Grant, Heard, Key, MAIN, Manifest, Message, Model, Msg, Presence, Scroll, Setup, Shown, View, When};
+use tau_protocol::{
+    Agent, Cmd, Command, Entry, Flags, Grant, Heard, JobShown, Key, MAIN, Manifest, Message, Model, Msg, Presence, Scroll, Setup, Shown, View, When,
+};
 
 use tau_sdk::App;
 
 use items::{Item, Tool};
 
 /// The prompt's field.
+const JOBS: &str = "jobs";
+const JOBS_EVERY: u64 = 1500;
 const PROMPT: &str = "prompt";
 
 const SHELL: &str = "shell-";
@@ -104,6 +108,12 @@ pub struct Chat {
     turn_started: u64,
     #[serde(skip)]
     jobs: usize,
+    /// The jobs panel, while it's open: its jobs as last told.
+    #[serde(skip)]
+    job_list: Option<Vec<JobShown>>,
+    /// The job whose output the panel shows, and the end of it.
+    #[serde(skip)]
+    job_output: Option<(u64, String)>,
     #[serde(skip)]
     typed: String,
     #[serde(skip)]
@@ -213,6 +223,8 @@ impl Chat {
                 self.typed = text;
             }
             Msg::Key { key, .. } => self.key(key, out),
+            Msg::Woke(tag) if tag == JOBS => self.jobs_ticked(out),
+            Msg::Pressed(what) if what.starts_with("job") => self.job_pressed(&what, out),
             Msg::Pressed(what) => self.pressed(&what, out),
             Msg::Plugins(report) => self.say(report, out),
             Msg::Agent(MAIN, heard) => self.heard(heard, out),
@@ -268,8 +280,26 @@ impl Chat {
             }
             Heard::ModelSet(Err(why)) => self.say(format!("Couldn't switch: {why}."), out),
             Heard::Jobs(jobs) => self.say(jobs, out),
-            Heard::Running(jobs) => self.jobs = jobs,
-            Heard::JobFinished { id, ended, command } => self.job_finished(id, ended, &command, out),
+            Heard::Running(jobs) => {
+                self.jobs = jobs;
+                self.refresh_jobs(out);
+            }
+            Heard::JobFinished { id, ended, command } => {
+                self.refresh_jobs(out);
+                self.job_finished(id, ended, &command, out);
+            }
+            Heard::JobList(list) => {
+                if self.job_list.is_some() {
+                    self.job_list = Some(list);
+                }
+            }
+            Heard::JobOutput { id, text } => {
+                if let Some((shown, said)) = &mut self.job_output
+                    && *shown == id
+                {
+                    *said = text;
+                }
+            }
             Heard::Asks { call, name, input, always } if always || (self.mode == Mode::Manual && !(self.reads_pass && reading(&name))) => {
                 self.asking.push_back(Asking { call, name, input, always });
                 out.push(Cmd::Scroll(Scroll::End));
@@ -307,6 +337,57 @@ impl Chat {
             self.agent(Command::SetModel(model), out);
         }
         (self.models, self.model) = (models, current);
+    }
+
+    fn toggle_jobs(&mut self, out: &mut Vec<Cmd>) {
+        match self.job_list.take() {
+            Some(_) => self.job_output = None,
+            None => {
+                self.job_list = Some(vec![]);
+                self.agent(Command::ListJobs, out);
+                out.push(Cmd::Wake { after: JOBS_EVERY, tag: JOBS.into() });
+            }
+        }
+    }
+
+    fn refresh_jobs(&mut self, out: &mut Vec<Cmd>) {
+        if self.job_list.is_some() {
+            self.agent(Command::ListJobs, out);
+        }
+    }
+
+    fn jobs_ticked(&mut self, out: &mut Vec<Cmd>) {
+        if self.job_list.is_none() {
+            return;
+        }
+        self.agent(Command::ListJobs, out);
+        if let Some((id, _)) = self.job_output {
+            self.agent(Command::JobOutput(id), out);
+        }
+        out.push(Cmd::Wake { after: JOBS_EVERY, tag: JOBS.into() });
+    }
+
+    fn job_pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
+        let (what, id) = what.split_once(':').unwrap_or((what, ""));
+        let id = id.parse::<u64>().ok();
+        match (what, id) {
+            ("jobs-close", _) => {
+                (self.job_list, self.job_output) = (None, None);
+            }
+            ("jobs-kill-all", _) => {
+                self.agent(Command::KillJobs, out);
+                self.agent(Command::ListJobs, out);
+            }
+            ("job-kill", Some(id)) => self.agent(Command::KillJob(id), out),
+            ("job-output", Some(id)) => match self.job_output.as_ref().is_some_and(|(shown, _)| *shown == id) {
+                true => self.job_output = None,
+                false => {
+                    self.job_output = Some((id, String::new()));
+                    self.agent(Command::JobOutput(id), out);
+                }
+            },
+            _ => {}
+        }
     }
 
     fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {
@@ -635,7 +716,8 @@ impl Chat {
                 }
                 None => self.say("There's no reply to copy yet.".into(), out),
             },
-            "jobs" => self.agent(Command::Jobs, out),
+            "jobs" if arg == "every" => self.agent(Command::Jobs, out),
+            "jobs" => self.toggle_jobs(out),
             "plugins" => out.push(Cmd::ListPlugins),
             "model" => self.agent(Command::SetModel(arg), out),
             "mode" => {

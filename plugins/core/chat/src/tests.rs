@@ -364,3 +364,21 @@ fn what_hasnt_changed_isnt_built_again() {
     let cleared = chat.update(Msg::Pressed("x".into()), 0);
     assert_eq!(view(&cleared).blocks.len(), 2, "every item still a block");
 }
+
+#[test]
+fn the_jobs_panel_lists_the_jobs_shows_their_output_and_kills_them() {
+    let mut chat = fresh();
+    let opened = chat.update(Msg::Owner(Message::Do("jobs".into())), 0);
+    assert!(opened.cmds.contains(&agent(Command::ListJobs)));
+    let job = JobShown { id: 3, command: "sleep 100".into(), ended: None, secs: 4 };
+    hear(&mut chat, Heard::JobList(vec![job.clone()]), 0);
+    assert_eq!(model(&chat).job_list, Some(vec![job]));
+    let shown = chat.update(Msg::Pressed("job-output:3".into()), 0);
+    assert!(shown.cmds.contains(&agent(Command::JobOutput(3))));
+    hear(&mut chat, Heard::JobOutput { id: 3, text: "tick".into() }, 0);
+    assert_eq!(model(&chat).job_output, Some((3, "tick".into())));
+    let killed = chat.update(Msg::Pressed("job-kill:3".into()), 0);
+    assert!(killed.cmds.contains(&agent(Command::KillJob(3))));
+    chat.update(Msg::Owner(Message::Do("jobs".into())), 0);
+    assert_eq!(model(&chat).job_list, None, "the same again closes it");
+}

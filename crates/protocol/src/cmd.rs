@@ -140,8 +140,19 @@ pub enum Command {
     Clear,
     Jobs,
     KillJobs,
-    Allow { call: String },
-    Refuse { call: String, why: String },
+    /// Its own jobs, told as `Heard::JobList`.
+    ListJobs,
+    /// One of its jobs killed; then its jobs, told again.
+    KillJob(u64),
+    /// The end of a job's output, told as `Heard::JobOutput`.
+    JobOutput(u64),
+    Allow {
+        call: String,
+    },
+    Refuse {
+        call: String,
+        why: String,
+    },
     Shell(String),
     CompleteShell(String),
 }

@@ -71,7 +71,7 @@ Tau compares each view with the last:
 - **Agents** are set up when declared, and anew when their setup changes, before the commands
   of the update that changed it; one no longer declared is stopped. Agents need
   `Grant::Models`, and tau's tools `Grant::Tools`.
-- **Presence** and **title** are read by the manager.
+- **Presence** and **title** are read by the manager. What's pressed in its status as `do:<action>` is done by it, as its actions are (`Message::Do`).
 
 When it's the user's move is tau's to see: a turn's end (`Heard::Done`) answered without
 another turn started. Closed, an instance is told `Closing`, and its agents are stopped.

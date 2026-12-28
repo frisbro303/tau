@@ -380,3 +380,10 @@ fn jobs_running_in_the_background_dont_hold_a_relaunch_back() {
     let cmds = m.update(Msg::Pressed("relaunch".into()), 0);
     assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_)))));
 }
+
+#[test]
+fn what_the_shown_ones_status_has_pressed_is_done_by_it() {
+    let mut m = with(&["a", "b"]);
+    let cmds = m.update(Msg::Pressed("do:jobs".into()), 0);
+    assert_eq!(cmds, [Cmd::Send { to: To::Child("s2".into()), body: Message::Do("jobs".into()) }]);
+}
