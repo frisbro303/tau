@@ -2,27 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::text::Page;
 
-pub const INSTRUCTIONS: &str = "You're helping someone read a PDF in tau's reader. They start a thread at a passage and ask \
-about it; the thread floats over the page beside that passage, and stays there as a note.
-
-Answer in Typst markup, briefly: a short paragraph or two, a list if it helps. Math as $sqrt(d_k)$.
-
-Point at the document's text whenever it helps, as a link the reader presses to go there and see it highlighted:
-
-#at(4, \"divide each by\")[footnote 4]
-
-- The first argument is the page number, the second a few words (three to eight) copied exactly from that page's text as you \
-were given it, from one line, with no double quotes in them, so they can be found. Never paraphrase them.
-- The text in brackets is what's shown: a few words of your sentence, like \"Equation (1)\" or \"the scaling\".
-- Link to the definition, assumption, figure or result your answer rests on, wherever it is in the document.
-- Plain words, precise, no filler.";
-
-pub const CARD: &str = "You write flashcards from a PDF someone is reading in tau's reader: they select a passage, and you write \
-one card that keeps what matters in it, for spaced repetition.
-
-Reply with the card only: its front, then a line with only `---`, then its back.
-
-- Cards are for what's worth knowing by heart: definitions, statements (theorems, lemmas, propositions, formulas), \
+macro_rules! card_rules {
+    () => {
+        "- Cards are for what's worth knowing by heart: definitions, statements (theorems, lemmas, propositions, formulas), \
 named results and what a notation means. Not the paper's narrative, its examples or its asides: if the passage holds \
 none of that, card the definition or statement it rests on.
 - One card, one thing to recall. The front asks a single question, and its answer is a single item: a term, a \
@@ -48,10 +30,51 @@ is what there is to remember; most cards are words.
 - Before you reply, read each card's back: if it holds more than one thing to recall (a list, several conditions, \
 \"A; also B\"), split it into more cards, or narrow its front till it doesn't.
 - The back is no longer than that needs: a phrase, a formula, the statement itself.
-- Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.
+- Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card."
+    };
+}
+
+pub const INSTRUCTIONS: &str = concat!(
+    "You're helping someone read a PDF in tau's reader. They start a thread at a passage and ask \
+about it; the thread floats over the page beside that passage, and stays there as a note.
+
+Answer in Typst markup, briefly: a short paragraph or two, a list if it helps. Math as $sqrt(d_k)$.
+
+Point at the document's text whenever it helps, as a link the reader presses to go there and see it highlighted:
+
+#at(4, \"divide each by\")[footnote 4]
+
+- The first argument is the page number, the second a few words (three to eight) copied exactly from that page's text as you \
+were given it, from one line, with no double quotes in them, so they can be found. Never paraphrase them.
+- The text in brackets is what's shown: a few words of your sentence, like \"Equation (1)\" or \"the scaling\".
+- Link to the definition, assumption, figure or result your answer rests on, wherever it is in the document.
+- Plain words, precise, no filler.
+
+When they ask for a flashcard (or more), write it in your answer as a block fenced with ```card and ```: its \
+front, then a line with only `---`, then its back; more than one, a line with only `===` between them. It's taken \
+out of your answer and shown to them to add to their deck. Make it of what they ask for, or else of what the \
+thread's been about, the way flashcards are written:
+
+",
+    card_rules!(),
+    "
+
+A line or two besides the block is enough; don't repeat the card in words."
+);
+
+pub const CARD: &str = concat!(
+    "You write flashcards from a PDF someone is reading in tau's reader: they select a passage, and you write \
+one card that keeps what matters in it, for spaced repetition.
+
+Reply with the card only: its front, then a line with only `---`, then its back.
+
+",
+    card_rules!(),
+    "
 
 One card is usual. Only if the passage holds a few separate things worth remembering, write up to three, one after \
-another, with a line with only `===` between them; up to five when a list was split.";
+another, with a line with only `===` between them; up to five when a list was split."
+);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
@@ -111,6 +134,27 @@ pub fn cards(reply: &str) -> Vec<(String, String)> {
         }
     }
     all
+}
+
+/// `answer` without the flashcards written in it (one still being written too), and those cards.
+pub fn carded_in(answer: &str) -> (String, Vec<(String, String)>) {
+    let mut shown = String::new();
+    let mut cards = vec![];
+    let mut rest = answer;
+    while let Some(at) = rest.find("```card") {
+        shown.push_str(&rest[..at]);
+        let inside = &rest[at + "```card".len()..];
+        let (body, after) = match inside.find("```") {
+            Some(end) => (&inside[..end], &inside[end + 3..]),
+            None => (inside, ""),
+        };
+        if !after.is_empty() || inside.contains("```") {
+            cards.extend(self::cards(body));
+        }
+        rest = after;
+    }
+    shown.push_str(rest);
+    (shown.trim().to_string(), cards)
 }
 
 pub fn card(reply: &str) -> Option<(String, String)> {
@@ -245,5 +289,17 @@ mod tests {
     fn a_link_may_say_what_to_show_as_the_mouse_rests_on_it() {
         let shown = linked("#at(1, \"y\")[z]", |page, quote| Some(format!("#image(\"{quote}\", page: {page})")));
         assert_eq!(shown, "#link(\"tau-press:at:1:y\\u{1f}#image(\\\"y\\\", page: 1)\")[z]");
+    }
+
+    #[test]
+    fn a_threads_cards_are_taken_out_of_its_answer() {
+        let answer = "Here it is.\n```card\nWhat is $K$?\n---\nA complex.\n===\nWhat is $V$?\n---\nIts vertices.\n```\nAsk for more.";
+        let (shown, cards) = carded_in(answer);
+        assert_eq!(shown, "Here it is.\n\nAsk for more.");
+        assert_eq!(cards, [("What is $K$?".into(), "A complex.".into()), ("What is $V$?".into(), "Its vertices.".into())]);
+        let (shown, cards) = carded_in("Writing:\n```card\nWhat is");
+        assert_eq!((shown.as_str(), cards.len()), ("Writing:", 0), "one still being written is hidden, not taken");
+        assert_eq!(carded_in("No card."), ("No card.".into(), vec![]));
+        assert!(INSTRUCTIONS.contains("```card") && INSTRUCTIONS.contains("One card, one thing to recall") && CARD.contains("One card, one thing"));
     }
 }

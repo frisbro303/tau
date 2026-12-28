@@ -21,6 +21,7 @@ const THREAD: &str = "thread:";
 const AT: &str = "at:";
 const HIGHLIGHT: &str = "highlight";
 const FLASHCARD: &str = "flashcard";
+const THREAD_CARD: &str = "thread-card";
 const ADD_CARD: &str = "cards_add";
 const PROPOSED: &str = "proposed:";
 const MADE: &str = "made";
@@ -401,6 +402,7 @@ impl Reader {
         match press {
             HIGHLIGHT => return self.highlight(out),
             FLASHCARD => return self.flashcard(out),
+            THREAD_CARD => return self.send("Make a flashcard of this.".into(), out),
             ASK => return self.start(out),
             OUTLINE => return self.toggle_outline(out),
             _ => {}
@@ -748,8 +750,27 @@ impl Reader {
             Heard::Done { .. } => {
                 self.working.retain(|a| *a != agent);
                 out.push(Cmd::Save);
+                self.thread_carded(agent, out);
             }
             _ => {}
+        }
+    }
+
+    /// The flashcards a thread's answer wrote, proposed at its passage, the thread put away
+    /// so they're seen.
+    fn thread_carded(&mut self, agent: AgentId, out: &mut Vec<Cmd>) {
+        let Some(k) = self.threads.iter().position(|thread| thread.agent == agent) else { return };
+        let thread = &self.threads[k];
+        let Some(turn) = thread.turns.last() else { return };
+        let (_, cards) = thread::carded_in(&turn.answer);
+        if cards.is_empty() {
+            return;
+        }
+        self.proposed.push(Proposed { page: thread.page, glyphs: thread.glyphs, cards });
+        out.push(Cmd::Read(deck::FILE.into()));
+        if self.open == Some(k) {
+            self.close();
+            out.push(Cmd::FocusField(KEYS.into()));
         }
     }
 }
@@ -1150,20 +1171,42 @@ impl Reader {
             let mut said =
                 div().gap(10).child(div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: thread::plain(&turn.asked), whole: true }));
             let working = working && i == last;
-            if !turn.answer.trim().is_empty() {
-                let answer = Node::Typst { source: thread::linked(&turn.answer, |page, quote| self.peek(page, quote)), whole: false };
+            let (shown, cards) = thread::carded_in(&turn.answer);
+            if !shown.is_empty() {
+                let answer = Node::Typst { source: thread::linked(&shown, |page, quote| self.peek(page, quote)), whole: false };
                 said = said.child(div().pad(4, 0).child(answer));
+            }
+            let writing_card = turn.answer.contains("```card");
+            if writing_card && !(working && cards.is_empty()) {
+                let made = match cards.len() {
+                    0 => "No flashcard came of it".to_string(),
+                    1 => "Wrote a flashcard".to_string(),
+                    n => format!("Wrote {n} flashcards"),
+                };
+                said = said.child(div().pad(4, 0).child(text(made).size(size::SMALL).color(Color::Dim)));
+            } else if writing_card {
+                said = said.child(div().pad(4, 0).child(text("Writing a flashcard…").size(size::SMALL).color(Color::Muted)));
             }
             if working {
                 let dots = &"..."[..self.dots as usize % 3 + 1];
                 said = said.child(div().pad(4, 0).child(text(dots).bold().color(Color::Dim)));
-            } else if turn.answer.trim().is_empty() {
+            } else if turn.answer.trim().is_empty() && !writing_card {
                 said = said.child(div().pad(4, 0).child(text("No answer.").color(Color::Dim)));
             }
             turns.push(said.into());
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
-        let field = div().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });
+        let field = div().row().gap(6).child(div().grow().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() })).children(
+            (!thread.turns.is_empty() && !working).then(|| {
+                div()
+                    .pad(8, 2)
+                    .round(6)
+                    .border(Color::Border)
+                    .hover(Color::Background)
+                    .press(THREAD_CARD)
+                    .child(text("Flashcard").size(size::SMALL).color(Color::Muted))
+            }),
+        );
         let said = match &self.failed {
             Some(failed) => Some(text(failed.clone()).size(size::SMALL).color(Color::Danger)),
             None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
