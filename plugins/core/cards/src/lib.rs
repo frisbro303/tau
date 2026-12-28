@@ -1,3 +1,4 @@
+mod ask;
 mod deck;
 mod fsrs;
 mod pages;
@@ -6,7 +7,10 @@ mod train;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Color, Entry, Flags, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Sides, Tool, View, div, size, text};
+use tau_protocol::{
+    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Tool, View, div,
+    size, text,
+};
 use tau_sdk::App;
 
 use deck::{Card, Deck, Op, Source};
@@ -77,6 +81,9 @@ pub struct Cards {
     learnt: Option<Learnt>,
     training: Option<Training>,
     adding: Option<Value>,
+    asking: Option<ask::Asking>,
+    agents: AgentId,
+    ask_failed: Option<String>,
 }
 
 impl App for Cards {
@@ -167,6 +174,14 @@ impl App for Cards {
             Msg::Typed { field, text } => self.typed(&field, &text, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field.starts_with(pages::SETTING) => self.go(Page::Review, &mut out),
             Msg::Key { field: Some(field), key } if field == KEYS => self.key(key, &mut out),
+            Msg::Key { field: Some(field), key: Key::Escape } if field == ask::ASK => {
+                if let Some(asking) = &mut self.asking {
+                    asking.shown = false;
+                }
+                out.push(Cmd::FocusField(KEYS.into()));
+            }
+            Msg::Entered { field, text, .. } if field == ask::ASK => self.ask(text, &mut out),
+            Msg::Agent(agent, heard) => self.heard(agent, heard, &mut out),
             Msg::Pressed(press) => self.pressed(&press, &mut out),
             _ => {}
         }
@@ -176,7 +191,9 @@ impl App for Cards {
     fn view(&self) -> View {
         let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
         let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
-        View { title, listed: false, ui: Some(self.layout()), ..View::default() }
+        let setup = Setup { instructions: ask::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false };
+        let agents = self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect();
+        View { title, listed: false, ui: Some(self.layout()), agents, ..View::default() }
     }
 
     fn save(&self) -> Option<String> {
@@ -285,6 +302,8 @@ impl Cards {
 
     fn next(&mut self, out: &mut Vec<Cmd>) {
         self.current = None;
+        (self.asking, self.ask_failed) = (None, None);
+        out.push(Cmd::FocusField(KEYS.into()));
         self.pick();
         self.poll(out);
     }
@@ -300,6 +319,45 @@ impl Cards {
         let (Some(id), Some(t)) = (self.current.clone(), self.wall()) else { return };
         self.apply(Op::Review { id, rating: rating as u8, t }, out);
         self.learn(out);
+    }
+
+    /// The thread about the card being reviewed, shown, its field focused.
+    fn open_ask(&mut self, out: &mut Vec<Cmd>) {
+        let Some(id) = self.current.clone() else { return };
+        match &mut self.asking {
+            Some(asking) if asking.card == id => asking.shown = true,
+            _ => {
+                self.agents += 1;
+                self.asking = Some(ask::Asking::new(id, self.agents));
+            }
+        }
+        out.push(Cmd::FocusField(ask::ASK.into()));
+    }
+
+    fn ask(&mut self, question: String, out: &mut Vec<Cmd>) {
+        let question = question.trim().to_string();
+        let (Some(card), revealed) = (self.card(), self.revealed) else { return };
+        let Some(asking) = self.asking.as_mut().filter(|asking| !asking.working && !question.is_empty()) else { return };
+        let prompt = asking.prompt(&card, revealed, &question);
+        asking.turns.push((question, String::new()));
+        asking.working = true;
+        self.ask_failed = None;
+        out.push(Cmd::SetField { id: ask::ASK.into(), text: String::new() });
+        out.push(Cmd::Agent(asking.agent, Command::Run(prompt)));
+    }
+
+    fn heard(&mut self, agent: AgentId, heard: Heard, _: &mut Vec<Cmd>) {
+        let Some(asking) = self.asking.as_mut().filter(|asking| asking.agent == agent) else { return };
+        match heard {
+            Heard::Text(more) => {
+                if let Some((_, answer)) = asking.turns.last_mut() {
+                    answer.push_str(&more);
+                }
+            }
+            Heard::Error(why) => self.ask_failed = Some(why),
+            Heard::Done { .. } => asking.working = false,
+            _ => {}
+        }
     }
 
     fn go(&mut self, page: Page, out: &mut Vec<Cmd>) {
@@ -338,6 +396,7 @@ impl Cards {
         }
         match key {
             Key::Escape => self.menu = false,
+            Key::Char('a') => self.open_ask(out),
             Key::Char(' ') if self.revealed => self.rate(Rating::Good, out),
             Key::Char(' ') | Key::Enter => self.revealed = true,
             Key::Char(c) if self.revealed => {
@@ -367,6 +426,10 @@ impl Cards {
         let (Some(id), Some(t)) = (self.current.clone(), self.wall()) else { return };
         match press {
             "reveal" => self.revealed = true,
+            "ask" => {
+                self.menu = false;
+                self.open_ask(out);
+            }
             "menu" => self.menu = !self.menu,
             "reset" => self.apply(Op::Reset { id, t }, out),
             "defer" => self.apply(Op::Defer { id, days: self.settings.defer_days, t }, out),
@@ -473,6 +536,9 @@ impl Cards {
                 .child(div().pad(0, 24).style(|s| s.width = Some(Length::Percent(100.))).child(typst(&card.back)))
                 .children(card.source.as_ref().map(|source| div().style(|s| s.width = Some(Length::Percent(100.))).child(source_link(source))));
         }
+        if let Some(asking) = self.asking.as_ref().filter(|asking| asking.shown && asking.card == card.id) {
+            area = area.child(div().pad(0, 8).style(|s| s.width = Some(Length::Percent(100.))).child(ask::widget(asking, self.ask_failed.as_deref())));
+        }
         let scroll = div().grow().pad(20, 0).center().child(area).style(|s| {
             (s.width, s.overflow_y, s.min_height) = (Some(Length::Percent(100.)), Some(Overflow::Scroll), Some(Length::Rem(0.)));
         });
@@ -511,6 +577,7 @@ impl Cards {
                 .border(Color::Border)
                 .shadow()
                 .style(|s| s.width = Some(Length::of(180.)))
+                .child(item("Ask about it (A)", Color::Foreground, "ask"))
                 .child(item("Reset as new", Color::Foreground, "reset"))
                 .child(item(&format!("Defer (+{} days)", self.settings.defer_days), Color::Foreground, "defer"))
                 .child(item("Delete", Color::Danger, "delete"));
