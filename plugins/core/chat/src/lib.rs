@@ -32,7 +32,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use tau_protocol::{
-    Agent, Cmd, Command, Entry, Flags, Grant, Heard, JobShown, Key, MAIN, Manifest, Message, Model, Msg, Presence, Scroll, Setup, Shown, View, When,
+    Agent, Cmd, Command, Entry, Flags, Grant, Heard, JobShown, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Presence, Scroll, Setup, Shown,
+    TAU_PROMPT, View, When,
 };
 
 use tau_sdk::App;
@@ -49,15 +50,7 @@ const SHELL: &str = "shell-";
 pub const TYPST: &str = include_str!("typst.md");
 
 pub fn instructions() -> String {
-    format!(
-        "You are tau, a coding agent working on the user's machine, through tools: read, write, edit, and bash.\n\
-         - Look before you change: read files, use bash for ls, rg, find, git.\n\
-         - Use edit for targeted changes, write for new files or full rewrites.\n\
-         - Be concise; show file paths clearly.\n\
-         - Keep the session described with `describe`, a few words on what it's about: once that's clear, \
-         and again when it changes. Don't mention doing so.\n\n\
-         {TYPST}\n"
-    )
+    format!("{TAU_PROMPT}\n{TYPST}\n")
 }
 
 /// What happens to what's still queued when the turn ends.
@@ -227,6 +220,11 @@ impl Chat {
             Msg::Pressed(what) if what.starts_with("job") => self.job_pressed(&what, out),
             Msg::Pressed(what) => self.pressed(&what, out),
             Msg::Plugins(report) => self.say(report, out),
+            Msg::Read { path, text } if path == PROMPT_FILE => self.edit_prompt(text.ok(), out),
+            Msg::Wrote { path, done } if path == PROMPT_FILE => match done {
+                Ok(()) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
+                Err(why) => self.say(format!("Couldn't write {PROMPT_FILE}: {why}"), out),
+            },
             Msg::Agent(MAIN, heard) => self.heard(heard, out),
             Msg::Owner(Message::Text(said)) => self.say(said, out),
             Msg::Owner(Message::Do(what)) => {
@@ -337,6 +335,14 @@ impl Chat {
             self.agent(Command::SetModel(model), out);
         }
         (self.models, self.model) = (models, current);
+    }
+
+    /// The prompt opened to edit: tau's own written there first, if it's not been yet.
+    fn edit_prompt(&mut self, had: Option<String>, out: &mut Vec<Cmd>) {
+        match had.filter(|text| !text.trim().is_empty()) {
+            Some(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
+            None => out.push(Cmd::Write { path: PROMPT_FILE.into(), text: TAU_PROMPT.into() }),
+        }
     }
 
     fn toggle_jobs(&mut self, out: &mut Vec<Cmd>) {
@@ -719,6 +725,7 @@ impl Chat {
             "jobs" if arg == "every" => self.agent(Command::Jobs, out),
             "jobs" => self.toggle_jobs(out),
             "plugins" => out.push(Cmd::ListPlugins),
+            "prompt" => out.push(Cmd::Read(PROMPT_FILE.into())),
             "model" => self.agent(Command::SetModel(arg), out),
             "mode" => {
                 let mode = match arg.as_str() {

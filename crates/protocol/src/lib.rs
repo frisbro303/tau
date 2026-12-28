@@ -26,6 +26,18 @@ pub use view::*;
 // - Both sides skip what they can't read: plugins a message, tau a command.
 pub const PROTOCOL: &str = "2.0";
 
+/// Who the chat's agent is told it is, and how it works, till the user writes their own in
+/// [`PROMPT_FILE`].
+pub const TAU_PROMPT: &str = "You are tau, a coding agent working on the user's machine, through tools: read, write, edit, and bash.
+- Look before you change: read files, use bash for ls, rg, find, git.
+- Use edit for targeted changes, write for new files or full rewrites.
+- Be concise; show file paths clearly.
+- Keep the session described with `describe`, a few words on what it's about: once that's clear, and again when it changes. Don't mention doing so.
+";
+
+/// The user's own [`TAU_PROMPT`]: in its place, from the next turn on, if it's there.
+pub const PROMPT_FILE: &str = "~/.tau/prompt.md";
+
 pub fn compatible(theirs: &str) -> bool {
     theirs.split('.').next() == PROTOCOL.split('.').next()
 }

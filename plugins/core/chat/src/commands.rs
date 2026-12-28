@@ -5,6 +5,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("copy", "Copy the last reply's Typst source"),
     ("jobs", "Background jobs: list them, see their output, kill them"),
     ("plugins", "List the plugins, their tools, and what they may do"),
+    ("prompt", "Edit tau's prompt: who it is and how it works (~/.tau/prompt.md)"),
 ];
 
 pub fn actions(models: &[Model], current: &str, mode: crate::Mode, reads_pass: bool) -> Vec<Action> {
@@ -47,9 +48,9 @@ mod tests {
     fn its_commands_are_listed_for_taus_but_not_the_model_it_is_on() {
         let all = actions(&models(), "claude/opus", crate::Mode::Auto, false);
         let ids: Vec<&str> = all.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["clear", "copy", "jobs", "plugins", "mode manual", "model claude/sonnet", "model ollama/qwen3:8b"]);
-        assert_eq!(all[5].name, "Switch to sonnet");
-        assert_eq!(parse(ids[5]), Some(("model", "claude/sonnet".into())));
+        assert_eq!(ids, ["clear", "copy", "jobs", "plugins", "prompt", "mode manual", "model claude/sonnet", "model ollama/qwen3:8b"]);
+        assert_eq!(all[6].name, "Switch to sonnet");
+        assert_eq!(parse(ids[6]), Some(("model", "claude/sonnet".into())));
         assert_eq!(parse("clear"), Some(("clear", String::new())));
         assert_eq!(parse("clearly"), None);
         assert_eq!(parse("relaunch"), None, "tau's own");

@@ -382,3 +382,17 @@ fn the_jobs_panel_lists_the_jobs_shows_their_output_and_kills_them() {
     chat.update(Msg::Owner(Message::Do("jobs".into())), 0);
     assert_eq!(model(&chat).job_list, None, "the same again closes it");
 }
+
+#[test]
+fn the_prompt_opens_to_edit_with_taus_own_written_first() {
+    let mut chat = fresh();
+    let asked = chat.update(Msg::Owner(Message::Do("prompt".into())), 0);
+    assert!(asked.cmds.contains(&Cmd::Read(PROMPT_FILE.into())));
+    let missing = chat.update(Msg::Read { path: PROMPT_FILE.into(), text: Err("no such file".into()) }, 0);
+    assert!(missing.cmds.contains(&Cmd::Write { path: PROMPT_FILE.into(), text: TAU_PROMPT.into() }));
+    let open = Cmd::Start { plugin: "editor".into(), props: json!({ "path": PROMPT_FILE, "show": true }) };
+    assert!(chat.update(Msg::Wrote { path: PROMPT_FILE.into(), done: Ok(()) }, 0).cmds.contains(&open));
+    let had = chat.update(Msg::Read { path: PROMPT_FILE.into(), text: Ok("You are terse.".into()) }, 0);
+    assert!(had.cmds.contains(&open) && !had.cmds.iter().any(|cmd| matches!(cmd, Cmd::Write { .. })));
+    assert!(instructions().starts_with(TAU_PROMPT));
+}

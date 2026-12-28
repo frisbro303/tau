@@ -70,6 +70,7 @@ pub struct Agent {
 }
 
 pub fn system(instructions: &str, cwd: &Path) -> String {
+    let instructions = own_prompt(instructions);
     format!(
         "{instructions}\
          {}{}\n\n\
@@ -79,6 +80,16 @@ pub fn system(instructions: &str, cwd: &Path) -> String {
         cwd.display(),
         std::env::consts::OS
     )
+}
+
+/// `instructions` with the user's own prompt (`~/.tau/prompt.md`) in place of tau's, if they've
+/// written one.
+fn own_prompt(instructions: &str) -> String {
+    let own = std::fs::read_to_string(tau_config::home(tau_protocol::PROMPT_FILE)).unwrap_or_default();
+    match own.trim() {
+        "" => instructions.to_string(),
+        own => instructions.replacen(tau_protocol::TAU_PROMPT, &format!("{own}\n"), 1),
+    }
 }
 
 /// What the user wants every agent told, kept in `~/.tau/instructions.md`.
