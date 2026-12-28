@@ -1,29 +1,26 @@
+mod buffer;
 mod find;
 mod writing;
 
 use serde_json::{Value, json};
 use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Flags, Key, Manifest, Mark, Message, Msg, Node, Skill, To, Tool, View, When, div, text};
+use tau_protocol::{Cmd, Color, Entry, Flags, Key, Manifest, Mark, Message, Msg, Node, Skill, To, Tool, View, When, div, text};
 use tau_sdk::App;
 
-const TEXT: &str = "text";
-const SAVE_AFTER: u64 = 500;
-const LOOK_EVERY: u64 = 1000;
+use buffer::Buffer;
+#[cfg(test)]
+use buffer::{SAVE_AFTER, merged};
 
+const KEYS: [&str; 6] = ["cmd-s", "cmd-f", "cmd-l", "cmd-shift-]", "cmd-shift-[", "cmd-shift-w"];
+
+/// The files open, each a buffer: one shown, the others kept as they are, a tab each.
 #[derive(Default)]
 pub struct Editor {
-    path: Option<String>,
-    text: String,
-    on_disk: Option<String>,
-    writing: Option<String>,
-    loading: bool,
-    selected: (usize, usize),
-    version: u64,
-    failed: Option<String>,
-    looking: bool,
+    buffers: Vec<Buffer>,
+    current: usize,
+    made: u64,
     seek: Option<find::Seek>,
     marked: Vec<Mark>,
-    at: Option<(usize, usize)>,
 }
 
 impl App for Editor {
@@ -31,29 +28,42 @@ impl App for Editor {
         let open = Tool {
             name: "open".into(),
             description: "Open a file in tau's editor, a session of its own beside this one that the user goes to with ⌥Tab: a Typst \
-                          document or code, say. What they type is saved to the file as they go, so read it again before you change it. \
-                          Your own edits to it show up in the editor."
+                          document or code, say. Files opened join the editor's others, a tab each. Give `line` (from 1) to put the cursor \
+                          there: where you left the user something to write, say. What they type is saved to the file as they go, so read \
+                          it again before you change it. Your own edits to it show up in the editor."
                 .into(),
             input: json!({
                 "type": "object",
-                "properties": { "path": { "type": "string", "description": "The file's full path. It's made if it isn't there." } },
+                "properties": {
+                    "path": { "type": "string", "description": "The file's full path. It's made if it isn't there." },
+                    "line": { "type": "integer", "description": "The line to put the cursor on, from 1." },
+                    "column": { "type": "integer", "description": "The column on that line, from 1." },
+                },
                 "required": ["path"],
             }),
             asks: false,
         };
+        let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
-        Manifest { tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
+        Manifest { commands: vec![entry], tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
         let mut editor = Editor::default();
         let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         let mut out = vec![];
-        editor.at = place_in(&flags.props);
-        if let Some(path) = saved["path"].as_str().or(flags.props["path"].as_str()) {
-            editor.open(path.to_string(), &mut out);
-        } else {
-            out.push(Cmd::Send { to: To::Owner, body: Message::Close });
+        let mut paths: Vec<String> = saved["buffers"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(String::from)).collect();
+        paths.extend(saved["path"].as_str().map(String::from));
+        for path in paths {
+            editor.add(path, None, &mut out);
+        }
+        editor.current = saved["current"].as_u64().map_or(0, |ix| ix as usize).min(editor.buffers.len().saturating_sub(1));
+        if let Some(path) = flags.props["path"].as_str() {
+            editor.open(path.to_string(), place_in(&flags.props), &mut out);
+        }
+        match editor.buffers.is_empty() {
+            true => out.push(Cmd::Send { to: To::Owner, body: Message::Close }),
+            false => out.push(Cmd::FocusField(editor.buffers[editor.current].field())),
         }
         (editor, out)
     }
@@ -62,37 +72,53 @@ impl App for Editor {
         let mut out = vec![];
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
-            Msg::Edited { field, from, to, text } if field == TEXT => self.typed(from, to.min(self.text.len()), &text, &mut out),
-            Msg::Selected { field, from, to } if field == TEXT => self.selected = (from.min(self.text.len()), to.min(self.text.len())),
+            Msg::Edited { field, from, to, text } => {
+                if let Some(buffer) = self.by_field(&field) {
+                    let to = to.min(buffer.text.len());
+                    buffer.typed(from, to, &text, &mut out);
+                }
+            }
+            Msg::Selected { field, from, to } => {
+                if let Some(buffer) = self.by_field(&field) {
+                    buffer.selected = (from.min(buffer.text.len()), to.min(buffer.text.len()));
+                }
+            }
             Msg::Props(props) => {
-                self.at = place_in(&props);
-                if !self.loading {
-                    self.go_to_place(&mut out);
+                if let Some(path) = props["path"].as_str() {
+                    self.open(path.to_string(), place_in(&props), &mut out);
                 }
             }
             Msg::FilesChanged => {
-                if let Some(path) = &self.path
-                    && self.writing.is_none()
-                    && !self.loading
-                {
-                    out.push(Cmd::Read(path.clone()));
+                for buffer in self.buffers.iter().filter(|buffer| buffer.writing.is_none() && !buffer.loading) {
+                    out.push(Cmd::Read(buffer.path.clone()));
                 }
             }
-            Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if field == TEXT => match keys.as_str() {
-                "cmd-s" => self.write(&mut out),
+            Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if self.is_buffer(&field) => match keys.as_str() {
+                "cmd-s" => self.buffer_mut().write(&mut out),
                 "cmd-f" => self.seek(find::Kind::Find, &mut out),
                 "cmd-l" => self.seek(find::Kind::Line, &mut out),
+                "cmd-shift-]" => self.step(1, &mut out),
+                "cmd-shift-[" => self.step(-1, &mut out),
+                "cmd-shift-w" => self.close(self.current, &mut out),
                 _ => {}
             },
+            Msg::Pressed(press) => {
+                if let Some(ix) = press.strip_prefix("buffer:").and_then(|key| self.ix_of(key)) {
+                    self.show(ix, &mut out);
+                } else if let Some(ix) = press.strip_prefix("close:").and_then(|key| self.ix_of(key)) {
+                    self.close(ix, &mut out);
+                }
+            }
             Msg::Typed { field, text } if field == find::FIND || field == find::LINE => self.sought(text, &mut out),
             Msg::Entered { field, text, when } if field == find::FIND => {
                 self.sought(text, &mut out);
                 self.next(when != When::Now, &mut out);
             }
             Msg::Entered { field, text, .. } if field == find::LINE => {
-                if let Some(at) = find::place(&self.text, &text) {
-                    out.push(Cmd::Select { id: TEXT.into(), from: at, to: at });
-                    self.selected = (at, at);
+                let buffer = self.buffer_mut();
+                if let Some(at) = find::place(&buffer.text, &text) {
+                    out.push(Cmd::Select { id: buffer.field(), from: at, to: at });
+                    buffer.selected = (at, at);
                 }
                 self.close_seek(&mut out);
             }
@@ -102,13 +128,24 @@ impl App for Editor {
                 Key::Up => self.next(false, &mut out),
                 _ => {}
             },
-            Msg::Read { path, text } if Some(&path) == self.path.as_ref() => self.read(text, &mut out),
-            Msg::Wrote { path, done } if Some(&path) == self.path.as_ref() => match done {
-                Ok(()) => (self.on_disk, self.failed) = (self.writing.take(), None),
-                Err(why) => (self.writing, self.failed) = (None, Some(format!("Couldn't save: {why}"))),
-            },
+            Msg::Read { path, text } => {
+                let current = self.buffers.get(self.current).map(|buffer| buffer.key);
+                if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
+                    let focused = Some(buffer.key) == current;
+                    buffer.read(text, focused, &mut out);
+                }
+            }
+            Msg::Wrote { path, done } => {
+                if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
+                    buffer.wrote(done);
+                }
+            }
             Msg::Woke(tag) => self.woke(&tag, &mut out),
-            Msg::Closing if self.edited() => self.write(&mut out),
+            Msg::Closing => {
+                for buffer in self.buffers.iter_mut().filter(|buffer| buffer.edited()) {
+                    buffer.write(&mut out);
+                }
+            }
             _ => {}
         }
         self.mark(&mut out);
@@ -116,12 +153,15 @@ impl App for Editor {
     }
 
     fn view(&self) -> View {
-        let title = self.path.as_deref().map_or("Editor", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
-        View { title, listed: self.path.is_some(), ui: Some(self.layout()), ..View::default() }
+        let title = self.buffers.get(self.current).map_or("Editor", Buffer::name).to_string();
+        View { title, listed: !self.buffers.is_empty(), ui: Some(self.layout()), ..View::default() }
     }
 
     fn save(&self) -> Option<String> {
-        self.path.as_ref().map(|path| json!({ "path": path }).to_string())
+        (!self.buffers.is_empty()).then(|| {
+            let paths: Vec<&str> = self.buffers.iter().map(|buffer| buffer.path.as_str()).collect();
+            json!({ "buffers": paths, "current": self.current }).to_string()
+        })
     }
 }
 
@@ -132,126 +172,132 @@ fn place_in(props: &Value) -> Option<(usize, usize)> {
 
 fn called(input: &Value) -> Vec<Cmd> {
     match input["path"].as_str() {
-        Some(path) if path.starts_with('/') => vec![
-            Cmd::Start { plugin: "editor".into(), props: json!({ "path": path }) },
-            Cmd::Answer(Ok(format!("{path} is open in the editor, beside this session."))),
-        ],
+        Some(path) if path.starts_with('/') => {
+            let mut props = json!({ "path": path });
+            if let Some(line) = input["line"].as_u64() {
+                let column = input["column"].as_u64().unwrap_or(1);
+                props["at"] = json!({ "line": line.saturating_sub(1), "character": column.saturating_sub(1) });
+            }
+            let at = input["line"].as_u64().map_or(String::new(), |line| format!(", at line {line}"));
+            vec![Cmd::Start { plugin: "editor".into(), props }, Cmd::Answer(Ok(format!("{path} is open in the editor{at}, beside this session.")))]
+        }
         Some(_) => vec![Cmd::Answer(Err("give the file's full path".into()))],
         None => vec![Cmd::Answer(Err("missing `path`".into()))],
     }
 }
 
-fn moved(at: usize, from: usize, to: usize, len: usize) -> usize {
-    if at <= from {
-        at
-    } else if at >= to {
-        at + len - (to - from)
-    } else {
-        from + len
-    }
-}
-
 impl Editor {
-    fn open(&mut self, path: String, out: &mut Vec<Cmd>) {
-        (self.path, self.on_disk, self.writing, self.loading, self.failed) = (Some(path.clone()), None, None, true, None);
-        out.extend([Cmd::Read(path), Cmd::Save]);
+    fn buffer(&self) -> &Buffer {
+        &self.buffers[self.current]
     }
 
-    fn read(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) {
-        let first = std::mem::take(&mut self.loading);
-        if first || std::mem::take(&mut self.looking) {
-            out.push(Cmd::Wake { after: LOOK_EVERY, tag: "look".into() });
-        }
-        match text {
-            Ok(text) if first => {
-                (self.text, self.on_disk) = (text.clone(), Some(text.clone()));
-                out.push(Cmd::SetField { id: TEXT.into(), text });
-                self.go_to_place(out);
-                self.changed(out);
-            }
-            Ok(theirs) if self.on_disk.as_ref() != Some(&theirs) && self.writing.is_none() => {
-                let base = self.on_disk.clone().unwrap_or_default();
-                let now = merged(&base, &self.text, &theirs).unwrap_or_else(|| {
-                    self.failed = Some("It changed on disk where you were writing: it's as it is there now".into());
-                    theirs.clone()
-                });
-                let (from, to, text) = difference(&self.text, &now);
-                let text = text.to_string();
-                self.on_disk = Some(theirs);
-                out.push(Cmd::Edit { id: TEXT.into(), from, to, text: text.clone() });
-                self.applied(from, to, &text);
-                self.changed(out);
-            }
-            Ok(_) => {}
-            Err(why) if first && why.contains("os error 2") => {
-                self.text.clear();
-                out.push(Cmd::SetField { id: TEXT.into(), text: String::new() });
-                self.write(out);
-                self.changed(out);
-            }
-            Err(why) if first => self.failed = Some(format!("Couldn't open it: {why}")),
-            Err(_) => {}
-        }
+    fn buffer_mut(&mut self) -> &mut Buffer {
+        &mut self.buffers[self.current]
     }
 
-    fn typed(&mut self, from: usize, to: usize, text: &str, out: &mut Vec<Cmd>) {
-        if !(from <= to && self.text.is_char_boundary(from) && self.text.is_char_boundary(to)) {
+    fn is_buffer(&self, field: &str) -> bool {
+        self.buffers.iter().any(|buffer| buffer.field() == field)
+    }
+
+    fn by_field(&mut self, field: &str) -> Option<&mut Buffer> {
+        self.buffers.iter_mut().find(|buffer| buffer.field() == field)
+    }
+
+    fn ix_of(&self, key: &str) -> Option<usize> {
+        let key: u64 = key.parse().ok()?;
+        self.buffers.iter().position(|buffer| buffer.key == key)
+    }
+
+    fn add(&mut self, path: String, at: Option<(usize, usize)>, out: &mut Vec<Cmd>) -> usize {
+        self.made += 1;
+        self.buffers.push(Buffer::new(self.made, path, at, out));
+        out.push(Cmd::Save);
+        self.buffers.len() - 1
+    }
+
+    /// The file shown: its buffer if it has one, else a new one; at `at`, if given.
+    fn open(&mut self, path: String, at: Option<(usize, usize)>, out: &mut Vec<Cmd>) {
+        let ix = match self.buffers.iter().position(|buffer| buffer.path == path) {
+            Some(ix) => {
+                let buffer = &mut self.buffers[ix];
+                if at.is_some() {
+                    buffer.at = at;
+                    if !buffer.loading {
+                        buffer.go_to_place(true, out);
+                    }
+                }
+                ix
+            }
+            None => self.add(path, at, out),
+        };
+        self.show(ix, out);
+    }
+
+    fn show(&mut self, ix: usize, out: &mut Vec<Cmd>) {
+        if ix >= self.buffers.len() {
             return;
         }
-        self.applied(from, to, text);
-        self.changed(out);
-    }
-
-    fn applied(&mut self, from: usize, to: usize, text: &str) {
-        self.text.replace_range(from..to, text);
-        let (a, b) = self.selected;
-        self.selected = (moved(a, from, to, text.len()), moved(b, from, to, text.len()));
-    }
-
-    fn changed(&mut self, out: &mut Vec<Cmd>) {
-        self.version += 1;
-        if self.edited() {
-            out.push(Cmd::Wake { after: SAVE_AFTER, tag: format!("save:{}", self.version) });
+        if ix != self.current {
+            self.seek = None;
+            if !self.marked.is_empty() && self.current < self.buffers.len() {
+                out.push(Cmd::Mark { id: self.buffer().field(), marks: vec![] });
+            }
+            self.marked.clear();
+            self.current = ix;
+            out.push(Cmd::Save);
         }
+        out.push(Cmd::FocusField(self.buffer().field()));
+    }
+
+    fn step(&mut self, by: isize, out: &mut Vec<Cmd>) {
+        let count = self.buffers.len() as isize;
+        if count > 1 {
+            self.show((self.current as isize + by).rem_euclid(count) as usize, out);
+        }
+    }
+
+    fn close(&mut self, ix: usize, out: &mut Vec<Cmd>) {
+        if ix >= self.buffers.len() {
+            return;
+        }
+        let mut gone = self.buffers.remove(ix);
+        if gone.edited() {
+            gone.write(out);
+        }
+        if self.buffers.is_empty() {
+            return out.push(Cmd::Send { to: To::Owner, body: Message::Close });
+        }
+        if ix == self.current {
+            self.seek = None;
+            self.marked.clear();
+        }
+        let current = if ix < self.current || self.current >= self.buffers.len() { self.current.saturating_sub(1) } else { self.current };
+        self.current = usize::MAX;
+        self.show(current.min(self.buffers.len() - 1), out);
     }
 
     fn woke(&mut self, tag: &str, out: &mut Vec<Cmd>) {
-        let (what, version) = tag.split_once(':').unwrap_or((tag, ""));
-        let now = version.parse() == Ok(self.version);
+        let mut parts = tag.split(':');
+        let (what, key, version) = (parts.next().unwrap_or_default(), parts.next().and_then(|key| key.parse::<u64>().ok()), parts.next());
+        let Some(buffer) = key.and_then(|key| self.buffers.iter_mut().find(|buffer| buffer.key == key)) else { return };
         match what {
-            "save" if now && self.edited() => self.write(out),
-            "look" => match &self.path {
-                Some(path) if self.writing.is_none() => {
-                    self.looking = true;
-                    out.push(Cmd::Read(path.clone()));
-                }
-                _ => out.push(Cmd::Wake { after: LOOK_EVERY, tag: "look".into() }),
-            },
+            "save" if version.and_then(|v| v.parse().ok()) == Some(buffer.version) && buffer.edited() => buffer.write(out),
+            "look" => buffer.look(out),
             _ => {}
         }
     }
 
-    fn write(&mut self, out: &mut Vec<Cmd>) {
-        if let Some(path) = &self.path {
-            self.writing = Some(self.text.clone());
-            out.push(Cmd::Write { path: path.clone(), text: self.text.clone() });
-        }
-    }
-
-    fn edited(&self) -> bool {
-        self.path.is_some() && !self.loading && self.on_disk.as_deref() != Some(self.text.as_str())
-    }
-
     fn found(&self) -> Vec<std::ops::Range<usize>> {
-        match &self.seek {
-            Some(seek) if seek.kind == find::Kind::Find => find::found(&self.text, &seek.typed),
+        match (&self.seek, self.buffers.get(self.current)) {
+            (Some(seek), Some(buffer)) if seek.kind == find::Kind::Find => find::found(&buffer.text, &seek.typed),
             _ => vec![],
         }
     }
 
     fn seek(&mut self, kind: find::Kind, out: &mut Vec<Cmd>) {
-        let (from, to) = (self.selected.0.min(self.selected.1), self.selected.0.max(self.selected.1));
-        let picked = self.text.get(from..to).filter(|picked| !picked.is_empty() && !picked.contains('\n')).map(str::to_string);
+        let buffer = self.buffer();
+        let (from, to) = (buffer.selected.0.min(buffer.selected.1), buffer.selected.0.max(buffer.selected.1));
+        let picked = buffer.text.get(from..to).filter(|picked| !picked.is_empty() && !picked.contains('\n')).map(str::to_string);
         let typed = match (kind, picked, &self.seek) {
             (find::Kind::Find, Some(picked), _) => picked,
             (_, _, Some(seek)) if seek.kind == kind => seek.typed.clone(),
@@ -278,8 +324,8 @@ impl Editor {
             return;
         }
         let found = self.found();
-        let from = self.selected.0.min(self.selected.1);
-        let current = find::first_from(&found, from);
+        let selected = self.buffer().selected;
+        let current = find::first_from(&found, selected.0.min(selected.1));
         self.go_to(current, &found, out);
     }
 
@@ -294,63 +340,70 @@ impl Editor {
             seek.current = current;
         }
         if let Some(hit) = current.and_then(|ix| found.get(ix)) {
-            self.selected = (hit.start, hit.end);
-            out.push(Cmd::Select { id: TEXT.into(), from: hit.start, to: hit.end });
+            let buffer = self.buffer_mut();
+            buffer.selected = (hit.start, hit.end);
+            out.push(Cmd::Select { id: buffer.field(), from: hit.start, to: hit.end });
         }
-    }
-
-    fn go_to_place(&mut self, out: &mut Vec<Cmd>) {
-        let Some((line, character)) = self.at.take() else { return };
-        let start = self.text.split_inclusive('\n').take(line).map(str::len).sum::<usize>().min(self.text.len());
-        let row = self.text[start..].split('\n').next().unwrap_or_default();
-        let mut units = 0;
-        let within = row.char_indices().find(|(_, c)| {
-            units += c.len_utf16();
-            units > character
-        });
-        let at = start + within.map_or(row.len(), |(ix, _)| ix);
-        self.selected = (at, at);
-        out.push(Cmd::Select { id: TEXT.into(), from: at, to: at });
-        out.push(Cmd::FocusField(TEXT.into()));
     }
 
     fn close_seek(&mut self, out: &mut Vec<Cmd>) {
         self.seek = None;
-        out.push(Cmd::FocusField(TEXT.into()));
-    }
-
-    fn mark(&mut self, out: &mut Vec<Cmd>) {
-        let marks = find::marks(&self.found(), self.seek.as_ref().and_then(|seek| seek.current));
-        if marks != self.marked {
-            self.marked = marks.clone();
-            out.push(Cmd::Mark { id: TEXT.into(), marks });
+        if let Some(buffer) = self.buffers.get(self.current) {
+            out.push(Cmd::FocusField(buffer.field()));
         }
     }
 
-    fn place(&self) -> (usize, usize) {
-        let at = self.selected.1.min(self.text.len());
-        let before = &self.text[..self.text.floor_char_boundary(at)];
-        let line = before.matches('\n').count() + 1;
-        let column = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
-        (line, column)
+    fn mark(&mut self, out: &mut Vec<Cmd>) {
+        let Some(buffer) = self.buffers.get(self.current) else { return };
+        let marks = find::marks(&self.found(), self.seek.as_ref().and_then(|seek| seek.current));
+        if marks != self.marked {
+            self.marked = marks.clone();
+            out.push(Cmd::Mark { id: buffer.field(), marks });
+        }
+    }
+
+    fn tabs(&self) -> Option<Node> {
+        if self.buffers.len() < 2 {
+            return None;
+        }
+        let tab = |ix: usize, buffer: &Buffer| {
+            let shown = ix == self.current;
+            let name = match buffer.edited() {
+                true => format!("{} •", buffer.name()),
+                false => buffer.name().to_string(),
+            };
+            div()
+                .row()
+                .gap(8)
+                .center()
+                .pad(12, 5)
+                .fill(if shown { Color::Background } else { Color::Surface })
+                .press(format!("buffer:{}", buffer.key))
+                .hover(Color::Background)
+                .child(text(name).color(if shown { Color::Foreground } else { Color::Muted }))
+                .child(div().child(text("×").color(Color::Dim)).press(format!("close:{}", buffer.key)).pad(4, 0).round(3).hover(Color::User))
+        };
+        Some(div().row().size(size::SMALL).fill(Color::Surface).children(self.buffers.iter().enumerate().map(|(ix, buffer)| tab(ix, buffer))).into())
     }
 
     fn layout(&self) -> Node {
+        let Some(buffer) = self.buffers.get(self.current) else {
+            return div().grow().center().child(text("Nothing open").color(Color::Dim)).into();
+        };
         let editor = Node::Editor(tau_protocol::Editor {
-            id: TEXT.into(),
+            id: buffer.field(),
             size: Some(size::BODY),
-            keys: ["cmd-s", "cmd-f", "cmd-l"].map(String::from).to_vec(),
-            language: self.path.clone(),
+            keys: KEYS.map(String::from).to_vec(),
+            language: Some(buffer.path.clone()),
             code: true,
             ..tau_protocol::Editor::default()
         });
-        let name = self.path.as_deref().unwrap_or("Nothing open");
-        let state = match &self.failed {
+        let state = match &buffer.failed {
             Some(failed) => text(failed.clone()).color(Color::Danger),
-            None if self.edited() => text("Saving…").color(Color::Dim),
+            None if buffer.edited() => text("Saving…").color(Color::Dim),
             None => text(""),
         };
-        let (line, column) = self.place();
+        let (line, column) = buffer.place();
         let bar = div()
             .row()
             .gap(12)
@@ -358,10 +411,10 @@ impl Editor {
             .pad(16, 4)
             .size(size::SMALL)
             .fill(Color::Surface)
-            .child(text(name).color(Color::Muted))
+            .child(text(buffer.path.clone()).color(Color::Muted))
             .child(state.grow())
             .child(text(format!("{line}:{column}")).color(Color::Dim));
-        let writing = div().grow().child(editor).child(bar);
+        let writing = div().grow().children(self.tabs()).child(editor).child(bar);
         match &self.seek {
             Some(seek) => writing.child(seek.view(&self.found())).into(),
             None => writing.into(),
@@ -369,38 +422,12 @@ impl Editor {
     }
 }
 
-fn difference<'a>(was: &str, now: &'a str) -> (usize, usize, &'a str) {
-    let mut start = was.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
-    while !was.is_char_boundary(start) || !now.is_char_boundary(start) {
-        start -= 1;
-    }
-    let most = was.len().min(now.len()) - start;
-    let mut end = was.bytes().rev().zip(now.bytes().rev()).take(most).take_while(|(a, b)| a == b).count();
-    while !was.is_char_boundary(was.len() - end) || !now.is_char_boundary(now.len() - end) {
-        end -= 1;
-    }
-    (start, was.len() - end, &now[start..now.len() - end])
-}
-
-fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
-    if ours == base {
-        return Some(theirs.to_string());
-    }
-    let (a, b, mine) = difference(base, ours);
-    let (c, d, their) = difference(base, theirs);
-    if b <= c && !(a == b && b == c && !mine.is_empty() && !their.is_empty()) {
-        Some(format!("{}{mine}{}{their}{}", &base[..a], &base[b..c], &base[d..]))
-    } else if d <= a {
-        Some(format!("{}{their}{}{mine}{}", &base[..c], &base[d..a], &base[b..]))
-    } else {
-        None
-    }
-}
-
 tau_sdk::app!(Editor);
 
 #[cfg(test)]
 mod tests {
+    const TEXT: &str = "text:1";
+
     #[test]
     fn a_place_it_is_given_is_where_the_cursor_goes_once_the_text_is_read() {
         let (mut editor, _) = Editor::init(Flags { props: json!({ "path": "/d/a.rs", "at": { "line": 1, "character": 2 } }), ..Flags::default() });
@@ -445,13 +472,13 @@ mod tests {
         assert!(opened.contains(&Cmd::SetField { id: TEXT.into(), text: "fn main() {}\n".into() }));
         assert!(format!("{:?}", editor.view().ui).contains("language: Some(\"/d/main.rs\")"));
         let after = typed(&mut editor, 13, 13, "x");
-        assert!(after.contains(&Cmd::Wake { after: SAVE_AFTER, tag: format!("save:{}", editor.version) }));
-        assert!(editor.update(Msg::Woke("save:1".into()), 0).iter().all(|cmd| !matches!(cmd, Cmd::Write { .. })), "an older change's wait");
-        let saved = editor.update(Msg::Woke(format!("save:{}", editor.version)), 0);
+        assert!(after.contains(&Cmd::Wake { after: SAVE_AFTER, tag: format!("save:1:{}", editor.buffer().version) }));
+        assert!(editor.update(Msg::Woke("save:1:1".into()), 0).iter().all(|cmd| !matches!(cmd, Cmd::Write { .. })), "an older change's wait");
+        let saved = editor.update(Msg::Woke(format!("save:1:{}", editor.buffer().version)), 0);
         assert!(saved.contains(&Cmd::Write { path: "/d/main.rs".into(), text: "fn main() {}\nx".into() }));
         editor.update(Msg::Wrote { path: "/d/main.rs".into(), done: Ok(()) }, 0);
-        assert!(!editor.edited());
-        assert_eq!(editor.place(), (2, 2));
+        assert!(!editor.buffer().edited());
+        assert_eq!(editor.buffer().place(), (2, 2));
     }
 
     #[test]
@@ -480,8 +507,8 @@ mod tests {
         typed(&mut editor, 0, 0, "1 ");
         let read = editor.update(Msg::Read { path: "/d/a.typ".into(), text: Ok("one\ntwo\nthree\n".into()) }, 0);
         assert!(read.contains(&Cmd::Edit { id: TEXT.into(), from: 10, to: 10, text: "three\n".into() }));
-        assert_eq!(editor.text, "1 one\ntwo\nthree\n");
-        assert!(editor.edited(), "what was typed is still to be saved");
+        assert_eq!(editor.buffer().text, "1 one\ntwo\nthree\n");
+        assert!(editor.buffer().edited(), "what was typed is still to be saved");
     }
 
     #[test]
@@ -500,12 +527,12 @@ mod tests {
         let out = editor.update(Msg::FilesChanged, 0);
         assert_eq!(out.iter().filter(|cmd| matches!(cmd, Cmd::Read(path) if path == "/tmp/a.typ")).count(), 1);
         let read = editor.update(Msg::Read { path: "/tmp/a.typ".into(), text: Ok("Wings, changed".into()) }, 0);
-        assert_eq!(editor.text, "Wings, changed");
-        assert!(!read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look")), "the look it already has goes on");
-        let looked = editor.update(Msg::Woke("look".into()), 0);
+        assert_eq!(editor.buffer().text, "Wings, changed");
+        assert!(!read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look:1")), "the look it already has goes on");
+        let looked = editor.update(Msg::Woke("look:1".into()), 0);
         assert!(looked.contains(&Cmd::Read("/tmp/a.typ".into())));
         let read = editor.update(Msg::Read { path: "/tmp/a.typ".into(), text: Ok("Wings, changed".into()) }, 0);
-        assert!(read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look")), "and the next set");
+        assert!(read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look:1")), "and the next set");
     }
 
     #[test]
@@ -513,5 +540,34 @@ mod tests {
         assert_eq!(merged("a b c", "A b c", "a b C").as_deref(), Some("A b C"));
         assert_eq!(merged("a b c", "a b c!", "a b c").as_deref(), Some("a b c!"));
         assert_eq!(merged("a b c", "a X c", "a Y c"), None);
+    }
+
+    #[test]
+    fn files_opened_join_the_editor_as_buffers_each_kept_as_it_is() {
+        let (mut editor, _) = given("/d/a.rs", "a\n");
+        let opened = editor.update(Msg::Props(json!({ "path": "/d/b.rs", "at": { "line": 0, "character": 0 } })), 0);
+        assert!(opened.contains(&Cmd::Read("/d/b.rs".into())) && opened.contains(&Cmd::FocusField("text:2".into())));
+        editor.update(Msg::Read { path: "/d/b.rs".into(), text: Ok("b\n".into()) }, 0);
+        assert_eq!((editor.buffers.len(), editor.buffer().path.as_str()), (2, "/d/b.rs"));
+        editor.update(Msg::Edited { field: "text:1".into(), from: 0, to: 0, text: "x".into() }, 0);
+        assert_eq!(editor.buffers[0].text, "xa\n", "what's typed goes to its own buffer");
+        let back = editor.update(Msg::Props(json!({ "path": "/d/a.rs" })), 0);
+        assert!(back.contains(&Cmd::FocusField("text:1".into())) && !back.contains(&Cmd::Read("/d/a.rs".into())), "not opened twice");
+        let stepped = editor.update(Msg::Key { field: Some("text:1".into()), key: Key::Shortcut("cmd-shift-]".into()) }, 0);
+        assert!(stepped.contains(&Cmd::FocusField("text:2".into())));
+        let (again, out) = Editor::init(Flags { saved: editor.save(), ..Flags::default() });
+        assert!(out.contains(&Cmd::Read("/d/a.rs".into())) && out.contains(&Cmd::Read("/d/b.rs".into())));
+        assert_eq!(again.current, 1);
+        let closed = editor.update(Msg::Pressed("close:2".into()), 0);
+        assert!(closed.contains(&Cmd::FocusField("text:1".into())));
+        let last = editor.update(Msg::Pressed("close:1".into()), 0);
+        assert!(last.contains(&Cmd::Write { path: "/d/a.rs".into(), text: "xa\n".into() }), "saved as it closes");
+        assert!(last.contains(&Cmd::Send { to: To::Owner, body: Message::Close }));
+    }
+
+    #[test]
+    fn a_call_with_a_line_puts_the_cursor_there() {
+        let opened = called(&json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
+        assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.rs", "at": { "line": 2, "character": 4 } }) });
     }
 }

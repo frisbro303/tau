@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn lowercase_finds_any_case_and_a_capital_only_itself() {
         assert_eq!(found("Foo foo FOO", "foo"), [0..3, 4..7, 8..11]);
-        assert_eq!(found("Foo foo FOO", "Foo"), [0..3]);
+        assert_eq!(found("Foo foo FOO", "Foo"), vec![0..3]);
         assert_eq!(found("aaaa", "aa"), [0..2, 2..4]);
         assert!(found("x", "").is_empty());
         assert_eq!(found("ÄÖ äö", "äö"), [0..4, 5..9]);
