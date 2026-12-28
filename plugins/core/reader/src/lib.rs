@@ -776,14 +776,7 @@ impl Reader {
                 s.border =
                     Some(tau_protocol::Border { width: Sides { right: Some(Length::Px(1.)), ..Sides::default() }, color: Color::Border.into(), dashed: false });
             })
-            .child(
-                div()
-                    .row()
-                    .pad(14, 10)
-                    .child(text("Contents").size(size::SMALL).bold().color(Color::Muted))
-                    .child(div().grow())
-                    .child(text("O").size(size::SMALL).mono().bold().color(Color::Dim)),
-            )
+            .child(div().row().pad(14, 10).child(text("Contents").size(size::SMALL).bold().color(Color::Muted)))
             .child(list)
             .into()
     }
