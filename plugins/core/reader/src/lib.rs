@@ -765,7 +765,6 @@ impl Reader {
                 .fill(here.then_some(Color::Background))
                 .style(|s| s.margin.left = Some(Length::of(12. * entry.depth.min(4) as f32)))
                 .child(div().grow().child(title))
-                .child(text((entry.page + 1).to_string()).size(size::SMALL).color(Color::Dim))
         });
         let list = div().gap(1).pad(6, 8).children(entries).style(|s| {
             (s.grow, s.min_height, s.overflow_y) = (Some(1.), Some(Length::Rem(0.)), Some(Overflow::Scroll));
