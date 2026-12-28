@@ -4,14 +4,14 @@ mod writing;
 
 use serde_json::{Value, json};
 use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Entry, Flags, Key, Manifest, Mark, Message, Msg, Node, Skill, To, Tool, View, When, div, text};
+use tau_protocol::{Cmd, Color, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Skill, To, Tool, View, When, div, text};
 use tau_sdk::App;
 
 use buffer::Buffer;
 #[cfg(test)]
 use buffer::{SAVE_AFTER, merged};
 
-const KEYS: [&str; 7] = ["cmd-s", "cmd-f", "cmd-alt-f", "cmd-l", "cmd-shift-]", "cmd-shift-[", "cmd-shift-w"];
+const KEYS: [&str; 8] = ["cmd-s", "cmd-f", "cmd-alt-f", "cmd-l", "cmd-shift-]", "cmd-shift-[", "cmd-shift-w", "cmd-shift-v"];
 
 /// The files open, each a buffer: one shown, the others kept as they are, a tab each.
 #[derive(Default)]
@@ -21,6 +21,8 @@ pub struct Editor {
     made: u64,
     seek: Option<find::Seek>,
     marked: Vec<Mark>,
+    /// A Typst file's shown typeset beside it, as it's written.
+    previewing: bool,
 }
 
 impl App for Editor {
@@ -57,6 +59,7 @@ impl App for Editor {
         for path in paths {
             editor.add(path, None, &mut out);
         }
+        editor.previewing = saved["preview"].as_bool().unwrap_or(false);
         editor.current = saved["current"].as_u64().map_or(0, |ix| ix as usize).min(editor.buffers.len().saturating_sub(1));
         if let Some(path) = flags.props["path"].as_str() {
             editor.open(path.to_string(), place_in(&flags.props), &mut out);
@@ -108,6 +111,10 @@ impl App for Editor {
                 "cmd-shift-]" => self.step(1, &mut out),
                 "cmd-shift-[" => self.step(-1, &mut out),
                 "cmd-shift-w" => self.close(self.current, &mut out),
+                "cmd-shift-v" => {
+                    self.previewing = !self.previewing;
+                    out.push(Cmd::Save);
+                }
                 _ => {}
             },
             Msg::Pressed(press) => {
@@ -182,7 +189,7 @@ impl App for Editor {
     fn save(&self) -> Option<String> {
         (!self.buffers.is_empty()).then(|| {
             let paths: Vec<&str> = self.buffers.iter().map(|buffer| buffer.path.as_str()).collect();
-            json!({ "buffers": paths, "current": self.current }).to_string()
+            json!({ "buffers": paths, "current": self.current, "preview": self.previewing }).to_string()
         })
     }
 }
@@ -465,7 +472,23 @@ impl Editor {
             .child(text(buffer.path.clone()).color(Color::Muted))
             .child(state.grow())
             .child(text(format!("{line}:{column}")).color(Color::Dim));
-        let writing = div().grow().children(self.tabs()).child(editor).child(bar);
+        let typst = buffer.path.ends_with(".typ");
+        let written = match self.previewing && typst {
+            true => {
+                let half = |s: &mut tau_protocol::Style| {
+                    (s.width, s.min_width, s.min_height) = (Some(Length::Percent(50.)), Some(Length::Rem(0.)), Some(Length::Rem(0.)))
+                };
+                let root = buffer.path.rsplit_once('/').map(|(folder, _)| if folder.is_empty() { "/".to_string() } else { folder.to_string() });
+                let shown = Node::Preview { field: buffer.field(), root };
+                let pane = div().id(format!("preview:{}", buffer.key)).pad(24, 24).fill(Color::Surface).child(shown).style(|s| {
+                    half(s);
+                    s.overflow_y = Some(Overflow::Scroll);
+                });
+                div().row().grow().child(div().grow().child(editor).style(half)).child(pane).style(|s| s.min_height = Some(Length::Rem(0.)))
+            }
+            false => div().grow().child(editor).style(|s| s.min_height = Some(Length::Rem(0.))),
+        };
+        let writing = div().grow().children(self.tabs()).child(written).child(bar);
         match &self.seek {
             Some(seek) => writing.child(seek.view(&self.found())).into(),
             None => writing.into(),
@@ -633,5 +656,19 @@ mod tests {
         assert_eq!(editor.buffer().text, "let b = a + a;\n");
         editor.update(Msg::Entered { field: find::REPLACE.into(), text: "bb".into(), when: When::Now }, 0);
         assert_eq!(editor.buffer().text, "let b = bb + bb;\n");
+    }
+
+    #[test]
+    fn a_typst_file_is_shown_typeset_beside_it_when_asked() {
+        let (mut editor, _) = given("/d/notes/a.typ", "= Hi\n");
+        let shown = |editor: &Editor| serde_json::to_string(&editor.view()).unwrap();
+        assert!(!shown(&editor).contains("Preview"));
+        editor.update(Msg::Key { field: Some(TEXT.into()), key: Key::Shortcut("cmd-shift-v".into()) }, 0);
+        assert!(shown(&editor).contains(r#""Preview":{"field":"text:1","root":"/d/notes"}"#), "{}", shown(&editor));
+        let (again, _) = Editor::init(Flags { saved: editor.save(), ..Flags::default() });
+        assert!(again.previewing, "kept");
+        let (mut code, _) = given("/d/a.rs", "fn main() {}\n");
+        code.previewing = true;
+        assert!(!shown(&code).contains("Preview"), "only Typst");
     }
 }

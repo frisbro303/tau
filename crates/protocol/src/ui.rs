@@ -54,6 +54,14 @@ pub enum Node {
         path: String,
         page: u32,
     },
+    /// The Typst document written in field `field`, every page, typeset as it's written, as
+    /// wide as it's given: compiled in the project `root` is in (its folder, or the one above it
+    /// with `typst.toml` or `.git`), if it's given one, so what it imports and shows is found.
+    Preview {
+        field: String,
+        #[serde(default)]
+        root: Option<String>,
+    },
     /// How long since `since` (milliseconds since tau started), going on.
     Clock {
         since: u64,
@@ -351,7 +359,7 @@ impl Node {
             Node::Image(image) => image.style.grows(),
             Node::Canvas(canvas) => canvas.style.grows(),
             Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } | Node::Graph(_) => true,
-            Node::Clock { .. } | Node::Pdf { .. } => false,
+            Node::Clock { .. } | Node::Pdf { .. } | Node::Preview { .. } => false,
         }
     }
 }

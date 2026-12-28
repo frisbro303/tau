@@ -297,6 +297,10 @@ impl Tau {
         };
         let sent = self.tree.tell(at, msg);
         if let Some((field, changed)) = edited {
+            // A preview of what's written is drawn anew.
+            if changed.is_some() {
+                cx.notify();
+            }
             self.screen(at, cx).unanswered.push((sent, field, changed));
         }
     }
@@ -524,6 +528,10 @@ impl Host for Tau {
             Some(field) => field.view.element(),
             None => div().into_any_element(),
         }
+    }
+
+    fn field_text(&self, at: Id, id: &str, cx: &Context<Self>) -> Option<String> {
+        Some(self.screens.get(&at)?.fields.get(id)?.view.text(cx).to_string())
     }
 
     fn blocks(&self, at: Id) -> AnyElement {

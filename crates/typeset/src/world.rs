@@ -124,7 +124,21 @@ impl Doc {
         let page = document.pages().first().ok_or("nothing typeset")?;
         // Zoomed, a point is more pixels; drawn at the screen's resolution.
         let zoom = look.zoom_x100 as f32 / 100.;
-        let scale = look.scale_x100 as f32 / 100. * zoom;
+        Ok(drawn(page, zoom, look.scale_x100 as f32 / 100. * zoom))
+    }
+
+    /// `source` compiled as it is, a document of its own, in `root`'s project if it's given one.
+    pub fn document(&mut self, source: &str, root: Option<std::path::PathBuf>) -> Result<PagedDocument, String> {
+        (self.root, self.here) = project(root);
+        let document = self.compile(source);
+        (self.root, self.here) = (None, "/main.typ".into());
+        document
+    }
+}
+
+/// `page`, drawn `zoom` pixels to a point at `scale` of the screen's pixels to a pixel.
+pub(super) fn drawn(page: &typst_layout::Page, zoom: f32, scale: f32) -> Page {
+    {
         let options = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(scale as f64), ..Default::default() };
         let drawn = typst_render::render(page, &options);
         let mut pixels = Vec::with_capacity(drawn.data().len());
@@ -150,7 +164,7 @@ impl Doc {
         for l in &mut links {
             (l.x, l.y, l.w, l.h) = (l.x * zoom, l.y * zoom, l.w * zoom, l.h * zoom);
         }
-        Ok(Page {
+        Page {
             images: std::sync::Arc::new(images),
             width: size.x.to_pt() as f32 * zoom,
             height: size.y.to_pt() as f32 * zoom,
@@ -158,7 +172,7 @@ impl Doc {
             glyphs: std::sync::Arc::new(in_reading_order(glyphs)),
             links: std::sync::Arc::new(links),
             baseline: baseline.map(|y: f64| y as f32 * zoom),
-        })
+        }
     }
 }
 

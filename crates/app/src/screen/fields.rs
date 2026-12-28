@@ -203,7 +203,6 @@ impl View {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn text<'a>(&self, cx: &'a App) -> &'a str {
         match self {
             View::Line(line) => line.read(cx).text(),

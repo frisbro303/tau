@@ -140,6 +140,10 @@ The builders (`row`, `gap`, `pad`, `grow`, `width`, `center`, `fill`, `border`, 
 - `Pdf { path, page }`: a page of a PDF (from 1), filling its box, which should have the page's
   aspect. Drawn at a few sizes and scaled between them, so a page that's zoomed is never blank
   and turns sharp once it's drawn at its new size.
+- `Preview { field, root }`: the Typst document written in the field `field`, every page, one under
+  another, typeset as it's written and as wide as it's given (the pages last typeset stay while
+  what's written doesn't compile, why under them). With `root`, it's compiled in the project that
+  folder is in, so what it imports and shows is found.
 - `Graph`: dots, lines between them and areas around them, fitted by tau to the room there is;
   the user pans by dragging and zooms by scrolling; a dot with a `press` is told as `Pressed`.
   The plugin can mark a dot `selected`, an `area`, `frame` one, and zoom by steps (`zooms`) or

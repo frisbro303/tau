@@ -26,6 +26,9 @@ pub trait Host: Sized + 'static {
 
     fn field(&self, at: u64, id: &str) -> AnyElement;
 
+    /// What's written in its field `id`, if it has one.
+    fn field_text(&self, at: u64, id: &str, cx: &Context<Self>) -> Option<String>;
+
     fn blocks(&self, at: u64) -> AnyElement;
 }
 
@@ -97,6 +100,11 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
         Node::Pdf { path, page } => {
             let (name, _) = place.typeset();
             draw_pdf(&name, path, *page, width, window, theme)
+        }
+        Node::Preview { field, root } => {
+            let (name, _) = place.typeset();
+            let source = host.field_text(place.at, field, cx).unwrap_or_default();
+            draw_preview(&name, &source, root.as_deref(), width, window, theme)
         }
         Node::Field { id, .. } => host.field(place.at, id),
         Node::Editor(look) => host.field(place.at, &look.id),
@@ -484,6 +492,20 @@ fn draw_pdf(name: &str, path: &str, page: u32, width: f32, window: &Window, them
         _ => vec![],
     };
     div().size_full().flex().flex_col().children(strips).into_any_element()
+}
+
+/// A Typst document's pages, one under another, each `width` wide; why the newest version
+/// doesn't compile, under them.
+fn draw_preview(name: &str, source: &str, root: Option<&str>, width: f32, window: &Window, theme: &Theme) -> AnyElement {
+    let preview = tau_typeset::preview(name, source, root, width, window.scale_factor());
+    let pages = preview.pages.iter().map(|page| {
+        let total = page.height.max(1.);
+        let strips = page.images.iter().filter_map(|(image, height)| Some(img(crate::typeset::image(image)?).w_full().h(gpui::relative(height / total))));
+        div().w(px(width)).h(px(page.height * width / page.width.max(1.))).flex().flex_col().bg(gpui::white()).shadow_md().children(strips.collect::<Vec<_>>())
+    });
+    let failed = preview.failed.map(|why| div().text_color(theme.danger).whitespace_normal().child(why));
+    let empty = (preview.pages.is_empty() && preview.waiting).then(|| div().text_color(theme.muted_foreground).child("Typesetting…"));
+    div().flex().flex_col().gap(px(16.)).children(failed).children(empty).children(pages).into_any_element()
 }
 
 /// How wide a PDF's page `width` wide is drawn: the step of √2 (in the screen's pixels) at

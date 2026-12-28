@@ -18,6 +18,7 @@
 mod check;
 mod packages;
 mod preamble;
+mod preview;
 mod source;
 pub mod syntax;
 
@@ -38,6 +39,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 pub use check::{check, complete};
 #[cfg(test)]
 use preamble::{preamble, tm_theme};
+pub use preview::{Preview, forget, preview};
 pub use source::{blocks, headings, repair};
 use source::{imported, numbered};
 
@@ -198,6 +200,15 @@ pub fn take_pending() -> bool {
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Something's been typeset: the windows are woken to redraw, if they're not already to.
+fn woken() {
+    if !DIRTY.swap(true, Ordering::Relaxed)
+        && let Some(wake) = WAKE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    {
+        wake.unbounded_send(()).ok();
+    }
 }
 
 /// Whether something's been typeset since this was last asked: the windows should redraw.

@@ -388,3 +388,23 @@ fn a_reference_to_nothing_is_shown_as_written_not_failed() {
     let reply = look(600., 2., 1., &palette());
     assert!(doc.laid_out("As in @sawhney2017, see @nowhere.", &reply).is_ok());
 }
+
+#[test]
+fn a_document_is_previewed_page_by_page_and_its_last_pages_kept_while_it_does_not_compile() {
+    let wait = |source: &str| {
+        for _ in 0..600 {
+            let shown = crate::preview("preview-test", source, None, 400., 2.);
+            if !shown.waiting {
+                return shown;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("never typeset");
+    };
+    let two = wait("#set page(width: 200pt, height: 100pt)\nOne\n#pagebreak()\nTwo");
+    assert_eq!(two.pages.len(), 2);
+    assert!((two.pages[0].width - 400.).abs() < 1. && (two.pages[0].height - 200.).abs() < 1., "as wide as it's given");
+    let broken = wait("#set page(width: 200pt, height: 100pt)\nOne #(");
+    assert_eq!(broken.pages.len(), 2, "the last pages, kept");
+    assert!(broken.failed.is_some());
+}
