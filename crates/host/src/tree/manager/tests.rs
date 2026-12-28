@@ -236,7 +236,7 @@ fn the_finder_lists_only_sessions_the_last_ten_used() {
 #[test]
 fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
     let mut m = with(&["a", "b"]);
-    m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
+    m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, working: true, ..open("s2", "b") }]), 0);
     let relaunch = |m: &mut Manager| {
         let mut out = vec![];
         m.relaunch(&mut out);
@@ -248,7 +248,7 @@ fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
     assert!(matches!(&cmds[0], Cmd::Send { to: To::Child(to), body: Message::Text(said) } if to == "s2" && said.contains("(b)")));
     let cmds = m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b")]), 0);
     assert_eq!(relaunched(&cmds), Some(vec!["s2".into(), "s1".into()]), "the one shown first");
-    m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
+    m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, working: true, ..open("s2", "b") }]), 0);
     relaunch(&mut m);
     assert!(relaunched(&relaunch(&mut m)).is_some(), "asked again: now");
 }
@@ -256,7 +256,7 @@ fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
 #[test]
 fn a_relaunch_asked_from_outside_always_waits_for_the_work() {
     let mut m = with(&["a", "b"]);
-    m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, ..open("s2", "b") }]), 0);
+    m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, working: true, ..open("s2", "b") }]), 0);
     let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_))));
     assert!(!restarts(&m.update(Msg::Pressed("relaunch".into()), 0)));
     assert!(!restarts(&m.update(Msg::Pressed("relaunch".into()), 0)), "asked again from outside, it still waits");
@@ -371,4 +371,12 @@ fn a_passing_view_is_never_switched_to_and_closes_once_another_is_shown() {
     assert_eq!(shown(&m), Some("s2".into()), "back to the one before");
     assert!(!declared(&m).contains(&view), "closed");
     assert_eq!(m.kept(), ["s2", "s1"]);
+}
+
+#[test]
+fn jobs_running_in_the_background_dont_hold_a_relaunch_back() {
+    let mut m = with(&["a"]);
+    m.update(Msg::Open(vec![Open { busy: true, ..open("s1", "a") }]), 0);
+    let cmds = m.update(Msg::Pressed("relaunch".into()), 0);
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_)))));
 }

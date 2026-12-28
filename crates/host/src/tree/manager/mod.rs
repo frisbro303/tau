@@ -9,8 +9,9 @@
 //!   Only sessions; never a command.
 //! - ⌘⇧P: the commands: the shown session's actions, then the plugins' (a new chat, say; each
 //!   on its keys, if its plugin gives it some), then tau's own: relaunch tau from its app as it
-//!   is now, the sessions open reopened, once nothing's working (asked again, at once); and have
-//!   every instance take up its plugin's newest build.
+//!   is now, the sessions open reopened, once no model's working (asked again, at once; jobs
+//!   running in the background are stopped); and have every instance take up its plugin's newest
+//!   build.
 //!
 //! A session asked for of a plugin with one session, while it has it, is that one, given the
 //! props asked with (told as `Props`), where it is.
@@ -146,7 +147,7 @@ impl Manager {
                 let ours = |id: &String| self.sessions.iter().any(|session| session.id == *id);
                 self.order.retain(ours);
                 self.open = open;
-                if self.relaunching && !self.open.iter().any(|o| o.busy) {
+                if self.relaunching && !self.open.iter().any(|o| o.working) {
                     self.relaunch(out);
                 }
             }
@@ -410,7 +411,7 @@ impl Manager {
 
     /// Relaunched: now, if nothing's working or it's been asked for again; else once nothing is.
     fn relaunch(&mut self, out: &mut Vec<Cmd>) {
-        let working: Vec<&str> = self.open.iter().filter(|o| o.busy).map(|o| o.description.as_str()).collect();
+        let working: Vec<&str> = self.open.iter().filter(|o| o.working).map(|o| o.description.as_str()).collect();
         if working.is_empty() || self.relaunching {
             self.relaunching = false;
             out.push(Cmd::Ask(Request::Restart(self.kept())));
