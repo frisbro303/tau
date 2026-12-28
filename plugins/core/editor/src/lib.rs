@@ -11,7 +11,7 @@ use buffer::Buffer;
 #[cfg(test)]
 use buffer::{SAVE_AFTER, merged};
 
-const KEYS: [&str; 6] = ["cmd-s", "cmd-f", "cmd-l", "cmd-shift-]", "cmd-shift-[", "cmd-shift-w"];
+const KEYS: [&str; 7] = ["cmd-s", "cmd-f", "cmd-alt-f", "cmd-l", "cmd-shift-]", "cmd-shift-[", "cmd-shift-w"];
 
 /// The files open, each a buffer: one shown, the others kept as they are, a tab each.
 #[derive(Default)]
@@ -96,6 +96,14 @@ impl App for Editor {
             Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if self.is_buffer(&field) => match keys.as_str() {
                 "cmd-s" => self.buffer_mut().write(&mut out),
                 "cmd-f" => self.seek(find::Kind::Find, &mut out),
+                "cmd-alt-f" => {
+                    let with = self.seek.as_ref().and_then(|seek| seek.replacing.clone()).unwrap_or_default();
+                    self.seek(find::Kind::Find, &mut out);
+                    if let Some(seek) = &mut self.seek {
+                        seek.replacing = Some(with.clone());
+                    }
+                    out.push(Cmd::SetField { id: find::REPLACE.into(), text: with });
+                }
                 "cmd-l" => self.seek(find::Kind::Line, &mut out),
                 "cmd-shift-]" => self.step(1, &mut out),
                 "cmd-shift-[" => self.step(-1, &mut out),
@@ -107,6 +115,20 @@ impl App for Editor {
                     self.show(ix, &mut out);
                 } else if let Some(ix) = press.strip_prefix("close:").and_then(|key| self.ix_of(key)) {
                     self.close(ix, &mut out);
+                }
+            }
+            Msg::Typed { field, text } if field == find::REPLACE => {
+                if let Some(seek) = &mut self.seek {
+                    seek.replacing = Some(text);
+                }
+            }
+            Msg::Entered { field, text, when } if field == find::REPLACE => {
+                if let Some(seek) = &mut self.seek {
+                    seek.replacing = Some(text);
+                }
+                match when {
+                    When::Now => self.replace_all(&mut out),
+                    _ => self.replace_one(&mut out),
                 }
             }
             Msg::Typed { field, text } if field == find::FIND || field == find::LINE => self.sought(text, &mut out),
@@ -122,7 +144,7 @@ impl App for Editor {
                 }
                 self.close_seek(&mut out);
             }
-            Msg::Key { field: Some(field), key } if field == find::FIND || field == find::LINE => match key {
+            Msg::Key { field: Some(field), key } if field == find::FIND || field == find::LINE || field == find::REPLACE => match key {
                 Key::Escape => self.close_seek(&mut out),
                 Key::Down => self.next(true, &mut out),
                 Key::Up => self.next(false, &mut out),
@@ -303,7 +325,7 @@ impl Editor {
             (_, _, Some(seek)) if seek.kind == kind => seek.typed.clone(),
             _ => String::new(),
         };
-        let seek = find::Seek { kind, typed: typed.clone(), current: None };
+        let seek = find::Seek { kind, typed: typed.clone(), current: None, replacing: None };
         out.extend([Cmd::SetField { id: seek.field().into(), text: typed }, Cmd::FocusField(seek.field().into())]);
         self.seek = Some(seek);
         if kind == find::Kind::Find {
@@ -343,6 +365,39 @@ impl Editor {
             let buffer = self.buffer_mut();
             buffer.selected = (hit.start, hit.end);
             out.push(Cmd::Select { id: buffer.field(), from: hit.start, to: hit.end });
+        }
+    }
+
+    /// The match found now replaced, and on to the next.
+    fn replace_one(&mut self, out: &mut Vec<Cmd>) {
+        let found = self.found();
+        let Some(with) = self.seek.as_ref().and_then(|seek| seek.replacing.clone()) else { return };
+        let Some(hit) = self.seek.as_ref().and_then(|seek| seek.current).and_then(|ix| found.get(ix)).cloned() else { return };
+        let buffer = self.buffer_mut();
+        out.push(Cmd::Edit { id: buffer.field(), from: hit.start, to: hit.end, text: with.clone() });
+        buffer.typed(hit.start, hit.end, &with, out);
+        let found = self.found();
+        let next = find::first_from(&found, hit.start + with.len());
+        self.go_to(next, &found, out);
+    }
+
+    /// Every match replaced, as one change.
+    fn replace_all(&mut self, out: &mut Vec<Cmd>) {
+        let found = self.found();
+        let Some(with) = self.seek.as_ref().and_then(|seek| seek.replacing.clone()) else { return };
+        let (Some(first), Some(last)) = (found.first().cloned(), found.last().cloned()) else { return };
+        let buffer = self.buffer_mut();
+        let mut text = String::new();
+        let mut from = first.start;
+        for hit in &found {
+            text.push_str(&buffer.text[from..hit.start]);
+            text.push_str(&with);
+            from = hit.end;
+        }
+        out.push(Cmd::Edit { id: buffer.field(), from: first.start, to: last.end, text: text.clone() });
+        buffer.typed(first.start, last.end, &text, out);
+        if let Some(seek) = &mut self.seek {
+            seek.current = None;
         }
     }
 
@@ -569,5 +624,18 @@ mod tests {
     fn a_call_with_a_line_puts_the_cursor_there() {
         let opened = called(&json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
         assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.rs", "at": { "line": 2, "character": 4 } }) });
+    }
+
+    #[test]
+    fn command_option_f_replaces_one_at_a_time_or_all() {
+        let (mut editor, _) = given("/d/a.rs", "let a = a + a;\n");
+        editor.update(Msg::Key { field: Some(TEXT.into()), key: Key::Shortcut("cmd-alt-f".into()) }, 0);
+        editor.update(Msg::Typed { field: find::FIND.into(), text: "a".into() }, 0);
+        editor.update(Msg::Typed { field: find::REPLACE.into(), text: "b".into() }, 0);
+        let one = editor.update(Msg::Entered { field: find::REPLACE.into(), text: "b".into(), when: When::Next }, 0);
+        assert!(one.contains(&Cmd::Edit { id: TEXT.into(), from: 4, to: 5, text: "b".into() }), "{one:?}");
+        assert_eq!(editor.buffer().text, "let b = a + a;\n");
+        editor.update(Msg::Entered { field: find::REPLACE.into(), text: "bb".into(), when: When::Now }, 0);
+        assert_eq!(editor.buffer().text, "let b = bb + bb;\n");
     }
 }

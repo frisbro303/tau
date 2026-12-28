@@ -4,6 +4,7 @@ use tau_protocol::{Color, Look, Mark, MarkStyle, Node, div, text};
 
 pub const FIND: &str = "find";
 pub const LINE: &str = "line";
+pub const REPLACE: &str = "replace";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -15,6 +16,8 @@ pub struct Seek {
     pub kind: Kind,
     pub typed: String,
     pub current: Option<usize>,
+    /// It replaces too: with this.
+    pub replacing: Option<String>,
 }
 
 impl Seek {
@@ -41,22 +44,24 @@ impl Seek {
             Kind::Find => "↵ ↓ next · ↑ last · Esc",
             Kind::Line => "↵ go · Esc",
         };
-        div()
+        let replace = self.replacing.as_ref().map(|_| {
+            div()
+                .row()
+                .gap(10)
+                .center()
+                .child(text("Replace").color(Color::Accent))
+                .child(div().grow().child(Node::Field { id: REPLACE.into(), placeholder: "Replace with…".into() }))
+                .child(text("↵ one · ⌘↵ all").color(Color::Dim))
+        });
+        let find = div()
             .row()
             .gap(10)
             .center()
-            .pad(12, 8)
-            .width(520)
-            .fill(Color::Surface)
-            .border(Color::Border)
-            .round(6)
-            .shadow()
-            .float(40)
             .child(text(label).color(Color::Accent))
             .child(div().grow().child(Node::Field { id: self.field().into(), placeholder: placeholder.into() }))
             .child(text(count).color(Color::Muted))
-            .child(text(keys).color(Color::Dim))
-            .into()
+            .child(text(keys).color(Color::Dim));
+        div().gap(8).pad(12, 8).width(560).fill(Color::Surface).border(Color::Border).round(6).shadow().float(40).child(find).children(replace).into()
     }
 }
 
