@@ -212,6 +212,6 @@ impl Element for TextFieldElement {
             }
         });
         let layout = (prepainted.lines.clone(), prepainted.origin);
-        self.field.update(cx, |field, _| (field.last_layout, field.drawn) = (Some(layout), Some(bounds)));
+        self.field.update(cx, |field, _| field.last_layout = Some(layout));
     }
 }

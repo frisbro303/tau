@@ -110,8 +110,80 @@ fn draw_div<V: Host>(host: &V, node: &Div, place: &mut Place, width: f32, theme:
     let raised = node.style.raised == Some(true);
     let drawn = draw_box(host, node, place, width, theme, window, cx);
     match raised {
-        true => gpui::deferred(drawn).with_priority(1).into_any_element(),
+        true => gpui::deferred(Kept { child: drawn }).with_priority(1).into_any_element(),
         false => drawn,
+    }
+}
+
+thread_local! {
+    /// Where the blocks shown are seen, as last drawn: what's raised over them is kept inside it.
+    static SEEN: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where the blocks shown are seen, for what's raised over them.
+pub fn seen(bounds: gpui::Bounds<gpui::Pixels>) {
+    SEEN.with(|seen| seen.set(Some(bounds)));
+}
+
+/// What's raised, moved up as far as it takes to be seen whole (over what's above it, if need
+/// be) rather than run off the bottom of the view.
+struct Kept {
+    child: AnyElement,
+}
+
+impl gpui::Element for Kept {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let margin = crate::zoom::px(8.);
+        let shift = SEEN.with(|seen| seen.get()).map_or(gpui::px(0.), |seen| {
+            let over = bounds.bottom() - (seen.bottom() - margin);
+            let room = bounds.top() - (seen.top() + margin);
+            over.min(room).max(gpui::px(0.))
+        });
+        window.with_element_offset(gpui::point(gpui::px(0.), -shift), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.child.paint(window, cx);
     }
 }
 

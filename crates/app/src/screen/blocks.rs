@@ -2,20 +2,19 @@
 
 use super::*;
 
-/// How many frames a field just focused is waited for, to scroll it into view.
-pub(super) const SHOWING_FRAMES: u8 = 6;
-
 impl Tau {
     /// Its blocks, scrolled: as many as are in view, typeset; the others as tall as they were.
     pub(super) fn draw_blocks(&mut self, at: Id, empty: Option<&Node>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let scroll = self.ready_blocks(at, cx);
-        self.show_field(at, window, cx);
         let revealing = self.revealing(at);
         if revealing.is_some() {
             window.refresh();
         }
         let (from, view) = (-scroll.offset().y, scroll.bounds().size.height);
+        if self.tree.is_shown(at) {
+            crate::nodes::seen(scroll.bounds());
+        }
         let width = width - 2. * 16. * crate::zoom::get();
         let mut pending = false;
         let this = &*self;
@@ -81,52 +80,6 @@ impl Tau {
         }
         Self::reveal(screen, blocks_of(&self.tree, at));
         screen.scroll.clone()
-    }
-
-    /// The field just given the keys, scrolled into view whole, once it's been drawn where it
-    /// is now (a frame on): the least scroll that shows it, with room below for what's under it.
-    fn show_field(&mut self, at: Id, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(screen) = self.screens.get_mut(&at) else { return };
-        let Some((id, left)) = screen.showing.take() else { return };
-        let in_blocks = blocks_of(&self.tree, at).iter().any(|block| {
-            let mut found = vec![];
-            super::fields::fields_in(&block.node, &mut found);
-            found.iter().any(|(field, _)| *field == id)
-        });
-        let screen = self.screens.get_mut(&at).expect("had");
-        if !in_blocks && screen.fields.contains_key(&id) {
-            return;
-        }
-        let drawn = match screen.fields.get(&id).map(|field| &field.view) {
-            Some(super::fields::View::Line(view)) => view.read(cx).drawn(),
-            _ => None,
-        };
-        let (Some(drawn), true) = (drawn, left < SHOWING_FRAMES - 1) else {
-            if left > 0 {
-                screen.showing = Some((id, left - 1));
-                window.refresh();
-            }
-            return;
-        };
-        let view = screen.scroll.bounds();
-        if view.size.height <= px(0.) || drawn.size.height <= px(0.) {
-            return;
-        }
-        let room = px(28.) * crate::zoom::get();
-        let below = drawn.bottom() + room - view.bottom();
-        let above = view.top() - drawn.top();
-        let by = if below > px(0.) {
-            -below
-        } else if above > px(0.) {
-            above
-        } else {
-            return;
-        };
-        let mut offset = screen.scroll.offset();
-        offset.y = (offset.y + by).max(-screen.scroll.max_offset().y).min(px(0.));
-        screen.scroll.set_offset(offset);
-        screen.pinned = false;
-        screen.transcript.release();
     }
 
     fn revealing(&self, at: Id) -> Option<usize> {

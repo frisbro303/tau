@@ -26,8 +26,6 @@ const MADE: &str = "made";
 const MADE_FOR: u64 = 2500;
 const MARKER: u32 = 0xfde04700;
 const CARD_HEIGHT: f32 = 16.;
-/// Past this far down its page (in percent), a passage's card sits at the page's foot, over it if need be.
-const LOW: f32 = 75.;
 const DOTS: &str = "dots";
 const DOTS_EVERY: u64 = 400;
 const ZOOM: (f32, f32) = (0.4, 4.);
@@ -889,10 +887,7 @@ impl Reader {
         let column = ((to - from) / w * 100. + 4.).clamp(38., 90.);
         let wide = column.min(shown.1 - shown.0 - 6. / z);
         let left = (from / w * 100. - 2.).clamp(shown.0 + 3. / z, (shown.1 - wide - 3. / z).max(shown.0));
-        match bottom > LOW {
-            true => at(None, Some(1.), left, wide),
-            false => at(Some(bottom + 1.), None, left, wide),
-        }
+        at(Some(bottom + 1.), None, left, wide)
     }
 
     fn proposal(&self, k: usize, proposed: &Proposed) -> Node {

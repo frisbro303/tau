@@ -85,7 +85,6 @@ impl Tau {
     pub(super) fn focus_field(&mut self, at: Id, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.tree.is_shown(at);
         let screen = self.screen(at, cx);
-        screen.showing = Some((id.to_string(), super::blocks::SHOWING_FRAMES));
         if !screen.fields.contains_key(id) {
             let handle = screen.boxes.borrow_mut().entry(id.to_string()).or_insert_with(|| cx.focus_handle()).clone();
             screen.keys_to = Some(id.to_string());

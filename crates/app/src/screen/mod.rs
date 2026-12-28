@@ -123,8 +123,6 @@ pub(crate) struct Screen {
     /// Going to the end this frame: where the view was isn't held.
     ending: bool,
     reveal: Option<(BlockId, f32)>,
-    /// A field just given the keys, to be scrolled into view whole once it's drawn: frames left.
-    showing: Option<(String, u8)>,
     drawn_blocks: RefCell<Option<AnyElement>>,
     boxes: RefCell<HashMap<String, FocusHandle>>,
     /// The box last asked to take what's typed: given it whenever no field has it.
@@ -150,7 +148,6 @@ impl Screen {
             pinned,
             ending: false,
             reveal: None,
-            showing: None,
             drawn_blocks: RefCell::default(),
             boxes: RefCell::default(),
             keys_to: None,
