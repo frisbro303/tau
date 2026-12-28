@@ -17,7 +17,8 @@
 //! props asked with (told as `Props`), where it is.
 //!
 //! A plugin that works in the background has its one session from the start, unseen (not in
-//! the order) till it's gone to; closed, it's only put out of sight again.
+//! the order) till it's gone to; closed, it's only put out of sight again. A passing view with a
+//! session saved is open from the start too, last among those ⌥Tab goes to.
 //!
 //! Its status bar, under the one shown, says how the others are getting on and what waits in them
 //! (each one's `Presence`), and has the shown one's own status.
@@ -249,16 +250,22 @@ impl Manager {
         }
     }
 
-    /// The plugins that work in the background, each with its session, out of sight.
+    /// The plugins that work in the background, each with its session, out of sight; and the
+    /// passing views that have a session saved (Cards, once there's a deck), among those
+    /// switched to, last.
     fn start_background(&mut self) {
-        let wanted: Vec<Offered> = self.offered.iter().filter(|offered| offered.background).cloned().collect();
+        let kept = |offered: &Offered| offered.passing && offered.one && offered.saved.is_some();
+        let wanted: Vec<Offered> = self.offered.iter().filter(|offered| offered.background || kept(offered)).cloned().collect();
         for offered in wanted {
             if self.sessions.iter().any(|session| session.plugin == offered.plugin || self.get(&session.id).is_some_and(|o| o.plugin == offered.plugin)) {
                 continue;
             }
             self.made += 1;
             let id = format!("s{}", self.made);
-            self.sessions.push(Session { id, plugin: offered.plugin.clone(), session: offered.saved, props: Value::Null });
+            self.sessions.push(Session { id: id.clone(), plugin: offered.plugin.clone(), session: offered.saved, props: Value::Null });
+            if !offered.background && !self.order.is_empty() {
+                self.order.push(id);
+            }
         }
     }
 

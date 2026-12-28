@@ -390,3 +390,16 @@ fn what_the_shown_ones_status_has_pressed_is_done_by_it() {
     let cmds = m.update(Msg::Pressed("do:jobs".into()), 0);
     assert_eq!(cmds, [Cmd::Send { to: To::Child("s2".into()), body: Message::Do("jobs".into()) }]);
 }
+
+#[test]
+fn a_passing_view_with_a_session_saved_is_always_there_to_switch_to() {
+    let mut m = with(&["a", "b"]);
+    let cards = Offered { one: true, passing: true, saved: Some(7), ..offered("cards", "review", "Review cards", Some("cmd-r")) };
+    m.update(Msg::Commands(vec![cards.clone()]), 0);
+    let id = m.order.last().cloned().unwrap();
+    assert_eq!(m.plugin_of(&id).as_deref(), Some("cards"));
+    assert_eq!(shown(&m), Some("s2".into()), "not shown");
+    m.update(Msg::Commands(vec![cards]), 0);
+    assert_eq!(m.order.iter().filter(|had| m.plugin_of(had).as_deref() == Some("cards")).count(), 1, "once");
+    assert!(!m.kept().contains(&id), "not reopened by a relaunch: it's there anyway");
+}

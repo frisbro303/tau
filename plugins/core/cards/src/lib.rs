@@ -58,6 +58,8 @@ pub enum Page {
 
 #[derive(Default)]
 pub struct Cards {
+    /// Its session's been saved: tau keeps it among those switched to once there's a deck.
+    kept: bool,
     settings: Settings,
     page: Page,
     history_days: i64,
@@ -119,10 +121,11 @@ impl App for Cards {
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let saved = flags.saved.and_then(|saved| serde_json::from_str::<Value>(&saved).ok()).unwrap_or_default();
+        let saved = flags.saved.as_ref().and_then(|saved| serde_json::from_str::<Value>(saved).ok()).unwrap_or_default();
         let settings = serde_json::from_value(saved["settings"].clone()).ok();
         let learnt = serde_json::from_value(saved["learnt"].clone()).ok();
-        let cards = Cards { settings: settings.unwrap_or_default(), learnt, history_days: 30, forecast_days: 30, ..Cards::default() };
+        let kept = flags.saved.is_some();
+        let cards = Cards { settings: settings.unwrap_or_default(), learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
         (cards, vec![Cmd::Clock, Cmd::Read(DECK.into()), Cmd::FocusField(KEYS.into())])
     }
 
@@ -147,6 +150,10 @@ impl App for Cards {
                 self.read = true;
                 self.ops = text.map(|text| deck::parse(&text)).unwrap_or_default();
                 self.pending.retain(|op| !self.ops.contains(op));
+                if !self.kept && !self.ops.is_empty() {
+                    self.kept = true;
+                    out.push(Cmd::Save);
+                }
                 self.pick();
                 self.poll(&mut out);
                 self.learn(&mut out);
