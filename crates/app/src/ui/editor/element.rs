@@ -143,7 +143,7 @@ impl Element for EditorElement {
             to: problem.range.end,
             look: Look::Style(MarkStyle { underline: Some(if problem.error { Color::Danger } else { Color::Warning }), wavy: true, ..MarkStyle::default() }),
         });
-        let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).cloned().chain(problems).collect();
+        let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).cloned().chain(problems).chain(editor.ghost_mark()).collect();
         let heard = editor.dictation.heard().filter(|heard| heard.end <= editor.text.len());
         let plans = Rc::new(plan(&editor.text, &marks, editor.marked.as_ref().or(heard.as_ref()), &base, theme));
         let (measured, look) = (plans.clone(), editor.look.width);

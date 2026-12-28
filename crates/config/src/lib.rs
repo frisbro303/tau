@@ -74,6 +74,11 @@ pub fn settings() -> Settings {
     }
 }
 
+/// What `~/.tau/settings.json` has under `key`, as it's written.
+pub fn raw_value(key: &str) -> Option<Value> {
+    raw().get(key).cloned()
+}
+
 pub fn change(edit: impl FnOnce(&mut Map<String, Value>)) {
     let Some(path) = file("settings.json") else { return };
     let mut raw = raw();

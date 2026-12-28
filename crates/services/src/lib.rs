@@ -4,6 +4,7 @@
 //! - [`listen`]: what's said, heard by Whisper
 //! - [`secretary`]: a draft revised by what's said
 
+pub mod ghost;
 pub mod listen;
 pub mod lsp;
 pub mod secretary;

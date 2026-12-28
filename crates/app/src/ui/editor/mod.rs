@@ -11,6 +11,7 @@
 mod complete;
 mod editing;
 mod element;
+mod ghost;
 mod input;
 mod layout;
 #[cfg(test)]
@@ -201,6 +202,10 @@ pub struct Editor {
     completing: Option<complete::Completing>,
     completion_asked: u64,
     asking_completion: Option<gpui::Task<()>>,
+    /// What's likely typed next, at a place, shown grey there.
+    ghost: Option<(usize, String)>,
+    ghost_asked: u64,
+    ghost_task: Option<gpui::Task<()>>,
     dictation: dictate::Dictation,
     _intercepting: Subscription,
 }
@@ -268,6 +273,18 @@ impl Editor {
                         return;
                     }
                 }
+                if editor.ghost.is_some() {
+                    if is("tab") && editor.take_ghost(cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if is("escape") {
+                        editor.drop_ghost();
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 let owners = editor.look.keys.iter().find(|keys| {
                     Keystroke::parse_with_os(keys, os).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key))
                 });
@@ -310,6 +327,9 @@ impl Editor {
             completing: None,
             completion_asked: 0,
             asking_completion: None,
+            ghost: None,
+            ghost_asked: 0,
+            ghost_task: None,
             dictation: Default::default(),
             _intercepting: intercepting,
         };
@@ -389,6 +409,7 @@ impl Editor {
         if act != Act::Backspace {
             self.close_completion();
         }
+        self.drop_ghost();
         let at = self.cursor();
         match act {
             Act::Backspace => match editing::backspace(&self.text, &self.selected).filter(|_| self.look.code) {
@@ -673,6 +694,7 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_ghost();
         self.close_completion();
         window.focus(&self.focus, cx);
         let Some(origin) = self.laid.as_ref().map(|laid| laid.origin) else { return };
