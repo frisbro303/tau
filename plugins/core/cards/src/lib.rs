@@ -94,8 +94,10 @@ impl App for Cards {
                           and added if they accept it. Cards are for what's worth knowing by heart: definitions, statements \
                           (theorems, lemmas, formulas), named results, what a notation means; and, where a picture is what's to remember, \
                           \"Sketch …\"/\"Visualize …\" with a figure as the back (CeTZ: `#import \"@preview/cetz:0.4.2\": canvas, draw`, drawn in \
-                          `tau-theme.foreground`/`accent`, never black, as the card is dark). Front and back are Typst markup: a question that asks one thing and one thing only (never two joined by \"and\"; \
-                          more to ask is more cards), and its short answer. Give its `source` if it comes from a PDF."
+                          `tau-theme.foreground`/`accent`, never black, as the card is dark). Front and back are Typst markup: a question that asks one thing and one thing only, and its short answer: a single item to recall. \
+                          Never two questions joined by \"and\", never a question whose answer is a list (\"What are the conditions/properties/steps of …?\"): \
+                          that's a card per item, each front singling its item out (\"Besides X, what must … ?\"); a statement with many hypotheses \
+                          gives them on the front and asks what follows. More to ask is more cards. Give its `source` if it comes from a PDF."
                 .into(),
             input: json!({
                 "type": "object",

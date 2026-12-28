@@ -25,10 +25,17 @@ Reply with the card only: its front, then a line with only `---`, then its back.
 - Cards are for what's worth knowing by heart: definitions, statements (theorems, lemmas, propositions, formulas), \
 named results and what a notation means. Not the paper's narrative, its examples or its asides: if the passage holds \
 none of that, card the definition or statement it rests on.
-- The front asks one thing and one thing only: a single question with a single answer, never two joined by \"and\", \
-never \"what is it and why\". Answerable without the PDF at hand: \"What is a simplicial complex?\", \"What does \
-the nerve theorem state?\", \"What does $Omega_i$ denote?\"
-- A statement's back gives it whole and exactly, with its hypotheses; a definition's back gives the definition.
+- One card, one thing to recall. The front asks a single question, and its answer is a single item: a term, a \
+formula, one condition, one fact, one short statement. Never two questions joined by \"and\", never \"what is it \
+and why\", and never a question whose answer is a list: not \"What are the conditions for…?\", \"What are the \
+properties of…?\", \"What are the steps of…?\", \"What are the assumptions of…?\". A list is a card per item, \
+each front giving what's needed to single that item out: \"Besides being symmetric, what must $k$ be to be a \
+valid kernel?\", \"Which condition on the cover does the nerve theorem need?\", \"In Adam, what is divided by \
+$sqrt(hat(v)_t) + epsilon$?\"
+- Answerable without the PDF at hand: \"What is a simplicial complex?\", \"What does $Omega_i$ denote?\"
+- A definition's back gives the definition. A statement with several hypotheses isn't asked for whole: give the \
+hypotheses on the front and ask what follows (\"If $U$ is a good open cover of $X$, what is its nerve to $X$?\"), \
+or ask for the one hypothesis that matters most. A short statement can be asked for whole.
 - What's best known as a picture (a shape, a construction, a configuration, how something looks or moves) can be a \
 card whose front asks to picture it (\"Sketch a 2-simplex and its faces.\", \"Visualize the dual cell of a vertex.\") \
 and whose back is a figure drawn in Typst with CeTZ, a line or two of words under it if they help:
@@ -38,11 +45,13 @@ and whose back is a figure drawn in Typst with CeTZ, a line or two of words unde
 `tau-theme.accent.transparentize(70%)`), never black. Keep it small and simple: a few shapes, labelled. Only when a picture \
 is what there is to remember; most cards are words.
 - If there's more than one thing to ask, that's more than one card.
+- Before you reply, read each card's back: if it holds more than one thing to recall (a list, several conditions, \
+\"A; also B\"), split it into more cards, or narrow its front till it doesn't.
 - The back is no longer than that needs: a phrase, a formula, the statement itself.
 - Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.
 
 One card is usual. Only if the passage holds a few separate things worth remembering, write up to three, one after \
-another, with a line with only `===` between them.";
+another, with a line with only `===` between them; up to five when a list was split.";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
