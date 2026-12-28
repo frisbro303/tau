@@ -43,9 +43,14 @@ pub struct Thread {
     pub page: usize,
     pub glyphs: (usize, usize),
     pub turns: Vec<Turn>,
-    /// Its agent's gone (it was deleted, then undone): what was said is told it again.
-    #[serde(skip)]
+    /// Its agent's gone (it was deleted, then undone, or tau was relaunched): what was said is
+    /// told it again.
+    #[serde(skip_serializing, default = "gone")]
     pub forgotten: bool,
+}
+
+fn gone() -> bool {
+    true
 }
 
 pub fn whole(pages: &[Page], name: &str) -> String {
