@@ -15,8 +15,9 @@ they ask about the card in front of them, to understand it, not only to remember
 Answer in Typst markup, briefly: a short paragraph or two, a list if it helps. Math as $sqrt(d_k)$. Plain words, \
 precise, no filler; no headings, no links.
 
-If they haven't seen the card's answer yet, don't give it away unless they ask for it: hint, explain what the \
-question means, or what it rests on.";
+If they haven't seen the card's answer yet, never hint at it, and don't give it away unless they ask for it \
+outright. Answer only what they don't know and need in order to answer the card themselves: what a term or a \
+notation in the question means, say. Nothing that narrows down or points towards the answer.";
 
 pub struct Asking {
     pub card: String,

@@ -54,6 +54,9 @@ pub struct Presence {
     pub actions: Vec<Action>,
     pub status: Option<Node>,
     pub notice: Option<String>,
+    /// Something's written in it and not sent yet: a relaunch waits for it.
+    #[serde(default)]
+    pub unsent: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

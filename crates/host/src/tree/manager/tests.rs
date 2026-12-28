@@ -403,3 +403,15 @@ fn a_passing_view_with_a_session_saved_is_always_there_to_switch_to() {
     assert_eq!(m.order.iter().filter(|had| m.plugin_of(had).as_deref() == Some("cards")).count(), 1, "once");
     assert!(!m.kept().contains(&id), "not reopened by a relaunch: it's there anyway");
 }
+
+#[test]
+fn a_relaunch_waits_for_what_is_written_and_not_sent() {
+    let mut m = with(&["a", "b"]);
+    let unsent = Open { presence: Some(Presence { unsent: true, ..Presence::default() }), ..open("s2", "b") };
+    m.update(Msg::Open(vec![open("s1", "a"), unsent]), 0);
+    let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_))));
+    let cmds = m.update(Msg::Pressed("relaunch".into()), 0);
+    assert!(!restarts(&cmds));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Send { body: Message::Text(said), .. } if said.contains("b: not sent"))));
+    assert!(restarts(&m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b")]), 0)), "sent: relaunched");
+}

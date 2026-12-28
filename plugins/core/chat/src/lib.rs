@@ -192,6 +192,7 @@ impl App for Chat {
             presence: Some(Presence {
                 actions: commands::actions(&self.models, &self.model, self.mode, self.reads_pass),
                 status: Some(self.status()),
+                unsent: !self.typed.trim().is_empty(),
                 ..Presence::default()
             }),
             agents: agents.into_iter().collect(),

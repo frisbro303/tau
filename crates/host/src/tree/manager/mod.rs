@@ -148,7 +148,7 @@ impl Manager {
                 let ours = |id: &String| self.sessions.iter().any(|session| session.id == *id);
                 self.order.retain(ours);
                 self.open = open;
-                if self.relaunching && !self.open.iter().any(|o| o.working) {
+                if self.relaunching && self.holding().is_empty() {
                     self.relaunch(out);
                 }
             }
@@ -419,16 +419,29 @@ impl Manager {
         }
     }
 
+    /// What a relaunch waits for: each session working, or with something written in it not sent.
+    fn holding(&self) -> Vec<String> {
+        let unsent = |o: &Open| o.presence.as_ref().is_some_and(|presence| presence.unsent);
+        self.open
+            .iter()
+            .filter_map(|o| match (o.working, unsent(o)) {
+                (true, _) => Some(o.description.clone()),
+                (false, true) => Some(format!("{}: not sent", o.description)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Relaunched: now, if nothing's working or it's been asked for again; else once nothing is.
     fn relaunch(&mut self, out: &mut Vec<Cmd>) {
-        let working: Vec<&str> = self.open.iter().filter(|o| o.working).map(|o| o.description.as_str()).collect();
+        let working = self.holding();
         if working.is_empty() || self.relaunching {
             self.relaunching = false;
             out.push(Cmd::Ask(Request::Restart(self.kept())));
             return;
         }
         self.relaunching = true;
-        let said = format!("Relaunching once nothing's working ({}): ask again to relaunch now.", working.join(", "));
+        let said = format!("Relaunching once nothing's working and nothing written is left unsent ({}): ask again to relaunch now.", working.join(", "));
         self.say(said, out);
     }
 

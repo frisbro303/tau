@@ -423,10 +423,7 @@ impl Editor {
         }
         let tab = |ix: usize, buffer: &Buffer| {
             let shown = ix == self.current;
-            let name = match buffer.edited() {
-                true => format!("{} •", buffer.name()),
-                false => buffer.name().to_string(),
-            };
+            let name = buffer.name().to_string();
             div()
                 .row()
                 .gap(8)
@@ -455,7 +452,6 @@ impl Editor {
         });
         let state = match &buffer.failed {
             Some(failed) => text(failed.clone()).color(Color::Danger),
-            None if buffer.edited() => text("Saving…").color(Color::Dim),
             None => text(""),
         };
         let (line, column) = buffer.place();
