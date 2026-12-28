@@ -154,6 +154,9 @@ pub enum Overflow {
     Scroll,
     /// Scrolls, shown first at its end, and kept there as it grows while it's there.
     Bottom,
+    /// Scrolls, shown first at the start of its last child, and again whenever a child is
+    /// added; as that grows it isn't followed, but left where it's scrolled to.
+    Latest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

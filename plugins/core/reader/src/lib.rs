@@ -1025,18 +1025,20 @@ impl Reader {
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
         for (i, turn) in thread.turns.iter().enumerate() {
-            turns.push(div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: thread::plain(&turn.asked), whole: true }).into());
+            let mut said =
+                div().gap(10).child(div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: thread::plain(&turn.asked), whole: true }));
             let working = working && i == last;
             if !turn.answer.trim().is_empty() {
                 let answer = Node::Typst { source: thread::linked(&turn.answer, |page, quote| self.peek(page, quote)), whole: false };
-                turns.push(div().pad(4, 0).child(answer).into());
+                said = said.child(div().pad(4, 0).child(answer));
             }
             if working {
                 let dots = &"..."[..self.dots as usize % 3 + 1];
-                turns.push(div().pad(4, 0).child(text(dots).bold().color(Color::Dim)).into());
+                said = said.child(div().pad(4, 0).child(text(dots).bold().color(Color::Dim)));
             } else if turn.answer.trim().is_empty() {
-                turns.push(div().pad(4, 0).child(text("No answer.").color(Color::Dim)).into());
+                said = said.child(div().pad(4, 0).child(text("No answer.").color(Color::Dim)));
             }
+            turns.push(said.into());
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
         let field = div().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });
@@ -1046,7 +1048,7 @@ impl Reader {
             None => None,
         };
         let said_so_far = div().id(format!("thread:{}:{}", thread.agent, self.opened)).gap(10).children(turns).style(|s| {
-            (s.grow, s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(1.), Some(Length::Rem(0.)), Some(Overflow::Bottom));
+            (s.grow, s.shrink, s.min_height, s.overflow_y) = (Some(1.), Some(1.), Some(Length::Rem(0.)), Some(Overflow::Latest));
         });
         let asked = !thread.turns.is_empty();
         let card = div()
