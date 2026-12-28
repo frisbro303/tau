@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::deck::Deck;
-use crate::fsrs::{Rating, day, days_between, retrievability};
+use crate::fsrs::{Model, Rating, day, days_between};
 
 pub struct Summary {
     pub total: usize,
@@ -38,7 +38,10 @@ impl Counts {
 pub fn summary(deck: &Deck, now: i64, offset: i64, new_per_day: usize) -> Summary {
     let (unlearnt, reviewed): (Vec<_>, Vec<_>) = deck.cards.iter().partition(|card| card.state.difficulty == 0.);
     let retained = (!reviewed.is_empty()).then(|| {
-        let sum: f64 = reviewed.iter().map(|card| retrievability(days_between(card.state.last, now, offset).max(0) as f64, card.state.stability)).sum();
+        let sum: f64 = reviewed
+            .iter()
+            .map(|card| Model(&deck.weights.0).retrievability(days_between(card.state.last, now, offset).max(0) as f64, card.state.stability))
+            .sum();
         (100. * sum / reviewed.len() as f64).round() as u32
     });
     Summary {
@@ -128,9 +131,9 @@ mod tests {
         let now = 1_000 * DAY + 12 * 3_600_000;
         let add = Op::Add { id: "a".into(), front: "Q".into(), back: "A".into(), source: None, t: 0 };
         let review = |days: i64| Op::Review { id: "a".into(), rating: 3, t: now - days * DAY };
-        let deck = Deck::replay(&[add.clone(), review(1), review(2), review(4)], 0.9, 0);
+        let deck = Deck::replay(&[add.clone(), review(1), review(2), review(4)], &crate::fsrs::Weights::default(), 0.9, 0);
         assert_eq!(streak(&deck, now, 0), 2);
-        let deck = Deck::replay(&[add, review(0), review(1)], 0.9, 0);
+        let deck = Deck::replay(&[add, review(0), review(1)], &crate::fsrs::Weights::default(), 0.9, 0);
         assert_eq!(streak(&deck, now, 0), 2);
         let history = history(&deck, now, 0, 7);
         assert_eq!((history.len(), totals(&history).good), (7, 2));

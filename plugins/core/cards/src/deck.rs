@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fsrs::{Rating, State, day};
+use crate::fsrs::{Rating, State, Weights, day};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Source {
@@ -61,6 +61,7 @@ pub struct Deck {
     pub cards: Vec<Card>,
     first_review: HashMap<String, i64>,
     pub reviews: Vec<(i64, Rating)>,
+    pub weights: Weights,
 }
 
 pub fn parse(text: &str) -> Vec<Op> {
@@ -68,8 +69,8 @@ pub fn parse(text: &str) -> Vec<Op> {
 }
 
 impl Deck {
-    pub fn replay<'a>(ops: impl IntoIterator<Item = &'a Op>, retention: f64, offset: i64) -> Deck {
-        let mut deck = Deck::default();
+    pub fn replay<'a>(ops: impl IntoIterator<Item = &'a Op>, weights: &Weights, retention: f64, offset: i64) -> Deck {
+        let mut deck = Deck { weights: *weights, ..Deck::default() };
         for op in ops {
             match op {
                 Op::Add { id, front, back, source, t } => {
@@ -78,7 +79,7 @@ impl Deck {
                 }
                 Op::Review { id, rating, t } => {
                     if let (Some(card), Some(rating)) = (deck.find(id), Rating::from(*rating)) {
-                        card.state = card.state.review(retention, *t, offset, rating);
+                        card.state = card.state.review(weights, retention, *t, offset, rating);
                         deck.reviews.push((*t, rating));
                         deck.first_review.entry(id.clone()).or_insert(*t);
                     }
@@ -150,7 +151,7 @@ mod tests {
     fn new_cards_wait_once_the_days_are_used_up() {
         let now = 100 * DAY;
         let ops = vec![add("a"), add("b"), Op::Review { id: "a".into(), rating: 1, t: now }];
-        let deck = Deck::replay(&ops, 0.9, 0);
+        let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
         assert!(deck.next(now, 0, 1).is_none(), "a was today's one new card, and isn't due again today");
         assert_eq!(deck.next(now, 0, 2).map(|card| card.id.as_str()), Some("b"));
         assert_eq!((deck.due(now, 0, 1), deck.due(now, 0, 2)), (0, 1));
@@ -160,7 +161,7 @@ mod tests {
     fn deleted_and_deferred_cards_are_not_shown() {
         let now = 100 * DAY;
         let ops = vec![add("a"), add("b"), Op::Delete { id: "a".into() }, Op::Defer { id: "b".into(), days: 2, t: now }];
-        let deck = Deck::replay(&ops, 0.9, 0);
+        let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
         assert_eq!(deck.cards.len(), 1);
         assert!(deck.next(now, 0, 20).is_none());
         assert!(deck.next(now + 3 * DAY, 0, 20).is_some());

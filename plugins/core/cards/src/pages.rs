@@ -2,7 +2,7 @@ use tau_protocol::{Align, Anchor, Canvas, Cmd, Color, Div, Justify, Length, Node
 
 use crate::deck::Deck;
 use crate::stats::{self, Counts};
-use crate::{Page, Settings};
+use crate::{Learnt, Page, Settings};
 
 pub const SETTING: &str = "setting:";
 const DAYS: [i64; 4] = [7, 30, 90, 365];
@@ -240,7 +240,62 @@ pub fn stats(deck: &Deck, now: i64, offset: i64, settings: &Settings, history_da
     )
 }
 
-pub fn settings() -> Node {
+pub enum Learning {
+    Off,
+    Waiting(usize),
+    Now(u32),
+    Learnt(Learnt),
+}
+
+fn learning(learning: Learning) -> Node {
+    let (on, said) = match learning {
+        Learning::Off => (false, "Off: cards are scheduled with FSRS's default weights.".to_string()),
+        Learning::Waiting(n) => (
+            true,
+            format!(
+                "Learnt once there are {} reviews of cards seen before, a day or more after the last ({n} so far); till then, FSRS's defaults.",
+                crate::train::LEAST
+            ),
+        ),
+        Learning::Now(step) => (true, format!("Learning from your reviews… {}%", step * 100 / 300)),
+        Learning::Learnt(learnt) if learnt.after < learnt.before => (
+            true,
+            format!(
+                "Learnt from {} reviews: they predict what you recall with a log loss of {:.3} a review, against {:.3} for the defaults. Learnt again every {} reviews.",
+                learnt.reviews,
+                learnt.after,
+                learnt.before,
+                crate::train::AGAIN_AFTER
+            ),
+        ),
+        Learning::Learnt(learnt) => (
+            true,
+            format!(
+                "From {} reviews, nothing predicted them better than the defaults, so those are kept. Tried again every {} reviews.",
+                learnt.reviews,
+                crate::train::AGAIN_AFTER
+            ),
+        ),
+    };
+    let toggle = div()
+        .row()
+        .gap(8)
+        .pad(10, 4)
+        .round(6)
+        .border(Color::Border)
+        .press("learn")
+        .hover(Color::Surface)
+        .style(|s| s.align = Some(Align::Center))
+        .child(text(if on { "On" } else { "Off" }).size(size::SMALL).bold().color(if on { Color::Accent } else { Color::Muted }));
+    div()
+        .gap(6)
+        .child(text("Learn the scheduling from your reviews").size(size::SMALL).color(Color::Muted))
+        .child(div().row().child(toggle))
+        .child(text(said).size(size::SMALL).color(Color::Dim))
+        .into()
+}
+
+pub fn settings(learnt: Learning) -> Node {
     let field = |id: &str, label: &str, about: &str| {
         div()
             .gap(6)
@@ -262,6 +317,8 @@ pub fn settings() -> Node {
             .child(heading("Review"))
             .child(field("retention", "Desired retention (%)", "How likely you are to recall a card when it's due: 50 to 99."))
             .child(field("new", "New cards per day", "How many cards you see for the first time a day."))
-            .child(field("defer", "Defer by (days)", "How far ⋯ Defer pushes a card back.")),
+            .child(field("defer", "Defer by (days)", "How far ⋯ Defer pushes a card back."))
+            .child(heading("Scheduling"))
+            .child(learning(learnt)),
     )
 }

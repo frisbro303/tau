@@ -2,6 +2,7 @@ mod deck;
 mod fsrs;
 mod pages;
 mod stats;
+mod train;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,12 +10,14 @@ use tau_protocol::{Cmd, Color, Entry, Flags, Justify, Key, Length, Manifest, Msg
 use tau_sdk::App;
 
 use deck::{Card, Deck, Op, Source};
-use fsrs::Rating;
+use fsrs::{Rating, Weights};
+use train::Training;
 
 pub const DECK: &str = "~/.tau/cards.jsonl";
 const KEYS: &str = "cards";
 const POLL: &str = "poll";
 const POLL_EVERY: u64 = 3000;
+const TRAIN: &str = "train";
 const PEEK: char = '\u{1f}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,12 +25,27 @@ pub struct Settings {
     retention: u32,
     new_per_day: usize,
     defer_days: i64,
+    #[serde(default = "yes")]
+    pub learn: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { retention: 90, new_per_day: 20, defer_days: 2 }
+        Settings { retention: 90, new_per_day: 20, defer_days: 2, learn: true }
     }
+}
+
+/// Weights learnt from the reviews: how many there were, and the log loss per review before and after.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Learnt {
+    pub weights: Weights,
+    pub reviews: usize,
+    pub before: f64,
+    pub after: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,6 +72,8 @@ pub struct Cards {
     menu: bool,
     polling: bool,
     failed: Option<String>,
+    learnt: Option<Learnt>,
+    training: Option<Training>,
 }
 
 impl App for Cards {
@@ -94,9 +114,10 @@ impl App for Cards {
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let settings =
-            flags.saved.and_then(|saved| serde_json::from_str::<Value>(&saved).ok()).and_then(|saved| serde_json::from_value(saved["settings"].clone()).ok());
-        let cards = Cards { settings: settings.unwrap_or_default(), history_days: 30, forecast_days: 30, ..Cards::default() };
+        let saved = flags.saved.and_then(|saved| serde_json::from_str::<Value>(&saved).ok()).unwrap_or_default();
+        let settings = serde_json::from_value(saved["settings"].clone()).ok();
+        let learnt = serde_json::from_value(saved["learnt"].clone()).ok();
+        let cards = Cards { settings: settings.unwrap_or_default(), learnt, history_days: 30, forecast_days: 30, ..Cards::default() };
         (cards, vec![Cmd::Clock, Cmd::Read(DECK.into()), Cmd::FocusField(KEYS.into())])
     }
 
@@ -108,6 +129,7 @@ impl App for Cards {
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc * 1000, i64::from(offset) * 60_000, now));
                 self.pick();
+                self.learn(&mut out);
             }
             Msg::Read { path, text } if path == DECK => {
                 self.read = true;
@@ -115,7 +137,9 @@ impl App for Cards {
                 self.pending.retain(|op| !self.ops.contains(op));
                 self.pick();
                 self.poll(&mut out);
+                self.learn(&mut out);
             }
+            Msg::Woke(tag) if tag == TRAIN => self.trained(&mut out),
             Msg::Wrote { path, done: Err(why) } if path == DECK => self.failed = Some(format!("Couldn't save: {why}")),
             Msg::Woke(tag) if tag == POLL => {
                 self.polling = false;
@@ -137,7 +161,7 @@ impl App for Cards {
     }
 
     fn save(&self) -> Option<String> {
-        Some(json!({ "settings": self.settings }).to_string())
+        Some(json!({ "settings": self.settings, "learnt": self.learnt }).to_string())
     }
 }
 
@@ -169,7 +193,53 @@ impl Cards {
     }
 
     fn deck(&self) -> Deck {
-        Deck::replay(self.ops.iter().chain(&self.pending), f64::from(self.settings.retention) / 100., self.offset())
+        Deck::replay(self.ops.iter().chain(&self.pending), &self.weights(), f64::from(self.settings.retention) / 100., self.offset())
+    }
+
+    fn weights(&self) -> Weights {
+        self.learnt.filter(|_| self.settings.learn).map_or_default(|learnt| learnt.weights)
+    }
+
+    fn learn(&mut self, out: &mut Vec<Cmd>) {
+        if !self.settings.learn || self.training.is_some() || !self.read || self.clock.is_none() {
+            return;
+        }
+        let ops: Vec<Op> = self.ops.iter().chain(&self.pending).cloned().collect();
+        let histories = train::histories(&ops, self.offset());
+        let reviews = train::scored(&histories);
+        let fitted = self.learnt.map_or(0, |learnt| learnt.reviews);
+        if reviews >= train::LEAST && (fitted == 0 || reviews >= fitted + train::AGAIN_AFTER) {
+            self.training = Some(Training::new(histories, &Weights::default()));
+            out.push(Cmd::Wake { after: 1, tag: TRAIN.into() });
+        }
+    }
+
+    fn trained(&mut self, out: &mut Vec<Cmd>) {
+        let Some(training) = &mut self.training else { return };
+        let slice = training.slice();
+        training.advance(slice);
+        if !training.done() {
+            return out.push(Cmd::Wake { after: 1, tag: TRAIN.into() });
+        }
+        let Some(training) = self.training.take() else { return };
+        let from = Weights::default();
+        let before = train::log_loss(&from, &training.histories);
+        let weights = training.learnt(&from).unwrap_or(from);
+        let after = train::log_loss(&weights, &training.histories);
+        self.learnt = Some(Learnt { weights, reviews: training.reviews, before, after });
+        out.push(Cmd::Save);
+    }
+
+    fn learning(&self) -> pages::Learning {
+        match (&self.training, self.learnt) {
+            _ if !self.settings.learn => pages::Learning::Off,
+            (Some(training), _) => pages::Learning::Now(training.step),
+            (None, Some(learnt)) => pages::Learning::Learnt(learnt),
+            (None, None) => {
+                let ops: Vec<Op> = self.ops.iter().chain(&self.pending).cloned().collect();
+                pages::Learning::Waiting(train::scored(&train::histories(&ops, self.offset())))
+            }
+        }
     }
 
     fn card(&self) -> Option<Card> {
@@ -206,6 +276,7 @@ impl Cards {
     fn rate(&mut self, rating: Rating, out: &mut Vec<Cmd>) {
         let (Some(id), Some(t)) = (self.current.clone(), self.wall()) else { return };
         self.apply(Op::Review { id, rating: rating as u8, t }, out);
+        self.learn(out);
     }
 
     fn go(&mut self, page: Page, out: &mut Vec<Cmd>) {
@@ -262,6 +333,12 @@ impl Cards {
             "page:settings" => return self.go(Page::Settings, out),
             "history" => return self.history_days = pages::longer(self.history_days),
             "forecast" => return self.forecast_days = pages::longer(self.forecast_days),
+            "learn" => {
+                self.settings.learn = !self.settings.learn;
+                self.training = None;
+                out.push(Cmd::Save);
+                return self.learn(out);
+            }
             _ => {}
         }
         let (Some(id), Some(t)) = (self.current.clone(), self.wall()) else { return };
@@ -350,7 +427,7 @@ impl Cards {
         let ready = self.read && self.clock.is_some();
         let body = match (self.page, self.wall().filter(|_| ready)) {
             (Page::Stats, Some(now)) => body.child(pages::stats(&self.deck(), now, self.offset(), &self.settings, self.history_days, self.forecast_days)),
-            (Page::Settings, _) => body.child(pages::settings()),
+            (Page::Settings, _) => body.child(pages::settings(self.learning())),
             _ => self.review(body),
         };
         div().grow().on_keys(KEYS).child(pages::bar(self.page)).child(body).into()
