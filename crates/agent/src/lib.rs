@@ -72,12 +72,22 @@ pub struct Agent {
 pub fn system(instructions: &str, cwd: &Path) -> String {
     format!(
         "{instructions}\
-         {}\n\n\
+         {}{}\n\n\
          Working directory: {}\nPlatform: {}",
         inbox::explained(),
+        users(),
         cwd.display(),
         std::env::consts::OS
     )
+}
+
+/// What the user wants every agent told, kept in `~/.tau/instructions.md`.
+fn users() -> String {
+    let said = tau_config::file("instructions.md").and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    match said.trim() {
+        "" => String::new(),
+        said => format!("\n\nThe user's own instructions, for every session (from ~/.tau/instructions.md):\n{said}"),
+    }
 }
 
 impl Agent {
