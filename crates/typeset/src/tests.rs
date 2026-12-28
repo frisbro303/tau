@@ -381,3 +381,10 @@ fn a_band_of_a_pdfs_page_is_shown_from_a_link() {
     assert!(lit, "the words lit, where they are in the band");
     assert!(link.links.iter().all(|l| l.url == "tau-press:at:1:y\u{1f}#image()"), "{:?}", link.links.iter().map(|l| &l.url).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_reference_to_nothing_is_shown_as_written_not_failed() {
+    let mut doc = world::Doc::new();
+    let reply = look(600., 2., 1., &palette());
+    assert!(doc.laid_out("As in @sawhney2017, see @nowhere.", &reply).is_ok());
+}

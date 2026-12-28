@@ -18,6 +18,8 @@ pub(crate) fn preamble(look: &Look) -> String {
          #show heading: set block(above: 1.2em, below: 0.7em)\n\
          #show link: set text(fill: {link})\n\
          #show quote: set text(fill: {muted})\n\
+         #show ref: it => context {{ if it.element == none and query(bibliography).len() == 0 {{ text(fill: {muted})[\\@#str(it.target)] }} \
+         else if it.element != none and it.element.func() == heading and it.element.numbering == none {{ it.element.body }} else {{ it }} }}\n\
          #set raw(theme: \"/pi.tmTheme\")\n\
          #show raw: set text(font: (\"Menlo\", \"DejaVu Sans Mono\"), size: {MONO_SIZE}pt)\n\
          #show raw.where(block: false): it => box(fill: {code_bg}, inset: (x: 3pt), outset: (y: 3pt), radius: 3pt, text(fill: {code}, it))\n\
