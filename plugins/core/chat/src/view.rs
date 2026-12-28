@@ -55,7 +55,10 @@ impl Chat {
         let button = |label: &str, press: &str| div().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
         if let Some((front, back)) = card(&asking.input) {
             let side = |body: &str| Node::Typst {
-                source: format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\n{}", body.trim()),
+                source: format!(
+                    "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
+                    body.trim()
+                ),
                 whole: true,
             };
             let card = div()

@@ -286,8 +286,10 @@ impl Cards {
 }
 
 fn typst(body: &str) -> Node {
-    let source =
-        format!("#set page(margin: 0pt)\n#set text(size: 1.15em, top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\n{}", body.trim());
+    let source = format!(
+        "#set page(margin: 0pt)\n#set text(size: 1.15em, top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
+        body.trim()
+    );
     Node::Typst { source, whole: true }
 }
 

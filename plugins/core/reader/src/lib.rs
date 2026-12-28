@@ -960,7 +960,10 @@ impl Reader {
         let last = k + 1 == self.proposed.len();
         let many = proposed.cards.len() > 1;
         let side = |body: &str| Node::Typst {
-            source: format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#set align(center)\n{}", body.trim()),
+            source: format!(
+                "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
+                body.trim()
+            ),
             whole: true,
         };
         let choice = |key: Option<&str>, label: &str, press: String, color: Color| {
