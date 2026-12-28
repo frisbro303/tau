@@ -113,6 +113,7 @@ pub struct Reader {
     made: Option<Note>,
     at: Option<At>,
     deck: Vec<deck::Made>,
+    notes_read: bool,
     seeing: Option<(usize, (usize, usize))>,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
 }
@@ -155,10 +156,85 @@ impl App for Reader {
         (reader, out)
     }
 
-    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+    fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
+        let mut out = self.handle(msg, now);
+        if let Some(path) = self.path.as_deref().filter(|_| self.notes_read && out.contains(&Cmd::Save)) {
+            out.push(Cmd::Write { path: notes_file(path), text: self.kept().to_string() });
+        }
+        out
+    }
+
+    fn view(&self) -> View {
+        let title = self.path.as_deref().map_or("Reader", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
+        let growing = self.open.and_then(|k| self.threads.get(k)).filter(|thread| self.working.contains(&thread.agent)).map(|thread| thread.page);
+        let blocks = (0..self.pages.len()).map(|ix| Shown { id: block(ix), growing: growing == Some(ix), node: Some(self.page(ix)) }).collect();
+        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false };
+        let card = Setup { instructions: thread::CARD.into(), tools: Some(vec![]), approve: false };
+        let agents = self
+            .threads
+            .iter()
+            .map(|thread| Agent { id: thread.agent, setup: setup.clone() })
+            .chain(self.making.iter().map(|making| Agent { id: making.agent, setup: card.clone() }))
+            .collect();
+        View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, agents, ..View::default() }
+    }
+
+    fn save(&self) -> Option<String> {
+        self.path.as_ref().map(|_| self.kept().to_string())
+    }
+}
+
+/// Where what's been made of a PDF is kept, whichever session reads it: its threads, highlights
+/// and flashcard marks, and where it was read.
+fn notes_file(path: &str) -> String {
+    let name: String = path.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    format!("~/.tau/reader/{}.json", name.trim_start_matches('_'))
+}
+
+fn called(input: &Value) -> Vec<Cmd> {
+    match input["path"].as_str() {
+        Some(path) if path.starts_with('/') || path.starts_with("~/") => vec![
+            Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) },
+            Cmd::Answer(Ok(format!("{path} is open in the reader, beside this session."))),
+        ],
+        Some(_) => vec![Cmd::Answer(Err("give the PDF's full path".into()))],
+        None => vec![Cmd::Answer(Err("missing `path`".into()))],
+    }
+}
+
+fn scrolled(key: &Key) -> Option<Scroll> {
+    Some(match key {
+        Key::FastUp => Scroll::PageUp,
+        Key::FastDown | Key::Char(' ') => Scroll::PageDown,
+        Key::Shortcut(keys) => match keys.as_str() {
+            "ctrl-u" => Scroll::PageUp,
+            "ctrl-d" => Scroll::PageDown,
+            "ctrl-k" => Scroll::Up,
+            "ctrl-j" => Scroll::Down,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn block(page: usize) -> BlockId {
+    page as BlockId + 1
+}
+
+fn ordered(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b) + 1)
+}
+
+fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+impl Reader {
+    fn handle(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
             Msg::Call { tool, input } if tool == "open" => return called(&input),
+            Msg::Read { path, text } if self.path.as_deref().is_some_and(|had| notes_file(had) == path) => self.noted(text, &mut out),
             Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
             Msg::Read { path, text } if path == deck::FILE => self.deck = text.map(|text| deck::cards(&text)).unwrap_or_default(),
             Msg::Pointer { what: Pointer::Pan { dx }, .. } => self.pan_by(-dx * 100.),
@@ -216,72 +292,37 @@ impl App for Reader {
         out
     }
 
-    fn view(&self) -> View {
-        let title = self.path.as_deref().map_or("Reader", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
-        let growing = self.open.and_then(|k| self.threads.get(k)).filter(|thread| self.working.contains(&thread.agent)).map(|thread| thread.page);
-        let blocks = (0..self.pages.len()).map(|ix| Shown { id: block(ix), growing: growing == Some(ix), node: Some(self.page(ix)) }).collect();
-        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false };
-        let card = Setup { instructions: thread::CARD.into(), tools: Some(vec![]), approve: false };
-        let agents = self
-            .threads
-            .iter()
-            .map(|thread| Agent { id: thread.agent, setup: setup.clone() })
-            .chain(self.making.iter().map(|making| Agent { id: making.agent, setup: card.clone() }))
-            .collect();
-        View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, agents, ..View::default() }
-    }
-
-    fn save(&self) -> Option<String> {
-        let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        self.path.as_ref().map(|path| {
-            json!({ "path": path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "carded": self.carded, "zoom": self.zoom, "outline": self.outlining })
-                .to_string()
-        })
-    }
-}
-
-fn called(input: &Value) -> Vec<Cmd> {
-    match input["path"].as_str() {
-        Some(path) if path.starts_with('/') || path.starts_with("~/") => vec![
-            Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) },
-            Cmd::Answer(Ok(format!("{path} is open in the reader, beside this session."))),
-        ],
-        Some(_) => vec![Cmd::Answer(Err("give the PDF's full path".into()))],
-        None => vec![Cmd::Answer(Err("missing `path`".into()))],
-    }
-}
-
-fn scrolled(key: &Key) -> Option<Scroll> {
-    Some(match key {
-        Key::FastUp => Scroll::PageUp,
-        Key::FastDown | Key::Char(' ') => Scroll::PageDown,
-        Key::Shortcut(keys) => match keys.as_str() {
-            "ctrl-u" => Scroll::PageUp,
-            "ctrl-d" => Scroll::PageDown,
-            "ctrl-k" => Scroll::Up,
-            "ctrl-j" => Scroll::Down,
-            _ => return None,
-        },
-        _ => return None,
-    })
-}
-
-fn block(page: usize) -> BlockId {
-    page as BlockId + 1
-}
-
-fn ordered(a: usize, b: usize) -> (usize, usize) {
-    (a.min(b), a.max(b) + 1)
-}
-
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
-}
-
-impl Reader {
     fn open(&mut self, path: String, out: &mut Vec<Cmd>) {
         (self.path, self.loading, self.failed) = (Some(path.clone()), true, None);
-        out.extend([Cmd::ReadBytes(path), Cmd::FocusField(KEYS.into()), Cmd::Save]);
+        out.extend([Cmd::Read(notes_file(&path)), Cmd::ReadBytes(path), Cmd::FocusField(KEYS.into()), Cmd::Save]);
+    }
+
+    fn kept(&self) -> Value {
+        let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
+        json!({ "path": self.path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "carded": self.carded, "zoom": self.zoom, "outline": self.outlining })
+    }
+
+    /// What's kept of the PDF, read: it's what this session shows from now on. Not there yet, what
+    /// this session had is written there.
+    fn noted(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) {
+        self.notes_read = true;
+        let Some(saved) = text.ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+            return out.push(Cmd::Save);
+        };
+        self.threads = serde_json::from_value(saved["threads"].clone()).unwrap_or_default();
+        self.highlights = serde_json::from_value(saved["highlights"].clone()).unwrap_or_default();
+        self.carded = serde_json::from_value(saved["carded"].clone()).unwrap_or_default();
+        let most = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0);
+        self.agents = (saved["agents"].as_u64().unwrap_or(0) as AgentId).max(most);
+        self.outlining = saved["outline"].as_bool().unwrap_or(self.outlining);
+        self.zoom = saved["zoom"].as_f64().map_or(self.zoom, |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1);
+        (self.open, self.removed) = (None, vec![]);
+        if let Ok(place) = serde_json::from_value::<(BlockId, f32)>(saved["place"].clone()) {
+            self.place = Some(place);
+            if !self.pages.is_empty() && self.at.is_none() {
+                out.push(Cmd::Reveal { block: place.0, at: place.1 });
+            }
+        }
     }
 
     fn loaded(&mut self, base64: Result<String, String>, out: &mut Vec<Cmd>) {
