@@ -483,14 +483,7 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .child(div().flex().flex_row().items_end().gap(px(2.)).child(div().flex_1().min_w_0().child(TextFieldElement { field: cx.entity() })).child(
-                crate::ui::icons::button(
-                    "send",
-                    crate::ui::icons::send(if self.text.trim().is_empty() { tau_protocol::Color::Dim } else { tau_protocol::Color::Accent }),
-                    |_: &mut Self, cx| cx.emit(TextFieldEvent::Submit),
-                    cx,
-                ),
-            ))
+            .child(TextFieldElement { field: cx.entity() })
             .children(self.dictation.status.clone().map(|status| {
                 let level = self.dictation.level().map(|l| "●".repeat(1 + ((l * 60.0).sqrt() * 2.0).min(4.0) as usize));
                 let shown = match level {
