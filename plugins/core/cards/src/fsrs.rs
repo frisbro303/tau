@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 
 pub const DAY: i64 = 86_400_000;
 const ROLLOVER_HOURS: i64 = 4;
-const LEARNING_STEPS: u8 = 2;
+const MINUTE: i64 = 60_000;
+/// How long a card being learnt waits at each step: Good moves it on, and past the last it's learnt.
+const LEARNING_STEPS: [i64; 2] = [MINUTE, 10 * MINUTE];
 
 const W: [f64; 21] = [
     0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912,
@@ -43,14 +45,15 @@ impl State {
 
     pub fn review(self, retention: f64, now: i64, offset: i64, rating: Rating) -> State {
         if let Some(step) = self.learning {
-            let step = match rating {
+            let wait = |step: u8| LEARNING_STEPS[usize::from(step).min(LEARNING_STEPS.len() - 1)];
+            let next = match rating {
                 Rating::Easy => None,
-                Rating::Again => Some(0),
-                Rating::Hard => Some(step),
-                Rating::Good => Some(step + 1).filter(|next| *next < LEARNING_STEPS),
+                Rating::Again => Some((0, wait(0))),
+                Rating::Hard => Some((step, wait(step) * 3 / 2)),
+                Rating::Good => Some(step + 1).filter(|next| usize::from(*next) < LEARNING_STEPS.len()).map(|next| (next, wait(next))),
             };
-            if step.is_some() {
-                return State { due: now, last: now, learning: step, ..self };
+            if let Some((step, wait)) = next {
+                return State { due: now + wait, last: now, learning: Some(step), ..self };
             }
         }
         let (difficulty, stability) = if self.difficulty == 0. {
@@ -132,12 +135,14 @@ mod tests {
     fn a_new_card_is_learnt_in_two_goods_then_scheduled() {
         let start = 1_000 * DAY;
         let once = State::new(start).review(0.9, start, 0, Rating::Good);
-        assert_eq!((once.learning, once.due), (Some(1), start));
-        let twice = once.review(0.9, start, 0, Rating::Good);
+        assert_eq!((once.learning, once.due), (Some(1), start + 10 * MINUTE));
+        let again = once.review(0.9, once.due, 0, Rating::Again);
+        assert_eq!((again.learning, again.due), (Some(0), once.due + MINUTE));
+        let twice = once.review(0.9, once.due, 0, Rating::Good);
         assert_eq!(twice.learning, None);
         assert!(twice.due >= start + DAY);
-        let again = twice.review(0.9, twice.due, 0, Rating::Again);
-        assert!(again.stability < twice.stability);
+        let forgot = twice.review(0.9, twice.due, 0, Rating::Again);
+        assert!(forgot.stability < twice.stability);
     }
 
     #[test]

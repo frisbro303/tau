@@ -151,9 +151,11 @@ mod tests {
         let now = 100 * DAY;
         let ops = vec![add("a"), add("b"), Op::Review { id: "a".into(), rating: 1, t: now }];
         let deck = Deck::replay(&ops, 0.9, 0);
-        assert_eq!(deck.next(now, 0, 1).map(|card| card.id.as_str()), Some("a"));
-        assert_eq!(deck.due(now, 0, 1), 1);
-        assert_eq!(deck.due(now, 0, 2), 2);
+        assert!(deck.next(now, 0, 1).is_none(), "forgotten, it's back in a minute");
+        let later = now + 2 * 60_000;
+        assert_eq!(deck.next(later, 0, 1).map(|card| card.id.as_str()), Some("a"));
+        assert_eq!(deck.due(later, 0, 1), 1);
+        assert_eq!(deck.due(later, 0, 2), 2);
     }
 
     #[test]
