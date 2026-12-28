@@ -201,8 +201,8 @@ Read once from each build, once it's allowed: `name`, `protocol`, `commands` (in
 `keys`: run, a new instance with `{"command": id}` as its props, or with `one`, the session of it
 open or saved last; with `background`, that one session runs from when tau starts, out of sight
 till it's gone to, and closing it only hides it again; with `passing`, its session is a view
-that isn't kept: never among the sessions ⌥Tab or ⌘P go to, nor reopened, and once another is
-shown it closes), `tools` and `skills`.
+that isn't kept: ⌥Tab goes to it while it's open, but ⌘P doesn't find it and a relaunch doesn't
+reopen it), `tools` and `skills`.
 
 - **Tools** are every agent's, known as `<plugin>_<name>` (or the plugin's name, if the two are
   the same). A call starts a fresh instance, given nothing, and tells it `Msg::Call { tool, input }`;

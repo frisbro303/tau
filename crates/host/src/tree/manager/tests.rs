@@ -357,7 +357,7 @@ fn a_new_chat_is_not_started_over_a_blank_one() {
 }
 
 #[test]
-fn a_passing_view_is_never_switched_to_and_closes_once_another_is_shown() {
+fn a_passing_view_is_switched_to_but_not_found_among_sessions_nor_reopened() {
     let mut m = with(&["a", "b"]);
     let cards = Offered { one: true, passing: true, ..offered("cards", "review", "Review cards", Some("cmd-r")) };
     m.update(Msg::Commands(vec![cards]), 0);
@@ -366,11 +366,14 @@ fn a_passing_view_is_never_switched_to_and_closes_once_another_is_shown() {
     m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b"), Open { plugin: "cards".into(), ..open(&view, "Cards") }]), 0);
     key(&mut m, "alt-tab");
     let rows: Vec<String> = m.rows().into_iter().map(|row| row.description).collect();
-    assert_eq!(rows, ["b", "a"], "not among those to switch to");
+    assert_eq!(rows, ["Cards", "b", "a"], "among those to switch to");
     press(&mut m, Key::LetGo);
     assert_eq!(shown(&m), Some("s2".into()), "back to the one before");
-    assert!(!declared(&m).contains(&view), "closed");
-    assert_eq!(m.kept(), ["s2", "s1"]);
+    assert!(declared(&m).contains(&view), "still open");
+    key(&mut m, "cmd-p");
+    let found: Vec<String> = m.rows().into_iter().map(|row| row.description).collect();
+    assert!(!found.contains(&"Cards".to_string()), "not found among sessions: {found:?}");
+    assert_eq!(m.kept(), ["s2", "s1"], "not reopened after a relaunch");
 }
 
 #[test]

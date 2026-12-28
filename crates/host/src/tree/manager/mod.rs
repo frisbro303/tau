@@ -275,7 +275,7 @@ impl Manager {
         self.plugin_of(id).is_some_and(|plugin| self.offered.iter().any(|offered| offered.passing && offered.plugin == plugin))
     }
 
-    /// The order, without the passing views: what's switched to and kept.
+    /// The order, without the passing views: what's reopened after a relaunch.
     pub(super) fn kept(&self) -> Vec<String> {
         self.order.iter().filter(|id| !self.passing(id)).cloned().collect()
     }
@@ -343,9 +343,8 @@ impl Manager {
                 out.push(Cmd::Ask(Request::Commands));
             }
             Own::Earlier | Own::Later => {
-                let passing = self.order.first().is_some_and(|id| self.passing(id));
-                let count = self.kept().len() as isize;
-                if count == 0 || (count < 2 && !passing) {
+                let count = self.order.len() as isize;
+                if count < 2 {
                     return;
                 }
                 let by = if own == Own::Earlier { 1 } else { -1 };
@@ -354,7 +353,7 @@ impl Manager {
                 if fresh {
                     *list = List::default();
                 }
-                let from = if fresh && passing { -1 } else { list.picked as isize };
+                let from = list.picked as isize;
                 list.picked = (from + by).rem_euclid(count) as usize;
             }
         }
@@ -456,11 +455,6 @@ impl Manager {
     }
 
     fn show(&mut self, id: &str) {
-        let passed: Vec<String> = self.order.iter().filter(|had| *had != id && self.passing(had)).cloned().collect();
-        for had in passed {
-            self.sessions.retain(|session| session.id != had);
-            self.order.retain(|kept| *kept != had);
-        }
         self.order.retain(|had| had != id);
         self.order.insert(0, id.to_string());
         (self.list, self.confirming) = (None, false);

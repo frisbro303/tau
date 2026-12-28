@@ -60,8 +60,8 @@ pub struct Entry {
     /// put out of sight.
     #[serde(default)]
     pub background: bool,
-    /// Its session is a passing view, not kept: never among those to switch to or find, nor
-    /// reopened; shown, then another shown, it closes.
+    /// Its session is a passing view, not kept: switched to while it's open, but never found
+    /// among the sessions, nor reopened.
     #[serde(default)]
     pub passing: bool,
 }

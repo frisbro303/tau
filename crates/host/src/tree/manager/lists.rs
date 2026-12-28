@@ -103,7 +103,7 @@ impl Manager {
             };
             let shown = self.order.first();
             return self
-                .kept()
+                .order
                 .iter()
                 .map(|id| match self.get(id) {
                     Some(o) => row(id, if Some(id) == shown { "this one" } else { state(o) }).unwrap_or_else(|| loading(id)),
