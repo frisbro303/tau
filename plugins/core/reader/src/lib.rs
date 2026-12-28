@@ -21,7 +21,6 @@ const THREAD: &str = "thread:";
 const AT: &str = "at:";
 const HIGHLIGHT: &str = "highlight";
 const FLASHCARD: &str = "flashcard";
-const THREAD_CARD: &str = "thread-card";
 const ADD_CARD: &str = "cards_add";
 const PROPOSED: &str = "proposed:";
 const MADE: &str = "made";
@@ -402,7 +401,6 @@ impl Reader {
         match press {
             HIGHLIGHT => return self.highlight(out),
             FLASHCARD => return self.flashcard(out),
-            THREAD_CARD => return self.send("Make a flashcard of this.".into(), out),
             ASK => return self.start(out),
             OUTLINE => return self.toggle_outline(out),
             _ => {}
@@ -1196,17 +1194,7 @@ impl Reader {
             turns.push(said.into());
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
-        let field = div().row().gap(6).child(div().grow().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() })).children(
-            (!thread.turns.is_empty() && !working).then(|| {
-                div()
-                    .pad(8, 2)
-                    .round(6)
-                    .border(Color::Border)
-                    .hover(Color::Background)
-                    .press(THREAD_CARD)
-                    .child(text("Flashcard").size(size::SMALL).color(Color::Muted))
-            }),
-        );
+        let field = div().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });
         let said = match &self.failed {
             Some(failed) => Some(text(failed.clone()).size(size::SMALL).color(Color::Danger)),
             None if self.wait => Some(text("Wait for the answer, then ask again (what you wrote is kept)").size(size::SMALL).color(Color::Warning)),
