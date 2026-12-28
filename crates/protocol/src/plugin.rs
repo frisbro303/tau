@@ -60,6 +60,10 @@ pub struct Entry {
     /// put out of sight.
     #[serde(default)]
     pub background: bool,
+    /// Its session is a passing view, not kept: never among those to switch to or find, nor
+    /// reopened; shown, then another shown, it closes.
+    #[serde(default)]
+    pub passing: bool,
 }
 
 /// A plugin's instance: started, told what happens, and saved.

@@ -50,4 +50,7 @@ pub struct Offered {
     /// Its one session runs from when tau starts, unseen till it's gone to.
     #[serde(default)]
     pub background: bool,
+    /// Its session is a passing view: closed once another is shown, never switched to.
+    #[serde(default)]
+    pub passing: bool,
 }

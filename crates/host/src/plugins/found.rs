@@ -125,6 +125,7 @@ pub fn commands() -> Vec<tau_protocol::Offered> {
                 one: entry.one || entry.background,
                 saved: None,
                 background: entry.background,
+                passing: entry.passing,
             })),
             None if !plugin.allowed() => all.push(tau_protocol::Offered {
                 plugin: plugin.name.clone(),
@@ -135,6 +136,7 @@ pub fn commands() -> Vec<tau_protocol::Offered> {
                 one: false,
                 saved: None,
                 background: false,
+                passing: false,
             }),
             None => {}
         }

@@ -101,18 +101,18 @@ impl Manager {
                 let description = plugin.map_or("A session".to_string(), |plugin| plugin[..1].to_uppercase() + &plugin[1..]);
                 Row { pick: Pick::Go(Target::Open(id.clone())), description, about: "loading…".into() }
             };
+            let shown = self.order.first();
             return self
-                .order
+                .kept()
                 .iter()
-                .enumerate()
-                .map(|(ix, id)| match self.get(id) {
-                    Some(o) => row(id, if ix == 0 { "this one" } else { state(o) }).unwrap_or_else(|| loading(id)),
+                .map(|id| match self.get(id) {
+                    Some(o) => row(id, if Some(id) == shown { "this one" } else { state(o) }).unwrap_or_else(|| loading(id)),
                     None => loading(id),
                 })
                 .collect();
         }
-        let others = self.order.iter().skip(1).filter_map(|id| row(id, state(self.get(id)?)));
-        let this = self.order.first().and_then(|id| row(id, "this one"));
+        let others = self.order.iter().skip(1).filter(|id| !self.passing(id)).filter_map(|id| row(id, state(self.get(id)?)));
+        let this = self.order.first().filter(|id| !self.passing(id)).and_then(|id| row(id, "this one"));
         let saved = list.more.iter().filter(|listed| !matches!(listed.target, Target::New(_))).cloned().map(Row::from);
         let all: Vec<Row> = others.chain(this).chain(saved).collect();
         let descriptions: Vec<&str> = all.iter().map(|l| l.description.as_str()).collect();

@@ -64,6 +64,7 @@ impl App for Cards {
             about: "the flashcards due today".into(),
             keys: Some("cmd-r".into()),
             one: true,
+            passing: true,
             ..Entry::default()
         };
         let add = Tool {
@@ -131,7 +132,7 @@ impl App for Cards {
     fn view(&self) -> View {
         let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
         let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
-        View { title, listed: true, ui: Some(self.layout()), ..View::default() }
+        View { title, listed: false, ui: Some(self.layout()), ..View::default() }
     }
 
     fn save(&self) -> Option<String> {

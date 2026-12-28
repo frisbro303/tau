@@ -257,10 +257,22 @@ impl Manager {
         }
     }
 
-    fn background(&self, id: &str) -> bool {
+    fn plugin_of(&self, id: &str) -> Option<String> {
         let plugin = self.sessions.iter().find(|session| session.id == id).map(|session| session.plugin.clone()).filter(|plugin| !plugin.is_empty());
-        let plugin = plugin.or_else(|| self.get(id).map(|o| o.plugin.clone()));
-        plugin.is_some_and(|plugin| self.offered.iter().any(|offered| offered.background && offered.plugin == plugin))
+        plugin.or_else(|| self.get(id).map(|o| o.plugin.clone()))
+    }
+
+    fn background(&self, id: &str) -> bool {
+        self.plugin_of(id).is_some_and(|plugin| self.offered.iter().any(|offered| offered.background && offered.plugin == plugin))
+    }
+
+    pub(super) fn passing(&self, id: &str) -> bool {
+        self.plugin_of(id).is_some_and(|plugin| self.offered.iter().any(|offered| offered.passing && offered.plugin == plugin))
+    }
+
+    /// The order, without the passing views: what's switched to and kept.
+    pub(super) fn kept(&self) -> Vec<String> {
+        self.order.iter().filter(|id| !self.passing(id)).cloned().collect()
     }
 
     fn offered_keys(&self) -> Vec<(&str, &Offered)> {
@@ -325,14 +337,20 @@ impl Manager {
                 self.list = Some(List { commands: true, ..List::default() });
                 out.push(Cmd::Ask(Request::Commands));
             }
-            Own::Earlier | Own::Later if self.order.len() < 2 => {}
             Own::Earlier | Own::Later => {
+                let passing = self.order.first().is_some_and(|id| self.passing(id));
+                let count = self.kept().len() as isize;
+                if count == 0 || (count < 2 && !passing) {
+                    return;
+                }
                 let by = if own == Own::Earlier { 1 } else { -1 };
+                let fresh = self.list.as_ref().is_none_or(|list| list.finding || list.commands);
                 let list = self.list.get_or_insert_with(List::default);
-                if list.finding || list.commands {
+                if fresh {
                     *list = List::default();
                 }
-                list.picked = (list.picked as isize + by).rem_euclid(self.order.len() as isize) as usize;
+                let from = if fresh && passing { -1 } else { list.picked as isize };
+                list.picked = (from + by).rem_euclid(count) as usize;
             }
         }
     }
@@ -395,7 +413,7 @@ impl Manager {
         let working: Vec<&str> = self.open.iter().filter(|o| o.busy).map(|o| o.description.as_str()).collect();
         if working.is_empty() || self.relaunching {
             self.relaunching = false;
-            out.push(Cmd::Ask(Request::Restart(self.order.clone())));
+            out.push(Cmd::Ask(Request::Restart(self.kept())));
             return;
         }
         self.relaunching = true;
@@ -433,6 +451,11 @@ impl Manager {
     }
 
     fn show(&mut self, id: &str) {
+        let passed: Vec<String> = self.order.iter().filter(|had| *had != id && self.passing(had)).cloned().collect();
+        for had in passed {
+            self.sessions.retain(|session| session.id != had);
+            self.order.retain(|kept| *kept != had);
+        }
         self.order.retain(|had| had != id);
         self.order.insert(0, id.to_string());
         (self.list, self.confirming) = (None, false);

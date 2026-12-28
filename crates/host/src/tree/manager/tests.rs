@@ -273,6 +273,7 @@ fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {
         one: false,
         saved: None,
         background: false,
+        passing: false,
     }
 }
 
@@ -353,4 +354,21 @@ fn a_new_chat_is_not_started_over_a_blank_one() {
     m.update(Msg::Open(vec![open("s1", "a"), Open { blank: true, ..open("s2", "New session") }]), 0);
     key(&mut m, "cmd-t");
     assert_eq!(declared(&m), ["s1", "s2"]);
+}
+
+#[test]
+fn a_passing_view_is_never_switched_to_and_closes_once_another_is_shown() {
+    let mut m = with(&["a", "b"]);
+    let cards = Offered { one: true, passing: true, ..offered("cards", "review", "Review cards", Some("cmd-r")) };
+    m.update(Msg::Commands(vec![cards]), 0);
+    key(&mut m, "cmd-r");
+    let view = shown(&m).unwrap();
+    m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b"), Open { plugin: "cards".into(), ..open(&view, "Cards") }]), 0);
+    key(&mut m, "alt-tab");
+    let rows: Vec<String> = m.rows().into_iter().map(|row| row.description).collect();
+    assert_eq!(rows, ["b", "a"], "not among those to switch to");
+    press(&mut m, Key::LetGo);
+    assert_eq!(shown(&m), Some("s2".into()), "back to the one before");
+    assert!(!declared(&m).contains(&view), "closed");
+    assert_eq!(m.kept(), ["s2", "s1"]);
 }
