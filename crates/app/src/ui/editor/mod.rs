@@ -8,6 +8,7 @@
 //! else). Each line is laid out as it's shown (unchanged
 //! ones come from the text system's cache); only those in view are painted.
 
+mod editing;
 mod element;
 mod input;
 mod layout;
@@ -82,6 +83,8 @@ enum Act {
     /// A new line, as indented as the one it's on.
     Newline,
     Indent,
+    Dedent,
+    Comment,
     Copy,
     Cut,
     Paste,
@@ -92,6 +95,8 @@ enum Act {
 /// Its keys, and what each does: no others do anything but type.
 const KEYS: &[(&str, Act)] = &[
     ("tab", Act::Indent),
+    ("shift-tab", Act::Dedent),
+    ("cmd-/", Act::Comment),
     ("escape", Act::Deselect),
     ("backspace", Act::Backspace),
     ("delete", Act::Delete),
@@ -356,7 +361,10 @@ impl Editor {
     fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         let at = self.cursor();
         match act {
-            Act::Backspace => self.delete_to(self.prev(at), cx),
+            Act::Backspace => match editing::backspace(&self.text, &self.selected).filter(|_| self.look.code) {
+                Some(change) => self.apply(change, cx),
+                None => self.delete_to(self.prev(at), cx),
+            },
             Act::Delete => self.delete_to(self.next(at), cx),
             Act::DeleteWord => self.delete_to(crate::ui::word_start(&self.text, at), cx),
             Act::DeleteToLineStart => self.delete_to(self.line_start(at), cx),
@@ -387,12 +395,26 @@ impl Editor {
                 self.told(cx);
             }
             Act::Deselect => self.select(at, at, cx),
+            Act::Newline if self.look.code => self.apply(editing::newline(&self.text, &self.selected, &self.unit()), cx),
             Act::Newline => {
                 let start = self.line_start(at);
                 let indent: String = self.text[start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
                 self.type_in(&format!("\n{indent}"), cx);
             }
-            Act::Indent => self.type_in("  ", cx),
+            Act::Indent => match editing::indent(&self.text, &self.selected, &self.unit()) {
+                Some(change) => self.apply(change, cx),
+                None => self.type_in(&self.unit(), cx),
+            },
+            Act::Dedent => {
+                if let Some(change) = editing::dedent(&self.text, &self.selected, &self.unit()) {
+                    self.apply(change, cx);
+                }
+            }
+            Act::Comment if self.look.code => {
+                let prefix = editing::comment_prefix(self.look.language.as_deref().unwrap_or_default());
+                self.apply(editing::comment(&self.text, &self.selected, prefix), cx);
+            }
+            Act::Comment => {}
             Act::Copy => self.copy(cx),
             Act::Cut => {
                 self.copy(cx);
@@ -482,7 +504,27 @@ impl Editor {
         self.type_in(text, cx);
     }
 
+    fn unit(&self) -> String {
+        editing::unit(&self.text, self.look.code)
+    }
+
+    /// A change of code's keys, made as the user would: one step to undo, the selection after.
+    fn apply(&mut self, change: editing::Change, cx: &mut Context<Self>) {
+        if change.range.is_empty() && change.text.is_empty() {
+            return self.move_to(change.selected.start, cx);
+        }
+        self.replace(change.range, &change.text, false, cx);
+        (self.selected, self.reversed) = (change.selected, false);
+        self.told(cx);
+    }
+
     fn type_in(&mut self, text: &str, cx: &mut Context<Self>) {
+        let mut chars = text.chars();
+        if let (Some(c), None, true, None) = (chars.next(), chars.next(), self.look.code, &self.marked)
+            && let Some(change) = editing::typed(&self.text, &self.selected, c, self.look.language.as_deref().unwrap_or_default())
+        {
+            return self.apply(change, cx);
+        }
         let range = self.selected.clone();
         let typing = range.is_empty() && !text.contains('\n') && text.chars().count() == 1;
         self.replace(range, text, typing, cx);
