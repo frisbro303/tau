@@ -29,6 +29,14 @@ none of that, card the definition or statement it rests on.
 never \"what is it and why\". Answerable without the PDF at hand: \"What is a simplicial complex?\", \"What does \
 the nerve theorem state?\", \"What does $Omega_i$ denote?\"
 - A statement's back gives it whole and exactly, with its hypotheses; a definition's back gives the definition.
+- What's best known as a picture (a shape, a construction, a configuration, how something looks or moves) can be a \
+card whose front asks to picture it (\"Sketch a 2-simplex and its faces.\", \"Visualize the dual cell of a vertex.\") \
+and whose back is a figure drawn in Typst with CeTZ, a line or two of words under it if they help:
+  `#import \"@preview/cetz:0.4.2\": canvas, draw` then `#canvas({ import draw: * ... })` (`line`, `circle`, `rect`, \
+`bezier`, `content` for labels, `fill`/`stroke` as you like). It's shown on a dark card: draw in `tau-theme.foreground`, \
+`tau-theme.accent`, `tau-theme.link` and `tau-theme.muted` (`stroke: tau-theme.foreground`, fills as \
+`tau-theme.accent.transparentize(70%)`), never black. Keep it small and simple: a few shapes, labelled. Only when a picture \
+is what there is to remember; most cards are words.
 - If there's more than one thing to ask, that's more than one card.
 - The back is no longer than that needs: a phrase, a formula, the statement itself.
 - Both in Typst markup, math as $sqrt(d_k)$. No headings, no links, nothing else around the card.

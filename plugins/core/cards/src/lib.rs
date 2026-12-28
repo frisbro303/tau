@@ -92,7 +92,9 @@ impl App for Cards {
             name: "add".into(),
             description: "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, \
                           and added if they accept it. Cards are for what's worth knowing by heart: definitions, statements \
-                          (theorems, lemmas, formulas), named results, what a notation means. Front and back are Typst markup: a question that asks one thing and one thing only (never two joined by \"and\"; \
+                          (theorems, lemmas, formulas), named results, what a notation means; and, where a picture is what's to remember, \
+                          \"Sketch …\"/\"Visualize …\" with a figure as the back (CeTZ: `#import \"@preview/cetz:0.4.2\": canvas, draw`, drawn in \
+                          `tau-theme.foreground`/`accent`, never black, as the card is dark). Front and back are Typst markup: a question that asks one thing and one thing only (never two joined by \"and\"; \
                           more to ask is more cards), and its short answer. Give its `source` if it comes from a PDF."
                 .into(),
             input: json!({
