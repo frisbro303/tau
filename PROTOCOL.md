@@ -7,7 +7,7 @@ its major version differs from tau's. What it shows, if anything, is up to it. P
 commands (`cards.add`) and use one another's, tau's own among them; an agent's tools are
 commands. Its manifest can give commands and skills as well as sessions, or only those.
 
-![One instance, across the crates](docs/architecture.png)
+![tau, across the crates](docs/architecture.png)
 
 In tau, every instance is in the tree (`crates/host/src/tree`), which makes the world match its
 view and does what it asks for; what's for the screen, the tree hands to the app, which draws

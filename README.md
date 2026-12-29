@@ -46,7 +46,7 @@ What you want every session's model told (where your papers live, say) goes in `
 
 ## Architecture
 
-![One instance, across the crates](docs/architecture.png)
+![tau, across the crates](docs/architecture.png)
 
 ```
 crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md)
