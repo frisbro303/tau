@@ -20,7 +20,7 @@
     crates.pos().map(crate).join(linebreak())
   }
 }
-#let tall = 112pt
+#let tall = 124pt
 
 #align(center, text(weight: "bold")[One instance, across the crates])
 #v(8pt)
@@ -33,14 +33,14 @@
   node((1.5, -0.7), crate("crates/host"), stroke: none, name: <host-name>),
   node((3, -0.7), crate("plugins/core/chat") + muted[ (wasm)], stroke: none, name: <plug-name>),
 
-  node((0, 0), box([screen], [a Screen per instance, \ drawn in one window], "crates/typeset"),
-    fill: app, width: 125pt, height: tall, name: <screen>),
-  node((1, 0), box([tree], [every instance, made \ to match each View], "crates/agent", "crates/natives", "crates/services"),
-    fill: host, width: 125pt, height: tall, name: <tree>),
-  node((2, 0), box([plugins], [wasmtime, \ each on its own thread]),
-    fill: host, width: 125pt, height: tall, name: <sandbox>),
+  node((0, 0), box([screen], [a Screen per instance, \ drawn in one window], "crates/typeset", "crates/services"),
+    fill: app, width: 140pt, height: tall, name: <screen>),
+  node((1, 0), box([tree], [every instance, made \ to match each View; \ the commands' router]),
+    fill: host, width: 140pt, height: tall, name: <tree>),
+  node((2, 0), box([plugins], [wasm, in wasmtime, on threads; \ tau's own in Rust: agent, \ files, shell, web, typst], "crates/agent", "crates/natives"),
+    fill: host, width: 140pt, height: tall, name: <sandbox>),
   node((3, 0), box([Chat], [its model, \ update and view], "crates/sdk"),
-    fill: plug, width: 125pt, height: tall, name: <plugin>),
+    fill: plug, width: 140pt, height: tall, name: <plugin>),
 
   edge(<screen>, <tree>, "-|>", shift: 8pt, label: muted[what happens], label-side: left),
   edge(<tree>, <screen>, "-|>", shift: 8pt, label: muted[Outs], label-side: left),
