@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock, mpsc};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tau_protocol::calls::{Call, Told, agent};
 use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Given, Heard, Manifest, Msg, View};
 use tau_sdk::tasks::{self, Sender, Task};
@@ -379,9 +379,7 @@ impl Tools for Host {
 
     fn proposed(&self, tool: &str, input: &Value) -> Option<String> {
         let listed = self.command(tool).filter(|listed| listed.dry)?;
-        let mut dry = input.clone();
-        dry["dry"] = json!(true);
-        self.told(&listed.name, dry).ok()?.diff
+        self.told(&listed.name, tau_protocol::calls::dry(input.clone())).ok()?.diff
     }
 
     fn summary(&self, _: &str, input: &Value) -> String {
@@ -417,6 +415,7 @@ fn first_string(input: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use tau_protocol::Plugin as _;
     use tau_sdk::Runtime;
 

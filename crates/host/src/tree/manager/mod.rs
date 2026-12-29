@@ -31,6 +31,7 @@ mod view;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use tau_protocol::calls::split_at;
 use tau_protocol::{Child, Cmd, Key, Manifest, Message, Msg, Offered, Open, Presence, Request, Target, To, View};
 
 use tau_sdk::{App, Started};
@@ -186,18 +187,14 @@ impl Manager {
     }
 
     fn start(&mut self, plugin: String, props: Value, show: bool) {
-        let without_at = |props: &Value| {
-            let mut props = props.clone();
-            props.as_object_mut().map(|props| props.remove("at"));
-            props
-        };
-        let wanted = without_at(&props);
+        let without_at = |props: &Value| split_at(props).0;
+        let (wanted, at) = split_at(&props);
         let same = self
             .sessions
             .iter_mut()
             .find(|session| show && session.plugin == plugin && without_at(&session.props) == wanted && self.order.contains(&session.id));
         if let Some(session) = same {
-            if props.get("at").is_some() {
+            if at.is_some() {
                 session.props = props;
             }
             let id = session.id.clone();

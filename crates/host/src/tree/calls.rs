@@ -47,7 +47,7 @@ impl Tree {
         let provider = self.provider(listed.plugin())?;
         self.next_call += 1;
         let call = self.next_call;
-        let changes = listed.command.changes && !(listed.command.dry && input["dry"] == true);
+        let changes = listed.command.changes && !(listed.command.dry && tau_protocol::calls::is_dry(&input));
         self.pending.insert(call, Pending { to, caller, provider, changes });
         self.queue.push_back((provider, Msg::Used { call, command: listed.command.name, input, caller, given }));
         Ok(())

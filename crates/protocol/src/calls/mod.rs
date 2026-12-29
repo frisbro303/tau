@@ -64,6 +64,33 @@ pub trait Props: Serialize + DeserializeOwned + Default {
     }
 }
 
+/// Props split: the rest, which says which session they're for, and their `at`, where in it, if
+/// they say.
+pub fn split_at(props: &Value) -> (Value, Option<Value>) {
+    let mut rest = props.clone();
+    let at = rest.as_object_mut().and_then(|props| props.remove(AT));
+    (rest, at)
+}
+
+/// Where in a session its props say to go.
+const AT: &str = "at";
+
+/// Whether what a [`Call::DRY`] command is given says to make no change, only say what it would.
+pub fn is_dry(input: &Value) -> bool {
+    input.get(DRY) == Some(&Value::Bool(true))
+}
+
+/// `input`, saying to make no change, only say what it would.
+pub fn dry(mut input: Value) -> Value {
+    if let Some(input) = input.as_object_mut() {
+        input.insert(DRY.into(), Value::Bool(true));
+    }
+    input
+}
+
+/// What says a [`Call::DRY`] command makes no change.
+const DRY: &str = "dry";
+
 /// A command an agent may use, as a tool: what it says is told its model.
 pub trait Tool: Call<Said = Told> {}
 
@@ -203,6 +230,19 @@ mod tests {
         let at = editor::Opened::read(&serde_json::json!({ "path": "/a.rs", "at": { "line": 2 } })).unwrap();
         assert_eq!(at.at, Some(editor::At { line: 2, character: 0 }));
         assert_eq!(reader::Opened::read(&serde_json::json!({ "path": 3 })).unwrap_err().kind, ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn at_and_dry_are_the_fields_they_say() {
+        let opened = editor::Opened { path: Some("/a.rs".into()), at: Some(editor::At { line: 2, character: 1 }) };
+        let (rest, at) = split_at(&serde_json::to_value(&opened).unwrap());
+        assert_eq!((rest, at), (serde_json::json!({ "path": "/a.rs" }), Some(serde_json::json!({ "line": 2, "character": 1 }))));
+        let passage = reader::Passage { page: 1, quote: "q".into(), glyphs: None };
+        let (_, at) = split_at(&serde_json::to_value(reader::Opened { path: Some("/a.pdf".into()), at: Some(passage) }).unwrap());
+        assert!(at.is_some());
+        let edit = files::Edit { path: "/a".into(), edits: vec![], dry: false };
+        let made = dry(serde_json::to_value(&edit).unwrap());
+        assert!(is_dry(&made) && files::Edit::read(made).unwrap().dry);
     }
 
     #[test]
