@@ -7,41 +7,52 @@
 #let plug = rgb("#e6f4e1")
 #let proto = rgb("#eee6f6")
 #let muted(body) = text(fill: luma(90), size: 9pt, body)
-#let crate(name) = text(font: "DejaVu Sans Mono", size: 9.5pt, weight: "bold", name)
+#let crate(name) = text(font: "DejaVu Sans Mono", size: 8.5pt, weight: "bold", name)
+#let box(title, about, ..crates) = {
+  set par(leading: 0.5em)
+  strong(title)
+  v(-4pt)
+  muted(about)
+  if crates.pos().len() > 0 {
+    v(-2pt)
+    line(length: 80%, stroke: 0.4pt + luma(170))
+    v(-6pt)
+    crates.pos().map(crate).join(linebreak())
+  }
+}
+#let tall = 112pt
 
 #align(center, text(weight: "bold")[One instance, across the crates])
 #v(8pt)
 #diagram(
   node-stroke: 0.8pt,
   node-corner-radius: 6pt,
-  spacing: (55pt, 70pt),
+  spacing: (60pt, 40pt),
 
-  node((0, -0.75), crate("crates/app"), stroke: none, name: <app-name>),
-  node((1.75, -0.75), crate("crates/host"), stroke: none, name: <host-name>),
-  node((3.5, -0.75), crate("plugins/core/chat") + muted[ (wasm)], stroke: none, name: <plug-name>),
+  node((0, -0.7), crate("crates/app"), stroke: none, name: <app-name>),
+  node((1.5, -0.7), crate("crates/host"), stroke: none, name: <host-name>),
+  node((3, -0.7), crate("plugins/core/chat") + muted[ (wasm)], stroke: none, name: <plug-name>),
 
-  node((0, 0), [*screen* \ #muted[a Screen per instance]], fill: app, width: 105pt, height: 48pt, name: <screen>),
-  node((1.15, 0), [*tree* \ #muted[every instance, made to match each View, with] \ #crate("crates/agent") \ #crate("crates/natives") \ #crate("crates/services") \ #muted[models; files, shell, web; \ language servers]], fill: host, width: 135pt, name: <tree>),
-  node((2.35, 0), [*plugins* \ #muted[wasmtime, own thread]], fill: host, width: 105pt, height: 48pt, name: <sandbox>),
-  node((3.5, 0), [*Chat* \ #muted[its model, update, view]], fill: plug, width: 105pt, height: 48pt, name: <plugin>),
+  node((0, 0), box([screen], [a Screen per instance, \ drawn in one window], "crates/typeset"),
+    fill: app, width: 125pt, height: tall, name: <screen>),
+  node((1, 0), box([tree], [every instance, made \ to match each View], "crates/agent", "crates/natives", "crates/services"),
+    fill: host, width: 125pt, height: tall, name: <tree>),
+  node((2, 0), box([plugins], [wasmtime, \ each on its own thread]),
+    fill: host, width: 125pt, height: tall, name: <sandbox>),
+  node((3, 0), box([Chat], [its model, \ update and view], "crates/sdk"),
+    fill: plug, width: 125pt, height: tall, name: <plugin>),
 
-  edge(<screen>, <tree>, "-|>", shift: 6pt, label: muted[what happens], label-side: left),
-  edge(<tree>, <screen>, "-|>", shift: 6pt, label: muted[Outs], label-side: left),
-  edge(<tree>, <sandbox>, "-|>", shift: 6pt, label: [Msg], label-side: left),
-  edge(<sandbox>, <tree>, "-|>", shift: 6pt, label: [View + Cmds], label-side: left),
-  edge(<sandbox>, <plugin>, "-|>", shift: 6pt, label: muted[JSON], label-side: left),
-  edge(<plugin>, <sandbox>, "-|>", shift: 6pt, label: muted[JSON], label-side: left),
+  edge(<screen>, <tree>, "-|>", shift: 8pt, label: muted[what happens], label-side: left),
+  edge(<tree>, <screen>, "-|>", shift: 8pt, label: muted[Outs], label-side: left),
+  edge(<tree>, <sandbox>, "-|>", shift: 8pt, label: muted[Msg], label-side: left),
+  edge(<sandbox>, <tree>, "-|>", shift: 8pt, label: muted[View + Cmds], label-side: left),
+  edge(<sandbox>, <plugin>, "-|>", shift: 8pt, label: muted[JSON], label-side: left),
+  edge(<plugin>, <sandbox>, "-|>", shift: 8pt, label: muted[JSON], label-side: left),
 
-  node((0, 1.1), [*the window* \ #muted[ui, blocks, fields, scrolling; \ typeset by] #crate("crates/typeset")], fill: app.lighten(40%), width: 115pt, name: <window>),
-  node((3.5, 1.1), [#crate("crates/sdk") \ #muted[App, Runtime, app!]], fill: plug.lighten(30%), width: 115pt, name: <sdk>),
+  node(enclose: (<app-name>, <screen>), stroke: app.darken(30%) + 1pt, fill: app.lighten(75%), inset: 12pt, corner-radius: 10pt, layer: -1),
+  node(enclose: (<host-name>, <tree>, <sandbox>), stroke: host.darken(30%) + 1pt, fill: host.lighten(65%), inset: 12pt, corner-radius: 10pt, layer: -1),
+  node(enclose: (<plug-name>, <plugin>), stroke: plug.darken(30%) + 1pt, fill: plug.lighten(65%), inset: 12pt, corner-radius: 10pt, layer: -1),
 
-  edge(<screen>, <window>, "-|>", label: muted[drawn], label-side: right),
-  edge(<plugin>, <sdk>, "-", stroke: (dash: "dotted"), label: muted[built on], label-side: left),
-
-  node(enclose: (<app-name>, <screen>, <window>), stroke: app.darken(30%) + 1pt, fill: app.lighten(75%), inset: 10pt, corner-radius: 10pt, layer: -1),
-  node(enclose: (<host-name>, <tree>, <sandbox>), stroke: host.darken(30%) + 1pt, fill: host.lighten(65%), inset: 10pt, corner-radius: 10pt, layer: -1),
-  node(enclose: (<plug-name>, <plugin>, <sdk>), stroke: plug.darken(30%) + 1pt, fill: plug.lighten(65%), inset: 10pt, corner-radius: 10pt, layer: -1),
-
-  node((1.75, 1.95), [#crate("crates/protocol") #h(8pt) #muted[the types all three share: Msg, View, Cmd, Node, Flags, Manifest]],
-    fill: proto, stroke: proto.darken(35%) + 1pt, width: 520pt, height: 30pt, corner-radius: 10pt),
+  node((1.5, 1.25), [#crate("crates/protocol") #h(8pt) #muted[the types all three share: Msg, View, Cmd, Node, Flags, Manifest]],
+    fill: proto, stroke: proto.darken(35%) + 1pt, width: 560pt, height: 28pt, corner-radius: 10pt),
 )
