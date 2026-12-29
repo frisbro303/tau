@@ -10,7 +10,7 @@ impl Tree {
     /// agents, and the sessions of those it owns. Saved for the
     /// first time, its owner's saved with it in.
     pub(super) fn save_session(&mut self, at: Id) -> Result<(), String> {
-        let Some(instance) = self.instances.get(&at) else { return Ok(()) };
+        let Some(instance) = self.instances.get(&at).filter(|instance| !instance.resident) else { return Ok(()) };
         let (Some(model), Some(store)) = (instance.saved.clone(), &self.store) else { return Ok(()) };
         let model = serde_json::from_str(&model).unwrap_or(Value::String(model));
         let children: Vec<Value> = instance
@@ -21,7 +21,7 @@ impl Tree {
         let mut session = serde_json::json!({
             "plugin": instance.plugin(),
             "description": instance.description(),
-            "agent": self.router.agents.save(at),
+            "agent": instance.agent_saved,
             "model": model,
             "children": children,
         });
@@ -57,9 +57,9 @@ impl Tree {
         let Some(plugin) = crate::plugins::named(&name) else {
             return self.queue.push_back((at, Msg::Failed(format!("There's no plugin “{name}” to reload."))));
         };
+        let opened = running::posted(Box::new(plugin.open()), self.outbox(at));
         let Some(instance) = self.instances.get_mut(&at) else { return };
-        instance.runner.swap(Box::new(plugin.open()));
-        instance.stop_calls();
+        instance.runner.swap(opened);
         let saved = match instance.asking.take() {
             Some((_, saved)) => saved,
             None => instance.saved.clone(),
@@ -67,6 +67,7 @@ impl Tree {
         (instance.loaded, instance.from) = (changed(&plugin), Some(plugin.clone()));
         (instance.ui, instance.blocks) = (None, vec![]);
         self.out.push(Out::Reloaded(at));
+        self.forget_calls(at, false);
         match plugin.allowed() {
             true => self.opened(at, saved),
             false => {

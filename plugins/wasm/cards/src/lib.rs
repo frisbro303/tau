@@ -83,7 +83,6 @@ pub struct Cards {
     learnt: Option<Learnt>,
     training: Option<Training>,
     /// A card proposed by the command `add`, its call: the deck's read first, to see it isn't there.
-    adding: Option<(u64, Value)>,
     asking: Option<ask::Asking>,
     agents: AgentId,
     ask_failed: Option<String>,
@@ -95,6 +94,8 @@ pub struct Cards {
 enum Use {
     Deck,
     Saved,
+    /// The deck read for a card proposed: the call that proposed it, and the card.
+    Add(u64, Value),
 }
 
 impl App for Cards {
@@ -142,6 +143,9 @@ impl App for Cards {
         let learnt = serde_json::from_value(saved["learnt"].clone()).ok();
         let kept = flags.saved.is_some();
         let mut cards = Cards { settings: settings.unwrap_or_default(), learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
+        if flags.props["resident"] == true {
+            return (cards, vec![]);
+        }
         let mut out = vec![Cmd::Clock, files::read(DECK), Cmd::FocusField(KEYS.into())];
         cards.number(&mut out);
         (cards, out)
@@ -186,18 +190,15 @@ impl Cards {
         self.now = now;
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input } if command == "add" => {
-                self.adding = Some((call, input));
-                return vec![files::read(DECK)];
+            Msg::Used { call, command, input, .. } if command == "add" => {
+                return vec![self.calls.using("files.read", json!({ "path": DECK, "whole": true }), Use::Add(call, input))];
             }
             Msg::Reply { call, part: Part::Done(said) } => match self.calls.done(call) {
-                Some(Use::Deck) => match self.adding.take() {
-                    Some((call, input)) => {
-                        let ops = files::text(said).map(|text| deck::parse(&text)).unwrap_or_default();
-                        return added(call, &input, &ops, now);
-                    }
-                    None => self.deck_read(files::text(said), &mut out),
-                },
+                Some(Use::Add(call, input)) => {
+                    let ops = files::text(said).map(|text| deck::parse(&text)).unwrap_or_default();
+                    return added(call, &input, &ops, now);
+                }
+                Some(Use::Deck) => self.deck_read(files::text(said), &mut out),
                 Some(Use::Saved) => {
                     if let Err(why) = said {
                         self.failed = Some(format!("Couldn't save: {why}"));
@@ -657,8 +658,8 @@ mod tests {
 
     #[test]
     fn a_card_proposed_is_added_after_the_deck_is_read_unless_it_is_there() {
-        let (mut cards, _) = super::Cards::init(Flags::default());
-        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "4" }) }, 5);
+        let (mut cards, _) = super::Cards::init(Flags { props: json!({ "resident": true }), ..Flags::default() });
+        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "4" }), caller: 1 }, 5);
         let Some(Cmd::Use { call, command, .. }) = read.first() else { panic!("{read:?}") };
         assert_eq!(command, "files.read");
         let added = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(""))) }, 5);
@@ -668,7 +669,7 @@ mod tests {
             Cmd::Use { input, .. } => input["content"].as_str().unwrap().to_string(),
             _ => unreachable!(),
         };
-        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "four" }) }, 6);
+        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "four" }), caller: 1 }, 6);
         let Some(Cmd::Use { call, .. }) = read.first() else { panic!() };
         let refused = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(line))) }, 6);
         assert!(matches!(&refused[..], [Cmd::Reply { part: Part::Done(Err(_)), .. }]), "{refused:?}");

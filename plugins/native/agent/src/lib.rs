@@ -9,6 +9,7 @@
 //! - [`remote`]: the tunnel to a machine that runs models
 //! - [`tools`]: the commands it's given, and its own: the tools, whichever model runs
 //! - [`agents`]: a session's agents, each turn on a thread of its own
+//! - [`app`]: the plugin: an instance's agents, worked with commands
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //! - [`reaper`]: what tau starts dies with it
 //!
@@ -17,6 +18,7 @@
 pub mod agents;
 pub mod anthropic;
 pub mod api;
+pub mod app;
 pub mod claude;
 pub mod inbox;
 pub mod openai;

@@ -323,7 +323,7 @@ fn commands_are_used_only_as_listed_and_a_wake_comes() {
     let file = path.display().to_string();
     let script = Script::default();
     let (mut tree, root) = rooted(&script);
-    tree.router.admit(root, crate::commands::Uses::Listed(vec!["files.read".into()]));
+    tree.instances.get_mut(&root).unwrap().uses = crate::commands::Uses::Listed(vec!["files.read".into()]);
     go(&mut tree, root, &script, vec![using(1, "files.write", serde_json::json!({ "path": file, "content": "= Hi" }))], None);
     assert!(replied(&mut tree, &script, 1).unwrap_err().contains("uses"));
     let (mut tree, root) = rooted(&script);
@@ -356,4 +356,19 @@ fn a_session_asked_for_is_opened_by_the_manager_beside_the_one_shown() {
     assert!(started.is_some(), "{:?}", names(&tree, root));
     assert_eq!(made.flags.lock().unwrap().clone().unwrap().props, serde_json::json!({ "path": "/a" }));
     assert_eq!(tree.shown(), Some(s1), "beside the one shown");
+}
+
+#[test]
+fn an_instances_agents_are_the_agent_plugins_and_what_they_say_comes_to_it() {
+    let script = Script::default();
+    let agent = Agent { id: 0, setup: tau_protocol::Setup { tools: Some(vec![]), ..Default::default() } };
+    *script.shape.lock().unwrap() = Shape { agents: vec![agent], ..Shape::default() };
+    let (mut tree, root) = rooted(&script);
+    let created = script.told().into_iter().any(|msg| matches!(msg, Msg::Agent(0, Heard::Created { .. })));
+    assert!(created, "{:?}", script.told());
+    assert!(tree.get(root).unwrap().agents.is_some());
+    let resident = tree.providers["agent"];
+    assert!(tree.get(resident).unwrap().resident && tree.get(root).unwrap().children.values().all(|child| child.id != resident), "not a session");
+    go(&mut tree, root, &script, vec![using(1, "agent.withdraw", serde_json::json!({ "agent": 0, "text": "never sent" }))], None);
+    assert_eq!(replied(&mut tree, &script, 1), Ok(serde_json::Value::Null));
 }

@@ -1,13 +1,12 @@
-//! Plugins, read and called: the probe (`tests/probe`), built for wasm32-unknown-unknown.
+//! Plugins, read and used: the probe (`tests/probe`), built for wasm32-unknown-unknown.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tau_host::plugins::Available;
 use tau_host::plugins::{self, Loaded};
+use tau_protocol::{Cmd, Flags, Msg, Part, Plugin};
 
 fn probe() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/probe");
@@ -35,17 +34,18 @@ fn setup(name: &str) -> (PathBuf, Available) {
 }
 
 fn load(plugin: &Available) -> Loaded {
-    let loaded = plugins::load(std::slice::from_ref(plugin), plugins::NATIVE);
+    let loaded = plugins::load(std::slice::from_ref(plugin), tau_host::bundled::NAMES);
     assert_eq!(loaded.problems, Vec::<String>::new());
     loaded
 }
 
-fn nothing(_: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {
-    Err("not used".into())
+/// What its instance asks for, told it's used: its commands are told one instance.
+fn used(plugin: &mut dyn Plugin, call: u64, command: &str, input: serde_json::Value) -> Vec<Cmd> {
+    plugin.update(Msg::Used { call, command: command.into(), input, caller: 1 }, 0).cmds
 }
 
-fn call(loaded: &Loaded, command: &str, input: serde_json::Value) -> (Result<serde_json::Value, String>, Vec<plugins::Start>) {
-    loaded.commands.iter().find(|c| c.own == command).unwrap().call(&input, &AtomicBool::new(false), &nothing, &|_| {})
+fn done(call: u64, said: Result<serde_json::Value, String>) -> Cmd {
+    Cmd::Reply { call, part: Part::Done(said) }
 }
 
 #[test]
@@ -56,32 +56,31 @@ fn commands_and_skills_are_named_for_their_plugin_and_used() {
     assert_eq!(names, ["chat.echo", "chat.spin", "chat.fail", "chat.open"]);
     assert_eq!(loaded.commands[0].schema["required"], json!(["text"]));
     assert_eq!(loaded.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["probing"]);
-    assert_eq!(call(&loaded, "echo", json!({ "text": "hello" })), (Ok(json!("hello")), vec![]));
-    assert_eq!(call(&loaded, "open", json!({ "path": "/a" })), (Ok(json!("opened")), vec![("probe".into(), json!({ "path": "/a" }))]));
+    let mut instance = plugin.open();
+    instance.init(Flags::default(), 0);
+    assert_eq!(used(&mut instance, 1, "echo", json!({ "text": "hello" })), [done(1, Ok(json!("hello")))]);
+    let opened = used(&mut instance, 2, "open", json!({ "path": "/a" }));
+    assert_eq!(opened, [Cmd::Start { plugin: "probe".into(), props: json!({ "path": "/a" }) }, done(2, Ok(json!("opened")))]);
 }
 
 #[test]
-fn a_spinning_call_is_stopped_when_the_user_stops() {
+fn a_spinning_command_is_stopped_and_answered() {
     let (_, plugin) = setup("spin");
-    let loaded = load(&plugin);
-    let cancel = AtomicBool::new(false);
-    let start = Instant::now();
-    let (said, _) = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(300));
-            cancel.store(true, Ordering::SeqCst);
-        });
-        loaded.commands.iter().find(|c| c.own == "spin").unwrap().call(&json!({}), &cancel, &nothing, &|_| {})
-    });
-    assert_eq!(said, Err("stopped by the user".into()));
-    assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
+    let mut instance = plugin.open();
+    instance.init(Flags::default(), 0);
+    let said = used(&mut instance, 3, "spin", json!({}));
+    assert_eq!(said.last(), Some(&done(3, Err("it took too long, and was stopped".into()))));
+    assert_eq!(used(&mut instance, 4, "echo", json!({ "text": "still here" })), [done(4, Ok(json!("still here")))]);
 }
 
 #[test]
 fn a_panic_is_an_error() {
     let (_, plugin) = setup("fail");
-    let error = call(&load(&plugin), "fail", json!({})).0.unwrap_err();
-    assert!(error.starts_with("it crashed"), "{error}");
+    let mut instance = plugin.open();
+    instance.init(Flags::default(), 0);
+    let said = used(&mut instance, 5, "fail", json!({}));
+    let Some(Cmd::Reply { call: 5, part: Part::Done(Err(why)) }) = said.last() else { panic!("{said:?}") };
+    assert!(why.starts_with("it crashed"), "{why}");
 }
 
 #[test]

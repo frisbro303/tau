@@ -1,5 +1,5 @@
 //! `claude`: Claude through the Agent SDK, under the user's Claude login: a Node process
-//! of its own (`agent/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off
+//! of its own (`sidecar/sidecar.mjs`), spoken to in JSON lines. Claude Code's tools are off
 //! but its web ones, each allowed here first; the model calls tau's, and the sidecar hands
 //! each call back here to run.
 
@@ -45,8 +45,8 @@ impl Pulse {
 }
 
 /// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
-const SIDECAR: &str = include_str!("../../../agent/sidecar.mjs");
-const PACKAGE: &str = include_str!("../../../agent/package.json");
+const SIDECAR: &str = include_str!("../sidecar/sidecar.mjs");
+const PACKAGE: &str = include_str!("../sidecar/package.json");
 
 pub struct Claude {
     model: String,
@@ -281,7 +281,7 @@ fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> std::io::Result<()> {
 ///
 /// 1. `TAU_SIDECAR`, a path to it
 /// 2. the app bundle: `Tau.app/Contents/Resources/agent/`, with its packages
-/// 3. the source tree tau was built from, once `npm install` has been run in `agent/`
+/// 3. the source tree tau was built from, once `npm install` has been run in `plugins/native/agent/sidecar/`
 /// 4. `~/.tau/agent/`: the built-in copy, written out, its packages installed with npm
 ///    the first time (slow, and it blocks)
 pub fn prepare() -> Result<PathBuf, String> {
@@ -293,7 +293,7 @@ pub fn prepare() -> Result<PathBuf, String> {
     if let Some(bundled) = exe.as_ref().and_then(|e| Some(e.parent()?.parent()?.join("Resources/agent"))).filter(|d| installed(d)) {
         return Ok(bundled.join("sidecar.mjs"));
     }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("sidecar");
     if installed(&source) {
         return Ok(source.join("sidecar.mjs"));
     }

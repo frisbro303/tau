@@ -32,8 +32,9 @@ impl Tree {
             }
         }
         self.out.push(Out::Answered { at, told: answer.told });
-        let (shown, working) = (self.is_shown(at), self.router.agents.working(at));
+        let shown = self.is_shown(at);
         let Some(instance) = self.instances.get_mut(&at) else { return };
+        let working = instance.working;
         if instance.turn_end.is_some_and(|end| answer.told >= end) {
             instance.turn_end = None;
             if !working {
@@ -68,18 +69,21 @@ impl Tree {
                 screen(self, Cmd::Mark { id, marks })
             }
             Cmd::Use { call, command, input } => {
-                let stop = Arc::new(AtomicBool::new(false));
-                self.instances.get_mut(&at)?.calls.insert(call, stop.clone());
-                self.router.start(at, call, command, input, stop);
+                self.use_as((at, call), at, command, input);
+                None
+            }
+            Cmd::UseWithin { within, call, command, input } => {
+                self.use_within(at, within, call, command, input);
                 None
             }
             Cmd::Stop(call) => {
-                if let Some(stop) = self.instances.get_mut(&at)?.calls.remove(&call) {
-                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
+                self.stop_call(at, call);
                 None
             }
-            Cmd::Reply { .. } => None,
+            Cmd::Reply { call, part } => {
+                self.replied(at, call, part);
+                None
+            }
             Cmd::Ask { tag, question, detail, choices } => {
                 self.questions.push(Question { at, tag: Some(tag), question, detail: detail.map(|detail| *detail), choices });
                 self.out.push(Out::Asked);
@@ -92,6 +96,7 @@ impl Tree {
             }
             Cmd::Clock => Some(clock()),
             Cmd::Zone => Some(Msg::Zone(jiff::tz::TimeZone::try_system().ok().and_then(|zone| zone.iana_name().map(str::to_string)))),
+            Cmd::Wake { after: 0, tag } => Some(Msg::Woke(tag)),
             Cmd::Wake { after, tag } => {
                 let inbox = self.inbox.clone();
                 std::thread::spawn(move || {

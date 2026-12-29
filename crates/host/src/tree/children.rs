@@ -106,7 +106,7 @@ impl Tree {
             self.close_child(at, &name);
         }
         self.input(at, Input::Update(Msg::Closing));
-        self.router.agents.cancel(at);
+        self.tell_agents(at, "agent.stop", serde_json::json!({}));
         self.questions.retain(|question| question.at != at);
         self.out.push(Out::Asked);
         let Some(instance) = self.instances.get_mut(&at) else { return };
@@ -117,13 +117,10 @@ impl Tree {
 
     /// Those closed, done: their plugins answered that, and their turns ended.
     pub(super) fn sweep(&mut self) {
-        let done: Vec<Id> =
-            self.instances.iter().filter(|(id, instance)| instance.closing && instance.ended && !self.router.agents.working(**id)).map(|(id, _)| *id).collect();
+        let done: Vec<Id> = self.instances.iter().filter(|(_, instance)| instance.closing && instance.ended && !instance.working).map(|(id, _)| *id).collect();
         for id in done {
-            if let Some(instance) = self.instances.remove(&id) {
-                instance.stop_calls();
-            }
-            self.router.closed(id);
+            self.instances.remove(&id);
+            self.forget_calls(id, true);
             self.out.push(Out::Gone(id));
         }
     }
@@ -138,7 +135,7 @@ impl Tree {
                 plugin: instance.plugin().to_string(),
                 working: self.working_in(child.id),
                 waiting: instance.unseen && !self.working_in(child.id),
-                busy: self.busy(child.id),
+                busy: self.working_in(child.id),
                 blank: self.blank(child.id),
                 presence: instance.presence.clone(),
                 session: instance.session,

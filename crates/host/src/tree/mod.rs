@@ -5,31 +5,30 @@
 //! scrolling, the clipboard) is handed out as [`Out`]s, for whatever draws it.
 //!
 //! It has no UI, and no thread of its own: what happens elsewhere (a plugin answering on its
-//! thread, an agent heard, a job's end) comes to its [`Inbox`], whose
+//! thread, or sending from one of its own) comes to its [`Inbox`], whose
 //! waker says there's something to [`Tree::pump`]. What instances tell each other is queued, and
 //! told once what's telling is done, so no instance is told anything halfway through an update.
 //!
 //! Its parts: answering what plugins ask (`answer`), making the world match a view (`view`), the
-//! instances owned (`children`), saving and reloading (`saving`), plugins on threads
-//! (`running`), and the manager (`manager`).
+//! instances owned (`children`), the commands they use (`calls`), saving and reloading
+//! (`saving`), plugins on threads (`running`), and the manager (`manager`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tau_agent::agents::Incoming;
 use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Heard, Msg, Node, Open, Plugin, Presence, Target};
 
-use crate::commands::{Router, Uses};
+use crate::commands::Uses;
 use crate::plugins::Available;
 use crate::session::Store;
 use running::Runner;
 pub use running::{Answer, Input};
 
 mod answer;
+mod calls;
 mod children;
 pub mod manager;
 mod running;
@@ -46,15 +45,10 @@ pub type Id = u64;
 /// What happened elsewhere, for the tree.
 pub enum Event {
     Answer(Id, Answer),
-    Agent(Id, Incoming),
     /// Its `Wake`.
     Woke(Id, String),
-    /// What it asked for, come back.
-    Told(Id, Msg),
-    /// A command used by it may have changed files: what others show of one is worth reading again.
-    Changed(Id),
-    /// A command asked for a session of `plugin`, given props.
-    Start(String, Value),
+    /// What its plugin sent from a thread of its own.
+    Cmds(Id, Vec<Cmd>),
 }
 
 /// What's for whatever draws the tree.
@@ -142,11 +136,21 @@ pub struct Instance {
     asking: Option<(Available, Option<String>)>,
     /// The agents its plugin has, as they were set up.
     set_up: Vec<Agent>,
+    /// The call its agents were opened with, while they're open.
+    agents: Option<u64>,
+    /// The model its agents are to start on, and what's saved of them.
+    wanted: Option<String>,
+    agent_saved: Value,
+    /// Its main agent's model, and whether a turn of its agents runs.
+    model: String,
+    working: bool,
+    /// What it may use.
+    uses: Uses,
+    /// It's the one instance of a plugin its commands are told: not a session.
+    resident: bool,
     ui: Option<Node>,
     blocks: Vec<Block>,
     props: Value,
-    /// The commands it's using, by its numbers for them: set to stop one.
-    calls: HashMap<u64, Arc<AtomicBool>>,
     /// Owned by another than the manager: saved with it, not resumed on its own.
     owned: bool,
     listed: bool,
@@ -170,7 +174,7 @@ pub struct Instance {
 }
 
 impl Instance {
-    fn new(runner: Runner, from: Option<Available>, props: Value, owner: Option<(Id, String)>, owned: bool) -> Self {
+    fn new(runner: Runner, from: Option<Available>, props: Value, owner: Option<(Id, String)>, owned: bool, uses: Uses) -> Self {
         Instance {
             runner,
             saved: None,
@@ -182,10 +186,16 @@ impl Instance {
             from,
             asking: None,
             set_up: vec![],
+            agents: None,
+            wanted: None,
+            agent_saved: Value::Null,
+            model: String::new(),
+            working: false,
+            uses,
+            resident: false,
             ui: None,
             blocks: vec![],
             props,
-            calls: HashMap::new(),
             owned,
             listed: false,
             title: String::new(),
@@ -243,13 +253,6 @@ impl Instance {
         self.runner.name()
     }
 
-    /// The commands it's using, given up on: it's gone, or its plugin's another.
-    fn stop_calls(&self) {
-        for stop in self.calls.values() {
-            stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
     /// What it's listed as: its title, or till it has one "New session".
     pub fn description(&self) -> String {
         match self.title.trim() {
@@ -283,10 +286,13 @@ pub struct Tree {
     store: Option<Store>,
     /// Plugins run on threads of their own.
     threads: bool,
-    /// Plugins that aren't files: tau's own, and the tests'.
+    /// Plugins made here, not read from files: the tests'.
     made: HashMap<String, Make>,
-    /// Where commands are used.
-    router: Arc<Router>,
+    /// The one instance of each plugin whose commands have been used, by the plugin.
+    providers: HashMap<String, Id>,
+    /// The commands in use, by the tree's numbers for them.
+    pending: HashMap<u64, calls::Pending>,
+    next_call: u64,
     /// What's asked of the user, oldest first.
     questions: Vec<Question>,
 }
@@ -312,7 +318,9 @@ impl Tree {
             instances: HashMap::new(),
             root: 0,
             next: 0,
-            router: Router::new(inbox.clone()),
+            providers: HashMap::new(),
+            pending: HashMap::new(),
+            next_call: 0,
             questions: vec![],
             inbox,
             events,
@@ -336,7 +344,10 @@ impl Tree {
 
     /// Every turn stopped, and every background job killed: tau quits.
     pub fn stop(&mut self) {
-        self.router.stop();
+        let providers: Vec<Id> = self.providers.values().copied().collect();
+        for provider in providers {
+            self.input(provider, Input::Update(Msg::Closing));
+        }
     }
 
     /// The manager at the root, the sessions open when tau relaunched reopened.
@@ -384,12 +395,7 @@ impl Tree {
 
     /// Whether a turn runs anywhere.
     pub fn working(&self) -> bool {
-        self.router.agents.any_working()
-    }
-
-    /// Where commands are used.
-    pub fn router(&self) -> &Arc<Router> {
-        &self.router
+        self.instances.values().any(|instance| instance.working)
     }
 
     /// What's asked of the user, oldest first: whether to install a plugin a session's to
@@ -410,7 +416,7 @@ impl Tree {
             true => lines.push("It uses no commands: it can only show what it is, and save its sessions.".into()),
             false => {
                 lines.push("It will use, freely:".into());
-                lines.extend(wants.iter().map(|command| format!("• {command} ({})", self.router.bound(command))));
+                lines.extend(wants.iter().map(|command| format!("• {command} ({})", crate::commands::bound(command))));
             }
         }
         let detail = Some(tau_protocol::div().gap(4).children(lines.into_iter().map(|line| tau_protocol::text(line).color(tau_protocol::Color::Muted))).into());
@@ -465,23 +471,14 @@ impl Tree {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Answer(at, answer) => self.answered(at, answer),
-            Event::Agent(at, incoming) => {
-                for (id, heard) in self.router.agents.receive(at, incoming) {
-                    self.queue.push_back((at, Msg::Agent(id, heard)));
-                }
-            }
             Event::Woke(at, tag) => self.queue.push_back((at, Msg::Woke(tag))),
-            Event::Told(at, msg) => {
-                if let (Msg::Reply { call, part: tau_protocol::Part::Done(_) }, Some(instance)) = (&msg, self.instances.get_mut(&at)) {
-                    instance.calls.remove(call);
+            Event::Cmds(at, cmds) => {
+                for cmd in cmds {
+                    if let Some(msg) = self.perform(at, 0, cmd) {
+                        self.queue.push_back((at, msg));
+                    }
                 }
-                self.queue.push_back((at, msg));
             }
-            Event::Changed(at) => {
-                let others: Vec<Id> = self.instances.keys().copied().filter(|id| *id != at).collect();
-                self.queue.extend(others.into_iter().map(|id| (id, Msg::FilesChanged)));
-            }
-            Event::Start(plugin, props) => self.queue.push_back((self.root, Msg::Start { plugin, props })),
         }
     }
 
@@ -525,14 +522,13 @@ impl Tree {
         let Opening { plugin, from, props, model, saved, thread } = opening;
         self.next += 1;
         let id = self.next;
-        let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone());
+        let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone()).unwrap_or_default();
         let wanted = if saved.is_some() { None } else { model.or_else(|| std::env::var("TAU_MODEL").ok()) };
-        self.router.agents.open(id, wanted, restoring);
         let uses = match &from {
             Some(plugin) => Uses::Listed(plugin.read_manifest().map(|manifest| manifest.uses).unwrap_or_default()),
             None => Uses::All,
         };
-        self.router.admit(id, uses);
+        let plugin = running::posted(plugin, self.outbox(id));
         let runner = match thread {
             true => {
                 let inbox = self.inbox.clone();
@@ -541,7 +537,8 @@ impl Tree {
             false => Runner::inline(plugin),
         };
         let owned = owner.as_ref().is_some_and(|(owner, _)| *owner != self.root);
-        let mut instance = Instance::new(runner, from.clone(), props, owner, owned);
+        let mut instance = Instance::new(runner, from.clone(), props, owner, owned, uses);
+        (instance.wanted, instance.agent_saved) = (wanted, restoring);
         let saved = saved.and_then(|(session, saved)| instance.restore(session, &saved));
         let saved = match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => {
@@ -565,6 +562,14 @@ impl Tree {
         self.input(at, Input::Init(flags));
     }
 
+    /// What instance `id`'s plugin sends from a thread of its own: for the tree.
+    fn outbox(&self, id: Id) -> tau_sdk::outbox::Outbox {
+        let inbox = self.inbox.clone();
+        tau_sdk::outbox::Outbox::new(move |cmds| {
+            inbox.send(Event::Cmds(id, cmds));
+        })
+    }
+
     /// Plugin `name`, to open, and where it's from.
     fn plugin(&self, name: &str) -> Option<(Box<dyn Plugin + Send>, Option<Available>)> {
         if let Some(make) = self.made.get(name) {
@@ -579,7 +584,7 @@ impl Tree {
         if !self.instances.contains_key(&at) {
             return String::new();
         }
-        match self.router.agents.model(at).as_str() {
+        match self.instances[&at].model.as_str() {
             "" => self.owned(at).into_iter().map(|child| self.model(child)).find(|model| !model.is_empty()).unwrap_or_default(),
             model => model.into(),
         }
@@ -593,21 +598,16 @@ impl Tree {
 
     /// A turn of its own runs, or of one it owns.
     fn working_in(&self, at: Id) -> bool {
-        self.router.agents.working(at) || self.owned(at).into_iter().any(|child| self.working_in(child))
-    }
-
-    /// A turn, or a background job of its own, is running.
-    fn busy(&self, at: Id) -> bool {
-        if !self.instances.contains_key(&at) {
-            return false;
-        }
-        self.router.agents.working(at) || self.router.shell.running(at) > 0 || self.owned(at).into_iter().any(|child| self.busy(child))
+        self.instances.get(&at).is_some_and(|instance| instance.working) || self.owned(at).into_iter().any(|child| self.working_in(child))
     }
 
     /// Nothing said, typed or going on: it can give way without a trace.
     fn blank(&self, at: Id) -> bool {
         let Some(instance) = self.instances.get(&at) else { return true };
-        instance.session.is_none() && (instance.asking.is_some() || instance.saved.is_none()) && !self.busy(at) && !instance.typed.values().any(|&typed| typed)
+        instance.session.is_none()
+            && (instance.asking.is_some() || instance.saved.is_none())
+            && !self.working_in(at)
+            && !instance.typed.values().any(|&typed| typed)
     }
 }
 

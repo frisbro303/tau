@@ -13,13 +13,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/agent"
 cp target/release/tau "$app/Contents/MacOS/tau"
 
 # The agent, with only what it needs to run.
-cp agent/sidecar.mjs agent/package.json "$app/Contents/Resources/agent/"
-[ -f agent/package-lock.json ] && cp agent/package-lock.json "$app/Contents/Resources/agent/"
+cp plugins/native/agent/sidecar/sidecar.mjs plugins/native/agent/sidecar/package.json "$app/Contents/Resources/agent/"
+[ -f plugins/native/agent/sidecar/package-lock.json ] && cp plugins/native/agent/sidecar/package-lock.json "$app/Contents/Resources/agent/"
 (cd "$app/Contents/Resources/agent" && npm install --omit=dev --no-audit --no-fund --loglevel=error)
 
 # Tau's own session plugins, the core ones, each built on its own and shipped in the app.
 mkdir -p "$app/Contents/Resources/plugins"
-for dir in plugins/core/*/; do
+for dir in plugins/wasm/*/; do
     plugin=$(basename "$dir")
     (cd "$dir" && cargo build --release --target wasm32-unknown-unknown)
     cp "$dir/target/wasm32-unknown-unknown/release/$plugin.wasm" "$app/Contents/Resources/plugins/"

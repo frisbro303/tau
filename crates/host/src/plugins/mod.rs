@@ -10,8 +10,8 @@
 //! it, not even WASI. So it's built for `wasm32-unknown-unknown`, and tau makes a component
 //! of it; one that wants anything more isn't loaded.
 //!
-//! A use of a command is told a fresh instance (`Msg::Used`), with a gigabyte of memory at most,
-//! stopped when the user stops it or after [`TIMEOUT`]; it answers then (`Cmd::Reply`).
+//! A plugin's commands are told its one instance (`Msg::Used`), which answers whenever it's
+//! ready (`Cmd::Reply`).
 
 mod found;
 mod instance;
@@ -21,5 +21,5 @@ mod wasm;
 pub use found::found;
 pub use found::{Available, SHIPPED, available, chat, entries, named, ours, renamed};
 pub use instance::Sandboxed;
-pub use provided::{Loaded, NATIVE, Provided, Run, Start, load, loaded, ready, reload, report, start};
+pub use provided::{Loaded, Provided, load, loaded, ready, reload, report, start};
 pub use wasm::{Resident, TIMED_OUT, TIMEOUT, fingerprint, manifest};

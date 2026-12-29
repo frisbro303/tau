@@ -15,6 +15,10 @@ pub struct Flags {
 pub struct Manifest {
     pub name: String,
     pub protocol: String,
+    /// What it can do, in a line, for the user deciding to install what uses its commands:
+    /// tau's own say (`shell`: "run any command"); one installed is known by what it uses.
+    #[serde(default)]
+    pub about: String,
     /// What it puts in ⌘⇧P.
     #[serde(default)]
     pub entries: Vec<Entry>,

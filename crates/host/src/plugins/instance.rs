@@ -64,12 +64,17 @@ impl Sandboxed {
         self.call(|instance| instance.init(&flags, now))
     }
 
+    /// Why it failed, if it has.
+    fn why(&self) -> String {
+        self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default()
+    }
+
     /// What it is while it's failed: why, told once.
     fn broken(&mut self) -> Step {
         if std::mem::replace(&mut self.told, true) {
             return Step::default();
         }
-        let why = self.instance.borrow().as_ref().and_then(|i| i.as_ref().err()).cloned().unwrap_or_default();
+        let why = self.why();
         let said = text(format!("The {} plugin failed: {why}. What was saved before is untouched.", self.name)).color(Color::Danger);
         let node = div().child(said).fill(Color::Failed).pad(12, 8).into();
         let view = View {
@@ -125,17 +130,23 @@ impl Plugin for Sandboxed {
         }
     }
 
+    /// A command used that it couldn't answer, timed out or failed, is answered with why.
     fn update(&mut self, msg: Msg, now: u64) -> Step {
+        let used = if let Msg::Used { call, .. } = msg { Some(call) } else { None };
         let msg = serde_json::to_string(&msg).unwrap_or_default();
-        let answered = match self.try_call(|instance| instance.update(&msg, now)) {
-            Ok(answered) => Some(answered),
-            Err(true) => self.restart(now),
-            Err(false) => None,
+        let (answered, why) = match self.try_call(|instance| instance.update(&msg, now)) {
+            Ok(answered) => (Some(answered), None),
+            Err(true) => (self.restart(now), Some("it took too long, and was stopped".to_string())),
+            Err(false) => (None, Some(format!("it crashed: {}", self.why()))),
         };
-        match answered {
+        let mut step = match answered {
             Some(answered) => self.read(&answered),
             None => self.broken(),
+        };
+        if let (Some(call), Some(why)) = (used, why) {
+            step.cmds.push(Cmd::Reply { call, part: tau_protocol::Part::Done(Err(why)) });
         }
+        step
     }
 
     fn skipped(&mut self) -> Vec<String> {
@@ -164,7 +175,7 @@ mod tests {
 
     /// Chat, as `script/plugin` builds it; the tests that need it say so if it isn't.
     fn chat() -> Vec<u8> {
-        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/chat/target/wasm32-unknown-unknown/release/chat.wasm");
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/wasm/chat/target/wasm32-unknown-unknown/release/chat.wasm");
         std::fs::read(&built).unwrap_or_else(|_| panic!("build chat first: script/plugin (it's {})", built.display()))
     }
 
@@ -176,7 +187,7 @@ mod tests {
     }
 
     fn chat_file() -> PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/core/chat/target/wasm32-unknown-unknown/release/chat.wasm")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/wasm/chat/target/wasm32-unknown-unknown/release/chat.wasm")
     }
 
     fn scratch(name: &str, wasm: &[u8]) -> (PathBuf, Available) {

@@ -249,7 +249,7 @@ impl Reader {
     fn handle(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input } if command == "open" => return called(call, &input),
+            Msg::Used { call, command, input, .. } if command == "open" => return called(call, &input),
             Msg::Reply { call, part: Part::Done(said) } => match self.calls.done(call) {
                 Some(Use::Notes(path)) if self.path.as_deref() == Some(&path) => self.noted(files::text(said), &mut out),
                 Some(Use::Pdf(path)) if self.path.as_deref() == Some(&path) => self.loaded(files::text(said), &mut out),

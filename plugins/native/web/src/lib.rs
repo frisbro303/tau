@@ -1,27 +1,24 @@
-//! `web`: fetch what's at a URL.
+//! `web`, a plugin built into tau: fetch what's at a URL, from a thread of its own.
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tau_protocol::Command;
-
-use crate::{Call, Native, command, string};
+use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
+use tau_sdk::outbox::Working;
+use tau_sdk::{App, command};
 
 /// The most a fetch takes in.
 const MOST: u64 = 256 << 20;
+/// The most of a page's text that's given.
+const MAX_BYTES: usize = 50 * 1024;
 
-pub struct Web;
+#[derive(Default)]
+pub struct Web {
+    working: Working,
+}
 
-impl Native for Web {
-    fn name(&self) -> &'static str {
-        "web"
-    }
-
-    fn can(&self) -> &'static str {
-        "fetch anything from the internet, and so send what's in the address to anyone"
-    }
-
-    fn provides(&self) -> Vec<Command> {
-        vec![command(
+impl App for Web {
+    fn manifest() -> Manifest {
+        let provides = vec![command(
             "fetch",
             "Fetch what's at a URL. A web page comes as its text, without its markup, cut if it's long; \
              with bytes: what's there exactly, in base64 (for a file, a picture, a PDF).",
@@ -29,22 +26,59 @@ impl Native for Web {
                 "url": { "type": "string" },
                 "bytes": { "type": "boolean" }
             }, "required": ["url"] }),
-        )]
+        )];
+        Manifest { about: "fetch anything from the internet, and so send what's in the address to anyone".into(), provides, ..tau_sdk::manifest("web") }
     }
 
-    fn call(&self, call: Call) -> Result<Value, String> {
-        let url = string(&call.input, "url")?;
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err(format!("{url}: only http and https"));
-        }
-        let (bytes, kind) = fetch(url)?;
-        if call.input["bytes"] == true {
-            return Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let text = if kind.contains("html") { unmarked(&text) } else { text.into_owned() };
-        Ok(json!(crate::tools::head(&text)))
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        (Web::default(), vec![])
     }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        match msg {
+            Msg::Used { call, command, input, .. } if command == "fetch" => {
+                self.working.start(call, move |_, _| fetched(&input));
+                vec![]
+            }
+            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(format!("there's no command `web.{command}`")))],
+            Msg::Stopped(call) => {
+                self.working.stop(call);
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn view(&self) -> View {
+        View::default()
+    }
+}
+
+fn fetched(input: &Value) -> Result<Value, String> {
+    let url = input["url"].as_str().ok_or("missing `url`")?;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(format!("{url}: only http and https"));
+    }
+    let (bytes, kind) = fetch(url)?;
+    if input["bytes"] == true {
+        return Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if kind.contains("html") { unmarked(&text) } else { text.into_owned() };
+    Ok(json!(head(&text)))
+}
+
+/// `text`, cut to its first `MAX_BYTES`, if it's longer, at a line's end.
+fn head(text: &str) -> String {
+    if text.len() <= MAX_BYTES {
+        return text.to_string();
+    }
+    let mut end = MAX_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = text[..end].rfind('\n').unwrap_or(end);
+    format!("{}\n[cut: {} of {} bytes shown]", &text[..cut], cut, text.len())
 }
 
 /// What's at `url`, and its type.

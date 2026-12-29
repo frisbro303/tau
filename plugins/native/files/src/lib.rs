@@ -1,36 +1,24 @@
-//! `files`: read, write, edit and list any of the user's files. A path is from home, or
-//! absolute; `~/` is home.
+//! `files`, a plugin built into tau: read, write, edit and list any of the user's files. A path
+//! is from home, or absolute; `~/` is home. Each use is answered at once.
+
+mod tools;
 
 use std::path::PathBuf;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tau_protocol::Command;
+use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
+use tau_sdk::{App, command};
 
-use crate::tools::{self, MAX_BYTES, MAX_LINES};
-use crate::{Call, Native, command, string};
+use tools::{MAX_BYTES, MAX_LINES};
 
 pub struct Files;
 
-/// `path`, from home.
-pub fn path(input: &Value) -> Result<PathBuf, String> {
-    let home = std::env::home_dir().unwrap_or_else(|| "/".into());
-    Ok(tools::resolve(&home, string(input, "path")?))
-}
-
-impl Native for Files {
-    fn name(&self) -> &'static str {
-        "files"
-    }
-
-    fn can(&self) -> &'static str {
-        "read, write and change any of your files"
-    }
-
-    fn provides(&self) -> Vec<Command> {
+impl App for Files {
+    fn manifest() -> Manifest {
         let path = json!({ "type": "string", "description": "Path to the file (from home, or absolute)" });
         let dry = json!({ "type": "boolean", "description": "Only say what it would change, as a diff: nothing's written" });
-        vec![
+        let provides = vec![
             command(
                 "read",
                 &format!(
@@ -73,60 +61,77 @@ impl Native for Files {
                 "What's in a folder: each file's name, whether it's a folder, and when it last changed (milliseconds since 1970).",
                 json!({ "type": "object", "properties": { "path": path }, "required": ["path"] }),
             ),
-        ]
+        ];
+        Manifest { about: "read, write and change any of your files".into(), provides, ..tau_sdk::manifest("files") }
     }
 
-    fn call(&self, call: Call) -> Result<Value, String> {
-        let input = &call.input;
-        let path = path(input)?;
-        match call.command {
-            "read" if input["bytes"] == true => {
-                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
-            }
-            "read" if input["whole"] == true => std::fs::read_to_string(&path).map(Value::String).map_err(|e| format!("{}: {e}", path.display())),
-            "read" => match tools::look(&path) {
-                Some(looked) => {
-                    let (text, picture) = looked?;
-                    Ok(json!({ "text": text, "image": { "mime": picture.mime, "data": picture.data } }))
-                }
-                None => tools::read(&path, input["offset"].as_u64(), input["limit"].as_u64()).map(Value::String),
-            },
-            "write" | "edit" => {
-                let after = match call.command {
-                    "write" if input["append"] == true => {
-                        let had = std::fs::read_to_string(&path).unwrap_or_default();
-                        format!("{had}{}", string(input, "content")?)
-                    }
-                    "write" => string(input, "content")?.to_string(),
-                    _ => {
-                        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                        tools::edited(&text, input["edits"].as_array().ok_or("missing `edits`")?)?.0
-                    }
-                };
-                if input["dry"] == true {
-                    return Ok(json!({ "text": "", "diff": tools::proposed(&path, &after) }));
-                }
-                let before = tools::before(&path);
-                let said = match call.command {
-                    "write" if input["append"] == true => append(&path, string(input, "content")?)?,
-                    "write" => tools::write(&path, &after)?,
-                    _ => tools::edit(&path, input["edits"].as_array().ok_or("missing `edits`")?)?,
-                };
-                Ok(json!({ "text": said, "diff": before.and_then(|before| tools::diff(&path, &before)) }))
-            }
-            "list" => listed(&path).map(|files| json!(files)).map_err(|e| format!("{}: {e}", path.display())),
-            other => Err(format!("there's no command `files.{other}`")),
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        (Files, vec![])
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        match msg {
+            Msg::Used { call, command, input, .. } => vec![tau_sdk::done(call, used(&command, &input))],
+            _ => vec![],
         }
     }
 
-    fn summary(&self, command: &str, input: &Value) -> String {
-        let s = |k: &str| input[k].as_str().unwrap_or_default().to_string();
-        match (command, input["offset"].as_u64(), input["limit"].as_u64()) {
-            ("read", None, None) | ("write" | "edit" | "list", ..) => s("path"),
-            ("read", from, limit) => format!("{} :{}{}", s("path"), from.unwrap_or(1), limit.map(|l| format!("+{l}")).unwrap_or_default()),
-            _ => crate::first_string(input),
+    fn view(&self) -> View {
+        View::default()
+    }
+}
+
+fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+    input[key].as_str().ok_or(format!("missing `{key}`"))
+}
+
+/// `path`, from home.
+fn path(input: &Value) -> Result<PathBuf, String> {
+    let home = std::env::home_dir().unwrap_or_else(|| "/".into());
+    Ok(tools::resolve(&home, string(input, "path")?))
+}
+
+/// What a use of `command` says.
+fn used(command: &str, input: &Value) -> Result<Value, String> {
+    let path = path(input)?;
+    match command {
+        "read" if input["bytes"] == true => {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
         }
+        "read" if input["whole"] == true => std::fs::read_to_string(&path).map(Value::String).map_err(|e| format!("{}: {e}", path.display())),
+        "read" => match tools::look(&path) {
+            Some(looked) => {
+                let (text, picture) = looked?;
+                Ok(json!({ "text": text, "image": { "mime": picture.mime, "data": picture.data } }))
+            }
+            None => tools::read(&path, input["offset"].as_u64(), input["limit"].as_u64()).map(Value::String),
+        },
+        "write" | "edit" => {
+            let after = match command {
+                "write" if input["append"] == true => {
+                    let had = std::fs::read_to_string(&path).unwrap_or_default();
+                    format!("{had}{}", string(input, "content")?)
+                }
+                "write" => string(input, "content")?.to_string(),
+                _ => {
+                    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    tools::edited(&text, input["edits"].as_array().ok_or("missing `edits`")?)?.0
+                }
+            };
+            if input["dry"] == true {
+                return Ok(json!({ "text": "", "diff": tools::proposed(&path, &after) }));
+            }
+            let before = tools::before(&path);
+            let said = match command {
+                "write" if input["append"] == true => append(&path, string(input, "content")?)?,
+                "write" => tools::write(&path, &after)?,
+                _ => tools::edit(&path, input["edits"].as_array().ok_or("missing `edits`")?)?,
+            };
+            Ok(json!({ "text": said, "diff": before.and_then(|before| tools::diff(&path, &before)) }))
+        }
+        "list" => listed(&path).map(|files| json!(files)).map_err(|e| format!("{}: {e}", path.display())),
+        other => Err(format!("there's no command `files.{other}`")),
     }
 }
 
@@ -155,12 +160,14 @@ fn listed(folder: &std::path::Path) -> std::io::Result<Vec<tau_protocol::File>> 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
-
     use super::*;
 
     fn call(command: &str, input: Value) -> Result<Value, String> {
-        Files.call(Call { caller: 1, command, input, stop: &AtomicBool::new(false), data: &|_| {} })
+        let mut said = Files.update(Msg::Used { call: 7, command: command.into(), input, caller: 1 }, 0);
+        match said.pop() {
+            Some(Cmd::Reply { call: 7, part: tau_protocol::Part::Done(said) }) => said,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

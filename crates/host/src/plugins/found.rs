@@ -93,7 +93,7 @@ fn always(file: &std::path::Path) -> String {
     format!("always:{}", file.display())
 }
 
-/// Tau's own, always allowed: those in `plugins/core`, which `Tau.app` ships.
+/// Tau's own, always allowed: those in `plugins/wasm`, which `Tau.app` ships.
 pub const SHIPPED: [&str; 4] = ["cards", "chat", "editor", "reader"];
 
 /// Plugins tau ships under another name now: their saved sessions open in it.
@@ -121,7 +121,7 @@ fn shipped(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok()?;
     let bundled = exe.parent()?.parent()?.join(format!("Resources/plugins/{name}.wasm"));
     let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let built = ["core", "extended"].map(|kind| plugins.join(format!("{kind}/{name}/target/wasm32-unknown-unknown/release/{name}.wasm")));
+    let built = ["wasm", "extended"].map(|kind| plugins.join(format!("{kind}/{name}/target/wasm32-unknown-unknown/release/{name}.wasm")));
     let made = |file: &PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let mut both: Vec<PathBuf> = std::iter::once(bundled).chain(built).filter(|file| file.is_file()).collect();
     both.sort_by_key(|file| std::cmp::Reverse(made(file)));

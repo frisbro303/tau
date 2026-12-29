@@ -22,6 +22,92 @@ pub trait App: Sized {
     }
 }
 
+/// What a plugin built into tau sends from threads of its own: `Cmd`s, done as if it had
+/// answered them (a `Reply` once a long command's done, say). Wasm has no threads, so no
+/// outbox: it answers only when it's told something.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod outbox {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use tau_protocol::Cmd;
+
+    #[derive(Clone)]
+    pub struct Outbox(Arc<dyn Fn(Vec<Cmd>) + Send + Sync>);
+
+    impl Outbox {
+        pub fn new(send: impl Fn(Vec<Cmd>) + Send + Sync + 'static) -> Self {
+            Self(Arc::new(send))
+        }
+
+        pub fn send(&self, cmds: Vec<Cmd>) {
+            (self.0)(cmds);
+        }
+    }
+
+    thread_local! {
+        static CURRENT: RefCell<Option<Outbox>> = const { RefCell::new(None) };
+    }
+
+    /// The outbox of the plugin being told something on this thread: what its `init` and
+    /// `update` keep, to send from elsewhere later. None outside tau (in tests, say).
+    pub fn current() -> Option<Outbox> {
+        CURRENT.with(|current| current.borrow().clone())
+    }
+
+    /// `told`, with `outbox` the current one.
+    pub fn with<R>(outbox: &Outbox, told: impl FnOnce() -> R) -> R {
+        let had = CURRENT.with(|current| current.replace(Some(outbox.clone())));
+        let said = told();
+        CURRENT.with(|current| current.replace(had));
+        said
+    }
+
+    /// Calls to an app's commands, each answered from a thread of its own: what's long (a
+    /// command run, a page fetched) holds up nothing else.
+    #[derive(Clone, Default)]
+    pub struct Working {
+        stops: Arc<std::sync::Mutex<std::collections::HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>>,
+    }
+
+    impl Working {
+        /// `call` answered by `work`, on a thread: what it says before it's done (to `data`) as
+        /// `Part::Data`, then what it says last. A panic is an error. Started from `update`.
+        pub fn start<F>(&self, call: u64, work: F)
+        where
+            F: FnOnce(&std::sync::atomic::AtomicBool, &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> + Send + 'static,
+        {
+            let Some(outbox) = current() else { return };
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.stops.lock().unwrap_or_else(|e| e.into_inner()).insert(call, stop.clone());
+            let stops = self.stops.clone();
+            std::thread::spawn(move || {
+                let data = |value| outbox.send(vec![Cmd::Reply { call, part: tau_protocol::Part::Data(value) }]);
+                let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&stop, &data))).unwrap_or_else(|_| Err("it crashed".into()));
+                stops.lock().unwrap_or_else(|e| e.into_inner()).remove(&call);
+                outbox.send(vec![Cmd::Reply { call, part: tau_protocol::Part::Done(said) }]);
+            });
+        }
+
+        /// `call` given up on: its work's told to stop.
+        pub fn stop(&self, call: u64) {
+            if let Some(stop) = self.stops.lock().unwrap_or_else(|e| e.into_inner()).remove(&call) {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// A command, described, for a manifest's `provides`.
+pub fn command(name: &str, description: &str, input: Value) -> tau_protocol::Command {
+    tau_protocol::Command { name: name.into(), description: description.into(), input, asks: false }
+}
+
+/// The answer to a `Used` of `call`, at once.
+pub fn done(call: u64, said: Result<Value, String>) -> Cmd {
+    Cmd::Reply { call, part: tau_protocol::Part::Done(said) }
+}
+
 /// A manifest of `name`'s, of this protocol.
 pub fn manifest(name: &str) -> Manifest {
     Manifest { name: name.into(), protocol: PROTOCOL.into(), ..Manifest::default() }

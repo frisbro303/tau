@@ -1,14 +1,12 @@
-//! The commands plugins give: each used in a fresh instance of its plugin, told `Used`, which
-//! answers with `Reply`s; what it uses meanwhile is the commands its own manifest lists.
+//! The commands and skills the plugins installed give, as their manifests say.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::Value;
-use tau_protocol::{Cmd, Flags, Msg, Part, Skill};
+use tau_protocol::Skill;
 
 use super::found::{Available, available, found, valid};
-use super::wasm::{Resident, TICK, TIMEOUT, fingerprint};
 
 /// One of a plugin's commands.
 pub struct Provided {
@@ -33,82 +31,6 @@ pub struct Loaded {
     pub skills: Vec<Skill>,
     pub problems: Vec<String>,
 }
-
-/// A session a call asked for: of a plugin, given props.
-pub type Start = (String, Value);
-
-/// What a command a plugin's instance uses is to tau: `run(command, input)`, what it says.
-pub type Run<'a> = dyn Fn(&str, Value) -> Result<Value, String> + Sync + 'a;
-
-/// How many times a call may use commands before it answers.
-const ROUNDS: usize = 16;
-
-impl Provided {
-    /// Used with `input`: what it says last (what it says before goes to `data`), and the
-    /// sessions it asked for. What it uses is `run`.
-    pub fn call(&self, input: &Value, cancel: &AtomicBool, run: &Run, data: &(dyn Fn(Value) + Sync)) -> (Result<Value, String>, Vec<Start>) {
-        let mut starts = vec![];
-        let said = self.answer(input, cancel, run, data, &mut starts);
-        (said, starts)
-    }
-
-    fn answer(&self, input: &Value, cancel: &AtomicBool, run: &Run, data: &(dyn Fn(Value) + Sync), starts: &mut Vec<Start>) -> Result<Value, String> {
-        let wasm = std::fs::read(&self.plugin.file).map_err(|e| format!("can't read {}: {e}", self.plugin.file.display()))?;
-        if fingerprint(&wasm) != self.plugin.fingerprint && !self.plugin.allowed() {
-            return Err(format!("{} has changed since it was allowed", self.plugin.file.display()));
-        }
-        let mut resident = Resident::open(&wasm)?;
-        resident.patience = TIMEOUT;
-        let stop = resident.store.data().stop.clone();
-        let done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let watcher = scope.spawn(|| {
-                while !done.load(Ordering::SeqCst) {
-                    if cancel.load(Ordering::SeqCst) {
-                        stop.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    std::thread::park_timeout(TICK);
-                }
-            });
-            let now = crate::now();
-            let flags = serde_json::to_string(&Flags::default()).unwrap_or_default();
-            let used = Msg::Used { call: 0, command: self.own.clone(), input: input.clone() };
-            let answered = (|| {
-                let first = resident.init(&flags, now)?;
-                let mut steps = vec![first, resident.update(&serde_json::to_string(&used).unwrap_or_default(), now)?];
-                for _ in 0..ROUNDS {
-                    let mut told = vec![];
-                    for cmd in steps.iter().flat_map(|step| cmds_of(step)) {
-                        match cmd {
-                            Cmd::Reply { call: 0, part: Part::Data(said) } => data(said),
-                            Cmd::Reply { call: 0, part: Part::Done(said) } => return said,
-                            Cmd::Use { call, command, input } => told.push(Msg::Reply { call, part: Part::Done(run(&command, input)) }),
-                            Cmd::Start { plugin, props } => starts.push((plugin, props)),
-                            _ => {}
-                        }
-                    }
-                    if told.is_empty() {
-                        break;
-                    }
-                    steps = told.iter().map(|msg| resident.update(&serde_json::to_string(msg).unwrap_or_default(), now)).collect::<Result<_, _>>()?;
-                }
-                Err(format!("{} didn't answer", self.plugin.name))
-            })();
-            done.store(true, Ordering::SeqCst);
-            watcher.thread().unpark();
-            answered
-        })
-    }
-}
-
-fn cmds_of(step: &str) -> Vec<Cmd> {
-    let step: Value = serde_json::from_str(step).unwrap_or_default();
-    step["cmds"].as_array().into_iter().flatten().filter_map(|cmd| serde_json::from_value(cmd.clone()).ok()).collect()
-}
-
-/// The names of tau's own plugins, built in: no other's commands are taken under them.
-pub const NATIVE: &[&str] = &["agent", "files", "shell", "web", "typst"];
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -137,7 +59,7 @@ pub fn reload() {
 }
 
 fn load_home() -> Loaded {
-    let mut loaded = load(&available(), NATIVE);
+    let mut loaded = load(&available(), crate::bundled::NAMES);
     if let Some(dir) = tau_config::file("plugins") {
         loaded.problems.extend(found(&dir).1);
     }

@@ -55,6 +55,14 @@ pub enum Cmd {
         command: String,
         input: serde_json::Value,
     },
+    /// A command used as the caller of `within`, a call to one of its own commands still going
+    /// on: as that caller may, and for it (the agent uses its tools so). Answered as a `Use` is.
+    UseWithin {
+        within: u64,
+        call: u64,
+        command: String,
+        input: serde_json::Value,
+    },
     /// A `Use` of its own given up on: what it was doing is stopped, and it's answered no more.
     Stop(u64),
     /// What a plugin says to a `Used` of one of its commands: as many `Part::Data` as it likes,

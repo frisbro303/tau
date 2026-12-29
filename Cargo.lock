@@ -6144,6 +6144,7 @@ dependencies = [
  "serde_json",
  "tau-config",
  "tau-protocol",
+ "tau-sdk",
  "ureq",
 ]
 
@@ -6156,6 +6157,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-files"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "similar",
+ "tau-protocol",
+ "tau-sdk",
+]
+
+[[package]]
 name = "tau-host"
 version = "0.1.0"
 dependencies = [
@@ -6165,25 +6177,14 @@ dependencies = [
  "serde_json",
  "tau-agent",
  "tau-config",
- "tau-natives",
+ "tau-files",
  "tau-protocol",
  "tau-sdk",
+ "tau-shell",
+ "tau-typst",
+ "tau-web",
  "wasmtime",
  "wit-component",
-]
-
-[[package]]
-name = "tau-natives"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "libc",
- "serde_json",
- "similar",
- "tau-config",
- "tau-protocol",
- "tau-typeset",
- "ureq",
 ]
 
 [[package]]
@@ -6214,6 +6215,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tau-protocol",
+ "tau-sdk",
+]
+
+[[package]]
 name = "tau-typeset"
 version = "0.1.0"
 dependencies = [
@@ -6228,6 +6239,28 @@ dependencies = [
  "typst-ide",
  "typst-layout",
  "typst-render",
+ "ureq",
+]
+
+[[package]]
+name = "tau-typst"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tau-config",
+ "tau-protocol",
+ "tau-sdk",
+ "tau-typeset",
+]
+
+[[package]]
+name = "tau-web"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "tau-protocol",
+ "tau-sdk",
  "ureq",
 ]
 

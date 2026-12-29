@@ -60,7 +60,7 @@ crates/host      the tree of plugin instances and the manager at its root, the p
                  the commands' router and the agent plugin, saved sessions
 crates/typeset   Typst: replies and math typeset, code coloured, packages fetched; no UI
 crates/app       the gpui app: the tree drawn in one window, fields, the editor, the transcript
-plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor, the reader and cards
+plugins/wasm     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor, the reader and cards
 plugins/shared   what core plugins share: deck-log, the flashcard deck's log (cards, reader)
 plugins/extended optional plugins, built and installed yourself
 wit/             the plugin interface (app.wit)
@@ -84,7 +84,7 @@ There's one kind of plugin: it can show sessions, give commands (an agent's tool
 
 ```sh
 rustup target add wasm32-unknown-unknown
-script/plugin chat            # build plugins/core/chat into ~/.tau/plugins/, in place of the shipped one
+script/plugin chat            # build plugins/wasm/chat into ~/.tau/plugins/, in place of the shipped one
 ```
 
 Sessions pick up a rebuilt plugin once they're idle, and keep their state. You can also reload at once from ⌘⇧P. When working on tau inside tau, use **Reload plugins** and **Relaunch Tau**. From a shell, or an agent's turn, `script/install` installs a new build and relaunches into it; `script/relaunch` only asks tau to relaunch the same way: once no session's model is working (jobs running in the background don't hold it back: they're stopped), the open ones reopened. `script/relaunch --now` kills it and opens it again, for a tau that's stuck or older than the script.

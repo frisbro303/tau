@@ -30,7 +30,7 @@ impl App for Probe {
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
-        let Msg::Used { call, command, input } = msg else { return vec![] };
+        let Msg::Used { call, command, input, .. } = msg else { return vec![] };
         match command.as_str() {
             "echo" => vec![tau_sdk::reply(call, Ok(input["text"].as_str().unwrap_or_default().into()))],
             "spin" => {

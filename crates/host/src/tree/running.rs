@@ -8,8 +8,42 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tau_protocol::{Cmd, Flags, Msg, Plugin, Step};
+use tau_sdk::outbox::Outbox;
 
 pub type Shared = Arc<Mutex<Box<dyn Plugin + Send>>>;
+
+/// `plugin`, told what it's told with `outbox` the current one: what it sends from a thread of
+/// its own comes through that (`tau_sdk::outbox`).
+pub fn posted(plugin: Box<dyn Plugin + Send>, outbox: Outbox) -> Box<dyn Plugin + Send> {
+    Box::new(Posted { plugin, outbox })
+}
+
+struct Posted {
+    plugin: Box<dyn Plugin + Send>,
+    outbox: Outbox,
+}
+
+impl Plugin for Posted {
+    fn name(&self) -> &str {
+        self.plugin.name()
+    }
+
+    fn init(&mut self, flags: Flags, now: u64) -> Step {
+        tau_sdk::outbox::with(&self.outbox, || self.plugin.init(flags, now))
+    }
+
+    fn update(&mut self, msg: Msg, now: u64) -> Step {
+        tau_sdk::outbox::with(&self.outbox, || self.plugin.update(msg, now))
+    }
+
+    fn save(&self) -> Option<String> {
+        self.plugin.save()
+    }
+
+    fn skipped(&mut self) -> Vec<String> {
+        self.plugin.skipped()
+    }
+}
 
 /// What it's told: to start, or what happened.
 pub enum Input {

@@ -84,7 +84,7 @@ impl App for Editor {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input } if command == "open" => return called(call, &input),
+            Msg::Used { call, command, input, .. } if command == "open" => return called(call, &input),
             Msg::Edited { field, from, to, text } => {
                 if let Some(buffer) = self.by_field(&field) {
                     let to = to.min(buffer.text.len());
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_call_opens_a_session_beside_the_models() {
-        let opened = Editor::default().update(Msg::Used { call: 4, command: "open".into(), input: json!({ "path": "/d/a.typ" }) }, 0);
+        let opened = Editor::default().update(Msg::Used { call: 4, command: "open".into(), input: json!({ "path": "/d/a.typ" }), caller: 1 }, 0);
         assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.typ" }) });
         assert!(matches!(&opened[1], Cmd::Reply { call: 4, part: Part::Done(Ok(_)) }));
         assert!(matches!(&called(5, &json!({ "path": "a.typ" }))[..], [Cmd::Reply { call: 5, part: Part::Done(Err(_)) }]));
