@@ -1,7 +1,7 @@
 //! Making the world match how its plugin says it is: its title, what it shows, the instances it
 //! owns, and its agents.
 
-use tau_protocol::{Command, Shown};
+use tau_protocol::Shown;
 
 use super::*;
 
@@ -57,24 +57,20 @@ impl Tree {
     }
 
     /// Its agents, each set up as it's declared: anew when that changes. One it no longer has
-    /// is stopped.
+    /// is stopped. Only a plugin that uses `agent.run` has agents.
     fn set_up(&mut self, at: Id, agents: Vec<Agent>) {
-        let (models, tools) = (self.has(at, &Grant::Models), self.has(at, &Grant::Tools));
         let Some(instance) = self.instances.get_mut(&at) else { return };
-        for agent in &agents {
-            if instance.set_up.contains(agent) {
-                continue;
-            }
-            let heard = match (models, tools || agent.setup.tools == Some(vec![])) {
-                (true, true) => instance.agents.create(agent.id, agent.setup.clone()),
-                (models, _) => Heard::Error(format!("It hasn't been given {}.", if models { "tau's tools" } else { "your models" })),
-            };
-            self.queue.push_back((at, Msg::Agent(agent.id, heard)));
+        let had = std::mem::replace(&mut instance.set_up, agents.clone());
+        if agents == had {
+            return;
         }
-        for gone in instance.set_up.iter().filter(|had| !agents.iter().any(|agent| agent.id == had.id)) {
-            instance.agents.command(gone.id, Command::Cancel);
+        if !agents.is_empty() && !self.router.may(at, "agent.run") {
+            let why = "It may not run agents: its plugin's manifest doesn't list `agent.run` in `uses`.";
+            self.queue.extend(agents.iter().map(|agent| (at, Msg::Agent(agent.id, Heard::Error(why.into())))));
+            return;
         }
-        instance.set_up = agents;
+        let heard = self.router.agents.set_up(at, &agents, &had);
+        self.queue.extend(heard.into_iter().map(|(id, heard)| (at, Msg::Agent(id, heard))));
     }
 }
 

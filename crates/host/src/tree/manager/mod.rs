@@ -30,7 +30,7 @@ mod view;
 
 use serde_json::{Value, json};
 
-use tau_protocol::{Child, Cmd, Flags, Grant, Key, Manifest, Message, Msg, Offered, Open, Presence, Request, Target, To, View};
+use tau_protocol::{Child, Cmd, Flags, Key, Manifest, Message, Msg, Offered, Open, Presence, Request, Target, To, View};
 
 use tau_sdk::App;
 
@@ -111,7 +111,7 @@ impl App for Manager {
         if manager.sessions.is_empty() {
             manager.declare("chat", None, Value::Null);
         }
-        (manager, vec![Cmd::Ask(Request::Commands)])
+        (manager, vec![Cmd::Manage(Request::Entries)])
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
@@ -126,7 +126,6 @@ impl App for Manager {
             plugin: session.plugin.clone(),
             session: session.session,
             props: session.props.clone(),
-            grants: Grant::all(),
             optional: false,
         };
         View { title: "Tau".into(), ui: Some(self.layout()), children: self.sessions.iter().map(child).collect(), ..View::default() }
@@ -164,7 +163,7 @@ impl Manager {
                     list.more = more;
                 }
             }
-            Msg::Commands(offered) => {
+            Msg::Entries(offered) => {
                 self.offered = offered;
                 self.start_background();
             }
@@ -347,7 +346,7 @@ impl Manager {
             Own::Commands if self.list.as_ref().is_some_and(|list| list.commands) => self.list = None,
             Own::Commands => {
                 self.list = Some(List { commands: true, ..List::default() });
-                out.push(Cmd::Ask(Request::Commands));
+                out.push(Cmd::Manage(Request::Entries));
             }
             Own::Earlier | Own::Later => {
                 let count = self.order.len() as isize;
@@ -437,7 +436,7 @@ impl Manager {
         let working = self.holding();
         if working.is_empty() || self.relaunching {
             self.relaunching = false;
-            out.push(Cmd::Ask(Request::Restart(self.kept())));
+            out.push(Cmd::Manage(Request::Restart(self.kept())));
             return;
         }
         self.relaunching = true;
@@ -494,8 +493,8 @@ impl Manager {
 
 /// Every instance takes up its plugin's newest build; the commands, read again.
 fn reload_plugins(out: &mut Vec<Cmd>) {
-    out.push(Cmd::Ask(Request::ReloadPlugins));
-    out.push(Cmd::Ask(Request::Commands));
+    out.push(Cmd::Manage(Request::ReloadPlugins));
+    out.push(Cmd::Manage(Request::Entries));
 }
 
 fn pretty(keys: &str) -> String {

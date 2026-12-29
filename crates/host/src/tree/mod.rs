@@ -15,13 +15,15 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Grant, Heard, Msg, Node, Open, Plugin, Presence, Target};
+use tau_agent::agents::Incoming;
+use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Heard, Msg, Node, Open, Plugin, Presence, Target};
 
-use crate::agents::{Agents, Incoming};
+use crate::commands::{Router, Uses};
 use crate::plugins::Available;
 use crate::session::Store;
 use running::Runner;
@@ -49,6 +51,10 @@ pub enum Event {
     Woke(Id, String),
     /// What it asked for, come back.
     Told(Id, Msg),
+    /// A command used by it may have changed files: what others show of one is worth reading again.
+    Changed(Id),
+    /// A command asked for a session of `plugin`, given props.
+    Start(String, Value),
 }
 
 /// What's for whatever draws the tree.
@@ -65,6 +71,8 @@ pub enum Out {
     Reset(Id),
     /// The session shown in the window.
     Shown(Id),
+    /// What's asked of the user changed: see [`Tree::questions`].
+    Asked,
     /// Its plugin's reloaded: what's drawn of it starts afresh.
     Reloaded(Id),
     /// Gone: what's drawn of it goes.
@@ -105,7 +113,6 @@ pub struct Opening {
     pub plugin: Box<dyn Plugin + Send>,
     pub from: Option<Available>,
     pub props: Value,
-    pub given: Vec<Grant>,
     pub model: Option<String>,
     pub saved: Option<(u64, Value)>,
     /// On a thread of its own, or answering at once.
@@ -114,7 +121,7 @@ pub struct Opening {
 
 impl Opening {
     pub fn of(plugin: Box<dyn Plugin + Send>) -> Self {
-        Self { plugin, from: None, props: Value::Null, given: vec![], model: None, saved: None, thread: false }
+        Self { plugin, from: None, props: Value::Null, model: None, saved: None, thread: false }
     }
 }
 
@@ -133,13 +140,13 @@ pub struct Instance {
     loaded: Option<SystemTime>,
     /// Its plugin isn't allowed yet: what it's to be opened with once it is.
     asking: Option<(Available, Option<String>)>,
-    agents: Agents,
     /// The agents its plugin has, as they were set up.
     set_up: Vec<Agent>,
     ui: Option<Node>,
     blocks: Vec<Block>,
     props: Value,
-    given: Vec<Grant>,
+    /// The commands it's using, by its numbers for them: set to stop one.
+    calls: HashMap<u64, Arc<AtomicBool>>,
     /// Owned by another than the manager: saved with it, not resumed on its own.
     owned: bool,
     listed: bool,
@@ -163,7 +170,7 @@ pub struct Instance {
 }
 
 impl Instance {
-    fn new(runner: Runner, agents: Agents, from: Option<Available>, props: Value, given: Vec<Grant>, owner: Option<(Id, String)>, owned: bool) -> Self {
+    fn new(runner: Runner, from: Option<Available>, props: Value, owner: Option<(Id, String)>, owned: bool) -> Self {
         Instance {
             runner,
             saved: None,
@@ -174,12 +181,11 @@ impl Instance {
             loaded: from.as_ref().and_then(changed),
             from,
             asking: None,
-            agents,
             set_up: vec![],
             ui: None,
             blocks: vec![],
             props,
-            given,
+            calls: HashMap::new(),
             owned,
             listed: false,
             title: String::new(),
@@ -237,10 +243,6 @@ impl Instance {
         self.runner.name()
     }
 
-    pub fn has(&self, grant: &Grant) -> bool {
-        self.given.contains(grant)
-    }
-
     /// What it's listed as: its title, or till it has one "New session".
     pub fn description(&self) -> String {
         match self.title.trim() {
@@ -276,18 +278,36 @@ pub struct Tree {
     threads: bool,
     /// Plugins that aren't files: tau's own, and the tests'.
     made: HashMap<String, Make>,
+    /// Where commands are used.
+    router: Arc<Router>,
+    /// What's asked of the user, oldest first.
+    questions: Vec<Question>,
+}
+
+/// A question for the user, at the bottom of the window: an instance's (`Cmd::Ask`), or tau's
+/// own, whether to install the plugin it's to run (`tag` none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub at: Id,
+    pub tag: Option<u64>,
+    pub question: String,
+    /// What's said beneath it, if anything.
+    pub detail: Vec<String>,
+    pub choices: Vec<String>,
 }
 
 impl Tree {
     /// A tree with nothing in it yet: `wake` is called when there's something to pump.
     pub fn new(store: Option<Store>, threads: bool, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        crate::plugins::lend();
         let (send, events) = channel();
+        let inbox = Inbox { send, wake: Arc::new(wake) };
         Self {
             instances: HashMap::new(),
             root: 0,
             next: 0,
-            inbox: Inbox { send, wake: Arc::new(wake) },
+            router: Router::new(inbox.clone()),
+            questions: vec![],
+            inbox,
             events,
             queue: VecDeque::new(),
             out: vec![],
@@ -301,6 +321,7 @@ impl Tree {
 
     /// Tau's: the manager at the root, the sessions open when tau relaunched reopened.
     pub fn window(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        crate::plugins::start();
         let mut tree = Self::new(Store::new(), true, wake);
         tree.open_manager();
         tree
@@ -308,15 +329,13 @@ impl Tree {
 
     /// Every turn stopped, and every background job killed: tau quits.
     pub fn stop(&mut self) {
-        for instance in self.instances.values_mut() {
-            instance.agents.stop();
-        }
+        self.router.stop();
     }
 
     /// The manager at the root, the sessions open when tau relaunched reopened.
     pub fn open_manager(&mut self) -> Id {
         let manager = Box::new(tau_sdk::Runtime::<manager::Manager>::default());
-        self.open_root(Opening { props: serde_json::json!({ "reopen": reopened() }), given: Grant::all(), ..Opening::of(manager) })
+        self.open_root(Opening { props: serde_json::json!({ "reopen": reopened() }), ..Opening::of(manager) })
     }
 
     /// The root: what it's given, it has.
@@ -358,7 +377,54 @@ impl Tree {
 
     /// Whether a turn runs anywhere.
     pub fn working(&self) -> bool {
-        self.instances.values().any(|instance| instance.agents.working())
+        self.router.agents.any_working()
+    }
+
+    /// Where commands are used.
+    pub fn router(&self) -> &Arc<Router> {
+        &self.router
+    }
+
+    /// What's asked of the user, oldest first: whether to install a plugin a session's to
+    /// run, and what sessions ask.
+    pub fn questions(&self) -> Vec<Question> {
+        let mut asking: Vec<(&Id, &Instance)> = self.instances.iter().filter(|(_, instance)| instance.asking.is_some() && !instance.closing).collect();
+        asking.sort_by_key(|(id, _)| **id);
+        let mut all: Vec<Question> = asking.into_iter().filter_map(|(at, instance)| Some(self.consent(*at, instance.asking()?))).collect();
+        all.extend(self.questions.iter().cloned());
+        all
+    }
+
+    /// Tau's own question, before a plugin it hasn't installed runs: the plugin has no part in it.
+    fn consent(&self, at: Id, plugin: &Available) -> Question {
+        let wants = plugin.unaccepted();
+        let mut detail = vec![format!("From {}.", plugin.file.display())];
+        match wants.is_empty() {
+            true => detail.push("It uses no commands: it can only show what it is, and save its sessions.".into()),
+            false => {
+                detail.push("It will use, freely:".into());
+                detail.extend(wants.iter().map(|command| format!("• {command} ({})", self.router.bound(command))));
+            }
+        }
+        let choices = vec!["Install".into(), "Install, and its rebuilds without asking".into(), "Don't install".into()];
+        Question { at, tag: None, question: format!("Install the plugin “{}”?", plugin.name), detail, choices }
+    }
+
+    /// The user's answer to a question: of the choices, by place, or none.
+    pub fn answer(&mut self, at: Id, tag: Option<u64>, choice: Option<usize>) {
+        match tag {
+            None => match choice {
+                Some(0) => self.allow(at, false),
+                Some(1) => self.allow(at, true),
+                _ => self.refuse(at),
+            },
+            Some(tag) => {
+                self.questions.retain(|question| !(question.at == at && question.tag == Some(tag)));
+                self.queue.push_back((at, Msg::Answered { tag, choice }));
+            }
+        }
+        self.out.push(Out::Asked);
+        self.settle();
     }
 
     /// What's for whatever draws it, since it was last taken.
@@ -392,23 +458,22 @@ impl Tree {
         match event {
             Event::Answer(at, answer) => self.answered(at, answer),
             Event::Agent(at, incoming) => {
-                let Some(instance) = self.instances.get_mut(&at) else { return };
-                let mut ran = false;
-                for (id, heard) in instance.agents.receive(incoming) {
-                    ran |= matches!(heard, Heard::ToolResult { .. });
-                    let msg = match heard {
-                        Heard::Start { plugin, props } => (self.root, Msg::Start { plugin, props }),
-                        heard => (at, Msg::Agent(id, heard)),
-                    };
-                    self.queue.push_back(msg);
-                }
-                if ran {
-                    let others: Vec<Id> = self.instances.keys().copied().filter(|id| *id != at).collect();
-                    self.queue.extend(others.into_iter().map(|id| (id, Msg::FilesChanged)));
+                for (id, heard) in self.router.agents.receive(at, incoming) {
+                    self.queue.push_back((at, Msg::Agent(id, heard)));
                 }
             }
             Event::Woke(at, tag) => self.queue.push_back((at, Msg::Woke(tag))),
-            Event::Told(at, msg) => self.queue.push_back((at, msg)),
+            Event::Told(at, msg) => {
+                if let (Msg::Reply { call, part: tau_protocol::Part::Done(_) }, Some(instance)) = (&msg, self.instances.get_mut(&at)) {
+                    instance.calls.remove(call);
+                }
+                self.queue.push_back((at, msg));
+            }
+            Event::Changed(at) => {
+                let others: Vec<Id> = self.instances.keys().copied().filter(|id| *id != at).collect();
+                self.queue.extend(others.into_iter().map(|id| (id, Msg::FilesChanged)));
+            }
+            Event::Start(plugin, props) => self.queue.push_back((self.root, Msg::Start { plugin, props })),
         }
     }
 
@@ -449,15 +514,17 @@ impl Tree {
 
     /// A new instance, not yet started: and what it saved, to be started with.
     fn make(&mut self, opening: Opening, owner: Option<(Id, String)>) -> (Id, Option<String>) {
-        let Opening { plugin, from, props, given, model, saved, thread } = opening;
+        let Opening { plugin, from, props, model, saved, thread } = opening;
         self.next += 1;
         let id = self.next;
         let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone());
         let wanted = if saved.is_some() { None } else { model.or_else(|| std::env::var("TAU_MODEL").ok()) };
-        let inbox = self.inbox.clone();
-        let agents = Agents::new(wanted, restoring, move |incoming| {
-            inbox.send(Event::Agent(id, incoming));
-        });
+        self.router.agents.open(id, wanted, restoring);
+        let uses = match &from {
+            Some(plugin) => Uses::Listed(plugin.read_manifest().map(|manifest| manifest.uses).unwrap_or_default()),
+            None => Uses::All,
+        };
+        self.router.admit(id, uses);
         let runner = match thread {
             true => {
                 let inbox = self.inbox.clone();
@@ -466,11 +533,12 @@ impl Tree {
             false => Runner::inline(plugin),
         };
         let owned = owner.as_ref().is_some_and(|(owner, _)| *owner != self.root);
-        let mut instance = Instance::new(runner, agents, from.clone(), props, given, owner, owned);
+        let mut instance = Instance::new(runner, from.clone(), props, owner, owned);
         let saved = saved.and_then(|(session, saved)| instance.restore(session, &saved));
         let saved = match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => {
                 instance.asking = Some((plugin, saved));
+                self.out.push(Out::Asked);
                 None
             }
             None => saved,
@@ -485,7 +553,7 @@ impl Tree {
         if instance.asking.is_some() {
             return;
         }
-        let flags = tau_protocol::Flags { saved, props: instance.props.clone(), grants: instance.given.clone() };
+        let flags = tau_protocol::Flags { saved, props: instance.props.clone() };
         self.input(at, Input::Init(flags));
     }
 
@@ -500,8 +568,10 @@ impl Tree {
 
     /// Its agent's model, or that of the first it owns that has one.
     fn model(&self, at: Id) -> String {
-        let Some(instance) = self.instances.get(&at) else { return String::new() };
-        match instance.agents.model() {
+        if !self.instances.contains_key(&at) {
+            return String::new();
+        }
+        match self.router.agents.model(at).as_str() {
             "" => self.owned(at).into_iter().map(|child| self.model(child)).find(|model| !model.is_empty()).unwrap_or_default(),
             model => model.into(),
         }
@@ -513,24 +583,17 @@ impl Tree {
         instance.children.values().map(|child| child.id).collect()
     }
 
-    /// What it may do beyond itself.
-    pub fn grants(&self, at: Id) -> Vec<Grant> {
-        self.instances.get(&at).map(|instance| instance.given.clone()).unwrap_or_default()
-    }
-
-    fn has(&self, at: Id, grant: &Grant) -> bool {
-        self.instances.get(&at).is_some_and(|instance| instance.has(grant))
-    }
-
     /// A turn of its own runs, or of one it owns.
     fn working_in(&self, at: Id) -> bool {
-        self.instances.get(&at).is_some_and(|instance| instance.agents.working()) || self.owned(at).into_iter().any(|child| self.working_in(child))
+        self.router.agents.working(at) || self.owned(at).into_iter().any(|child| self.working_in(child))
     }
 
     /// A turn, or a background job of its own, is running.
     fn busy(&self, at: Id) -> bool {
-        let Some(instance) = self.instances.get(&at) else { return false };
-        instance.agents.working() || instance.agents.jobs() > 0 || self.owned(at).into_iter().any(|child| self.busy(child))
+        if !self.instances.contains_key(&at) {
+            return false;
+        }
+        self.router.agents.working(at) || self.router.shell.running(at) > 0 || self.owned(at).into_iter().any(|child| self.busy(child))
     }
 
     /// Nothing said, typed or going on: it can give way without a trace.

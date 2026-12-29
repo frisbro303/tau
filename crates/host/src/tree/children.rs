@@ -18,7 +18,7 @@ impl Tree {
             if self.instances.get(&at).is_none_or(|instance| instance.gone.contains(&wanted.id)) {
                 continue;
             }
-            let wanted = Declared { grants: wanted.grants.iter().filter(|grant| self.has(at, grant)).cloned().collect(), ..wanted.clone() };
+            let wanted = wanted.clone();
             let Some(instance) = self.instances.get_mut(&at) else { return };
             match instance.children.get_mut(&wanted.id) {
                 Some(child) => {
@@ -29,9 +29,6 @@ impl Tree {
                             child.props = wanted.props.clone();
                         }
                         self.queue.push_back((id, Msg::Props(wanted.props.clone())));
-                    }
-                    if had.grants != wanted.grants {
-                        self.give(id, wanted.grants.clone());
                     }
                 }
                 None => {
@@ -50,16 +47,6 @@ impl Tree {
         if let Some(instance) = self.instances.get_mut(&at) {
             instance.declared = declared;
         }
-    }
-
-    /// What its owner gives it now: its plugin's told, and what it gives those it owns is only
-    /// what it still has.
-    fn give(&mut self, at: Id, grants: Vec<Grant>) {
-        let Some(instance) = self.instances.get_mut(&at) else { return };
-        instance.given = grants.clone();
-        let declared = instance.declared.clone();
-        self.queue.push_back((at, Msg::Grants(grants)));
-        self.own(at, declared);
     }
 
     /// One it declares, started: what it's saved as, if it's saved; its plugin's, if not.
@@ -93,7 +80,6 @@ impl Tree {
             plugin,
             from,
             props: wanted.props.clone(),
-            given: wanted.grants.clone(),
             model: model.filter(|m| !m.is_empty()),
             saved,
             thread: self.threads,
@@ -127,8 +113,10 @@ impl Tree {
             self.close_child(at, &name);
         }
         self.input(at, Input::Update(Msg::Closing));
+        self.router.agents.cancel(at);
+        self.questions.retain(|question| question.at != at);
+        self.out.push(Out::Asked);
         let Some(instance) = self.instances.get_mut(&at) else { return };
-        instance.agents.stop();
         if instance.asking.is_some() {
             instance.ended = true;
         }
@@ -137,9 +125,10 @@ impl Tree {
     /// Those closed, done: their plugins answered that, and their turns ended.
     pub(super) fn sweep(&mut self) {
         let done: Vec<Id> =
-            self.instances.iter().filter(|(_, instance)| instance.closing && instance.ended && !instance.agents.working()).map(|(id, _)| *id).collect();
+            self.instances.iter().filter(|(id, instance)| instance.closing && instance.ended && !self.router.agents.working(**id)).map(|(id, _)| *id).collect();
         for id in done {
             self.instances.remove(&id);
+            self.router.closed(id);
             self.out.push(Out::Gone(id));
         }
     }
@@ -192,11 +181,11 @@ impl Tree {
             .collect()
     }
 
-    /// The plugins' commands: of a plugin with one session, the one saved last and not open.
-    pub(super) fn commands(&self) -> Vec<Offered> {
+    /// What the plugins put in ⌘⇧P: of a plugin with one session, the one saved last and not open.
+    pub(super) fn entries(&self) -> Vec<Offered> {
         let open = self.open_sessions();
         let saved = self.store.as_ref().map(|store| store.list()).unwrap_or_default();
-        let mut all = crate::plugins::commands();
+        let mut all = crate::plugins::entries();
         for command in all.iter_mut().filter(|command| command.one) {
             command.saved = saved.iter().filter(|s| s.plugin == command.plugin && !s.owned && !open.contains(&s.id)).max_by_key(|s| s.saved).map(|s| s.id);
         }

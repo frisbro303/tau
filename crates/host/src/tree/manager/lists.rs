@@ -57,7 +57,7 @@ pub(super) struct List {
 impl Manager {
     pub(super) fn find(&mut self, out: &mut Vec<Cmd>) {
         self.list = Some(List { finding: true, ..List::default() });
-        out.push(Cmd::Ask(Request::Sessions));
+        out.push(Cmd::Manage(Request::Sessions));
     }
 
     /// The rows of the list that's open: the open sessions while switching; while finding, the
@@ -130,7 +130,7 @@ impl Manager {
             Pick::Run(offered) => self.run(offered),
             Pick::ReloadShown => {
                 if let Some(id) = self.order.first() {
-                    out.push(Cmd::Ask(Request::Reload(id.clone())));
+                    out.push(Cmd::Manage(Request::Reload(id.clone())));
                 }
             }
             Pick::Own(own) => self.own(own, out),

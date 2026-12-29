@@ -14,25 +14,53 @@ pub struct Available {
 }
 
 impl Available {
-    /// Tau's own are always allowed.
+    /// Installed: tau's own always are; another, if the user accepted this build of it (or
+    /// whatever its file holds), and every command it uses.
     pub fn allowed(&self) -> bool {
-        let allowed = &allowed()[&self.name];
-        self.ours() || *allowed == *self.fingerprint || allowed.as_str() == Some(&always(&self.file))
+        self.ours() || (self.accepted() && self.unaccepted().is_empty())
+    }
+
+    /// The build the user accepted is this one, or they accepted whatever its file holds.
+    fn accepted(&self) -> bool {
+        let entry = &allowed()[&self.name];
+        let build = entry.as_str().or(entry["build"].as_str());
+        build == Some(&self.fingerprint) || self.always()
     }
 
     /// Whatever its file holds runs, not only the build that was allowed.
     fn trusted(&self) -> bool {
-        self.ours() || allowed()[&self.name].as_str() == Some(&always(&self.file))
+        self.ours() || self.always()
     }
 
-    /// Let it run: this build of it, or (`always_`) whatever its file holds.
+    fn always(&self) -> bool {
+        let entry = &allowed()[&self.name];
+        entry.as_str().or(entry["always"].as_str()) == Some(&always(&self.file))
+    }
+
+    /// The commands it uses that the user hasn't accepted.
+    pub fn unaccepted(&self) -> Vec<String> {
+        let entry = &allowed()[&self.name];
+        let accepted: Vec<&str> = entry["uses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        self.uses().into_iter().filter(|used| !accepted.contains(&used.as_str())).collect()
+    }
+
+    /// The commands its manifest says it uses.
+    pub fn uses(&self) -> Vec<String> {
+        self.read_manifest().map(|manifest| manifest.uses).unwrap_or_default()
+    }
+
+    /// Install it: this build of it, or (`always_`) whatever its file holds, and the commands
+    /// it uses.
     pub fn allow(&self, always_: bool) -> Result<(), String> {
         if self.ours() {
             return Ok(());
         }
         let file = allowed_file().ok_or("there's no home to keep it in")?;
         let mut all = allowed();
-        all[&self.name] = if always_ { json!(always(&self.file)) } else { json!(self.fingerprint) };
+        all[&self.name] = match always_ {
+            true => json!({ "always": always(&self.file), "uses": self.uses() }),
+            false => json!({ "build": self.fingerprint, "uses": self.uses() }),
+        };
         tau_config::keep(&file, all.to_string()).map_err(|e| e.to_string())
     }
 
@@ -45,12 +73,14 @@ impl Available {
         Sandboxed::new(self.name.clone(), self.file.clone(), check)
     }
 
-    /// What it says it is: read once from each build, and only once it's allowed.
+    /// What it says it is, once it's installed.
     pub fn manifest(&self) -> Option<Manifest> {
+        self.allowed().then(|| self.read_manifest()).flatten()
+    }
+
+    /// What it says it is, installed or not: read once from each build.
+    pub fn read_manifest(&self) -> Option<Manifest> {
         static KNOWN: std::sync::Mutex<Vec<(String, Option<Manifest>)>> = std::sync::Mutex::new(Vec::new());
-        if !self.allowed() {
-            return None;
-        }
         let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
         if !known.iter().any(|(fingerprint, _)| *fingerprint == self.fingerprint) {
             known.push((self.fingerprint.clone(), super::wasm::manifest(&self.file)));
@@ -111,12 +141,12 @@ pub(super) fn fits(file: &PathBuf) -> bool {
     fits
 }
 
-/// The plugins' commands; one not run before, to start, so it's asked about.
-pub fn commands() -> Vec<tau_protocol::Offered> {
+/// What the plugins put in ⌘⇧P; one not installed, to start, so it's asked about.
+pub fn entries() -> Vec<tau_protocol::Offered> {
     let mut all = vec![];
     for plugin in available() {
         match plugin.manifest() {
-            Some(manifest) => all.extend(manifest.commands.into_iter().map(|entry| tau_protocol::Offered {
+            Some(manifest) => all.extend(manifest.entries.into_iter().map(|entry| tau_protocol::Offered {
                 plugin: plugin.name.clone(),
                 id: entry.id,
                 name: entry.name,
@@ -131,7 +161,7 @@ pub fn commands() -> Vec<tau_protocol::Offered> {
                 plugin: plugin.name.clone(),
                 id: String::new(),
                 name: format!("New {}", plugin.name),
-                about: "not run before".into(),
+                about: "not installed".into(),
                 keys: None,
                 one: false,
                 saved: None,

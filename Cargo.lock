@@ -6165,6 +6165,7 @@ dependencies = [
  "serde_json",
  "tau-agent",
  "tau-config",
+ "tau-natives",
  "tau-protocol",
  "tau-sdk",
  "wasmtime",

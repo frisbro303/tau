@@ -81,7 +81,7 @@ fn going_to_a_place_in_a_file_already_open_tells_its_session_where() {
 fn it_starts_with_what_was_open_when_tau_relaunched_or_a_chat() {
     let (m, cmds) = Manager::init(Flags::default());
     assert_eq!(m.view().children[0].plugin, "chat");
-    assert_eq!(cmds, [Cmd::Ask(Request::Commands)]);
+    assert_eq!(cmds, [Cmd::Manage(Request::Entries)]);
     let (m, _) = Manager::init(Flags { props: json!({ "reopen": [7, 3] }), ..Flags::default() });
     let saved: Vec<Option<u64>> = m.view().children.iter().map(|child| child.session).collect();
     assert_eq!(saved, [Some(3), Some(7)]);
@@ -119,8 +119,8 @@ fn the_commands_are_the_shown_sessions_then_the_plugins_then_taus_own() {
     let a = Open { presence: presence(vec![action("x", "Not this one's")]), ..open("s1", "a") };
     let b = Open { presence: presence(vec![action("new", "New course"), action("pick", "Change folder")]), ..open("s2", "b") };
     m.update(Msg::Open(vec![a, b]), 0);
-    assert_eq!(key(&mut m, "cmd-shift-p"), [Cmd::Ask(Request::Commands)]);
-    m.update(Msg::Commands(vec![offered("chat", "new", "New chat", None)]), 0);
+    assert_eq!(key(&mut m, "cmd-shift-p"), [Cmd::Manage(Request::Entries)]);
+    m.update(Msg::Entries(vec![offered("chat", "new", "New chat", None)]), 0);
     let names: Vec<String> = m.rows().into_iter().map(|row| row.description).collect();
     assert_eq!(names[..3], ["New course", "Change folder", "New chat"]);
     assert!(!names.contains(&"Not this one's".to_string()));
@@ -139,7 +139,7 @@ fn the_commands_are_the_shown_sessions_then_the_plugins_then_taus_own() {
     assert!(m.list.is_none());
     key(&mut m, "cmd-shift-p");
     m.update(Msg::Typed { field: "command".into(), text: "relaunch".into() }, 0);
-    assert!(press(&mut m, Key::Enter).iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_)))));
+    assert!(press(&mut m, Key::Enter).iter().any(|cmd| matches!(cmd, Cmd::Manage(Request::Restart(_)))));
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn found_and_taken_and_a_blank_one_gives_way() {
     let mut m = with(&["New session"]);
     m.open[0].blank = true;
     let cmds = key(&mut m, "cmd-p");
-    assert_eq!(cmds, [Cmd::Ask(Request::Sessions)]);
+    assert_eq!(cmds, [Cmd::Manage(Request::Sessions)]);
     assert!(listing(&m));
     let saved = Listed { target: Target::Saved(7), plugin: "chat".into(), description: "Fix the build".into(), about: "1h ago".into() };
     m.update(Msg::Sessions(vec![saved]), 0);
@@ -242,7 +242,7 @@ fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
         m.relaunch(&mut out);
         out
     };
-    let relaunched = |cmds: &[Cmd]| cmds.iter().find_map(|cmd| if let Cmd::Ask(Request::Restart(open)) = cmd { Some(open.clone()) } else { None });
+    let relaunched = |cmds: &[Cmd]| cmds.iter().find_map(|cmd| if let Cmd::Manage(Request::Restart(open)) = cmd { Some(open.clone()) } else { None });
     let cmds = relaunch(&mut m);
     assert_eq!(relaunched(&cmds), None);
     assert!(matches!(&cmds[0], Cmd::Send { to: To::Child(to), body: Message::Text(said) } if to == "s2" && said.contains("(b)")));
@@ -257,7 +257,7 @@ fn it_relaunches_once_nothing_is_working_or_when_asked_again() {
 fn a_relaunch_asked_from_outside_always_waits_for_the_work() {
     let mut m = with(&["a", "b"]);
     m.update(Msg::Open(vec![open("s1", "a"), Open { busy: true, working: true, ..open("s2", "b") }]), 0);
-    let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_))));
+    let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Manage(Request::Restart(_))));
     assert!(!restarts(&m.update(Msg::Pressed("relaunch".into()), 0)));
     assert!(!restarts(&m.update(Msg::Pressed("relaunch".into()), 0)), "asked again from outside, it still waits");
     assert!(restarts(&m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b")]), 0)));
@@ -281,7 +281,7 @@ fn offered(plugin: &str, id: &str, name: &str, keys: Option<&str>) -> Offered {
 fn a_plugins_command_starts_it_or_goes_to_its_one_session() {
     let mut m = with(&["a"]);
     let tutor = Offered { one: true, saved: Some(9), ..offered("tutor", "tutor", "Tutor", Some("cmd-l")) };
-    m.update(Msg::Commands(vec![offered("chat", "new", "New chat", None), tutor]), 0);
+    m.update(Msg::Entries(vec![offered("chat", "new", "New chat", None), tutor]), 0);
     key(&mut m, "cmd-p");
     let names: Vec<String> = m.rows().into_iter().map(|row| row.description).collect();
     assert!(!names.contains(&"Tutor".to_string()) && !names.contains(&"New chat".to_string()), "not found: {names:?}");
@@ -303,11 +303,11 @@ fn a_plugins_command_starts_it_or_goes_to_its_one_session() {
 fn a_background_plugin_runs_unseen_till_gone_to_and_closing_hides_it() {
     let mut m = with(&["a"]);
     let notes = Offered { one: true, background: true, saved: Some(4), ..offered("notes", "notes", "Notes", None) };
-    m.update(Msg::Commands(vec![notes.clone()]), 0);
+    m.update(Msg::Entries(vec![notes.clone()]), 0);
     let hidden = m.sessions.iter().find(|session| session.plugin == "notes").map(|session| session.id.clone()).unwrap();
     assert_eq!(m.view().children.iter().find(|child| child.id == hidden).unwrap().session, Some(4), "its saved session");
     assert_eq!(m.order, ["s1"], "out of sight");
-    m.update(Msg::Commands(vec![notes.clone()]), 0);
+    m.update(Msg::Entries(vec![notes.clone()]), 0);
     assert_eq!(m.sessions.len(), 2, "started once");
     m.update(Msg::Open(vec![open("s1", "a"), Open { plugin: "notes".into(), ..open(&hidden, "Notes") }]), 0);
     m.run(notes);
@@ -319,7 +319,7 @@ fn a_background_plugin_runs_unseen_till_gone_to_and_closing_hides_it() {
 #[test]
 fn a_session_asked_for_of_a_plugin_with_one_is_given_the_props_where_it_is() {
     let mut m = with(&["a"]);
-    m.update(Msg::Commands(vec![Offered { one: true, background: true, ..offered("notes", "notes", "Notes", None) }]), 0);
+    m.update(Msg::Entries(vec![Offered { one: true, background: true, ..offered("notes", "notes", "Notes", None) }]), 0);
     let props = json!({ "add": { "title": "Buy milk" } });
     m.update(Msg::Start { plugin: "notes".into(), props: props.clone() }, 0);
     let notes = m.view().children.into_iter().find(|child| child.plugin == "notes").unwrap();
@@ -331,7 +331,7 @@ fn taus_commands_are_among_the_commands() {
     let mut m = with(&["a"]);
     key(&mut m, "cmd-shift-p");
     m.update(Msg::Typed { field: "command".into(), text: "reload plugins".into() }, 0);
-    assert_eq!(press(&mut m, Key::Enter), [Cmd::Ask(Request::ReloadPlugins), Cmd::Ask(Request::Commands)]);
+    assert_eq!(press(&mut m, Key::Enter), [Cmd::Manage(Request::ReloadPlugins), Cmd::Manage(Request::Entries)]);
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn a_new_chat_is_not_started_over_a_blank_one() {
 fn a_passing_view_is_switched_to_but_not_found_among_sessions_nor_reopened() {
     let mut m = with(&["a", "b"]);
     let cards = Offered { one: true, passing: true, ..offered("cards", "review", "Review cards", Some("cmd-r")) };
-    m.update(Msg::Commands(vec![cards]), 0);
+    m.update(Msg::Entries(vec![cards]), 0);
     key(&mut m, "cmd-r");
     let view = shown(&m).unwrap();
     m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b"), Open { plugin: "cards".into(), ..open(&view, "Cards") }]), 0);
@@ -381,7 +381,7 @@ fn jobs_running_in_the_background_dont_hold_a_relaunch_back() {
     let mut m = with(&["a"]);
     m.update(Msg::Open(vec![Open { busy: true, ..open("s1", "a") }]), 0);
     let cmds = m.update(Msg::Pressed("relaunch".into()), 0);
-    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_)))));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Manage(Request::Restart(_)))));
 }
 
 #[test]
@@ -395,11 +395,11 @@ fn what_the_shown_ones_status_has_pressed_is_done_by_it() {
 fn a_passing_view_with_a_session_saved_is_always_there_to_switch_to() {
     let mut m = with(&["a", "b"]);
     let cards = Offered { one: true, passing: true, saved: Some(7), ..offered("cards", "review", "Review cards", Some("cmd-r")) };
-    m.update(Msg::Commands(vec![cards.clone()]), 0);
+    m.update(Msg::Entries(vec![cards.clone()]), 0);
     let id = m.order.last().cloned().unwrap();
     assert_eq!(m.plugin_of(&id).as_deref(), Some("cards"));
     assert_eq!(shown(&m), Some("s2".into()), "not shown");
-    m.update(Msg::Commands(vec![cards]), 0);
+    m.update(Msg::Entries(vec![cards]), 0);
     assert_eq!(m.order.iter().filter(|had| m.plugin_of(had).as_deref() == Some("cards")).count(), 1, "once");
     assert!(!m.kept().contains(&id), "not reopened by a relaunch: it's there anyway");
 }
@@ -409,7 +409,7 @@ fn a_relaunch_waits_for_what_is_written_and_not_sent() {
     let mut m = with(&["a", "b"]);
     let unsent = Open { presence: Some(Presence { unsent: true, ..Presence::default() }), ..open("s2", "b") };
     m.update(Msg::Open(vec![open("s1", "a"), unsent]), 0);
-    let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask(Request::Restart(_))));
+    let restarts = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Manage(Request::Restart(_))));
     let cmds = m.update(Msg::Pressed("relaunch".into()), 0);
     assert!(!restarts(&cmds));
     assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Send { body: Message::Text(said), .. } if said.contains("b: not sent"))));

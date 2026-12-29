@@ -21,7 +21,7 @@ impl Tree {
         let mut session = serde_json::json!({
             "plugin": instance.plugin(),
             "description": instance.description(),
-            "agent": instance.agents.save(),
+            "agent": self.router.agents.save(at),
             "model": model,
             "children": children,
         });
