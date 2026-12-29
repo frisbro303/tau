@@ -34,42 +34,25 @@ pub enum Msg {
         from: usize,
         to: usize,
     },
-    Read {
-        path: String,
-        text: Result<String, String>,
-    },
-    Bytes {
-        path: String,
-        base64: Result<String, String>,
-    },
-    Wrote {
-        path: String,
-        done: Result<(), String>,
-    },
-    /// What's in the folder `path`, as `List` asked.
-    Listed {
-        path: String,
-        files: Result<Vec<File>, String>,
-    },
-    /// What Typst found in what `Check` gave it.
-    Checked {
-        tag: u64,
-        problems: Vec<Problem>,
-    },
     /// An agent's tool has run, and may have changed files: what's shown from one is worth
     /// reading again now.
     FilesChanged,
-    /// What Typst offers at the cursor `Complete` gave it: each replaces `from` up to the
-    /// cursor. None, if it offers nothing there.
-    Completed {
-        tag: u64,
-        from: usize,
-        choices: Vec<Completion>,
+    /// What a command it used says, of its `Use`'s `call`.
+    Reply {
+        call: u64,
+        part: Part,
     },
-    /// What the plugin tool `tool` said to the `Call` of it.
-    Called {
-        tool: String,
-        said: Result<String, String>,
+    /// One of its plugin's commands, used: told a fresh instance, which answers with `Reply`s.
+    Used {
+        call: u64,
+        command: String,
+        input: serde_json::Value,
+    },
+    /// What the user picked of an `Ask`'s choices: none, if it went unanswered (the session
+    /// closed).
+    Answered {
+        tag: u64,
+        choice: Option<usize>,
     },
     /// The `Wake` of this tag.
     Woke(String),
@@ -99,7 +82,6 @@ pub enum Msg {
     Ended(String),
     /// What its owner gives it, as that changes.
     Props(serde_json::Value),
-    Grants(Vec<Grant>),
     Plugins(String),
     Failed(String),
     Closing,
@@ -107,8 +89,8 @@ pub enum Msg {
     Open(Vec<Open>),
     /// The manager's: what's saved and not open.
     Sessions(Vec<Listed>),
-    /// The manager's: the plugins' commands.
-    Commands(Vec<Offered>),
+    /// The manager's: what the plugins put in ⌘⇧P.
+    Entries(Vec<Offered>),
     /// The manager's: a session of `plugin` to open, given `props`, as an instance asked.
     Start {
         plugin: String,
@@ -123,11 +105,6 @@ pub enum Msg {
     Dropped {
         tag: String,
         paths: Vec<String>,
-    },
-    /// A model called its plugin's tool `tool`: told a fresh instance, which answers it now.
-    Call {
-        tool: String,
-        input: serde_json::Value,
     },
 }
 
@@ -219,23 +196,11 @@ pub enum Heard {
     },
     Withdrawn(String),
     ModelSet(Result<String, String>),
-    Jobs(String),
-    Running(usize),
-    JobList(Vec<JobShown>),
-    JobOutput {
-        id: u64,
-        text: String,
-    },
-    JobFinished {
-        id: u64,
-        ended: String,
-        command: String,
-    },
     Asks {
         call: String,
         name: String,
         input: String,
-        /// Its tool waits for the user whatever else lets calls run (`Tool::asks`).
+        /// Its command waits for the user whatever else lets calls run (`Command::asks`).
         #[serde(default)]
         always: bool,
     },
@@ -264,16 +229,6 @@ pub enum Heard {
     Error(String),
     Done {
         left: Vec<String>,
-    },
-    ShellCompleted {
-        line: String,
-        from: usize,
-        options: Vec<String>,
-    },
-    /// A tool it called asks for a session of `plugin`: tau's, not told.
-    Start {
-        plugin: String,
-        props: serde_json::Value,
     },
 }
 

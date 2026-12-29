@@ -6140,10 +6140,8 @@ dependencies = [
 name = "tau-agent"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "libc",
  "serde_json",
- "similar",
  "tau-config",
  "tau-protocol",
  "ureq",
@@ -6171,6 +6169,20 @@ dependencies = [
  "tau-sdk",
  "wasmtime",
  "wit-component",
+]
+
+[[package]]
+name = "tau-natives"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde_json",
+ "similar",
+ "tau-config",
+ "tau-protocol",
+ "tau-typeset",
+ "ureq",
 ]
 
 [[package]]

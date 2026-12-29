@@ -38,7 +38,7 @@ pub(crate) static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn tool_round() -> Vec<&'static str> {
     vec![
-        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"bash","input":{}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"echo","input":{}}}"#,
         r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"echo hi\"}"}}"#,
         r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
     ]
@@ -57,6 +57,7 @@ fn what_the_user_writes_mid_turn_goes_with_the_next_tool_result() {
     let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     let (url, served) = stand_in(vec![tool_round(), answer_round()]);
     let mut agent = Agent::with(vec![Box::new(anthropic::Anthropic::new(api::Client::at("key", "", &url)))], std::env::temp_dir());
+    agent.commands = std::sync::Arc::new(Echo);
     agent.current.1 = "a model".into();
     let mut events = vec![];
     let (mine, other) = (agent.inbox(), inbox::Inbox::default());
@@ -80,6 +81,7 @@ fn what_the_user_writes_mid_turn_goes_with_the_next_tool_result() {
 fn what_interrupts_a_turn_is_left_for_the_next_one() {
     let (url, served) = stand_in(vec![tool_round()]);
     let mut agent = Agent::with(vec![Box::new(anthropic::Anthropic::new(api::Client::at("key", "", &url)))], std::env::temp_dir());
+    agent.commands = std::sync::Arc::new(Echo);
     agent.current.1 = "a model".into();
     let (mine, cancel) = (agent.inbox(), AtomicBool::new(false));
     let mut events = vec![];
@@ -106,67 +108,12 @@ fn a_steer_can_be_taken_back_before_it_is_handed_over() {
 }
 
 #[test]
-fn a_background_job_runs_on_and_its_end_is_told() {
-    let (mine, other) = (inbox::Inbox::default(), inbox::Inbox::default());
-    let (jobs, theirs) = (jobs::Jobs::new(mine.clone(), |_| {}), jobs::Jobs::new(other.clone(), |_| {}));
-    let (no, dir) = (AtomicBool::new(false), std::env::temp_dir());
-    let started = tools::run("bash", &json!({"command": "echo one; sleep 0.3; echo two", "background": true}), &dir, &jobs, &no).unwrap();
-    let id: u64 = started.split_whitespace().nth(3).unwrap().trim_end_matches('.').parse().unwrap();
-    assert!(tools::run("jobs", &json!({"action": "list"}), &dir, &jobs, &no).unwrap().contains("running"));
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while jobs.all().iter().any(|j| j.id == id && j.ended.is_none()) && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let out = tools::run("jobs", &json!({"action": "output", "id": id}), &dir, &jobs, &no).unwrap();
-    assert!(out.contains("exit code 0") && out.contains("one\ntwo"), "{out}");
-    assert!(other.take().is_empty(), "another conversation isn't told");
-    assert_eq!(tools::run("jobs", &json!({"action": "list"}), &dir, &theirs, &no).unwrap(), "No background jobs.");
-    assert!(tools::run("jobs", &json!({"action": "output", "id": id}), &dir, &theirs, &no).is_err());
-    let told = inbox::render(&mine.take());
-    assert!(told.contains(&format!("Background job {id}")) && told.contains("exit code 0"), "{told}");
-}
-
-#[test]
-fn what_a_job_left_running_goes_with_its_conversation() {
-    let jobs = jobs::Jobs::default();
-    let (no, dir) = (AtomicBool::new(false), std::env::temp_dir());
-    let pid = dir.join(format!("tau-left-{}", std::process::id()));
-    let command = format!("sleep 30 & echo $! > {}", pid.display());
-    tools::run("bash", &json!({"command": command, "background": true}), &dir, &jobs, &no).unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while jobs.running() > 0 && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let left: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-    assert_eq!(unsafe { libc::kill(left, 0) }, 0, "still running after its job ended");
-    jobs.kill();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(
-        std::process::Command::new("ps")
-            .args(["-p", &left.to_string(), "-o", "stat="])
-            .output()
-            .unwrap()
-            .stdout
-            .trim_ascii()
-            .first()
-            .is_none_or(|&s| s == b'Z'),
-        "killed"
-    );
-    std::fs::remove_file(pid).ok();
-}
-
-/// An OpenAI-style server: a reply per round, its chunks as server-sent events.
-fn openai_round(chunks: &[&str]) -> Vec<&'static str> {
-    chunks.iter().map(|c| &*Box::leak(c.to_string().into_boxed_str())).chain(["[DONE]"]).collect()
-}
-
-#[test]
 fn an_openai_style_server_runs_tools_too() {
     let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     let (url, served) = stand_in(vec![
         openai_round(&[
             r#"{"choices":[{"delta":{"content":"Looking."}}]}"#,
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"bash","arguments":"{\"command\": "}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"echo","arguments":"{\"command\": "}}]}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"echo hi\"}"}}]},"finish_reason":"tool_calls"}]}"#,
         ]),
         openai_round(&[
@@ -177,7 +124,9 @@ fn an_openai_style_server_runs_tools_too() {
     let mut local = openai::OpenAi::new("local", &url, None);
     let mut events = vec![];
     let dir = std::env::temp_dir();
-    local.run("tiny", "what does echo say?", &Turn::new("be brief", &dir), &AtomicBool::new(false), &mut |e| events.push(e));
+    let mut turn = Turn::new("be brief", &dir);
+    turn.commands = std::sync::Arc::new(Echo);
+    local.run("tiny", "what does echo say?", &turn, &AtomicBool::new(false), &mut |e| events.push(e));
     let bodies = served.join().unwrap();
     assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "hi")));
     assert!(events.iter().any(|e| matches!(e, Event::Usage { written: 4, .. })));
@@ -186,7 +135,7 @@ fn an_openai_style_server_runs_tools_too() {
     assert_eq!(second[2]["tool_calls"][0]["function"]["arguments"], "{\"command\": \"echo hi\"}");
     assert_eq!(second[3]["role"], "tool");
     assert_eq!(second[3]["content"], "hi");
-    assert_eq!(bodies[0]["tools"][3]["function"]["name"], "bash", "tau's tools, as functions");
+    assert_eq!(bodies[0]["tools"][1]["function"]["name"], "echo", "its tools, as functions");
 }
 
 #[test]
@@ -209,22 +158,63 @@ fn another_provider_gets_the_conversation_so_far() {
     assert!(asked.contains("capital of France") && asked.contains("Paris.") && asked.ends_with("How many live there?"), "{asked}");
 }
 
+/// An OpenAI-style server: a reply per round, its chunks as server-sent events.
+fn openai_round(chunks: &[&str]) -> Vec<&'static str> {
+    chunks.iter().map(|c| &*Box::leak(c.to_string().into_boxed_str())).chain(["[DONE]"]).collect()
+}
+
+/// A tool, `echo`, that says what it's given.
+struct Echo;
+
+impl tools::Tools for Echo {
+    fn schema(&self, allowed: Option<&[String]>) -> Vec<serde_json::Value> {
+        let all = vec![json!({ "name": "echo", "description": "", "input_schema": { "type": "object" } })];
+        all.into_iter().filter(|_| allowed.is_none_or(|allowed| allowed.iter().any(|tool| tool == "test.echo"))).collect()
+    }
+
+    fn call(&self, _: &str, input: &serde_json::Value, _: &AtomicBool, _: &inbox::Inbox) -> tools::Said {
+        let command = input["command"].as_str().unwrap_or_default();
+        tools::Said { text: command.strip_prefix("echo ").unwrap_or(command).into(), ..Default::default() }
+    }
+
+    fn proposed(&self, _: &str, _: &serde_json::Value) -> Option<String> {
+        None
+    }
+
+    fn summary(&self, _: &str, input: &serde_json::Value) -> String {
+        input["command"].as_str().unwrap_or_default().into()
+    }
+
+    fn asks(&self, _: &str) -> bool {
+        false
+    }
+
+    fn skill(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn skills(&self) -> Vec<(String, String)> {
+        vec![]
+    }
+}
+
 #[test]
 fn tools_are_only_those_given_and_may_be_refused() {
     let _turn = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     let no = AtomicBool::new(false);
-    let call = |turn: &Turn, name: &str| provider::call_tool("1", name, &json!({"command": "echo hi"}), turn, &no, &mut |_| {});
+    let call = |turn: &Turn, name: &str| provider::call_tool("1", name, &json!({"command": "hi"}), turn, &no, &mut |_| {});
     let mut turn = Turn::new("", &std::env::temp_dir());
-    turn.setup.tools = Some(vec!["read".into()]);
-    assert!(call(&turn, "bash").0.contains("no tool `bash`"), "even if the model asks for it");
+    turn.commands = std::sync::Arc::new(Echo);
+    turn.setup.tools = Some(vec!["describe".into()]);
+    assert!(call(&turn, "echo").0.contains("no tool `echo`"), "even if the model asks for it");
     assert_eq!(turn.tools().as_array().unwrap().len(), 1);
 
     turn.setup = Setup { approve: true, ..Setup::default() };
     turn.gate = &|_, _, _| Verdict::Refuse("not now".into());
-    assert_eq!((call(&turn, "bash").0.as_str(), call(&turn, "bash").2), ("not now", true));
+    assert_eq!((call(&turn, "echo").0.as_str(), call(&turn, "echo").2), ("not now", true));
 
     turn.setup = Setup::default();
-    assert_eq!(call(&turn, "bash").0, "hi");
+    assert_eq!(call(&turn, "echo").0, "hi");
 }
 
 #[test]
@@ -234,6 +224,7 @@ fn a_resumed_conversation_is_told_the_inbox_id_once() {
     let (url, served) = stand_in(vec![answer(), answer(), answer()]);
     let agent = || {
         let mut agent = Agent::with(vec![Box::new(openai::OpenAi::new("one", &url, None))], std::env::temp_dir());
+    agent.commands = std::sync::Arc::new(Echo);
         agent.current.1 = "m".into();
         agent
     };
@@ -260,7 +251,7 @@ fn a_tool_call_runs_and_its_result_goes_back() {
             r#"{"type":"message_start","message":{"usage":{"input_tokens":10}}}"#,
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me look."}}"#,
-            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"bash","input":{}}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"echo","input":{}}}"#,
             r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"echo "}}"#,
             r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"hello\"}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
@@ -272,6 +263,7 @@ fn a_tool_call_runs_and_its_result_goes_back() {
         ],
     ]);
     let mut agent = Agent::with(vec![Box::new(anthropic::Anthropic::new(api::Client::at("key", "", &url)))], std::env::temp_dir());
+    agent.commands = std::sync::Arc::new(Echo);
     agent.current.1 = "a model".into();
     let mut events = vec![];
     agent.run("what does echo say?", &AtomicBool::new(false), &mut |e| events.push(e));
@@ -279,7 +271,7 @@ fn a_tool_call_runs_and_its_result_goes_back() {
 
     let text: String = events.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
     assert_eq!(text, "Let me look.It says hello.");
-    assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, summary, .. } if name == "bash" && summary == "echo hello")));
+    assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, summary, .. } if name == "echo" && summary == "echo hello")));
     assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "hello")));
     assert!(matches!(events.last(), Some(Event::Done { .. })));
 

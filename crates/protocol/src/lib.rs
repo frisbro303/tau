@@ -24,13 +24,13 @@ pub use view::*;
 // - Never rename or remove: add, and deprecate what's replaced.
 // - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
 // - Both sides skip what they can't read: plugins a message, tau a command.
-pub const PROTOCOL: &str = "2.1";
+pub const PROTOCOL: &str = "3.0";
 
 /// Who the chat's agent is told it is, and how it works, till the user writes their own in
 /// [`PROMPT_FILE`].
-pub const TAU_PROMPT: &str = "You are tau, a coding agent working on the user's machine, through tools: read, write, edit, and bash.
-- Look before you change: read files, use bash for ls, rg, find, git.
-- Use edit for targeted changes, write for new files or full rewrites.
+pub const TAU_PROMPT: &str = "You are tau, a coding agent working on the user's machine, through tools: files_read, files_write, files_edit, and shell_bash.
+- Look before you change: read files, use shell_bash for ls, rg, find, git.
+- Use files_edit for targeted changes, files_write for new files or full rewrites.
 - Be concise; show file paths clearly.
 - Keep the session described with `describe`, a few words on what it's about: once that's clear, and again when it changes. Don't mention doing so.
 ";
@@ -46,8 +46,8 @@ pub fn compatible(theirs: &str) -> bool {
 mod tests {
     #[test]
     fn a_plugin_is_refused_only_for_another_major() {
-        assert!(super::compatible("2.0") && super::compatible("2.7") && super::compatible("2"));
-        assert!(!super::compatible("1.3") && !super::compatible("3.0") && !super::compatible("0f1e2d3c4b5a6978"));
+        assert!(super::compatible("3.0") && super::compatible("3.7") && super::compatible("3"));
+        assert!(!super::compatible("2.1") && !super::compatible("4.0") && !super::compatible("0f1e2d3c4b5a6978"));
     }
 
     #[test]

@@ -10,13 +10,14 @@
 //!   `"providers": [{ "name": "lmstudio", "url": "http://localhost:1234/v1", "key_env": null }]`
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
 use crate::inbox::Inbox;
-use crate::jobs::Jobs;
-use crate::{Event, Setup, tools};
+use crate::tools::{self, Said, Tools};
+use crate::{Event, Setup};
 
 /// A model a provider has: its id there, the model it stands for (an alias's), and what
 /// it's called and for.
@@ -49,28 +50,28 @@ pub struct Turn<'a> {
     pub cwd: PathBuf,
     pub setup: Setup,
     pub gate: &'a Gate<'a>,
-    /// The conversation's: what its tools hand over, and its background jobs.
+    /// The conversation's: what its tools hand over.
     pub inbox: Inbox,
-    pub jobs: Jobs,
+    /// The commands it may use.
+    pub commands: Arc<dyn Tools>,
 }
 
 impl<'a> Turn<'a> {
     pub fn new(system: &str, cwd: &Path) -> Self {
-        let inbox = Inbox::default();
-        let jobs = Jobs::new(inbox.clone(), |_| {});
-        Self { system: system.into(), cwd: cwd.into(), setup: Setup::default(), gate: &|_, _, _| Verdict::Run, inbox, jobs }
+        let commands: Arc<dyn Tools> = Arc::new(tools::NoTools);
+        Self { system: system.into(), cwd: cwd.into(), setup: Setup::default(), gate: &|_, _, _| Verdict::Run, inbox: Inbox::default(), commands }
     }
 
+    /// Its tools, as the API wants them described: its own, then the commands'.
     pub fn tools(&self) -> Value {
-        let mut all = tools::schema();
-        if let Some(all) = all.as_array_mut() {
-            all.retain(|tool| tool["name"].as_str().is_some_and(|name| self.has(name)));
-        }
-        all
+        let allowed = self.setup.tools.as_deref();
+        let mut all = tools::own(allowed, &self.commands.skills());
+        all.extend(self.commands.schema(allowed));
+        Value::Array(all)
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.setup.tools.as_ref().is_none_or(|tools| tools.iter().any(|tool| tool == name))
+        self.tools().as_array().is_some_and(|all| all.iter().any(|tool| tool["name"] == name))
     }
 }
 
@@ -100,41 +101,44 @@ pub trait Provider: Send {
 /// the model (with what the user wrote meanwhile), the image to show it, if the tool has
 /// one, and whether it failed.
 pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<tools::Picture>, bool) {
-    let cwd = &turn.cwd;
     let had = turn.has(name);
     // Not shown as a call: what it changes is what's seen.
     if name == tools::DESCRIBE && had {
         let (output, error) = describe(input, emit);
         return (hand_over(&turn.inbox, output, cancel, emit), None, error);
     }
-    emit(Event::ToolCall { id: id.into(), name: name.into(), summary: tools::describe(name, input) });
+    let summary = match name {
+        tools::SKILL => input["name"].as_str().unwrap_or_default().to_string(),
+        _ => turn.commands.summary(name, input),
+    };
+    emit(Event::ToolCall { id: id.into(), name: name.into(), summary });
     let verdict = match () {
         _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
         _ if !had => Verdict::Refuse(format!("there's no tool `{name}` here")),
         _ if turn.setup.approve => {
-            if let Some(diff) = tools::proposed(name, input, cwd) {
+            if let Some(diff) = turn.commands.proposed(name, input) {
                 emit(Event::Diff { id: id.into(), diff });
             }
             (turn.gate)(id, name, input)
         }
         _ => Verdict::Run,
     };
-    let (output, picture, error) = match verdict {
-        Verdict::Refuse(why) => (why, None, true),
-        Verdict::Run => {
-            let before = tools::changes(name, input, cwd);
-            let ran = execute(name, input, turn, cancel, emit);
-            if !ran.2
-                && let Some((path, before)) = before
-                && let Some(diff) = tools::diff(&path, &before)
-            {
-                emit(Event::Diff { id: id.into(), diff });
+    let said = match verdict {
+        Verdict::Refuse(why) => Said::error(why),
+        Verdict::Run if name == tools::SKILL => {
+            let skill = input["name"].as_str().unwrap_or_default();
+            match turn.commands.skill(skill) {
+                Some(text) => Said { text, ..Said::default() },
+                None => Said::error(format!("there's no skill `{skill}`")),
             }
-            ran
         }
+        Verdict::Run => turn.commands.call(name, input, cancel, &turn.inbox),
     };
-    emit(Event::ToolResult { id: id.into(), output: output.clone(), error });
-    (hand_over(&turn.inbox, output, cancel, emit), picture, error)
+    if let Some(diff) = said.diff.filter(|_| !said.error) {
+        emit(Event::Diff { id: id.into(), diff });
+    }
+    emit(Event::ToolResult { id: id.into(), output: said.text.clone(), error: said.error });
+    (hand_over(&turn.inbox, said.text, cancel, emit), said.picture, said.error)
 }
 
 fn describe(input: &Value, emit: &mut dyn FnMut(Event)) -> (String, bool) {
@@ -144,28 +148,6 @@ fn describe(input: &Value, emit: &mut dyn FnMut(Event)) -> (String, bool) {
             ("described".to_string(), false)
         }
         None => ("missing `description`".to_string(), true),
-    }
-}
-
-fn execute(name: &str, input: &Value, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<tools::Picture>, bool) {
-    if let Some(looked) = tools::look(name, input, &turn.cwd) {
-        return match looked {
-            Ok((said, image)) => (said, Some(image), false),
-            Err(why) => (why, None, true),
-        };
-    }
-    let said = match crate::extensions::call(name, input, cancel) {
-        Some((said, starts)) => {
-            for (plugin, props) in starts {
-                emit(Event::Start { plugin, props });
-            }
-            said
-        }
-        None => tools::run(name, input, &turn.cwd, &turn.jobs, cancel),
-    };
-    match said {
-        Ok(out) => (out, None, false),
-        Err(out) => (out, None, true),
     }
 }
 

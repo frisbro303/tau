@@ -14,12 +14,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::Event;
-use crate::provider::{Model, Provider, Turn, Verdict};
+use crate::provider::{Model, Provider, Turn};
 
 /// What Claude Code says of a session it no longer has.
 pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
-
-const WEB: [&str; 2] = ["WebSearch", "WebFetch"];
 
 const STALL: Duration = Duration::from_secs(10 * 60);
 
@@ -141,7 +139,7 @@ impl Claude {
             "model": self.model,
             "system": with.system,
             "tools": with.tools(),
-            "web": WEB.iter().filter(|name| with.has(name)).collect::<Vec<_>>(),
+            "web": [],
             "resume": self.session,
         });
         let sidecar = match self.start() {
@@ -252,15 +250,6 @@ fn read_turn(
                     return false;
                 }
             }
-            "web_call" => {
-                let (id, name, input) = (s("id"), s("name"), &message["input"]);
-                emit(Event::ToolCall { id: id.clone(), name: name.clone(), summary: crate::tools::describe(&name, input) });
-                let answer = pulse.in_tool(|| web_verdict(&id, &name, input, with, cancel, emit));
-                if send(stdin, &answer).is_err() {
-                    return false;
-                }
-            }
-            "web_result" => emit(Event::ToolResult { id: s("id"), output: crate::tools::head(&s("output")), error: message["error"] == true }),
             "usage" => {
                 *written += message["written"].as_u64().unwrap_or(0);
                 emit(Event::Usage { context: message["context"].as_u64().unwrap_or(0), written: *written });
@@ -281,22 +270,6 @@ fn tool_result(id: &str, name: &str, input: &Value, with: &Turn, cancel: &Atomic
     let (output, picture, error) = crate::provider::call_tool(id, name, input, with, cancel, emit);
     let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
     json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })
-}
-
-fn web_verdict(id: &str, name: &str, input: &Value, with: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Value {
-    let verdict = match () {
-        _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
-        _ if !WEB.contains(&name) || !with.has(name) => Verdict::Refuse(format!("there's no tool `{name}` here")),
-        _ if with.setup.approve => (with.gate)(id, name, input),
-        _ => Verdict::Run,
-    };
-    match verdict {
-        Verdict::Run => json!({ "type": "web_verdict", "id": id, "allow": true }),
-        Verdict::Refuse(why) => {
-            emit(Event::ToolResult { id: id.to_string(), output: why.clone(), error: true });
-            json!({ "type": "web_verdict", "id": id, "allow": false, "why": why })
-        }
-    }
 }
 
 fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> std::io::Result<()> {
@@ -369,49 +342,6 @@ mod tests {
     //! Live, under the user's Claude login: `cargo test -p tau-host -- --ignored`.
 
     use super::*;
-
-    #[test]
-    #[ignore]
-    fn claude_calls_taus_tools_and_remembers() {
-        let dir = std::env::temp_dir().join(format!("tau-live-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut sdk = Claude::new(&dir);
-        let turn = Turn::new(&crate::system("", &dir), &dir);
-        let mut events = vec![];
-        let ask = "Use bash to run `echo tau-ok`, then tell me in one line what it printed.";
-        sdk.run("claude-haiku-5-5", ask, &turn, &AtomicBool::new(false), &mut |e| events.push(e));
-        println!("{events:#?}");
-        assert!(events.iter().any(|e| matches!(e, Event::ToolCall { name, .. } if name == "bash")), "it used tau's bash");
-        assert!(events.iter().any(|e| matches!(e, Event::ToolResult { output, error: false, .. } if output == "tau-ok")));
-        assert!(!events.iter().any(|e| matches!(e, Event::Error(_))));
-
-        let mut again = vec![];
-        let ask = "What command did you just run? Answer with the command only.";
-        sdk.run("claude-haiku-5-5", ask, &turn, &AtomicBool::new(false), &mut |e| again.push(e));
-        let said: String = again.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
-        println!("{said}");
-        assert!(said.contains("echo tau-ok"), "the session goes on: {said}");
-    }
-
-    #[test]
-    #[ignore = "live: under the user's Claude login"]
-    fn claude_sees_an_image_it_reads() {
-        let dir = std::env::temp_dir().join(format!("tau-see-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.bmp"), crate::tools::tests::red_bmp(64, 64)).unwrap();
-        let made = Command::new("/usr/bin/sips").args(["-s", "format", "png", "a.bmp", "--out", "a.png"]).current_dir(&dir).output().unwrap();
-        assert!(made.status.success());
-        let mut agent = crate::Agent::with(vec![Box::new(Claude::new(&dir))], dir.clone());
-        agent.set_model("haiku").unwrap();
-        let (mut said, cancel) = (String::new(), AtomicBool::new(false));
-        agent.run("Use the read tool on a.png. What color is it? Answer with one word.", &cancel, &mut |event| match event {
-            Event::Text(text) => said.push_str(&text),
-            Event::Error(why) => panic!("{why}"),
-            _ => {}
-        });
-        std::fs::remove_dir_all(dir).ok();
-        assert!(said.to_lowercase().contains("red"), "{said}");
-    }
 
     #[test]
     #[ignore = "live: under the user's Claude login"]

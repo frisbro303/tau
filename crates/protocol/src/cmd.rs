@@ -5,13 +5,12 @@ use crate::*;
 /// What an instance asks for: what isn't a part of how it is (its `View`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cmd {
-    Agent(AgentId, Command),
     Send {
         to: To,
         body: Message,
     },
     /// The manager's.
-    Ask(Request),
+    Manage(Request),
     SetField {
         id: String,
         text: String,
@@ -48,64 +47,51 @@ pub enum Cmd {
         to: Scroll,
     },
     Copy(String),
-    /// A file, told as `Read` (`Grant::Files`).
-    Read(String),
-    ReadBytes(String),
-    Write {
-        path: String,
-        text: String,
+    /// A plugin's command, `<plugin>.<name>` (`shell.bash`, `cards.add`), used with `input`:
+    /// what it says comes back as `Reply`s of `call` (a number of the instance's own), the last
+    /// one `Part::Done`. One its manifest doesn't list in `uses` is refused.
+    Use {
+        call: u64,
+        command: String,
+        input: serde_json::Value,
     },
-    /// `text` put at the end of the file `path`, made if it isn't there: told as `Wrote`.
-    Append {
-        path: String,
-        text: String,
+    /// A `Use` of its own given up on: what it was doing is stopped, and it's answered no more.
+    Stop(u64),
+    /// What a plugin says to a `Used` of one of its commands: as many `Part::Data` as it likes,
+    /// then `Part::Done`.
+    Reply {
+        call: u64,
+        part: Part,
     },
-    /// What's in a folder, told as `Listed` (`Grant::Files`).
-    List(String),
-    /// What Typst makes of `source`, told as `Checked`: a newer one takes the place of one not
-    /// yet begun. Its packages are fetched; what else it imports and reads is from `root`, the
-    /// folder it's in (`Grant::Files`).
-    Check {
+    /// A question for the user, in tau's strip at the bottom of the window: told `Answered`.
+    Ask {
         tag: u64,
-        source: String,
-        #[serde(default)]
-        root: Option<String>,
-    },
-    /// What Typst's language support offers to finish what's typed at `at` in `source`, told
-    /// as `Completed`: the user's own definitions, a function's parameters, files in `root`,
-    /// labels, packages, symbols. A newer one takes the place of one not yet begun.
-    Complete {
-        tag: u64,
-        source: String,
-        at: usize,
-        #[serde(default)]
-        root: Option<String>,
+        question: String,
+        choices: Vec<String>,
     },
     /// The time, told as `Clock`.
     Clock,
     /// The computer's time zone, told as `Zone`.
     Zone,
-    /// A plugin's tool, `<plugin>_<name>` as the model knows it, called with `input` as an agent
-    /// would call it, told as `Called` (`Grant::Files`): the user is asked nothing.
-    Call {
-        tool: String,
-        input: serde_json::Value,
-    },
     /// Told `Woke(tag)` after `after` milliseconds.
     Wake {
         after: u64,
         tag: String,
     },
-    ListPlugins,
     /// It's saved, as `save` has it.
     Save,
-    /// What a `Call` says back to the model: what it did, or why it couldn't.
-    Answer(Result<String, String>),
     /// A session of `plugin` opened, given `props`, beside the one shown.
     Start {
         plugin: String,
         props: serde_json::Value,
     },
+}
+
+/// A part of what a command says: what it has so far, or the end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    Data(serde_json::Value),
+    Done(Result<serde_json::Value, String>),
 }
 
 /// Who a message goes to: its owner, or one it owns, by name.
@@ -122,68 +108,26 @@ pub enum Request {
     ReloadPlugins,
     /// What's saved, told as `Sessions`.
     Sessions,
-    /// The plugins' commands, told as `Commands`.
-    Commands,
+    /// What the plugins put in ⌘⇧P, told as `Entries`.
+    Entries,
+    /// The plugins, what they give, and what's wrong with them, told as `Plugins`.
+    Plugins,
     /// Relaunched now, the sessions `open` (the one shown first) reopened.
     Restart(Vec<String>),
     /// A session's plugin taken up anew from its file, now.
     Reload(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Command {
-    Run(String),
-    Cancel,
-    Steer(String),
-    Withdraw(String),
-    SetModel(String),
-    Clear,
-    Jobs,
-    KillJobs,
-    /// Its own jobs, told as `Heard::JobList`.
-    ListJobs,
-    /// One of its jobs killed; then its jobs, told again.
-    KillJob(u64),
-    /// The end of a job's output, told as `Heard::JobOutput`.
-    JobOutput(u64),
-    Allow {
-        call: String,
-    },
-    Refuse {
-        call: String,
-        why: String,
-    },
-    Shell(String),
-    CompleteShell(String),
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Setup {
     pub instructions: String,
+    /// The commands it may use as tools, of those its instance's plugin uses: all of them, if
+    /// none's said.
     pub tools: Option<Vec<String>>,
+    /// Each call waits for the plugin's `agent.allow` or `agent.refuse` (`Heard::Asks`).
     pub approve: bool,
     /// Skills (a plugin's, by name) it follows always: their text is put in its instructions,
     /// so it needn't read them.
     #[serde(default)]
     pub skills: Vec<String>,
-}
-
-/// What an instance may do beyond itself: given it by its owner, who has it too. The manager
-/// has all of them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Grant {
-    /// Agents on the user's models.
-    Models,
-    /// Tau's tools for those agents: they read and change any file, and run any command.
-    Tools,
-    Clipboard,
-    /// Read and write any file.
-    Files,
-}
-
-impl Grant {
-    /// All there is: the manager's.
-    pub fn all() -> Vec<Grant> {
-        vec![Grant::Models, Grant::Tools, Grant::Clipboard, Grant::Files]
-    }
 }

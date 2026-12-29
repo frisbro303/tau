@@ -28,15 +28,14 @@ pub struct Shown {
     pub node: Option<Node>,
 }
 
-/// An instance it owns, named by it: of `plugin` (or the saved `session`), given `props` and
-/// `grants`. It's drawn where its owner's `ui` has `Node::Child`.
+/// An instance it owns, named by it: of `plugin` (or the saved `session`), given `props`. It's
+/// drawn where its owner's `ui` has `Node::Child`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Child {
     pub id: String,
     pub plugin: String,
     pub session: Option<u64>,
     pub props: serde_json::Value,
-    pub grants: Vec<Grant>,
     /// Started only if its plugin's there.
     pub optional: bool,
 }

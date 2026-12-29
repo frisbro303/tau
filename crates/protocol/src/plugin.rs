@@ -2,14 +2,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::*;
 
-/// What an instance starts with: what it saved, and what its owner gives it (`props`, `grants`).
+/// What an instance starts with: what it saved, and what its owner gives it (`props`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flags {
     pub saved: Option<String>,
     #[serde(default)]
     pub props: serde_json::Value,
-    #[serde(default)]
-    pub grants: Vec<Grant>,
 }
 
 /// What's a plugin's, not an instance's: read from its build.
@@ -17,27 +15,51 @@ pub struct Flags {
 pub struct Manifest {
     pub name: String,
     pub protocol: String,
-    pub commands: Vec<Entry>,
-    /// Tools for every agent: a call is told a fresh instance (`Call`), which answers it (`Answer`).
+    /// What it puts in ⌘⇧P.
     #[serde(default)]
-    pub tools: Vec<Tool>,
+    pub entries: Vec<Entry>,
+    /// The commands it gives: used, a fresh instance is told `Used`, and answers with `Reply`s.
+    #[serde(default)]
+    pub provides: Vec<Command>,
+    /// The commands it uses, by their full names (`shell.bash`), or `<plugin>.*` for all of a
+    /// plugin's: what the user accepts when they install it. It may use no other.
+    #[serde(default)]
+    pub uses: Vec<String>,
     /// Instructions for a kind of task, which agents read when a task is one.
     #[serde(default)]
     pub skills: Vec<Skill>,
 }
 
-/// A tool, as the model's told of it: it knows it as `<plugin>_<name>`, or as the plugin's name
-/// if the two are the same.
+/// A command a plugin gives: known to all as `<plugin>.<name>`, and to models as a tool,
+/// `<plugin>_<name>`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Tool {
+pub struct Command {
     pub name: String,
     pub description: String,
     /// The JSON Schema of its input: an object.
     pub input: serde_json::Value,
-    /// A call waits for the user even where other calls run without asking: what it does is
-    /// for them to accept (a flashcard proposed, say).
+    /// An agent's call of it waits for the user even where other calls run without asking: what
+    /// it does is for them to accept (a flashcard proposed, say).
     #[serde(default)]
     pub asks: bool,
+}
+
+impl Manifest {
+    /// Whether it may use `command`, a full name.
+    pub fn uses(&self, command: &str) -> bool {
+        uses(&self.uses, command)
+    }
+}
+
+/// Whether what's listed in a manifest's `uses` takes in `command`.
+pub fn uses(listed: &[String], command: &str) -> bool {
+    let plugin = command.split_once('.').map_or(command, |(plugin, _)| plugin);
+    listed.iter().any(|used| used == command || used.strip_suffix(".*") == Some(plugin))
+}
+
+/// What a model knows the command `full` (`cards.add`) as: `cards_add`.
+pub fn tool_name(full: &str) -> String {
+    full.replacen('.', "_", 1)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -1,15 +1,13 @@
 //! The agent: what runs a conversation's turns. The providers (under the Claude login, the
 //! Agent SDK's loop; with the API or an OpenAI-compatible server, tau's own: ask, run the
-//! tools, ask again), tau's tools and jobs. It knows nothing of plugins: their tools and skills
-//! come through [`extensions`].
+//! tools, ask again). It knows nothing of plugins: its tools are the commands whoever runs it
+//! gives it ([`tools::Tools`]).
 //!
 //! - [`provider`]: what runs turns, the models they have, and the list they make
 //! - [`claude`], [`anthropic`], [`openai`]: the providers there are
 //! - [`api`]: Claude's Messages API, streamed
 //! - [`remote`]: the tunnel to a machine that runs models
-//! - [`tools`]: read, write, edit, bash, jobs, and the extensions': the tools, whichever model runs
-//! - [`extensions`]: tools and skills from elsewhere (the plugins')
-//! - [`jobs`]: background jobs
+//! - [`tools`]: the commands it's given, and its own: the tools, whichever model runs
 //! - [`agents`]: a session's agents, each turn on a thread of its own
 //! - [`inbox`]: what the user wrote while the model works, and notes, handed over at its next step
 //! - [`reaper`]: what tau starts dies with it
@@ -20,9 +18,7 @@ pub mod agents;
 pub mod anthropic;
 pub mod api;
 pub mod claude;
-pub mod extensions;
 pub mod inbox;
-pub mod jobs;
 pub mod openai;
 pub mod provider;
 pub mod reaper;
@@ -31,6 +27,7 @@ mod sse;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
@@ -63,7 +60,7 @@ pub struct Agent {
     models: Vec<Model>,
     /// What's written to it while it works, and its jobs' ends.
     inbox: inbox::Inbox,
-    jobs: jobs::Jobs,
+    commands: Arc<dyn tools::Tools>,
     setup: Setup,
     told: Option<String>,
     pub cwd: PathBuf,
@@ -102,14 +99,14 @@ fn users() -> String {
 }
 
 impl Agent {
-    /// Every provider there is on this machine ([`provider::registered`]), and the
-    /// plugins, loading meanwhile.
-    #[allow(clippy::new_without_default)] // It looks about the machine and loads plugins.
-    pub fn new() -> Self {
-        extensions::start();
+    /// Every provider there is on this machine ([`provider::registered`]), with `commands` for
+    /// its tools.
+    pub fn new(commands: Arc<dyn tools::Tools>) -> Self {
         // Where commands run, and relative paths are from: home, always.
         let cwd = std::env::home_dir().unwrap_or_else(|| "/".into());
-        Self::with(provider::registered(&cwd), cwd)
+        let mut agent = Self::with(provider::registered(&cwd), cwd);
+        agent.commands = commands;
+        agent
     }
 
     /// These providers; the first runs turns until another model's picked.
@@ -126,8 +123,8 @@ impl Agent {
             last: None,
             transcript: Transcript::default(),
             models: vec![],
-            jobs: jobs::Jobs::new(inbox.clone(), |_| {}),
             inbox,
+            commands: Arc::new(tools::NoTools),
             setup: Setup::default(),
             told: None,
             cwd,
@@ -141,16 +138,6 @@ impl Agent {
     /// This conversation's inbox: written to while a turn runs, without waiting for it.
     pub fn inbox(&self) -> inbox::Inbox {
         self.inbox.clone()
-    }
-
-    /// This conversation's background jobs.
-    pub fn jobs(&self) -> jobs::Jobs {
-        self.jobs.clone()
-    }
-
-    /// Who's told when one of its jobs ends.
-    pub fn on_job_finished(&mut self, finished: impl Fn(&jobs::Job) + Send + Sync + 'static) {
-        self.jobs.on_finished(finished);
     }
 
     /// The model turns run on: `provider/id`.
@@ -325,15 +312,16 @@ impl Agent {
             }
             emit(event);
         };
-        let followed: String = self.setup.skills.iter().filter_map(|name| extensions::skill(name)).map(|text| format!("\n\n{}", text.trim())).collect();
-        let instructions = format!("{}{followed}{}", self.setup.instructions, extensions::skills_listed(self.setup.tools.as_deref()));
+        let followed: String = self.setup.skills.iter().filter_map(|name| self.commands.skill(name)).map(|text| format!("\n\n{}", text.trim())).collect();
+        let listed = tools::skills_listed(self.setup.tools.as_deref(), &self.commands.skills());
+        let instructions = format!("{}{followed}{listed}", self.setup.instructions);
         let turn = Turn {
             system: system(&instructions, &self.cwd),
             cwd: self.cwd.clone(),
             setup: self.setup.clone(),
             gate,
             inbox: self.inbox.clone(),
-            jobs: self.jobs.clone(),
+            commands: self.commands.clone(),
         };
         provider.run(&self.current.1, sent, &turn, cancel, &mut hear);
         // The provider's own record is gone: tell it what was said, and ask again.
