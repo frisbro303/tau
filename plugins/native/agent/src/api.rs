@@ -4,7 +4,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::tools::Spec;
 
 const URL: &str = "https://api.anthropic.com/v1/messages";
 const VERSION: &str = "2023-06-01";
@@ -17,13 +20,181 @@ pub struct Client {
     url: String,
 }
 
+/// A message of the conversation, as the API has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<Content>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// A content block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Content {
+    Text {
+        text: String,
+    },
+    Image {
+        source: Source,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: Output,
+        is_error: bool,
+    },
+    Thinking {
+        thinking: String,
+        #[serde(default)]
+        signature: String,
+    },
+    /// Anything else (redacted thinking, say, or what's newer): sent back as it came.
+    #[serde(untagged)]
+    Other(Value),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Source {
+    Base64 { media_type: String, data: String },
+}
+
+/// What a tool said: its text, or that with a picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Output {
+    Text(String),
+    Blocks(Vec<Content>),
+}
+
+/// Why a reply stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    #[default]
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    /// Stopped here, by the user.
+    Cancelled,
+    #[serde(other)]
+    Other,
+}
+
 /// What a reply was: its content blocks, as they go back into the conversation, and why it stopped.
 #[derive(Debug, Default)]
 pub struct Reply {
-    pub content: Vec<Value>,
-    pub stop_reason: String,
+    pub content: Vec<Content>,
+    pub stop: Stop,
     /// Tokens read (the prompt, cached or not) and written.
     pub usage: (u64, u64),
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    model: &'a str,
+    max_tokens: u32,
+    stream: bool,
+    system: [System<'a>; 1],
+    tools: &'a [Spec],
+    /// The conversation so far is resent each round: cached up to its end.
+    cache_control: Cache,
+    messages: &'a [Message],
+}
+
+#[derive(Serialize)]
+struct System<'a> {
+    r#type: &'static str,
+    text: &'a str,
+    cache_control: Cache,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Cache {
+    r#type: &'static str,
+}
+
+const EPHEMERAL: Cache = Cache { r#type: "ephemeral" };
+
+/// A server-sent event of a reply.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Streamed {
+    MessageStart {
+        message: Started,
+    },
+    ContentBlockStart {
+        content_block: Content,
+    },
+    ContentBlockDelta {
+        delta: Delta,
+    },
+    MessageDelta {
+        delta: Stopping,
+        #[serde(default)]
+        usage: Option<Written>,
+    },
+    Error {
+        error: Failure,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Started {
+    #[serde(default)]
+    usage: Usage,
+}
+
+/// The prompt's tokens: those read fresh, from the cache, and written to it.
+#[derive(Default, Deserialize)]
+struct Usage {
+    input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Stopping {
+    stop_reason: Option<Stop>,
+}
+
+#[derive(Deserialize)]
+struct Written {
+    output_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    message: String,
+}
+
+/// What streams into a content block.
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum Delta {
+    #[serde(rename = "text_delta")]
+    Text { text: String },
+    #[serde(rename = "input_json_delta")]
+    InputJson { partial_json: String },
+    #[serde(rename = "thinking_delta")]
+    Thinking { thinking: String },
+    #[serde(rename = "signature_delta")]
+    Signature { signature: String },
+    #[serde(other)]
+    Other,
 }
 
 /// A content block, while it's being streamed.
@@ -34,8 +205,12 @@ enum Block {
         name: String,
         json: String,
     },
-    /// Thinking, and anything newer: kept as it started, with what streams into it.
-    Other(Value),
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    /// Anything else: kept as it started.
+    Other(Content),
 }
 
 impl Client {
@@ -48,18 +223,17 @@ impl Client {
     }
 
     /// Ask once: `on_text` hears the text as it streams, and the thinking, marked `true`. Returns what's been
-    /// assembled so far when `cancel` is set (with stop reason `cancelled`).
-    pub fn ask(&self, system: &str, tools: &Value, messages: &[Value], cancel: &AtomicBool, on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
-        let body = json!({
-            "model": self.model,
-            "max_tokens": MAX_TOKENS,
-            "stream": true,
-            "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
-            "tools": tools,
-            // The conversation so far is resent each round: cached up to its end.
-            "cache_control": { "type": "ephemeral" },
-            "messages": messages,
-        });
+    /// assembled so far when `cancel` is set (stopped as [`Stop::Cancelled`]).
+    pub fn ask(&self, system: &str, tools: &[Spec], messages: &[Message], cancel: &AtomicBool, on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+        let body = Request {
+            model: &self.model,
+            max_tokens: MAX_TOKENS,
+            stream: true,
+            system: [System { r#type: "text", text: system, cache_control: EPHEMERAL }],
+            tools,
+            cache_control: EPHEMERAL,
+            messages,
+        };
         let response = self
             .agent
             .post(&self.url)
@@ -70,15 +244,15 @@ impl Client {
         let mut stream = Stream::default();
         for data in crate::sse::data(response, "Claude API")? {
             if cancel.load(Ordering::SeqCst) {
-                stream.reply.stop_reason = "cancelled".into();
+                stream.reply.stop = Stop::Cancelled;
                 break;
             }
-            if let Ok(event) = serde_json::from_str::<Value>(&data?) {
-                stream.take(&event, on_text)?;
+            if let Ok(event) = serde_json::from_str::<Streamed>(&data?) {
+                stream.take(event, on_text)?;
             }
         }
         let Stream { blocks, mut reply } = stream;
-        reply.content = blocks.into_iter().filter_map(into_json).collect();
+        reply.content = blocks.into_iter().filter_map(Block::done).collect();
         Ok(reply)
     }
 }
@@ -90,78 +264,76 @@ struct Stream {
 }
 
 impl Stream {
-    fn take(&mut self, event: &Value, on_text: &mut dyn FnMut(&str, bool)) -> Result<(), String> {
-        match event["type"].as_str().unwrap_or_default() {
-            "message_start" => self.reply.usage.0 = tokens_in(&event["message"]["usage"]),
-            "content_block_start" => self.start(&event["content_block"], on_text),
-            "content_block_delta" => self.delta(&event["delta"], on_text),
-            "message_delta" => {
-                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
-                    self.reply.stop_reason = reason.to_string();
+    fn take(&mut self, event: Streamed, on_text: &mut dyn FnMut(&str, bool)) -> Result<(), String> {
+        match event {
+            Streamed::MessageStart { message } => {
+                let Usage { input_tokens, cache_read_input_tokens, cache_creation_input_tokens } = message.usage;
+                self.reply.usage.0 = [input_tokens, cache_read_input_tokens, cache_creation_input_tokens].into_iter().flatten().sum();
+            }
+            Streamed::ContentBlockStart { content_block } => self.start(content_block, on_text),
+            Streamed::ContentBlockDelta { delta } => self.delta(delta, on_text),
+            Streamed::MessageDelta { delta, usage } => {
+                if let Some(stop) = delta.stop_reason {
+                    self.reply.stop = stop;
                 }
-                if let Some(written) = event["usage"]["output_tokens"].as_u64() {
+                if let Some(written) = usage.and_then(|usage| usage.output_tokens) {
                     self.reply.usage.1 = written;
                 }
             }
-            "error" => return Err(event["error"]["message"].as_str().unwrap_or("Claude API error").to_string()),
-            _ => {}
+            Streamed::Error { error } => return Err(error.message),
+            Streamed::Other => {}
         }
         Ok(())
     }
 
-    fn start(&mut self, block: &Value, on_text: &mut dyn FnMut(&str, bool)) {
-        if matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")) {
-            on_text("", true);
-        }
-        self.blocks.push(match block["type"].as_str() {
-            Some("text") => Block::Text(block["text"].as_str().unwrap_or_default().to_string()),
-            Some("tool_use") => Block::ToolUse {
-                id: block["id"].as_str().unwrap_or_default().to_string(),
-                name: block["name"].as_str().unwrap_or_default().to_string(),
-                json: String::new(),
-            },
-            _ => Block::Other(block.clone()),
+    fn start(&mut self, block: Content, on_text: &mut dyn FnMut(&str, bool)) {
+        self.blocks.push(match block {
+            Content::Text { text } => Block::Text(text),
+            Content::ToolUse { id, name, .. } => Block::ToolUse { id, name, json: String::new() },
+            Content::Thinking { thinking, signature } => {
+                on_text("", true);
+                Block::Thinking { thinking, signature }
+            }
+            other => {
+                if matches!(&other, Content::Other(block) if block["type"] == "redacted_thinking") {
+                    on_text("", true);
+                }
+                Block::Other(other)
+            }
         });
     }
 
-    fn delta(&mut self, delta: &Value, on_text: &mut dyn FnMut(&str, bool)) {
-        match (self.blocks.last_mut(), delta["type"].as_str()) {
-            (Some(Block::Text(text)), Some("text_delta")) => {
-                let piece = delta["text"].as_str().unwrap_or_default();
-                text.push_str(piece);
-                on_text(piece, false);
+    fn delta(&mut self, delta: Delta, on_text: &mut dyn FnMut(&str, bool)) {
+        match (self.blocks.last_mut(), delta) {
+            (Some(Block::Text(text)), Delta::Text { text: piece }) => {
+                text.push_str(&piece);
+                on_text(&piece, false);
             }
-            (Some(Block::ToolUse { json, .. }), Some("input_json_delta")) => json.push_str(delta["partial_json"].as_str().unwrap_or_default()),
-            (Some(Block::Other(block)), Some("thinking_delta")) => {
-                on_text(delta["thinking"].as_str().unwrap_or_default(), true);
-                append(block, "thinking", delta["thinking"].as_str());
+            (Some(Block::ToolUse { json, .. }), Delta::InputJson { partial_json }) => json.push_str(&partial_json),
+            (Some(Block::Thinking { thinking, .. }), Delta::Thinking { thinking: piece }) => {
+                on_text(&piece, true);
+                thinking.push_str(&piece);
             }
-            (Some(Block::Other(block)), Some("signature_delta")) => append(block, "signature", delta["signature"].as_str()),
+            (Some(Block::Thinking { signature, .. }), Delta::Signature { signature: piece }) => signature.push_str(&piece),
             _ => {}
         }
     }
 }
 
-fn append(block: &mut Value, key: &str, piece: Option<&str>) {
-    let now = block[key].as_str().unwrap_or_default().to_string();
-    block[key] = Value::String(now + piece.unwrap_or_default());
-}
-
-fn into_json(block: Block) -> Option<Value> {
-    match block {
-        Block::Text(text) if text.is_empty() => None,
-        Block::Text(text) => Some(json!({ "type": "text", "text": text })),
-        Block::ToolUse { id, name, json } => {
-            let input = if json.trim().is_empty() { json!({}) } else { serde_json::from_str(&json).unwrap_or_else(|_| json!({})) };
-            Some(json!({ "type": "tool_use", "id": id, "name": name, "input": input }))
+impl Block {
+    /// As it goes back into the conversation: none, if it's empty text.
+    fn done(self) -> Option<Content> {
+        match self {
+            Block::Text(text) if text.is_empty() => None,
+            Block::Text(text) => Some(Content::Text { text }),
+            Block::ToolUse { id, name, json } => {
+                let input = serde_json::from_str(&json).ok().filter(Value::is_object).unwrap_or_else(|| Value::Object(Default::default()));
+                Some(Content::ToolUse { id, name, input })
+            }
+            Block::Thinking { thinking, signature } => Some(Content::Thinking { thinking, signature }),
+            Block::Other(block) => Some(block),
         }
-        Block::Other(block) => Some(block),
     }
-}
-
-/// All the prompt's tokens: those read fresh, from the cache, and written to it.
-fn tokens_in(usage: &Value) -> u64 {
-    ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| usage[k].as_u64()).sum()
 }
 
 /// A model asked once, as `agent.ask` says: its reply's text, or with `line`, its first line.
@@ -182,7 +354,8 @@ pub fn once(ask: &tau_protocol::calls::agent::Ask, stop: &AtomicBool) -> Result<
         }
     };
     let mut said = String::new();
-    client.ask(instructions, &json!([]), &[json!({ "role": "user", "content": prompt })], stop, &mut |piece, thinking| {
+    let asked = [Message { role: Role::User, content: vec![Content::Text { text: prompt.to_string() }] }];
+    client.ask(instructions, &[], &asked, stop, &mut |piece, thinking| {
         if !thinking {
             said.push_str(piece);
             if line && said.contains('\n') {

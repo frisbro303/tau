@@ -13,7 +13,7 @@ use tau_protocol::{AgentId, Heard, MAIN, Setup};
 
 use crate::inbox::Inbox;
 use crate::tools::Tools;
-use crate::{Agent, Event, Verdict};
+use crate::{Agent, Event, Saved, Verdict};
 
 pub struct Incoming(AgentId, From);
 
@@ -42,7 +42,7 @@ struct Hosted {
     inbox: Inbox,
     cancel: Option<Arc<AtomicBool>>,
     asking: HashMap<String, mpsc::Sender<Verdict>>,
-    saved: Mutex<Value>,
+    saved: Mutex<Saved>,
     held: Arc<Mutex<Option<Setup>>>,
     tools: Arc<dyn Tools>,
 }
@@ -54,7 +54,7 @@ type MakeTools = Arc<dyn Fn(AgentId) -> Arc<dyn Tools> + Send + Sync>;
 pub struct Agents {
     agents: BTreeMap<AgentId, Hosted>,
     wanted: Option<String>,
-    restoring: Option<Value>,
+    restoring: Option<Saved>,
     tools: MakeTools,
     send: Out,
 }
@@ -68,7 +68,7 @@ impl Agents {
     /// on `wanted`, or restored from `restoring`.
     pub fn new(
         wanted: Option<String>,
-        restoring: Option<Value>,
+        restoring: Option<Saved>,
         tools: impl Fn(AgentId) -> Arc<dyn Tools> + Send + Sync + 'static,
         send: impl Fn(Incoming) + Send + Sync + 'static,
     ) -> Self {
@@ -84,18 +84,18 @@ impl Agents {
     }
 
     /// The main agent's conversation, to save: as it was saved, till it's taken up.
-    pub fn save(&self) -> Value {
+    pub fn save(&self) -> Option<Saved> {
         match self.agents.get(&MAIN) {
             Some(hosted) => match hosted.agent.try_lock() {
                 Ok(agent) => {
                     let saved = agent.save();
                     *hosted.saved.lock().unwrap_or_else(|e| e.into_inner()) = saved.clone();
-                    saved
+                    Some(saved)
                 }
-                Err(std::sync::TryLockError::Poisoned(agent)) => agent.into_inner().save(),
-                Err(std::sync::TryLockError::WouldBlock) => hosted.saved.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                Err(std::sync::TryLockError::Poisoned(agent)) => Some(agent.into_inner().save()),
+                Err(std::sync::TryLockError::WouldBlock) => Some(hosted.saved.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             },
-            None => self.restoring.clone().unwrap_or_default(),
+            None => self.restoring.clone(),
         }
     }
 

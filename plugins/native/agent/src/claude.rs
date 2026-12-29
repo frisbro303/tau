@@ -11,10 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Event;
 use crate::provider::{Model, Provider, Turn};
+use crate::tools::Spec;
 
 /// What Claude Code says of a session it no longer has.
 pub(crate) const SESSION_GONE: &str = "No conversation found with session ID";
@@ -42,6 +44,89 @@ impl Pulse {
         self.in_tool.store(false, Ordering::SeqCst);
         out
     }
+}
+
+/// What the sidecar's told, a JSON line each.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ToSidecar<'a> {
+    /// A turn: Claude Code's web tools, of `web`, each allowed here first.
+    Turn {
+        prompt: &'a str,
+        cwd: &'a Path,
+        model: &'a str,
+        system: &'a str,
+        tools: Vec<Spec>,
+        web: [&'a str; 0],
+        resume: Option<&'a str>,
+    },
+    ToolResult {
+        id: &'a str,
+        output: String,
+        image: Option<Picture>,
+        error: bool,
+    },
+    Interrupt,
+    /// The models the user's login can use.
+    Models {
+        cwd: &'a Path,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Picture {
+    mime_type: String,
+    data: String,
+}
+
+/// What the sidecar says, a JSON line each.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum FromSidecar {
+    /// The turn's session, Claude Code's name for the conversation.
+    Session {
+        session: String,
+    },
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    Usage {
+        #[serde(default)]
+        context: u64,
+        #[serde(default)]
+        written: u64,
+    },
+    Done {
+        #[serde(default)]
+        error: Option<String>,
+    },
+    Models {
+        models: Vec<Listed>,
+    },
+    /// That it's still at it, and what else it says.
+    #[serde(other)]
+    Other,
+}
+
+/// A model, as Claude Code lists it.
+#[derive(Deserialize)]
+struct Listed {
+    value: String,
+    #[serde(default)]
+    resolved: Option<String>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    about: String,
 }
 
 /// The sidecar and what it needs, built in, for when tau runs with nothing beside it.
@@ -107,24 +192,12 @@ impl Claude {
     fn listed(&mut self) -> Result<Vec<Model>, String> {
         let cwd = self.cwd.clone();
         let sidecar = self.start()?;
-        send(&sidecar.stdin, &json!({ "type": "models", "cwd": cwd })).map_err(|e| e.to_string())?;
+        send(&sidecar.stdin, &ToSidecar::Models { cwd: &cwd }).map_err(|e| e.to_string())?;
         for line in sidecar.lines.by_ref() {
-            let Ok(message) = serde_json::from_str::<Value>(&line.map_err(|e| e.to_string())?) else { continue };
-            if message["type"] != "models" {
-                continue;
-            }
-            let s = |m: &Value, k: &str| m[k].as_str().unwrap_or_default().to_string();
-            return Ok(message["models"]
-                .as_array()
+            let Ok(FromSidecar::Models { models }) = serde_json::from_str(&line.map_err(|e| e.to_string())?) else { continue };
+            return Ok(models
                 .into_iter()
-                .flatten()
-                .map(|m| Model {
-                    provider: "claude".into(),
-                    id: s(m, "value"),
-                    resolved: m["resolved"].as_str().map(str::to_string),
-                    name: s(m, "name"),
-                    about: s(m, "about"),
-                })
+                .map(|m| Model { provider: "claude".into(), id: m.value, resolved: m.resolved, name: m.name, about: m.about })
                 .collect());
         }
         self.process = None;
@@ -132,21 +205,21 @@ impl Claude {
     }
 
     fn turn(&mut self, prompt: &str, with: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
-        let turn = json!({
-            "type": "turn",
-            "prompt": prompt,
-            "cwd": self.cwd,
-            "model": self.model,
-            "system": with.system,
-            "tools": with.tools(),
-            "web": [],
-            "resume": self.session,
-        });
+        let turn = serde_json::to_string(&ToSidecar::Turn {
+            prompt,
+            cwd: &self.cwd,
+            model: &self.model,
+            system: &with.system,
+            tools: with.tools(),
+            web: [],
+            resume: self.session.as_deref(),
+        })
+        .expect("it's JSON");
         let sidecar = match self.start() {
             Ok(sidecar) => sidecar,
             Err(e) => return emit(Event::Error(e)),
         };
-        if let Err(e) = send(&sidecar.stdin, &turn) {
+        if let Err(e) = send_line(&sidecar.stdin, &turn) {
             self.process = None;
             return emit(Event::Error(format!("couldn't reach the agent: {e}")));
         }
@@ -211,7 +284,7 @@ fn watch(stdin: &Mutex<ChildStdin>, pid: i32, cancel: &AtomicBool, done: &Atomic
     let mut interrupted = false;
     while !done.load(Ordering::SeqCst) {
         if cancel.load(Ordering::SeqCst) && !interrupted {
-            send(stdin, &json!({ "type": "interrupt" })).ok();
+            send(stdin, &ToSidecar::Interrupt).ok();
             interrupted = true;
         }
         if pulse.stalled() {
@@ -238,43 +311,41 @@ fn read_turn(
     for line in lines {
         let Ok(line) = line else { return false };
         pulse.beat();
-        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-        let s = |k: &str| message[k].as_str().unwrap_or_default().to_string();
-        match message["type"].as_str().unwrap_or_default() {
-            "session" => *session = Some(s("session")),
-            "text" => emit(Event::Text(s("text"))),
-            "thinking" => emit(Event::Thinking(s("text"))),
-            "tool_call" => {
-                let answer = pulse.in_tool(|| tool_result(&s("id"), &s("name"), &message["input"], with, cancel, emit));
-                if send(stdin, &answer).is_err() {
+        let Ok(message) = serde_json::from_str::<FromSidecar>(&line) else { continue };
+        match message {
+            FromSidecar::Session { session: named } => *session = Some(named),
+            FromSidecar::Text { text } => emit(Event::Text(text)),
+            FromSidecar::Thinking { text } => emit(Event::Thinking(text)),
+            FromSidecar::ToolCall { id, name, input } => {
+                let (output, picture, error) = pulse.in_tool(|| crate::provider::call_tool(&id, &name, &input, with, cancel, emit));
+                let image = picture.map(|p| Picture { mime_type: p.mime, data: p.data });
+                if send(stdin, &ToSidecar::ToolResult { id: &id, output, image, error }).is_err() {
                     return false;
                 }
             }
-            "usage" => {
-                *written += message["written"].as_u64().unwrap_or(0);
-                emit(Event::Usage { context: message["context"].as_u64().unwrap_or(0), written: *written });
+            FromSidecar::Usage { context, written: more } => {
+                *written += more;
+                emit(Event::Usage { context, written: *written });
             }
-            "done" => {
-                if let Some(error) = message["error"].as_str().filter(|e| !e.is_empty()) {
-                    emit(Event::Error(error.to_string()));
+            FromSidecar::Done { error } => {
+                if let Some(error) = error.filter(|e| !e.is_empty()) {
+                    emit(Event::Error(error));
                 }
                 return true;
             }
-            _ => {}
+            FromSidecar::Models { .. } | FromSidecar::Other => {}
         }
     }
     false
 }
 
-fn tool_result(id: &str, name: &str, input: &Value, with: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Value {
-    let (output, picture, error) = crate::provider::call_tool(id, name, input, with, cancel, emit);
-    let image = picture.map(|p| json!({ "mimeType": p.mime, "data": p.data }));
-    json!({ "type": "tool_result", "id": id, "output": output, "image": image, "error": error })
+fn send(stdin: &Mutex<ChildStdin>, message: &ToSidecar) -> std::io::Result<()> {
+    send_line(stdin, &serde_json::to_string(message)?)
 }
 
-fn send(stdin: &Mutex<ChildStdin>, message: &Value) -> std::io::Result<()> {
+fn send_line(stdin: &Mutex<ChildStdin>, line: &str) -> std::io::Result<()> {
     let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
-    writeln!(stdin, "{message}").and_then(|()| stdin.flush())
+    writeln!(stdin, "{line}").and_then(|()| stdin.flush())
 }
 
 /// The sidecar script, ready to run, from the first place that has one:
@@ -355,7 +426,7 @@ mod tests {
         assert!(said.contains("marzipan"), "resumed: {said}");
 
         // A session Claude Code doesn't have: what was said is told again.
-        saved["providers"]["claude"] = "00000000-0000-0000-0000-000000000000".into();
+        saved.providers.insert("claude".into(), "00000000-0000-0000-0000-000000000000".into());
         let mut third = agent();
         third.restore(&saved);
         let said = ask(&mut third, "What word did I ask you to remember?");

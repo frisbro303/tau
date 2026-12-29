@@ -19,7 +19,7 @@ use tau_sdk::{Started, command, done};
 
 use crate::agents::{self, Command, Incoming};
 use crate::inbox::Inbox;
-use crate::tools::{Said, Tools, head};
+use crate::tools::{Said, Spec, Tools, head};
 
 pub struct App {
     /// Each instance's agents, by the instance.
@@ -100,7 +100,7 @@ impl tau_sdk::App for App {
             Msg::Kept { caller, value } => {
                 match self.callers.get_mut(&caller) {
                     Some(theirs) => theirs.leaving = false,
-                    None => self.open(caller, Some(value)),
+                    None => self.open(caller, serde_json::from_value(value).ok()),
                 }
                 vec![]
             }
@@ -207,7 +207,7 @@ impl App {
     }
 
     /// `caller`'s agents, to be: the main one restored from `restoring`.
-    fn open(&mut self, caller: u64, restoring: Option<Value>) {
+    fn open(&mut self, caller: u64, restoring: Option<crate::Saved>) {
         let given = Arc::new(RwLock::new(Given::default()));
         let (theirs, uses) = (given.clone(), self.tools.clone());
         let tools = move |agent| -> Arc<dyn Tools> { Arc::new(Host { caller, agent, uses: uses.clone(), given: theirs.clone() }) };
@@ -311,7 +311,7 @@ impl App {
         if doing == Doing::Nothing {
             match theirs.leaving {
                 true => drop(self.callers.remove(&caller)),
-                false => cmds.push(Cmd::Keep { caller, value: theirs.agents.save() }),
+                false => cmds.push(Cmd::Keep { caller, value: serde_json::to_value(theirs.agents.save()).unwrap_or_default() }),
             }
         }
         cmds
@@ -360,12 +360,12 @@ impl Host {
 }
 
 impl Tools for Host {
-    fn schema(&self, allowed: Option<&[String]>) -> Vec<Value> {
+    fn schema(&self, allowed: Option<&[String]>) -> Vec<Spec> {
         self.given()
             .commands
             .iter()
             .filter(|listed| allowed.is_none_or(|allowed| allowed.contains(&listed.name)))
-            .map(|listed| json!({ "name": tau_protocol::tool_name(&listed.name), "description": listed.description, "input_schema": listed.input }))
+            .map(|listed| Spec { name: tau_protocol::tool_name(&listed.name), description: listed.description.clone(), input_schema: listed.input.clone() })
             .collect()
     }
 
@@ -488,7 +488,8 @@ mod tests {
     #[test]
     fn what_was_kept_is_where_they_start_from() {
         let mut app = started();
-        app.update(Msg::Kept { caller: 3, value: json!({ "transcript": [] }) }, 0);
+        let kept = json!({ "model": "claude/opus", "last": null, "transcript": [["hi", "ho"]], "inbox": null, "providers": { "claude": "a session" } });
+        app.update(Msg::Kept { caller: 3, value: kept }, 0);
         assert!(app.app().unwrap().callers.contains_key(&3));
     }
 }

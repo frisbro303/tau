@@ -26,11 +26,13 @@ pub mod remote;
 mod sse;
 pub mod tools;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use provider::Transcript;
 pub use provider::{Gate, Model, Provider, Turn, Verdict};
@@ -42,6 +44,17 @@ pub const DEFAULT_MODEL: &str = "claude/claude-opus-5-5";
 /// Claude's models under the login, until its own list comes.
 const CLAUDE: &[(&str, &str)] =
     &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")];
+
+/// A conversation, as it's saved: its model, the provider the last turn ran on, what was said,
+/// the inbox's tag it was last told, and what each provider needs to go on with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    pub model: String,
+    pub last: Option<String>,
+    pub transcript: Transcript,
+    pub inbox: Option<String>,
+    pub providers: BTreeMap<String, Value>,
+}
 
 pub struct Agent {
     providers: Vec<Box<dyn Provider>>,
@@ -221,33 +234,31 @@ impl Agent {
 
     /// The conversation as it can be saved: its model, what was said, and what each
     /// provider needs to go on with it.
-    pub fn save(&self) -> Value {
-        let providers: serde_json::Map<String, Value> = self.providers.iter().map(|p| (p.name().to_string(), p.save())).collect();
-        json!({
-            "model": self.model(),
-            "last": self.last.and_then(|at| self.providers.get(at)).map(|p| p.name()),
-            "transcript": self.transcript.save(),
-            "inbox": self.told,
-            "providers": providers,
-        })
+    pub fn save(&self) -> Saved {
+        Saved {
+            model: self.model(),
+            last: self.last.and_then(|at| self.providers.get(at)).map(|p| p.name().to_string()),
+            transcript: self.transcript.clone(),
+            inbox: self.told.clone(),
+            providers: self.providers.iter().map(|p| (p.name().to_string(), p.save())).collect(),
+        }
     }
 
     /// Go on with a saved conversation. If its model's provider is gone, the current
     /// model stays, and is told what was said.
-    pub fn restore(&mut self, saved: &Value) {
+    pub fn restore(&mut self, saved: &Saved) {
         self.clear();
         for provider in &mut self.providers {
-            let state = &saved["providers"][provider.name()];
-            if !state.is_null() {
+            if let Some(state) = saved.providers.get(provider.name()).filter(|state| !state.is_null()) {
                 provider.restore(state);
             }
         }
-        self.transcript = Transcript::restore(&saved["transcript"]);
-        self.told = saved["inbox"].as_str().map(str::to_string);
+        self.transcript = saved.transcript.clone();
+        self.told = saved.inbox.clone();
         let at = |name: &str| self.providers.iter().position(|p| p.name() == name);
         // A provider that's gone is none of these: the next turn's on another.
-        self.last = saved["last"].as_str().map(|name| at(name).unwrap_or(usize::MAX));
-        if let Some((provider, id)) = saved["model"].as_str().and_then(|m| m.split_once('/'))
+        self.last = saved.last.as_deref().map(|name| at(name).unwrap_or(usize::MAX));
+        if let Some((provider, id)) = saved.model.split_once('/')
             && let Some(at) = at(provider)
         {
             self.current = (at, id.to_string());

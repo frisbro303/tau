@@ -8,10 +8,13 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::languages::{Language, found, language_of};
 use crate::servers::{ASKING, Heard, NEAR, STARTING, diagnostics, has_word, path_of, uri};
+use crate::wire::{self, Answer, Incoming, Outgoing};
 
 pub(crate) struct Server {
     pub(crate) stdin: Mutex<ChildStdin>,
@@ -59,7 +62,8 @@ pub(crate) fn start(language: &'static Language, root: &Path, heard: Heard) -> R
         listening.listen(stdout);
         let _ = child.wait();
     });
-    let folder = json!([{ "uri": uri(root), "name": root.file_name().and_then(|n| n.to_str()).unwrap_or("root") }]);
+    let root_uri = uri(root);
+    let folder = wire::Folder { uri: &root_uri, name: root.file_name().and_then(|n| n.to_str()).unwrap_or("root") };
     let capabilities = json!({
         "textDocument": {
             "hover": { "contentFormat": ["markdown", "plaintext"] },
@@ -75,45 +79,46 @@ pub(crate) fn start(language: &'static Language, root: &Path, heard: Heard) -> R
         "workspace": { "workspaceFolders": true, "configuration": true },
         "general": { "positionEncodings": ["utf-16"] },
     });
-    let initialize = json!({
-        "processId": std::process::id(),
-        "rootUri": uri(root),
-        "workspaceFolders": folder,
-        "capabilities": capabilities,
-        "initializationOptions": settings,
-        "clientInfo": { "name": "tau" },
-    });
-    server.ask_within("initialize", initialize, STARTING)?;
-    server.notify("initialized", json!({}))?;
+    let initialize = wire::Initialize {
+        process_id: std::process::id(),
+        root_uri: &root_uri,
+        workspace_folders: [folder],
+        capabilities,
+        initialization_options: &settings,
+        client_info: wire::Client { name: "tau" },
+    };
+    server.ask_within::<Value>("initialize", initialize, STARTING)?;
+    server.notify("initialized", wire::Empty {})?;
     Ok(server)
 }
 
 impl Server {
-    pub(crate) fn send(&self, message: &Value) -> Result<(), String> {
-        let body = message.to_string();
+    pub(crate) fn send(&self, message: &impl Serialize) -> Result<(), String> {
+        let body = serde_json::to_string(message).map_err(|e| e.to_string())?;
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|()| stdin.flush()).map_err(|e| format!("the language server is gone: {e}"))
     }
 
-    fn notify(&self, method: &str, params: Value) -> Result<(), String> {
-        self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+    fn notify(&self, method: &str, params: impl Serialize) -> Result<(), String> {
+        self.send(&Outgoing { jsonrpc: "2.0", id: None, method, params })
     }
 
-    pub(crate) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+    /// `method`, asked, and its answer, as `R`.
+    pub(crate) fn ask<R: DeserializeOwned>(&self, method: &str, params: impl Serialize) -> Result<R, String> {
         self.ask_within(method, params, ASKING)
     }
 
-    fn ask_within(&self, method: &str, params: Value, within: Duration) -> Result<Value, String> {
+    fn ask_within<R: DeserializeOwned>(&self, method: &str, params: impl Serialize, within: Duration) -> Result<R, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (send, answer) = channel();
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(id, send);
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        self.send(&Outgoing { jsonrpc: "2.0", id: Some(id), method, params })?;
         let answered = answer.recv_timeout(within);
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         match answered {
-            Ok(answer) => answer,
+            Ok(answer) => serde_json::from_value(answer?).map_err(|e| format!("{method}: the answer isn't one tau reads ({e})")),
             Err(_) => {
-                let _ = self.notify("$/cancelRequest", json!({ "id": id }));
+                let _ = self.notify("$/cancelRequest", wire::Cancel { id });
                 Err(format!("{method}: no answer in time"))
             }
         }
@@ -122,23 +127,20 @@ impl Server {
     /// Where the name `word` is made in the project, by the server: the file, and the line
     /// (from 0) the name's on.
     pub(crate) fn find(&self, word: &str) -> Result<Option<(PathBuf, usize)>, String> {
-        let found = match self.ask("workspace/symbol", json!({ "query": word })) {
+        let found: Option<Vec<wire::Symbol>> = match self.ask("workspace/symbol", wire::Query { query: word }) {
             Err(why) if why.contains("content modified") => return Ok(None),
             found => found?,
         };
-        let symbols = found.as_array().cloned().unwrap_or_default();
-        let named = |symbol: &&Value| {
-            let name = symbol["name"].as_str().unwrap_or_default();
+        let named = |symbol: &&wire::Symbol| {
+            let name = symbol.name.as_str();
             name == word || name.strip_suffix("()").is_some_and(|name| name == word) || name.rsplit([':', '.']).next() == Some(word)
         };
-        for symbol in symbols.iter().filter(named) {
-            let location = &symbol["location"];
-            let Some(file) = location["uri"].as_str().and_then(path_of) else { continue };
+        for symbol in found.unwrap_or_default().iter().filter(named) {
+            let Some(file) = path_of(&symbol.location.uri) else { continue };
             let Ok(text) = std::fs::read_to_string(&file) else { continue };
             let lines: Vec<&str> = text.lines().collect();
-            let range = &location["range"];
-            let from = range["start"]["line"].as_u64().unwrap_or(0) as usize;
-            let to = range["end"]["line"].as_u64().map_or(from, |to| to as usize).max(from);
+            let range = symbol.location.range.unwrap_or_default();
+            let (from, to) = (range.start.line, range.end.line.max(range.start.line));
             if let Some(line) = (from..=to.min(from + NEAR)).find(|&at| lines.get(at).is_some_and(|line| has_word(line, word))) {
                 return Ok(Some((file, line)));
             }
@@ -162,12 +164,14 @@ impl Server {
             Some((version, was)) => {
                 *version += 1;
                 *was = text.to_string();
-                let changed = json!({ "textDocument": { "uri": uri(path), "version": *version }, "contentChanges": [{ "text": text }] });
+                let changed =
+                    wire::DidChange { text_document: wire::Versioned { uri: &uri(path), version: *version }, content_changes: [wire::Whole { text }] };
                 self.notify("textDocument/didChange", changed)
             }
             None => {
                 opened.insert(path.to_path_buf(), (1, text.to_string()));
-                self.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri(path), "languageId": language, "version": 1, "text": text } }))
+                let document = wire::Opened { uri: &uri(path), language_id: language, version: 1, text };
+                self.notify("textDocument/didOpen", wire::DidOpen { text_document: document })
             }
         }
     }
@@ -175,20 +179,24 @@ impl Server {
     fn listen(&self, stdout: impl Read) {
         let mut reader = BufReader::new(stdout);
         let mut working: HashSet<String> = HashSet::new();
-        while let Some(message) = read_message(&mut reader) {
-            let id = message.get("id").cloned();
-            match (message.get("method").and_then(Value::as_str), id) {
+        while let Some(read) = read_message(&mut reader) {
+            let Some(message) = read else { continue };
+            let Incoming { id, method, params, result, error } = message;
+            match (method.as_deref(), id) {
                 (Some(method), Some(id)) => {
                     let result = match method {
-                        "workspace/configuration" => json!(vec![self.settings.clone(); message["params"]["items"].as_array().map_or(0, Vec::len)]),
-                        "workspace/workspaceFolders" => Value::Null,
+                        "workspace/configuration" => {
+                            let asked = serde_json::from_value::<wire::Configuration>(params).map_or(0, |asked| asked.items.len());
+                            json!(vec![self.settings.clone(); asked])
+                        }
                         _ => Value::Null,
                     };
-                    let _ = self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                    let _ = self.send(&Answer { jsonrpc: "2.0", id, result });
                 }
                 (Some("$/progress"), None) => {
-                    let token = message["params"]["token"].to_string();
-                    match message["params"]["value"]["kind"].as_str() {
+                    let Ok(progress) = serde_json::from_value::<wire::Progress>(params) else { continue };
+                    let token = progress.token.to_string();
+                    match progress.value.kind.as_deref() {
                         Some("begin") => working.insert(token),
                         Some("end") => working.remove(&token),
                         _ => false,
@@ -196,7 +204,8 @@ impl Server {
                     self.working.store(working.len(), Ordering::SeqCst);
                 }
                 (Some("textDocument/publishDiagnostics"), None) => {
-                    if let Some((path, found)) = diagnostics(&message["params"]) {
+                    let Ok(published) = serde_json::from_value::<wire::Published>(params) else { continue };
+                    if let Some((path, found)) = diagnostics(published) {
                         let text = self.opened.lock().unwrap_or_else(|e| e.into_inner()).get(&path).map(|(_, text)| text.clone()).unwrap_or_default();
                         (self.heard)(path, found, text);
                     }
@@ -204,9 +213,10 @@ impl Server {
                 (Some(_), None) => {}
                 (None, Some(id)) => {
                     let Some(id) = id.as_i64() else { continue };
-                    let answer = match message.get("error") {
-                        Some(error) => Err(error["message"].as_str().unwrap_or("the language server failed").to_string()),
-                        None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                    let answer = match error {
+                        Some(error) if error.message.is_empty() => Err("the language server failed".to_string()),
+                        Some(error) => Err(error.message),
+                        None => Ok(result),
                     };
                     if let Some(send) = self.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
                         let _ = send.send(answer);
@@ -221,7 +231,8 @@ impl Server {
     }
 }
 
-fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+/// The next message: none once the server's gone; `Some(None)` for one that isn't JSON-RPC.
+fn read_message(reader: &mut impl BufRead) -> Option<Option<Incoming>> {
     let mut length = None;
     loop {
         let mut header = String::new();
@@ -240,5 +251,5 @@ fn read_message(reader: &mut impl BufRead) -> Option<Value> {
     }
     let mut body = vec![0; length?];
     reader.read_exact(&mut body).ok()?;
-    serde_json::from_slice(&body).ok().or(Some(Value::Null))
+    Some(serde_json::from_slice(&body).ok())
 }

@@ -17,7 +17,7 @@ use serde_json::Value;
 use tau_protocol::calls::Image;
 
 use crate::inbox::Inbox;
-use crate::tools::{self, Said, Tools};
+use crate::tools::{self, Said, Spec, Tools};
 use crate::{Event, Setup};
 
 /// A model a provider has: its id there, the model it stands for (an alias's), and what
@@ -64,15 +64,15 @@ impl<'a> Turn<'a> {
     }
 
     /// Its tools, as the API wants them described: its own, then the commands'.
-    pub fn tools(&self) -> Value {
+    pub fn tools(&self) -> Vec<Spec> {
         let allowed = self.setup.tools.as_deref();
         let mut all = tools::own(allowed, &self.commands.skills());
         all.extend(self.commands.schema(allowed));
-        Value::Array(all)
+        all
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.tools().as_array().is_some_and(|all| all.iter().any(|tool| tool["name"] == name))
+        self.tools().iter().any(|tool| tool.name == name)
     }
 }
 
@@ -108,8 +108,9 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
         let (output, error) = describe(input, emit);
         return (hand_over(&turn.inbox, output, cancel, emit), None, error);
     }
+    let skill = || serde_json::from_value::<tools::ReadSkill>(input.clone()).map(|read| read.name);
     let summary = match name {
-        tools::SKILL => input["name"].as_str().unwrap_or_default().to_string(),
+        tools::SKILL => skill().unwrap_or_default(),
         _ => turn.commands.summary(name, input),
     };
     emit(Event::ToolCall { id: id.into(), name: name.into(), command: turn.commands.command(name), input: input.clone(), summary });
@@ -126,13 +127,13 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
     };
     let said = match verdict {
         Verdict::Refuse(why) => Said::error(why),
-        Verdict::Run if name == tools::SKILL => {
-            let skill = input["name"].as_str().unwrap_or_default();
-            match turn.commands.skill(skill) {
+        Verdict::Run if name == tools::SKILL => match skill() {
+            Err(why) => Said::error(format!("`skill` takes a skill's `name`: {why}")),
+            Ok(skill) => match turn.commands.skill(&skill) {
                 Some(text) => Said { text, ..Said::default() },
                 None => Said::error(format!("there's no skill `{skill}`")),
-            }
-        }
+            },
+        },
         Verdict::Run => turn.commands.call(name, input, cancel, &turn.inbox),
     };
     if let Some(diff) = said.diff.filter(|_| !said.error) {
@@ -143,7 +144,8 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
 }
 
 fn describe(input: &Value, emit: &mut dyn FnMut(Event)) -> (String, bool) {
-    match input["description"].as_str().and_then(|d| d.trim().lines().next()) {
+    let described = serde_json::from_value::<tools::Describe>(input.clone()).ok();
+    match described.as_ref().and_then(|d| d.description.trim().lines().next()) {
         Some(description) => {
             emit(Event::Described(description.chars().take(60).collect()));
             ("described".to_string(), false)
@@ -164,7 +166,8 @@ fn hand_over(inbox: &Inbox, output: String, cancel: &AtomicBool, emit: &mut dyn 
 
 /// The conversation as it's gone, whichever provider ran each turn: what's carried over
 /// when the next turn's on another one.
-#[derive(Default, Clone)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Transcript {
     turns: Vec<(String, String)>,
 }
@@ -180,15 +183,6 @@ impl Transcript {
 
     pub fn is_empty(&self) -> bool {
         self.turns.is_empty()
-    }
-
-    pub fn save(&self) -> Value {
-        serde_json::json!(self.turns)
-    }
-
-    pub fn restore(saved: &Value) -> Self {
-        let pair = |turn: &Value| Some((turn[0].as_str()?.to_string(), turn[1].as_str()?.to_string()));
-        Self { turns: saved.as_array().into_iter().flatten().filter_map(pair).collect() }
     }
 
     /// As a new provider's model reads it, ahead of the turn.

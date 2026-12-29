@@ -1,6 +1,6 @@
 use crate::languages::*;
 use crate::servers::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,9 +15,10 @@ fn the_word_nearest_the_column_is_asked_about() {
 
 #[test]
 fn hovers_come_as_markdown_whatever_their_shape() {
-    assert_eq!(markdown(&json!({ "kind": "markdown", "value": " ```rust\nfn f()\n``` " })).as_deref(), Some("```rust\nfn f()\n```"));
-    assert_eq!(markdown(&json!([{ "language": "c", "value": "int x" }, "an x"])).as_deref(), Some("```c\nint x\n```\n\nan x"));
-    assert_eq!(markdown(&Value::Null), None);
+    let markdown = |contents| markdown(&serde_json::from_value(contents).unwrap());
+    assert_eq!(markdown(json!({ "kind": "markdown", "value": " ```rust\nfn f()\n``` " })).as_deref(), Some("```rust\nfn f()\n```"));
+    assert_eq!(markdown(json!([{ "language": "c", "value": "int x" }, "an x"])).as_deref(), Some("```c\nint x\n```\n\nan x"));
+    assert_eq!(markdown(json!("")), None);
     assert_eq!(uri(Path::new("/a b/ç.rs")), "file:///a%20b/%C3%A7.rs");
     assert_eq!(path_of("file:///a%20b/%C3%A7.rs"), Some(PathBuf::from("/a b/ç.rs")));
 }

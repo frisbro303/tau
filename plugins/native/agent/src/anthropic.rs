@@ -3,10 +3,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::Event;
+use crate::api::{self, Content, Message, Output, Role, Source, Stop};
 use crate::provider::{Model, Provider, Turn, call_tool};
-use crate::{Event, api};
 
 /// Claude's models, as the API knows them.
 const MODELS: &[(&str, &str)] =
@@ -14,7 +15,7 @@ const MODELS: &[(&str, &str)] =
 
 pub struct Anthropic {
     client: api::Client,
-    pub(crate) messages: Vec<Value>,
+    pub(crate) messages: Vec<Message>,
     written: u64,
 }
 
@@ -46,17 +47,18 @@ impl Provider for Anthropic {
         self.messages.clear();
     }
 
+    /// The conversation, as the API has it.
     fn save(&self) -> Value {
-        json!(self.messages)
+        serde_json::to_value(&self.messages).unwrap_or_default()
     }
 
     fn restore(&mut self, saved: &Value) {
-        self.messages = saved.as_array().cloned().unwrap_or_default();
+        self.messages = serde_json::from_value(saved.clone()).unwrap_or_default();
     }
 
     fn run(&mut self, model: &str, prompt: &str, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         self.client.model = model.to_string();
-        push_user(&mut self.messages, vec![json!({ "type": "text", "text": prompt })]);
+        push_user(&mut self.messages, vec![Content::Text { text: prompt.to_string() }]);
         let tools = turn.tools();
         loop {
             let reply = match self.client.ask(&turn.system, &tools, &self.messages, cancel, &mut |text, thinking| {
@@ -68,31 +70,36 @@ impl Provider for Anthropic {
             self.written += reply.usage.1;
             emit(Event::Usage { context: reply.usage.0 + reply.usage.1, written: self.written });
             // A reply cut short is dropped: its tool calls would have no results.
-            if reply.stop_reason == "cancelled" {
+            if reply.stop == Stop::Cancelled {
                 return;
             }
-            let calls: Vec<Value> = reply.content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
+            let calls: Vec<(String, String, Value)> = reply
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    Content::ToolUse { id, name, input } => Some((id.clone(), name.clone(), input.clone())),
+                    _ => None,
+                })
+                .collect();
             if !reply.content.is_empty() {
-                self.messages.push(json!({ "role": "assistant", "content": reply.content }));
+                self.messages.push(Message { role: Role::Assistant, content: reply.content });
             }
             if calls.is_empty() {
-                if reply.stop_reason == "max_tokens" {
+                if reply.stop == Stop::MaxTokens {
                     emit(Event::Error("the reply hit the token limit".into()));
                 }
                 return;
             }
             let mut results = vec![];
-            for call in &calls {
-                let id = call["id"].as_str().unwrap_or_default();
-                let (output, picture, error) = call_tool(id, call["name"].as_str().unwrap_or_default(), &call["input"], turn, cancel, emit);
+            for (id, name, input) in calls {
+                let (output, picture, error) = call_tool(&id, &name, &input, turn, cancel, emit);
                 let content = match picture {
-                    Some(p) => json!([
-                        { "type": "text", "text": output },
-                        { "type": "image", "source": { "type": "base64", "media_type": p.mime, "data": p.data } },
-                    ]),
-                    None => json!(output),
+                    Some(p) => {
+                        Output::Blocks(vec![Content::Text { text: output }, Content::Image { source: Source::Base64 { media_type: p.mime, data: p.data } }])
+                    }
+                    None => Output::Text(output),
                 };
-                results.push(json!({ "type": "tool_result", "tool_use_id": id, "content": content, "is_error": error }));
+                results.push(Content::ToolResult { tool_use_id: id, content, is_error: error });
             }
             push_user(&mut self.messages, results);
             if cancel.load(Ordering::SeqCst) {
@@ -103,13 +110,9 @@ impl Provider for Anthropic {
 }
 
 /// Add to the user's side: after a stop the conversation may already end on it.
-fn push_user(messages: &mut Vec<Value>, mut content: Vec<Value>) {
+fn push_user(messages: &mut Vec<Message>, mut content: Vec<Content>) {
     match messages.last_mut() {
-        Some(last) if last["role"] == "user" => {
-            if let Some(blocks) = last["content"].as_array_mut() {
-                blocks.append(&mut content);
-            }
-        }
-        _ => messages.push(json!({ "role": "user", "content": content })),
+        Some(last) if last.role == Role::User => last.content.append(&mut content),
+        _ => messages.push(Message { role: Role::User, content }),
     }
 }

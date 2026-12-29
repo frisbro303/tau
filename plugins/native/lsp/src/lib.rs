@@ -15,6 +15,7 @@ pub mod servers;
 #[cfg(test)]
 mod tests;
 pub mod typst;
+mod wire;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

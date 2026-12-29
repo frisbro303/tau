@@ -167,8 +167,8 @@ fn openai_round(chunks: &[&str]) -> Vec<&'static str> {
 struct Echo;
 
 impl tools::Tools for Echo {
-    fn schema(&self, allowed: Option<&[String]>) -> Vec<serde_json::Value> {
-        let all = vec![json!({ "name": "echo", "description": "", "input_schema": { "type": "object" } })];
+    fn schema(&self, allowed: Option<&[String]>) -> Vec<tools::Spec> {
+        let all = vec![tools::Spec { name: "echo".into(), description: String::new(), input_schema: json!({ "type": "object" }) }];
         all.into_iter().filter(|_| allowed.is_none_or(|allowed| allowed.iter().any(|tool| tool == "test.echo"))).collect()
     }
 
@@ -207,7 +207,7 @@ fn tools_are_only_those_given_and_may_be_refused() {
     turn.commands = std::sync::Arc::new(Echo);
     turn.setup.tools = Some(vec!["describe".into()]);
     assert!(call(&turn, "echo").0.contains("no tool `echo`"), "even if the model asks for it");
-    assert_eq!(turn.tools().as_array().unwrap().len(), 1);
+    assert_eq!(turn.tools().len(), 1);
 
     turn.setup = Setup { approve: true, ..Setup::default() };
     turn.gate = &|_, _, _| Verdict::Refuse("not now".into());
@@ -232,7 +232,7 @@ fn a_resumed_conversation_is_told_the_inbox_id_once() {
     let mut first = agent();
     first.run("a", &no, &mut |_| {});
     let mut saved = first.save();
-    saved["inbox"] = "tau-inbox-of-another-run".into();
+    saved.inbox = Some("tau-inbox-of-another-run".into());
     let mut second = agent();
     second.restore(&saved);
     second.run("b", &no, &mut |_| {});
@@ -281,4 +281,27 @@ fn a_tool_call_runs_and_its_result_goes_back() {
     assert_eq!(second[2]["content"][0]["type"], "tool_result");
     assert_eq!(second[2]["content"][0]["content"], "hello");
     assert_eq!(agent.transcript.render().matches("<user>").count(), 1, "and the turn is kept");
+}
+
+#[test]
+fn a_saved_api_conversation_comes_back_as_it_was() {
+    let saved = json!([
+        { "role": "user", "content": [{ "type": "text", "text": "look" }] },
+        { "role": "assistant", "content": [
+            { "type": "thinking", "thinking": "hm", "signature": "s" },
+            { "type": "redacted_thinking", "data": "xyz" },
+            { "type": "tool_use", "id": "t1", "name": "echo", "input": { "command": "echo hi" } },
+        ] },
+        { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t1", "content": "hi", "is_error": false },
+            { "type": "tool_result", "tool_use_id": "t2", "content": [
+                { "type": "text", "text": "a picture" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA==" } },
+            ], "is_error": false },
+        ] },
+    ]);
+    let mut anthropic = anthropic::Anthropic::new(api::Client::new("key", ""));
+    anthropic.restore(&saved);
+    assert!(matches!(&anthropic.messages[1].content[1], api::Content::Other(block) if block["type"] == "redacted_thinking"));
+    assert_eq!(anthropic.save(), saved);
 }

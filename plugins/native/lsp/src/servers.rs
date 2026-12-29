@@ -4,19 +4,14 @@
 //! in the projects of files near.
 
 use std::collections::{HashMap, HashSet};
-
 use std::path::{Path, PathBuf};
-
 use std::sync::atomic::Ordering;
-
 use std::sync::{Arc, Mutex};
-
 use std::time::Duration;
-
-use serde_json::{Value, json};
 
 use crate::languages::*;
 use crate::server::*;
+use crate::wire::{self, Contents, Marked, Position};
 
 pub(crate) const STARTING: Duration = Duration::from_secs(60);
 
@@ -58,13 +53,14 @@ impl Servers {
             server.sync(&path, &text)?;
         }
         let reading = || Hovered { markdown: format!("_{} is still reading the project…_", server.language), settled: false };
-        let params = json!({ "textDocument": { "uri": uri(&path) }, "position": { "line": row, "character": character } });
+        let document = uri(&path);
+        let at = || wire::At { text_document: wire::Document { uri: &document }, position: Position { line: row, character } };
         for _ in 0..3 {
-            match server.ask("textDocument/hover", params.clone()) {
+            match server.ask::<Option<wire::Hover>>("textDocument/hover", at()) {
                 Err(why) if why.contains("content modified") => std::thread::sleep(Duration::from_millis(300)),
                 Err(why) => return Err(why),
                 Ok(asked) => {
-                    return match markdown(&asked["contents"]) {
+                    return match asked.and_then(|hover| markdown(&hover.contents)) {
                         Some(found) => Ok(Some(Hovered { markdown: found, settled: true })),
                         None if server.working.load(Ordering::SeqCst) > 0 => Ok(Some(reading())),
                         None => Ok(None),
@@ -123,18 +119,18 @@ impl Servers {
         let path = resolve(path);
         let language = language_of(&path).ok_or("no language server for this kind of file")?;
         let server = self.server(language, &path)?;
-        let params = json!({ "textDocument": { "uri": uri(&path) }, "position": { "line": line, "character": character } });
-        let found = server.ask("textDocument/definition", params)?;
-        let first = match &found {
-            Value::Array(all) => all.first().cloned(),
-            Value::Null => None,
-            one => Some(one.clone()),
+        let document = uri(&path);
+        let at = wire::At { text_document: wire::Document { uri: &document }, position: Position { line, character } };
+        let first = match server.ask::<Option<wire::Definition>>("textDocument/definition", at)? {
+            None => None,
+            Some(wire::Definition::One(location)) => Some((location.uri, location.range)),
+            Some(wire::Definition::Many(all)) => all.into_iter().next().map(|located| match located {
+                wire::Located::Link(link) => (link.target_uri, link.target_selection_range),
+                wire::Located::Location(location) => (location.uri, location.range),
+            }),
         };
-        let Some(location) = first else { return Ok(None) };
-        let uri = location["uri"].as_str().or(location["targetUri"].as_str()).unwrap_or_default();
-        let range = if location["targetSelectionRange"].is_object() { &location["targetSelectionRange"] } else { &location["range"] };
-        let at = |key: &str| range["start"][key].as_u64().unwrap_or(0) as usize;
-        Ok(path_of(uri).map(|file| (file, at("line"), at("character"))))
+        let Some((uri, range)) = first else { return Ok(None) };
+        Ok(path_of(&uri).map(|file| (file, range.start.line, range.start.character)))
     }
 }
 
@@ -158,25 +154,30 @@ impl Servers {
         let language = language_of(&path).ok_or("no language server for this kind of file")?;
         self.edit(&path, text)?;
         let server = self.server(language, &path)?;
-        let params = json!({ "textDocument": { "uri": uri(&path) }, "position": { "line": line, "character": character }, "context": { "triggerKind": 1 } });
-        let found = server.ask("textDocument/completion", params)?;
-        let items = match &found {
-            Value::Array(items) => items.clone(),
-            Value::Object(list) => list.get("items").and_then(Value::as_array).cloned().unwrap_or_default(),
-            _ => vec![],
+        let document = uri(&path);
+        let at = wire::CompleteAt {
+            text_document: wire::Document { uri: &document },
+            position: Position { line, character },
+            context: wire::Trigger { trigger_kind: 1 },
+        };
+        let items = match server.ask::<Option<wire::Completions>>("textDocument/completion", at)? {
+            None => vec![],
+            Some(wire::Completions::Items(items) | wire::Completions::List { items }) => items,
         };
         let mut items: Vec<(String, Completion)> = items
-            .iter()
+            .into_iter()
             .map(|item| {
-                let label = item["label"].as_str().unwrap_or_default().to_string();
-                let edit = &item["textEdit"];
-                let insert = edit["newText"].as_str().or(item["insertText"].as_str()).unwrap_or(&label).to_string();
-                let range = if edit["range"].is_object() { &edit["range"] } else { &edit["replace"] };
-                let from = range["start"]["line"].as_u64().map(|line| (line as usize, range["start"]["character"].as_u64().unwrap_or(0) as usize));
-                let detail = item["labelDetails"]["detail"].as_str().or(item["detail"].as_str()).unwrap_or_default().to_string();
-                let filter = item["filterText"].as_str().unwrap_or(&label).to_string();
-                let sort = item["sortText"].as_str().unwrap_or(&label).to_string();
-                (sort, Completion { label, insert, from, detail, filter })
+                let (edited, from) = match item.text_edit {
+                    Some(wire::TextEdit::Edit { range, new_text } | wire::TextEdit::InsertReplace { replace: range, new_text }) => {
+                        (Some(new_text), Some((range.start.line, range.start.character)))
+                    }
+                    None => (None, None),
+                };
+                let insert = edited.or(item.insert_text).unwrap_or_else(|| item.label.clone());
+                let detail = item.label_details.and_then(|details| details.detail).or(item.detail).unwrap_or_default();
+                let filter = item.filter_text.unwrap_or_else(|| item.label.clone());
+                let sort = item.sort_text.unwrap_or_else(|| item.label.clone());
+                (sort, Completion { label: item.label, insert, from, detail, filter })
             })
             .collect();
         items.sort_by(|a, b| a.0.cmp(&b.0));
@@ -185,19 +186,18 @@ impl Servers {
 }
 
 /// What a server's `publishDiagnostics` says is wrong, and in which file.
-pub(crate) fn diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
-    let path = params["uri"].as_str().and_then(path_of)?;
-    let at = |position: &Value| (position["line"].as_u64().unwrap_or(0) as usize, position["character"].as_u64().unwrap_or(0) as usize);
-    let found: Vec<Diagnostic> = params["diagnostics"]
-        .as_array()
+pub(crate) fn diagnostics(published: wire::Published) -> Option<(PathBuf, Vec<Diagnostic>)> {
+    let path = path_of(&published.uri)?;
+    let at = |position: Position| (position.line, position.character);
+    let found: Vec<Diagnostic> = published
+        .diagnostics
         .into_iter()
-        .flatten()
-        .filter(|found| found["severity"].as_u64().is_none_or(|severity| severity <= 2))
+        .filter(|found| found.severity.is_none_or(|severity| severity <= 2))
         .map(|found| Diagnostic {
-            from: at(&found["range"]["start"]),
-            to: at(&found["range"]["end"]),
-            error: found["severity"].as_u64().is_none_or(|severity| severity == 1),
-            message: found["message"].as_str().unwrap_or_default().to_string(),
+            from: at(found.range.start),
+            to: at(found.range.end),
+            error: found.severity.is_none_or(|severity| severity == 1),
+            message: found.message,
         })
         .collect();
     Some((path, found))
@@ -287,15 +287,15 @@ pub(crate) fn path_of(uri: &str) -> Option<PathBuf> {
 }
 
 /// A hover's contents as Markdown: markup, a marked string, or a list of them.
-pub(crate) fn markdown(contents: &Value) -> Option<String> {
+pub(crate) fn markdown(contents: &Contents) -> Option<String> {
+    let marked = |marked: &Marked| match marked {
+        Marked::Plain(text) => text.clone(),
+        Marked::Code { language, value } => format!("```{language}\n{value}\n```"),
+    };
     let text = match contents {
-        Value::String(text) => text.clone(),
-        Value::Object(object) if object.contains_key("language") => {
-            format!("```{}\n{}\n```", object["language"].as_str().unwrap_or(""), object["value"].as_str().unwrap_or(""))
-        }
-        Value::Object(object) => object.get("value").and_then(Value::as_str).unwrap_or("").to_string(),
-        Value::Array(parts) => parts.iter().filter_map(markdown).collect::<Vec<_>>().join("\n\n"),
-        _ => String::new(),
+        Contents::Marked(one) => marked(one),
+        Contents::Markup { value } => value.clone(),
+        Contents::Many(parts) => parts.iter().map(marked).map(|part| part.trim().to_string()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"),
     };
     let text = text.trim().to_string();
     (!text.is_empty()).then_some(text)

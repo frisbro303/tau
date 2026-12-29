@@ -4,10 +4,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Event;
 use crate::provider::{Model, Provider, Turn, call_tool};
+use crate::tools::Spec;
 
 pub struct OpenAi {
     name: String,
@@ -15,8 +17,174 @@ pub struct OpenAi {
     url: String,
     key: Option<String>,
     agent: ureq::Agent,
-    pub(crate) messages: Vec<Value>,
+    pub(crate) messages: Vec<Message>,
     written: u64,
+}
+
+/// A message of the conversation, as chat completions have it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+pub enum Message {
+    System {
+        content: String,
+    },
+    User {
+        content: Said,
+    },
+    Assistant {
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<ToolCall>,
+    },
+    Tool {
+        tool_call_id: String,
+        content: String,
+    },
+}
+
+/// What the user says: text, or text and pictures.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Said {
+    Text(String),
+    Parts(Vec<Part>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Part {
+    Text { text: String },
+    ImageUrl { image_url: Url },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Url {
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ToolCall {
+    Function { id: String, function: Function },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Function {
+    pub name: String,
+    /// Its input, as JSON text.
+    pub arguments: String,
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    model: &'a str,
+    messages: &'a [Message],
+    stream: bool,
+    stream_options: StreamOptions,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<Tool<'a>>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Tool<'a> {
+    Function { function: Described<'a> },
+}
+
+#[derive(Serialize)]
+struct Described<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: &'a Value,
+}
+
+/// A chunk of a streamed reply.
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    choices: Option<Vec<Choice>>,
+    #[serde(default)]
+    usage: Option<Usage>,
+    #[serde(default)]
+    error: Option<Failure>,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    #[serde(default)]
+    delta: Option<Delta>,
+    #[serde(default)]
+    finish_reason: Option<Finish>,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<CallDelta>>,
+}
+
+/// A piece of a tool call.
+#[derive(Deserialize)]
+struct CallDelta {
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
+}
+
+/// Why a reply stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Finish {
+    #[default]
+    Stop,
+    Length,
+    ToolCalls,
+    /// Stopped here, by the user.
+    Cancelled,
+    #[serde(other)]
+    Other,
+}
+
+/// The models a server lists.
+#[derive(Deserialize)]
+struct Listed {
+    data: Vec<ListedModel>,
+}
+
+#[derive(Deserialize)]
+struct ListedModel {
+    id: String,
 }
 
 /// A tool call, while it's being streamed.
@@ -41,7 +209,7 @@ impl OpenAi {
         has.then(|| Self::new("ollama", "http://localhost:11434/v1", None))
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, String> {
+    fn post(&self, path: &str, body: &impl Serialize) -> Result<ureq::http::Response<ureq::Body>, String> {
         let mut request = self.agent.post(format!("{}{path}", self.url));
         if let Some(key) = &self.key {
             request = request.header("authorization", &format!("Bearer {key}"));
@@ -50,42 +218,29 @@ impl OpenAi {
     }
 
     /// One request: the reply's text (streamed to `emit`), the tools it calls, and why it stopped.
-    fn ask(&mut self, model: &str, tools: &Value, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Result<(String, Vec<Call>, String), String> {
-        let functions: Vec<Value> = tools
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
-            .collect();
-        let mut body = json!({
-            "model": model,
-            "messages": self.messages,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-        });
-        if !functions.is_empty() {
-            body["tools"] = json!(functions);
-        }
+    fn ask(&mut self, model: &str, tools: &[Spec], cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Result<(String, Vec<Call>, Finish), String> {
+        let tools =
+            tools.iter().map(|t| Tool::Function { function: Described { name: &t.name, description: &t.description, parameters: &t.input_schema } }).collect();
+        let body = Request { model, messages: &self.messages, stream: true, stream_options: StreamOptions { include_usage: true }, tools };
         let response = self.post("/chat/completions", &body)?;
         let mut stream = Stream::default();
         for data in crate::sse::data(response, &self.name)? {
             if cancel.load(Ordering::SeqCst) {
-                return Ok((stream.text, stream.calls, "cancelled".into()));
+                return Ok((stream.text, stream.calls, Finish::Cancelled));
             }
             let data = data?;
             if data == "[DONE]" {
                 break;
             }
-            let Ok(chunk) = serde_json::from_str::<Value>(&data) else { continue };
-            if let Some(error) = chunk["error"]["message"].as_str() {
-                return Err(error.to_string());
+            let Ok(chunk) = serde_json::from_str::<Chunk>(&data) else { continue };
+            if let Some(error) = chunk.error {
+                return Err(error.message);
             }
-            if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
-                let (read, wrote) = (usage["prompt_tokens"].as_u64().unwrap_or(0), usage["completion_tokens"].as_u64().unwrap_or(0));
-                self.written += wrote;
-                emit(Event::Usage { context: read + wrote, written: self.written });
+            if let Some(usage) = chunk.usage {
+                self.written += usage.completion_tokens;
+                emit(Event::Usage { context: usage.prompt_tokens + usage.completion_tokens, written: self.written });
             }
-            if let Some(choice) = chunk["choices"].get(0) {
+            if let Some(choice) = chunk.choices.and_then(|choices| choices.into_iter().next()) {
                 stream.take(choice, emit);
             }
         }
@@ -97,34 +252,31 @@ impl OpenAi {
 struct Stream {
     text: String,
     calls: Vec<Call>,
-    stop: String,
+    stop: Finish,
 }
 
 impl Stream {
-    fn take(&mut self, choice: &Value, emit: &mut dyn FnMut(Event)) {
-        let delta = &choice["delta"];
-        if let Some(piece) = delta["content"].as_str().filter(|p| !p.is_empty()) {
-            self.text.push_str(piece);
-            emit(Event::Text(piece.to_string()));
+    fn take(&mut self, choice: Choice, emit: &mut dyn FnMut(Event)) {
+        let Delta { content, tool_calls } = choice.delta.unwrap_or(Delta { content: None, tool_calls: None });
+        if let Some(piece) = content.filter(|p| !p.is_empty()) {
+            self.text.push_str(&piece);
+            emit(Event::Text(piece));
         }
-        for call in delta["tool_calls"].as_array().into_iter().flatten() {
-            let at = call["index"].as_u64().unwrap_or(self.calls.len() as u64) as usize;
+        for call in tool_calls.into_iter().flatten() {
+            let at = call.index.unwrap_or(self.calls.len());
             while self.calls.len() <= at {
                 self.calls.push(Call::default());
             }
             let slot = &mut self.calls[at];
-            if let Some(id) = call["id"].as_str() {
-                slot.id = id.to_string();
+            if let Some(id) = call.id {
+                slot.id = id;
             }
-            if let Some(name) = call["function"]["name"].as_str() {
-                slot.name.push_str(name);
-            }
-            if let Some(arguments) = call["function"]["arguments"].as_str() {
-                slot.arguments.push_str(arguments);
-            }
+            let FunctionDelta { name, arguments } = call.function.unwrap_or(FunctionDelta { name: None, arguments: None });
+            slot.name.push_str(&name.unwrap_or_default());
+            slot.arguments.push_str(&arguments.unwrap_or_default());
         }
-        if let Some(reason) = choice["finish_reason"].as_str() {
-            self.stop = reason.to_string();
+        if let Some(reason) = choice.finish_reason {
+            self.stop = reason;
         }
     }
 }
@@ -140,13 +292,11 @@ impl Provider for OpenAi {
             request = request.header("authorization", &format!("Bearer {key}"));
         }
         let mut response = request.call().map_err(|e| format!("couldn't reach {}: {e}", self.name))?;
-        let listed: Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
-        Ok(listed["data"]
-            .as_array()
+        let listed: Listed = response.body_mut().read_json().map_err(|e| e.to_string())?;
+        Ok(listed
+            .data
             .into_iter()
-            .flatten()
-            .filter_map(|m| m["id"].as_str())
-            .map(|id| Model { provider: self.name.clone(), id: id.to_string(), resolved: None, name: id.to_string(), about: format!("on {}", self.name) })
+            .map(|m| Model { provider: self.name.clone(), name: m.id.clone(), id: m.id, resolved: None, about: format!("on {}", self.name) })
             .collect())
     }
 
@@ -154,39 +304,38 @@ impl Provider for OpenAi {
         self.messages.clear();
     }
 
+    /// The conversation, as the server has it.
     fn save(&self) -> Value {
-        json!(self.messages)
+        serde_json::to_value(&self.messages).unwrap_or_default()
     }
 
     fn restore(&mut self, saved: &Value) {
-        self.messages = saved.as_array().cloned().unwrap_or_default();
+        self.messages = serde_json::from_value(saved.clone()).unwrap_or_default();
     }
 
     fn run(&mut self, model: &str, prompt: &str, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         // The system prompt leads, whatever's been said.
         match self.messages.first_mut() {
-            Some(first) if first["role"] == "system" => first["content"] = json!(turn.system),
-            _ => self.messages.insert(0, json!({ "role": "system", "content": turn.system })),
+            Some(Message::System { content }) => *content = turn.system.clone(),
+            _ => self.messages.insert(0, Message::System { content: turn.system.clone() }),
         }
-        self.messages.push(json!({ "role": "user", "content": prompt }));
+        self.messages.push(Message::User { content: Said::Text(prompt.to_string()) });
         let tools = turn.tools();
         loop {
             let (text, calls, stop) = match self.ask(model, &tools, cancel, emit) {
                 Ok(reply) => reply,
                 Err(e) => return emit(Event::Error(e)),
             };
-            if stop == "cancelled" {
+            if stop == Finish::Cancelled {
                 return;
             }
-            let wire: Vec<Value> =
-                calls.iter().map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } })).collect();
-            let mut said = json!({ "role": "assistant", "content": text });
-            if !wire.is_empty() {
-                said["tool_calls"] = json!(wire);
-            }
-            self.messages.push(said);
+            let tool_calls = calls
+                .iter()
+                .map(|c| ToolCall::Function { id: c.id.clone(), function: Function { name: c.name.clone(), arguments: c.arguments.clone() } })
+                .collect();
+            self.messages.push(Message::Assistant { content: text, tool_calls });
             if calls.is_empty() {
-                if stop == "length" {
+                if stop == Finish::Length {
                     emit(Event::Error("the reply hit the token limit".into()));
                 }
                 return;
@@ -194,16 +343,16 @@ impl Provider for OpenAi {
             // A tool's message is text only: images follow the results, as the user's.
             let mut images = vec![];
             for call in &calls {
-                let input = serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_| json!({}));
+                let input = serde_json::from_str::<Value>(&call.arguments).ok().filter(Value::is_object).unwrap_or_else(|| Value::Object(Default::default()));
                 let (output, picture, _) = call_tool(&call.id, &call.name, &input, turn, cancel, emit);
-                self.messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
+                self.messages.push(Message::Tool { tool_call_id: call.id.clone(), content: output.clone() });
                 if let Some(p) = picture {
-                    images.push(json!({ "type": "text", "text": output }));
-                    images.push(json!({ "type": "image_url", "image_url": { "url": format!("data:{};base64,{}", p.mime, p.data) } }));
+                    images.push(Part::Text { text: output });
+                    images.push(Part::ImageUrl { image_url: Url { url: format!("data:{};base64,{}", p.mime, p.data) } });
                 }
             }
             if !images.is_empty() {
-                self.messages.push(json!({ "role": "user", "content": images }));
+                self.messages.push(Message::User { content: Said::Parts(images) });
             }
             if cancel.load(Ordering::SeqCst) {
                 return;
