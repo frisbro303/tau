@@ -4,65 +4,80 @@
 
 #let app = rgb("#dbe9f9")
 #let host = rgb("#f6ecd9")
-#let plug = rgb("#e6f4e1")
+#let wasm = rgb("#e6f4e1")
 #let proto = rgb("#eee6f6")
 #let muted(body) = text(fill: luma(90), size: 9pt, body)
 #let crate(name) = text(font: "DejaVu Sans Mono", size: 8.5pt, weight: "bold", name)
-#let box(title, about, ..crates) = {
-  set par(leading: 0.5em)
+#let named(title, about) = {
+  set par(leading: 0.45em)
   strong(title)
-  v(-4pt)
+  linebreak()
   muted(about)
-  if crates.pos().len() > 0 {
-    v(-2pt)
-    line(length: 80%, stroke: 0.4pt + luma(170))
-    v(-6pt)
-    crates.pos().map(crate).join(linebreak())
-  }
 }
-#let header(name, about) = align(center, crate(name) + linebreak() + muted(about))
-#let group(color, ..parts) = node(enclose: parts.pos(), stroke: color.darken(30%) + 1pt, fill: color.lighten(70%), inset: 12pt, corner-radius: 10pt, layer: -1)
-#let w = 165pt
+#let w = 104pt
+#let over(at, body) = node(at, place(center + horizon, box(width: 900pt, align(center, body))), stroke: none, width: 0.1pt, height: 0.1pt, inset: 0pt)
+#let tall(at, h) = node(at, [], stroke: none, width: 1pt, height: h)
 
 #align(center, text(weight: "bold")[tau, across the crates])
 #v(8pt)
 #diagram(
   node-stroke: 0.8pt,
   node-corner-radius: 6pt,
-  spacing: (60pt, 42pt),
+  spacing: (16pt, 30pt),
+  cell-size: (112pt, 10pt),
 
-  node((0, -0.75), header("crates/app", [the window, drawn with gpui; \ the tunnel to a model machine]), stroke: none, name: <app-name>),
-  node((1, -0.75), header("crates/host", [no UI: the instances \ and the commands]), stroke: none, name: <host-name>),
-  node((2, -0.75), header("plugins/core/*", [wasm32, written the Elm way \ with crates/sdk]), stroke: none, name: <wasm-name>),
+  // The app.
+  tall((0, -0.4), 46pt),
+  node(enclose: ((0, -0.4), (5, -0.4)), [], fill: app, stroke: app.darken(30%) + 1pt, corner-radius: 10pt, inset: 8pt, name: <app>),
+  over((2.55, -0.4), [#crate("crates/app") \ #muted[the window (gpui): each session drawn, input, the question strip; \ Typst (#crate("crates/typeset")), language servers (#crate("crates/services"))]]),
 
-  node((0, 0), box([screen], [each instance drawn; \ what's typed and pressed], "crates/typeset", "crates/services", "crates/agent"),
-    fill: app, width: w, name: <screen>),
+  // The tree of instances.
+  node((2.5, 1.3), named([manager], [the root; owns the window]), fill: host, width: 120pt, name: <manager>),
+  node((1, 2.3), named([chat], [a session]), fill: wasm, width: w, name: <chat>),
+  node((2, 2.3), named([editor], [a session]), fill: wasm, width: w, name: <editor>),
+  node((3, 2.3), named([reader], [a session]), fill: wasm, width: w, name: <reader>),
+  node((4, 2.3), named([cards], [a session]), fill: wasm, width: w, name: <cards>),
+  edge(<manager>, <chat>, "-"),
+  edge(<manager>, <editor>, "-"),
+  edge(<manager>, <reader>, "-"),
+  edge(<manager>, <cards>, "-"),
+  node((5, 1.3), align(left, [*tree* \ #muted[every instance on a thread \ of its own, made to match \ its View; sessions saved; \ the questions asked]]), stroke: none, name: <tree-note>),
+  node(enclose: (<manager>, <chat>, <cards>, <tree-note>), stroke: host.darken(30%) + 0.8pt, fill: host.lighten(40%), corner-radius: 8pt, inset: 10pt, layer: -1, name: <tree>),
 
-  node((1, 0), box([tree], [every instance, on a thread of its own, \ made to match its View; \ sessions saved; the questions asked]),
-    fill: host, width: w, name: <tree>),
-  node((1, 1), box([router], [the commands registered: tau's own, \ and those plugins' manifests provide; \ each sent on, if the caller may use it]),
-    fill: host, width: w, name: <router>),
-  node((1, 2), box([tau's own plugins], [in Rust, built in: agent; \ files, shell, web, typst], "crates/agent", "crates/natives", "crates/typeset"),
-    fill: host, width: w, name: <natives>),
+  edge((2, -0.4), (2, 1.3), snap-to: (<app>, <tree>), "-|>", label: muted[input, answers], label-side: right),
+  edge((3, 1.3), (3, -0.4), snap-to: (<tree>, <app>), "-|>", label: muted[views, questions, \ fields, scrolling], label-side: right),
 
-  node((2, 0), box([a session], [Chat, say: its model, \ update and view]),
-    fill: plug, width: w, name: <session>),
-  node((2, 1), box([a command's code], [another plugin's (`cards.add`), \ run by the router: a fresh instance, \ out of the tree, let go once done]),
-    fill: plug, width: w, name: <provider>),
+  // The router.
+  tall((0, 3.5), 40pt),
+  node(enclose: ((0, 3.5), (5, 3.5)), [], fill: host, stroke: 0.8pt, corner-radius: 6pt, inset: 6pt, name: <router>),
+  over((2.55, 3.5), [*router* \ #muted[the commands registered, tau's own and those plugins' manifests provide; \ a use goes through only if the caller's manifest lists it]]),
+  edge((1, 2.3), (1, 3.5), snap-to: (<chat>, <router>), "<|-|>", label: muted[Use, Reply], label-side: left, label-pos: 0.6),
+  edge((2, 2.3), (2, 3.5), snap-to: (<editor>, <router>), "<|-|>"),
+  edge((3, 2.3), (3, 3.5), snap-to: (<reader>, <router>), "<|-|>"),
+  edge((4, 2.3), (4, 3.5), snap-to: (<cards>, <router>), "<|-|>"),
 
-  group(app, <app-name>, <screen>),
-  group(host, <host-name>, <tree>, <router>, <natives>),
-  group(plug, <wasm-name>, <session>, <provider>),
+  // What provides the commands.
+  node((0, 4.7), named([files], [read, write, edit, list]), fill: host, width: w, name: <files>),
+  node((1, 4.7), named([shell], [bash, jobs, complete]), fill: host, width: w, name: <shell>),
+  node((2, 4.7), named([web], [fetch]), fill: host, width: w, name: <web>),
+  node((3, 4.7), named([typst], [check, complete]), fill: host, width: w, name: <typst>),
+  node((4, 4.7), named([agent], [model turns: \ run, steer, … \ #crate("crates/agent")]), fill: host, width: w, name: <agent>),
+  node((5, 4.7), named([plugins' own], [`cards.add`, `editor.open`, \ `reader.open`: each use \ a fresh instance]), fill: wasm, width: 112pt, name: <provided>),
+  for (x, at) in ((0, <files>), (1, <shell>), (2, <web>), (3, <typst>), (4, <agent>), (5, <provided>)) {
+    edge((x, 3.5), (x, 4.7), snap-to: (<router>, at), "<|-|>")
+  },
 
-  edge(<screen>, <tree>, "-|>", shift: 7pt, label: muted[keys, presses, \ answers], label-side: left),
-  edge(<tree>, <screen>, "-|>", shift: 7pt, label: muted[views, questions; \ fields, scrolling], label-side: left),
-  edge(<tree>, <session>, "-|>", shift: 7pt, label: muted[Msg], label-side: left),
-  edge(<session>, <tree>, "-|>", shift: 7pt, label: muted[View + Cmds], label-side: left),
-  edge(<tree>, <router>, "-|>", shift: 7pt, label: muted[Use], label-side: left),
-  edge(<router>, <tree>, "-|>", shift: 7pt, label: muted[Reply], label-side: left),
-  edge(<router>, <natives>, "<|-|>", label: muted[called, on a thread], label-side: left),
-  edge(<router>, <provider>, "<|-|>", label: muted[Used, Reply], label-side: right),
+  node(enclose: (<files>, <typst>, <natives-name>), [], stroke: (paint: host.darken(30%), dash: "dashed", thickness: 0.8pt), corner-radius: 8pt, inset: 8pt, layer: -1, name: <natives>),
+  node((1.5, 5.4), crate("crates/natives"), stroke: none, name: <natives-name>),
 
-  node((1, 3), [#crate("crates/protocol") #h(8pt) #muted[the types all share: Msg, View, Cmd, Node, Manifest, Command]],
-    fill: proto, stroke: proto.darken(35%) + 1pt, width: 560pt, height: 28pt, corner-radius: 10pt),
+  node((4, 6.4), named([models], [Claude, OpenAI-compatible, \ or on another machine]), fill: luma(245), width: 150pt, name: <models>),
+  edge(<agent>, <models>, "<|-|>", label: muted[turns; its tools \ are commands], label-side: left),
+
+  // Which runs where.
+  node(enclose: (<manager>, <tree-note>, <router>, <files>, <provided>, <models>, <host-name>), stroke: host.darken(30%) + 1pt, fill: host.lighten(75%), corner-radius: 10pt, inset: 14pt, layer: -2),
+  node((0, 1.0), align(left, crate("crates/host") + muted[ #h(4pt) no UI]), stroke: none, name: <host-name>),
+
+  tall((0, 7.6), 16pt),
+  node(enclose: ((0, 7.6), (5, 7.6)), [], fill: proto, stroke: proto.darken(35%) + 1pt, corner-radius: 10pt, inset: 8pt),
+  over((2.55, 7.6), [#crate("crates/protocol") #h(8pt) #muted[the types all share: Msg, View, Cmd, Node, Manifest, Command] #h(16pt) #box(fill: wasm, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[wasm32, written with #crate("crates/sdk")] #h(8pt) #box(fill: host, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[Rust, built into tau]]),
 )
