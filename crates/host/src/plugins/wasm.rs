@@ -19,7 +19,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 const MEMORY: usize = 1 << 30;
 
 /// How often a running plugin's checked on: how soon it's stopped.
-pub(super) const TICK: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(50);
 
 const ANSWER: Duration = Duration::from_secs(10);
 

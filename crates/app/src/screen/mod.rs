@@ -24,7 +24,7 @@ use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Window, actions, div, prelude::*,
 };
-use tau_host::tree::{Id, Out, Tree};
+use tau_host::tree::{Id, Tree};
 use tau_protocol::{BlockId, Color, Key, Msg, Node, Scroll, div as boxed, text};
 
 mod blocks;
@@ -34,7 +34,7 @@ use outs::Changed;
 #[cfg(test)]
 mod tests;
 
-use fields::*;
+use fields::Field;
 
 use crate::nodes::{Host, Place, draw};
 use crate::theme::{Theme, theme};
@@ -395,7 +395,7 @@ impl Tau {
 
     /// A key the manager declared; with nothing held to let go of (from the menu, say, or not
     /// ⌃Tab), let go of at once.
-    pub(crate) fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.tree.root();
         self.key(root, Key::Shortcut(keys), window, cx);
         let held = window.modifiers();

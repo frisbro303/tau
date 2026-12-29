@@ -32,7 +32,8 @@ fn home() -> PathBuf {
 
 impl App for Shell {
     fn manifest() -> Manifest {
-        let provides = vec![Command { changes: true, ..command::<shell::Bash>() }, command::<shell::Jobs>(), Command { hidden: true, ..command::<shell::Complete>() }];
+        let provides =
+            vec![Command { changes: true, ..command::<shell::Bash>() }, command::<shell::Jobs>(), Command { hidden: true, ..command::<shell::Complete>() }];
         Manifest { about: "run any command: which can do anything you can".into(), provides, ..tau_sdk::manifest("shell") }
     }
 

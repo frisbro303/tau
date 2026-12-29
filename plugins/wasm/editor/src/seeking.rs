@@ -1,7 +1,9 @@
 //! ⌘F finds and steps through what's found, ⌘⌥F replaces it, one at a time or all; ⌘L goes
 //! to a line.
 
-use super::*;
+use tau_protocol::Cmd;
+
+use crate::{Editor, find};
 
 impl Editor {
     pub(crate) fn found(&self) -> Vec<std::ops::Range<usize>> {
@@ -52,7 +54,7 @@ impl Editor {
         self.go_to(current, &found, out);
     }
 
-    pub(crate) fn go_to(&mut self, current: Option<usize>, found: &[std::ops::Range<usize>], out: &mut Vec<Cmd>) {
+    fn go_to(&mut self, current: Option<usize>, found: &[std::ops::Range<usize>], out: &mut Vec<Cmd>) {
         if let Some(seek) = &mut self.seek {
             seek.current = current;
         }

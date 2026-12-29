@@ -1,8 +1,11 @@
 //! The instances an instance owns, as its plugin declares them; closing them, and being closed.
 
-use tau_protocol::{Listed, Offered};
+use std::time::SystemTime;
 
-use super::*;
+use tau_protocol::{Child as Declared, Doing, Listed, Msg, Offered, Open, Target};
+
+use super::running::Input;
+use super::{Child, Id, Opening, Out, Tree, ago};
 
 impl Tree {
     /// Those it owns, as its plugin declares them: started, given what's said (what it has of
@@ -124,7 +127,7 @@ impl Tree {
         }
     }
 
-    pub(super) fn snapshot(&self) -> Vec<Open> {
+    fn snapshot(&self) -> Vec<Open> {
         let Some(root) = self.instances.get(&self.root) else { return vec![] };
         let snapshot = |(name, child): (&String, &Child)| {
             let instance = self.instances.get(&child.id)?;

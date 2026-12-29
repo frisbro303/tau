@@ -12,8 +12,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock, mpsc};
 
 use serde_json::{Value, json};
-use tau_protocol::calls::agent;
 use tau_protocol::calls::Call;
+use tau_protocol::calls::agent;
 use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Heard, Manifest, Msg, Skill, View};
 use tau_sdk::tasks::{self, Sender, Task};
 use tau_sdk::{command, done};
@@ -96,7 +96,8 @@ impl tau_sdk::App for App {
             }
             Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller),
             Msg::Stopped(call) => {
-                let run = self.callers.iter().find_map(|(&caller, theirs)| theirs.runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent)));
+                let run =
+                    self.callers.iter().find_map(|(&caller, theirs)| theirs.runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent)));
                 if let Some((caller, agent)) = run {
                     self.cancel(caller, Some(agent));
                 }
@@ -480,7 +481,8 @@ mod tests {
         };
         let asked = |app: &mut Runtime<App>| -> u64 {
             let woken = sent.recv_timeout(std::time::Duration::from_secs(5)).expect("woken");
-            let cmds: Vec<Cmd> = woken.into_iter().flat_map(|cmd| if let Cmd::Wake { tag, .. } = cmd { app.update(Msg::Woke(tag), 0).cmds } else { vec![] }).collect();
+            let cmds: Vec<Cmd> =
+                woken.into_iter().flat_map(|cmd| if let Cmd::Wake { tag, .. } = cmd { app.update(Msg::Woke(tag), 0).cmds } else { vec![] }).collect();
             cmds.iter().find_map(|cmd| if let Cmd::UseWithin { within: 5, call, .. } = cmd { Some(*call) } else { None }).expect("used within its turn")
         };
         let read = using("files.read");

@@ -1,6 +1,15 @@
 //! An instance's blocks: drawn as many as are in view, scrolled.
 
-use super::*;
+use std::time::{Duration, Instant};
+
+use gpui::{AnyElement, Context, ScrollHandle, Window, div, prelude::*};
+use tau_host::tree::{Id, Tree};
+use tau_protocol::{Msg, Node};
+
+use super::{Screen, Tau};
+use crate::nodes::{Place, draw};
+use crate::theme::{Theme, theme};
+use crate::zoom::px;
 
 impl Tau {
     /// Its blocks, scrolled: as many as are in view, typeset; the others as tall as they were.

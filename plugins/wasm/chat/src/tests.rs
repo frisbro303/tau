@@ -1,7 +1,8 @@
 use serde_json::json;
-use tau_protocol::{Part, Plugin, Step};
+use tau_protocol::{Heard, Part, Plugin, Step};
 use tau_sdk::Runtime;
 
+use super::shell::{common_prefix, shown_name};
 use super::turns::agent_cmd;
 use super::view::ASKING_PLACEHOLDER;
 use super::*;

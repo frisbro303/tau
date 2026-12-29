@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use gpui::Entity;
-use tau_host::tree::Opening;
+use tau_host::tree::{Opening, Out};
 use tau_protocol::{Child as Declared, Cmd, Flags, Plugin, Step, View as Shape, div};
 
+use super::fields::View;
 use super::*;
 
 #[test]

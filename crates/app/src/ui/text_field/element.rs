@@ -38,17 +38,17 @@ impl Lines {
         self.line_height * self.rows() as f32
     }
 
-    pub(super) fn ascent_descent(&self) -> Pixels {
+    fn ascent_descent(&self) -> Pixels {
         self.lines.first().map_or(px(0.), |(_, line, _)| line.unwrapped_layout.ascent + line.unwrapped_layout.descent)
     }
 
     /// The line `at` is in.
-    pub(super) fn holding(&self, at: usize) -> Option<&(usize, std::rc::Rc<WrappedLine>, Pixels)> {
+    fn holding(&self, at: usize) -> Option<&(usize, std::rc::Rc<WrappedLine>, Pixels)> {
         self.lines.iter().rev().find(|(start, _, _)| *start <= at)
     }
 
     /// The line drawn at height `y`, the first or last past them.
-    pub(super) fn at_height(&self, y: Pixels) -> Option<&(usize, std::rc::Rc<WrappedLine>, Pixels)> {
+    fn at_height(&self, y: Pixels) -> Option<&(usize, std::rc::Rc<WrappedLine>, Pixels)> {
         self.lines.iter().rev().find(|(_, _, top)| *top <= y).or(self.lines.first())
     }
 

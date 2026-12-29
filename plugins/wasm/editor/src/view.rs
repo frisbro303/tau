@@ -1,9 +1,13 @@
 //! How the editor looks: its tabs, the buffer shown, the find bar, and a Typst file typeset beside it.
 
-use super::*;
+use tau_protocol::{Color, Length, Mark, Node, Overflow, div, size, text};
+
+use crate::buffer::Buffer;
+use crate::complete::Completing;
+use crate::{Editor, KEYS, find};
 
 impl Editor {
-    pub(crate) fn tabs(&self) -> Option<Node> {
+    fn tabs(&self) -> Option<Node> {
         if self.buffers.len() < 2 {
             return None;
         }

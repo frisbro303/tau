@@ -1,7 +1,7 @@
 pub mod calls;
 mod cmd;
-mod error;
 mod draw;
+mod error;
 mod manager;
 mod msg;
 mod plugin;
@@ -11,8 +11,8 @@ mod view;
 
 pub use calls::Call;
 pub use cmd::*;
-pub use error::{Error, ErrorKind};
 pub use draw::*;
+pub use error::{Error, ErrorKind};
 pub use manager::*;
 pub use msg::*;
 pub use plugin::*;

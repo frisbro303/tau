@@ -18,15 +18,12 @@ mod view;
 mod writing;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::{self, Call, ghost as ghostly, lsp};
-use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Peek, Skill, To, View, When, div, text};
+use tau_protocol::calls::{self, Call};
+use tau_protocol::{Cmd, Entry, Flags, Key, Manifest, Mark, Message, Msg, Peek, Skill, To, View, When};
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Task, call, sleep, then};
+use tau_sdk::tasks::Task;
 
 use buffer::Buffer;
-#[cfg(test)]
-use buffer::{SAVE_AFTER, merged};
 use complete::Completing;
 
 const KEYS: [&str; 9] = ["cmd-s", "cmd-f", "cmd-alt-f", "cmd-l", "cmd-shift-]", "cmd-shift-[", "cmd-shift-w", "cmd-shift-v", "cmd-click"];

@@ -1,9 +1,10 @@
 //! The fields an instance's plugin lays out: lines to type in, and editors.
 
-use gpui::{Entity, Subscription};
-use tau_protocol::When;
+use gpui::{AnyElement, App, Context, Entity, Focusable, Subscription, Window, div, prelude::*};
+use tau_host::tree::Id;
+use tau_protocol::{Key, Msg, Node, When};
 
-use super::*;
+use super::Tau;
 use crate::ui::editor::{Editor, EditorEvent};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 
@@ -185,7 +186,7 @@ pub(super) enum View {
 
 /// What a layout wants of a field: a line, with its placeholder, or an editor, looking as it says.
 #[derive(Clone, PartialEq)]
-pub(super) enum Wanted {
+enum Wanted {
     Line(String),
     Text(tau_protocol::Editor),
 }
@@ -244,7 +245,7 @@ impl View {
 }
 
 /// The fields in `node`, in order: their ids and what they're to be.
-pub(super) fn fields_in(node: &Node, out: &mut Vec<(String, Wanted)>) {
+fn fields_in(node: &Node, out: &mut Vec<(String, Wanted)>) {
     match node {
         Node::Field { id, placeholder } => out.push((id.clone(), Wanted::Line(placeholder.clone()))),
         Node::Editor(look) => out.push((look.id.clone(), Wanted::Text(look.clone()))),

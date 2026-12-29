@@ -2,7 +2,12 @@
 //! could be typed, offered under the word (`lsp.complete`); where something's made (`lsp.definition`,
 //! ⌘-click); and what a word is (`lsp.hover`), as the mouse rests on it.
 
-use super::*;
+use tau_protocol::calls::{ghost as ghostly, lsp};
+use tau_protocol::{Cmd, Error};
+use tau_sdk::tasks::{self, call, sleep, then};
+
+use crate::complete::{self, Completing};
+use crate::{Editor, buffer, ghost};
 
 impl Editor {
     /// What's likely typed next in buffer `key`, asked for once typing pauses.
@@ -15,7 +20,7 @@ impl Editor {
 
     /// Typing paused in buffer `key`: what's likely typed next asked for, if it's still the one
     /// shown, nothing's selected, and there's room for more on the line.
-    pub(crate) fn ghost_now(&mut self, key: u64) {
+    fn ghost_now(&mut self, key: u64) {
         let Some(buffer) = self.buffers.get(self.current).filter(|buffer| buffer.key == key) else { return };
         let (at, to) = buffer.selected;
         if self.ghost.off || at != to || !ghost::room_after(&buffer.text, at) {
@@ -26,7 +31,7 @@ impl Editor {
         self.ghost.asking = Some(tasks::spawn(call(asked), said));
     }
 
-    pub(crate) fn ghost_said(&mut self, key: u64, at: usize, said: Result<String, tau_protocol::Error>) {
+    fn ghost_said(&mut self, key: u64, at: usize, said: Result<String, Error>) {
         self.ghost.asking = None;
         let still = self.buffers.get(self.current).is_some_and(|buffer| buffer.key == key && buffer.selected == (at, at));
         match said {
@@ -68,13 +73,13 @@ impl Editor {
         };
         self.asking = Some(tasks::spawn(
             work,
-            then(move |editor: &mut Editor, said: Result<Vec<complete::Item>, tau_protocol::Error>, _: &mut Vec<Cmd>| editor.choices(key, start, said)),
+            then(move |editor: &mut Editor, said: Result<Vec<complete::Item>, Error>, _: &mut Vec<Cmd>| editor.choices(key, start, said)),
         ));
     }
 
     /// What could be typed at the word starting at `start` in buffer `key`, said: shown, narrowed
     /// to what's typed of it, if the cursor's still in it.
-    pub(crate) fn choices(&mut self, key: u64, start: usize, said: Result<Vec<complete::Item>, tau_protocol::Error>) {
+    pub(crate) fn choices(&mut self, key: u64, start: usize, said: Result<Vec<complete::Item>, Error>) {
         self.asking = None;
         let Some(buffer) = self.buffers.get(self.current).filter(|buffer| buffer.key == key) else { return };
         let (here, to) = buffer.selected;
@@ -115,7 +120,7 @@ impl Editor {
             return;
         }
         let asked = lsp::Definition { path: buffer.path.clone(), text: buffer.text.clone(), at: buffer.selected.1 };
-        let found = |editor: &mut Editor, said: Result<Option<lsp::Place>, tau_protocol::Error>, out: &mut Vec<Cmd>| {
+        let found = |editor: &mut Editor, said: Result<Option<lsp::Place>, Error>, out: &mut Vec<Cmd>| {
             if let Ok(Some(place)) = said {
                 editor.open(place.path, Some((place.line, place.character)), out);
             }
@@ -129,7 +134,7 @@ impl Editor {
         let (line, column) = buffer::place(&buffer.text, at);
         let hover = lsp::Hover { path: buffer.path.clone(), line: line + 1, column, word };
         let said =
-            move |_: &mut Editor, said: Result<Option<lsp::Hovered>, tau_protocol::Error>| vec![Cmd::Peek { asked, typst: said.ok().flatten().map(|said| said.typst) }];
+            move |_: &mut Editor, said: Result<Option<lsp::Hovered>, Error>| vec![Cmd::Peek { asked, typst: said.ok().flatten().map(|said| said.typst) }];
         tasks::spawn(call(hover), said).detach();
     }
 

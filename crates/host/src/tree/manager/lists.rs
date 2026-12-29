@@ -6,7 +6,7 @@ use super::{Manager, Own, keys_of, pretty, reload_plugins};
 pub(super) const ROWS: usize = 12;
 
 /// How many sessions the finder lists.
-pub(super) const FOUND: usize = 10;
+const FOUND: usize = 10;
 
 /// What a row of a list is for: a session to go to or start, or one of tau's own commands.
 #[derive(Clone, Debug, PartialEq)]

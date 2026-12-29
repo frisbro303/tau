@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tau_protocol::{BlockId, Child as Declared, Cmd, Doing, Msg, Node, Open, Plugin, Presence, Target};
+use tau_protocol::{BlockId, Child as Declared, Cmd, Doing, Msg, Node, Open, Plugin, Presence};
 
 use crate::commands::Uses;
 use crate::plugins::Available;

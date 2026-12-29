@@ -8,9 +8,10 @@
 //! what's to be saved with their sessions (`Keep`, given back as `Kept` when they're resumed),
 //! and, if it's built into tau, tell them what it likes (`Tell`): how an agent's news comes.
 
-use tau_protocol::{Doing, Error, ErrorKind, Part};
+use serde_json::Value;
+use tau_protocol::{Doing, Error, ErrorKind, Msg, Part, Plugin};
 
-use super::*;
+use super::{Id, Opening, Tree};
 
 /// A command in use.
 #[derive(Clone)]

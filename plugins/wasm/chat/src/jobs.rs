@@ -1,11 +1,16 @@
 //! Background jobs: watched as they change (`shell.jobs`), each told the model when it ends, and
 //! listed in a panel, its output shown, to kill.
 
-use super::*;
+use serde_json::Value;
+use tau_protocol::{Cmd, JobShown, calls};
+use tau_sdk::tasks::{self, Stream, Task, then};
+
+use crate::items::Item;
+use crate::{Chat, JOBS, JOBS_EVERY, text};
 
 impl Chat {
     /// Its jobs, as they are now.
-    pub(crate) fn jobs_changed(&mut self, data: Value, out: &mut Vec<Cmd>) {
+    fn jobs_changed(&mut self, data: Value, out: &mut Vec<Cmd>) {
         {
             let jobs: Vec<JobShown> = serde_json::from_value(data).unwrap_or_default();
             self.jobs = jobs.iter().filter(|job| job.ended.is_none()).count();
@@ -83,7 +88,7 @@ impl Chat {
         self.using(calls::shell::Jobs { action: calls::shell::Action::Output, id: Some(id) }, said).detach();
     }
 
-    pub(crate) fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {
+    fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {
         let command = command.lines().next().unwrap_or_default();
         self.push(Item::Note(format!("Background job {id} finished ({ended}): {command}")));
         // Idle, the model hears of it now; working, at its next step.

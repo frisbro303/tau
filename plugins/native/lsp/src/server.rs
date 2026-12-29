@@ -95,7 +95,7 @@ impl Server {
         write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|()| stdin.flush()).map_err(|e| format!("the language server is gone: {e}"))
     }
 
-    pub(crate) fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+    fn notify(&self, method: &str, params: Value) -> Result<(), String> {
         self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
     }
 
@@ -103,7 +103,7 @@ impl Server {
         self.ask_within(method, params, ASKING)
     }
 
-    pub(crate) fn ask_within(&self, method: &str, params: Value, within: Duration) -> Result<Value, String> {
+    fn ask_within(&self, method: &str, params: Value, within: Duration) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (send, answer) = channel();
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(id, send);
@@ -172,7 +172,7 @@ impl Server {
         }
     }
 
-    pub(crate) fn listen(&self, stdout: impl Read) {
+    fn listen(&self, stdout: impl Read) {
         let mut reader = BufReader::new(stdout);
         let mut working: HashSet<String> = HashSet::new();
         while let Some(message) = read_message(&mut reader) {
@@ -221,7 +221,7 @@ impl Server {
     }
 }
 
-pub(crate) fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+fn read_message(reader: &mut impl BufRead) -> Option<Value> {
     let mut length = None;
     loop {
         let mut header = String::new();

@@ -7,7 +7,7 @@ pub(crate) struct Language {
     pub(crate) roots: &'static [&'static str],
 }
 
-pub(crate) const LANGUAGES: &[Language] = &[
+const LANGUAGES: &[Language] = &[
     Language { id: "rust", extensions: &["rs"], servers: &[&["rust-analyzer"]], roots: &["Cargo.toml"] },
     Language {
         id: "cpp",

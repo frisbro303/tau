@@ -1,6 +1,7 @@
 use tau_protocol::{Color, Div, Node, div, size, text};
 
-use super::{Chat, MOST_LISTED, Mode, PROMPT, shown_name, source};
+use crate::shell::shown_name;
+use crate::{Chat, MOST_LISTED, Mode, PROMPT, source};
 
 const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, ⇧Enter new line, !command to run it yourself, ⌘⇧P for commands)";
 
@@ -31,7 +32,7 @@ impl Chat {
         div().grow().child(Node::Blocks { empty: Some(Box::new(empty)) }).child(footer).into()
     }
 
-    pub(super) fn jobs_panel(&self) -> Option<Div> {
+    fn jobs_panel(&self) -> Option<Div> {
         let list = self.job_list.as_ref()?;
         let button = |label: &str, press: String, color: Color| div().child(text(label)).press(press).pad(8, 0).round(3).color(color).hover(Color::User);
         let running = list.iter().filter(|job| job.ended.is_none()).count();
@@ -75,7 +76,7 @@ impl Chat {
         Some(div().gap(8).size(size::SMALL).child(head).children(empty).children(rows))
     }
 
-    pub(super) fn completion_list(&self) -> Option<Div> {
+    fn completion_list(&self) -> Option<Div> {
         let completions = self.completions.as_ref()?;
         let start = completions.picked.map_or(0, |ix| ix / MOST_LISTED * MOST_LISTED);
         let shown: Vec<&str> = completions.options.iter().skip(start).take(MOST_LISTED).map(|option| shown_name(option)).collect();

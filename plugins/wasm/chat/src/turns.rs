@@ -1,7 +1,10 @@
 //! Turns of its agent: what's sent, what it says as it works, the calls it asks about, and
 //! what's waiting for it, steering or following up.
 
-use super::*;
+use tau_protocol::{Cmd, Heard, MAIN, Model, Scroll, When};
+
+use crate::items::{Item, Tool};
+use crate::{AfterTurn, Asking, Chat, Command, Mode, SHELL, view};
 
 impl Chat {
     pub(crate) fn agent(&mut self, command: Command, out: &mut Vec<Cmd>) {
@@ -94,7 +97,7 @@ impl Chat {
         (self.models, self.model) = (models, current);
     }
 
-    pub(crate) fn steered(&mut self, said: Vec<String>) {
+    fn steered(&mut self, said: Vec<String>) {
         for text in said {
             if let Some(ix) = self.queued.iter().position(|q| *q == text) {
                 self.queued.remove(ix);
@@ -136,7 +139,7 @@ impl Chat {
         }
     }
 
-    pub(crate) fn think(&mut self, more: String) {
+    fn think(&mut self, more: String) {
         if more.is_empty() {
             return;
         }
@@ -149,7 +152,7 @@ impl Chat {
         }
     }
 
-    pub(crate) fn change_tool(&mut self, id: &str, change: impl FnOnce(&mut Tool)) {
+    fn change_tool(&mut self, id: &str, change: impl FnOnce(&mut Tool)) {
         let found = self.items.iter().rposition(|item| matches!(item, Item::Tool(tool) if tool.id == id));
         if let Some(ix) = found
             && let Item::Tool(tool) = &mut self.items[ix]
@@ -217,7 +220,7 @@ impl Chat {
         self.agent(Command::Run(prompt), out);
     }
 
-    pub(crate) fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Cmd>) {
+    fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Cmd>) {
         let stopped = self.stopping.take();
         self.working = false;
         self.queued.clear();
@@ -285,13 +288,13 @@ pub(crate) fn agent_cmd(command: Command) -> Cmd {
     }
 }
 
-pub(crate) fn reading(tool: &str) -> bool {
+fn reading(tool: &str) -> bool {
     let tool = tool.rsplit("__").next().unwrap_or(tool);
     matches!(tool, "files_read" | "web_fetch" | "skill" | "shell_jobs")
 }
 
 /// A model of `family` ("opus"), on the provider of `current` if it has one; none if it's on one.
-pub(crate) fn of_family(models: &[Model], current: &str, family: &str) -> Option<String> {
+fn of_family(models: &[Model], current: &str, family: &str) -> Option<String> {
     let provider = current.split('/').next().unwrap_or_default();
     let of = |m: &&Model| m.id.to_lowercase().contains(family) || m.name.to_lowercase().contains(family);
     let model = models.iter().filter(of).find(|m| m.provider == provider).or_else(|| models.iter().find(of))?;

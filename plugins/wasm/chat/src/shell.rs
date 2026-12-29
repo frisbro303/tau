@@ -1,7 +1,11 @@
 //! Commands the user runs themselves (`!`), each shown as a call of its own, and the line they
 //! write finished with Tab.
 
-use super::*;
+use serde_json::Value;
+use tau_protocol::{Cmd, calls};
+
+use crate::items::{Item, Tool};
+use crate::{Chat, Completions, SHELL, text};
 
 impl Chat {
     /// A command the user runs themselves, shown as a call of its own.
@@ -28,7 +32,7 @@ impl Chat {
         self.shells.insert(id, task);
     }
 
-    pub(crate) fn calls_made(&self) -> usize {
+    fn calls_made(&self) -> usize {
         self.items.iter().filter(|item| matches!(item, Item::Tool(tool) if tool.id.starts_with(SHELL))).count() + 1
     }
 

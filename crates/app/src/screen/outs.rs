@@ -2,9 +2,14 @@
 //! what's been typed since they were told), scrolling, the clipboard, Typst's checks; fields laid
 //! out, the shown session shown, the keys bound, tau relaunched.
 
-use tau_protocol::{Cmd, Mark};
+use std::time::{Duration, Instant};
 
-use super::*;
+use gpui::{Context, Window};
+use tau_host::tree::{Id, Out};
+use tau_protocol::{Cmd, Mark, Msg};
+
+use super::fields::{Field, View};
+use super::{Screen, Tau};
 
 impl Tau {
     /// What the tree has handed out, done, and what comes of that, till there's nothing.
@@ -145,7 +150,7 @@ impl Tau {
 }
 
 /// What its plugin asks of an editor, answering `since`: moved past what's been typed since.
-pub(super) fn rebased(screen: &Screen, cmd: Cmd, since: u64) -> Cmd {
+fn rebased(screen: &Screen, cmd: Cmd, since: u64) -> Cmd {
     let moved = |id: &str, at| moved(screen, id, at, since);
     match cmd {
         Cmd::Edit { id, from, to, text } => Cmd::Edit { from: moved(&id, from), to: moved(&id, to), id, text },

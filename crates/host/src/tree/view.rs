@@ -1,9 +1,11 @@
 //! Making the world match how its plugin says it is: its title, what it shows, the instances it
 //! owns.
 
-use tau_protocol::Shown;
+use std::collections::HashMap;
 
-use super::*;
+use tau_protocol::{BlockId, Node, Shown};
+
+use super::{Block, Id, Out, Tree};
 
 impl Tree {
     pub(super) fn apply(&mut self, at: Id, view: tau_protocol::View) {

@@ -84,7 +84,7 @@ impl Shaped {
     }
 
     /// What's shown nearest `at`.
-    pub(super) fn index_for(&self, at: Point<Pixels>) -> usize {
+    fn index_for(&self, at: Point<Pixels>) -> usize {
         let at = if at.y >= self.line_height { point((at.x - self.hang).max(px(0.)), at.y) } else { point(at.x.max(px(0.)), at.y) };
         self.line.closest_index_for_position(at, self.line_height).unwrap_or_else(|at| at)
     }
@@ -153,7 +153,7 @@ pub(super) struct Laid {
 }
 
 impl Laid {
-    pub(super) fn line_of(&self, at: usize) -> Option<&Shaped> {
+    fn line_of(&self, at: usize) -> Option<&Shaped> {
         let ix = self.lines.partition_point(|line| line.start <= at).saturating_sub(1);
         self.lines.get(ix)
     }
@@ -279,7 +279,7 @@ pub(super) fn plan(text: &str, marks: &[Mark], marked: Option<&Range<usize>>, ba
         .collect()
 }
 
-pub(super) fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base, theme: &Theme) -> Plan {
+fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], base: &Base, theme: &Theme) -> Plan {
     let mut special: Vec<&Mark> = marks.iter().copied().filter(|mark| !matches!(mark.look, Look::Style(_)) && start <= mark.from && mark.to <= end).collect();
     special.sort_by_key(|mark| (mark.from, mark.to));
     let styles: Vec<(usize, usize, &MarkStyle)> = marks
@@ -389,7 +389,7 @@ pub(super) fn shape(plans: &[Plan], width: Pixels, window: &Window) -> Vec<Shape
 }
 
 /// Where a line's words begin, as shown: past its indent and a list marker.
-pub(super) fn words_begin(shown: &str) -> usize {
+fn words_begin(shown: &str) -> usize {
     let indent = shown.len() - shown.trim_start().len();
     let rest = &shown[indent..];
     let numbered = rest.find(|c: char| !c.is_ascii_digit()).filter(|&at| at > 0 && rest[at..].starts_with(['.', ')'])).map(|at| at + 1);

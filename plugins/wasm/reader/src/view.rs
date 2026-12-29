@@ -1,7 +1,13 @@
 //! How the reader shows itself: its pages, one under another, with what's marked on them, the
 //! notes beside them, and the thread open, under its passage.
 
-use super::*;
+use tau_protocol::{Canvas, Color, Length, Node, Overflow, Paint, Position, Shape, Sides, Stroke, ViewBox, div, size, text};
+
+use crate::text::Page;
+use crate::{
+    ACCENT, ASK, BLUE, CARD_HEIGHT, CARDED, ENTRY, FLASHCARD, HIGHLIGHT, KEYS, MARKER, NOTE, PAGE, PAN, PROPOSED, Proposed, Reader, Said, block, deck,
+    overlaps, thread,
+};
 
 impl Reader {
     pub(crate) fn peek(&self, page: usize, quote: &str) -> Option<String> {
@@ -26,7 +32,7 @@ pub(crate) fn find(pages: &[Page], wanted: usize, quote: &str) -> Option<(usize,
     order.into_iter().find_map(|ix| pages[ix].find(quote).map(|range| (ix, range)))
 }
 
-pub(crate) fn side(body: &str) -> Node {
+fn side(body: &str) -> Node {
     Node::Typst {
         source: format!(
             "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
@@ -36,7 +42,7 @@ pub(crate) fn side(body: &str) -> Node {
     }
 }
 
-pub(crate) fn paint(rgb: u32, alpha: u8) -> Paint {
+fn paint(rgb: u32, alpha: u8) -> Paint {
     Paint::Rgba(rgb | alpha as u32)
 }
 
@@ -65,12 +71,12 @@ impl Reader {
         layout.child(pages).into()
     }
 
-    pub(crate) fn current(&self) -> Option<usize> {
+    fn current(&self) -> Option<usize> {
         let (block_at, at) = self.place?;
         self.outline.iter().rposition(|entry| (block(entry.page), entry.at) <= (block_at, at + 0.02))
     }
 
-    pub(crate) fn contents(&self) -> Node {
+    fn contents(&self) -> Node {
         let current = self.current();
         let entries = self.outline.iter().enumerate().map(|(i, entry)| {
             let here = current == Some(i);
@@ -172,7 +178,7 @@ impl Reader {
         shapes
     }
 
-    pub(crate) fn hint(&self, ix: usize) -> Option<Node> {
+    fn hint(&self, ix: usize) -> Option<Node> {
         let (_, from, to) = self.selection.filter(|(page, ..)| *page == ix)?;
         let page = &self.pages[ix];
         let b = page.boxes(from..to).last().cloned()?;
@@ -265,7 +271,7 @@ impl Reader {
         notes
     }
 
-    pub(crate) fn beneath(&self, ix: usize, glyphs: (usize, usize)) -> tau_protocol::Style {
+    fn beneath(&self, ix: usize, glyphs: (usize, usize)) -> tau_protocol::Style {
         let page = &self.pages[ix];
         let boxes = page.boxes(glyphs.0..glyphs.1);
         let (h, w) = (page.height.max(1.), page.width.max(1.));
@@ -321,7 +327,7 @@ impl Reader {
             .into()
     }
 
-    pub(crate) fn proposal(&self, k: usize, proposed: &Proposed) -> Node {
+    fn proposal(&self, k: usize, proposed: &Proposed) -> Node {
         let style = self.beneath(proposed.page, proposed.glyphs);
         let last = k + 1 == self.proposed.len();
         let many = proposed.cards.len() > 1;

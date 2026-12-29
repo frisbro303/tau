@@ -1,6 +1,9 @@
 //! Threads: a passage asked about, its model's answers, kept beside it.
 
-use super::*;
+use tau_protocol::{AgentId, Cmd, Heard, calls};
+
+use crate::thread::{self, Thread, Turn};
+use crate::{ASK, DOTS, DOTS_EVERY, Reader, Removed, block, overlaps};
 
 impl Reader {
     pub(crate) fn new_agent(&mut self) -> AgentId {
@@ -42,7 +45,7 @@ impl Reader {
         self.open = None;
     }
 
-    pub(crate) fn drop_empty(&mut self) {
+    fn drop_empty(&mut self) {
         let Some(k) = self.open else { return };
         if self.threads[k].turns.is_empty() && !self.working.contains(&self.threads[k].agent) {
             self.threads.remove(k);

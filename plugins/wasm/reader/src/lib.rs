@@ -15,18 +15,14 @@ mod thread;
 mod view;
 
 use serde_json::{Value, json};
-use tau_protocol::size;
-use tau_protocol::{
-    Agent, AgentId, BlockId, Canvas, Cmd, Color, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll,
-    Setup, Shape, Shown, Sides, Stroke, To, View, ViewBox, div, text,
-};
 use tau_protocol::calls::{self, Call};
+use tau_protocol::{Agent, AgentId, BlockId, Cmd, Flags, Key, Manifest, Message, Msg, Pointer, Scroll, Setup, Shown, To, View};
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task, files, then};
 
 use text::{Entry, Page};
-use thread::{Thread, Turn};
-use view::*;
+use thread::Thread;
+use view::find;
 
 const KEYS: &str = "reader";
 const PAN: &str = "pan";
@@ -297,7 +293,9 @@ impl Reader {
         let noted = then(|reader: &mut Reader, text, out: &mut Vec<Cmd>| reader.noted(text, out));
         let loaded = then(|reader: &mut Reader, bytes, out: &mut Vec<Cmd>| reader.loaded(bytes, out));
         let bytes = async move {
-            tasks::call(calls::files::Read { path, bytes: true, ..calls::files::Read::default() }).await.and_then(|said| said.as_str().map(str::to_string).ok_or("not text".into()))
+            tasks::call(calls::files::Read { path, bytes: true, ..calls::files::Read::default() })
+                .await
+                .and_then(|said| said.as_str().map(str::to_string).ok_or("not text".into()))
         };
         self.loading_tasks = vec![tasks::spawn(async move { files::read(&notes).await }, noted), tasks::spawn(bytes, loaded)];
         out.extend([Cmd::FocusField(KEYS.into()), Cmd::Save]);

@@ -32,25 +32,19 @@ mod turns;
 mod view;
 
 use std::cell::RefCell;
-
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
-
 use serde_json::Value;
-
-use tau_protocol::{
-    Agent, Cmd, Entry, Flags, Heard, JobShown, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To,
-    View, When,
-};
-
 use tau_protocol::calls::{self, Call};
+use tau_protocol::{
+    Agent, Cmd, Entry, Flags, JobShown, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To, View, When,
+};
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Stream, Task, then};
+use tau_sdk::tasks::{self, Task, then};
 
-use items::{Item, Tool};
-use jobs::*;
-use shell::*;
+use items::Item;
+use jobs::watch;
 
 /// The prompt's field.
 const JOBS: &str = "jobs";
@@ -213,7 +207,8 @@ impl App for Chat {
             chat.mode = Mode::Manual;
         }
         chat.props(&flags.props);
-        chat.watching = Some(watch(tasks::stream(calls::shell::Jobs::COMMAND, serde_json::json!(calls::shell::Jobs { action: calls::shell::Action::Watch, id: None }))));
+        chat.watching =
+            Some(watch(tasks::stream(calls::shell::Jobs::COMMAND, serde_json::json!(calls::shell::Jobs { action: calls::shell::Action::Watch, id: None }))));
         (chat, vec![])
     }
 

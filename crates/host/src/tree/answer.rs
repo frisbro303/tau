@@ -1,9 +1,10 @@
 //! What a plugin answered: the world made to match how it is, what it asked for done, and what
 //! comes of it told. What's the screen's is handed out.
 
-use tau_protocol::{Request, To};
+use tau_protocol::{Cmd, Msg, Request, To};
 
-use super::*;
+use super::running::Answer;
+use super::{Event, Id, Out, Question, Tree};
 
 impl Tree {
     pub(super) fn answered(&mut self, at: Id, answer: Answer) {

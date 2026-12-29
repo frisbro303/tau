@@ -34,7 +34,7 @@ fn stand_in(rounds: Vec<Vec<&'static str>>) -> (String, std::thread::JoinHandle<
 }
 
 /// The inbox and the jobs are the process's: tests that use them take turns.
-pub(crate) static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn tool_round() -> Vec<&'static str> {
     vec![

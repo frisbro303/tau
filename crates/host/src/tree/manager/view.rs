@@ -82,7 +82,7 @@ pub(super) fn waiting_said(waiting: &[String]) -> Option<String> {
 }
 
 /// `said` in at most `most` letters, cut at a word where it can be.
-pub(super) fn shortened(said: &str, most: usize) -> String {
+fn shortened(said: &str, most: usize) -> String {
     let said = said.trim();
     if said.chars().count() <= most {
         return said.to_string();

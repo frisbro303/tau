@@ -1,10 +1,13 @@
 //! Flashcards made of what's read: asked of a model, proposed beside their passage, and added
 //! to the deck (`cards.add`) as they're taken.
 
-use super::*;
+use tau_protocol::{AgentId, Cmd, calls};
+use tau_sdk::tasks::{self, files, then};
+
+use crate::{KEYS, MADE, MADE_FOR, Making, Note, Proposed, Reader, Said, deck, thread};
 
 impl Reader {
-    pub(crate) fn card_added(&mut self, said: Result<(), tau_protocol::Error>, out: &mut Vec<Cmd>) {
+    fn card_added(&mut self, said: Result<(), tau_protocol::Error>, out: &mut Vec<Cmd>) {
         if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
             if said.is_ok() && !self.carded.contains(&(page, glyphs)) {
                 self.carded.push((page, glyphs));
@@ -24,7 +27,9 @@ impl Reader {
 
     /// The deck read: what's in it known, so what's made isn't made again.
     pub(crate) fn read_deck(&mut self) {
-        let read = |reader: &mut Reader, text: Result<String, tau_protocol::Error>, _: &mut Vec<Cmd>| reader.deck = text.map(|text| deck::cards(&text)).unwrap_or_default();
+        let read = |reader: &mut Reader, text: Result<String, tau_protocol::Error>, _: &mut Vec<Cmd>| {
+            reader.deck = text.map(|text| deck::cards(&text)).unwrap_or_default()
+        };
         self.reading_deck = Some(tasks::spawn(files::read(deck::FILE), then(read)));
     }
 
