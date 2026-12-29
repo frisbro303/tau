@@ -7,14 +7,14 @@ use super::*;
 
 type Running = Runtime<Chat>;
 
-fn opened(saved: Option<String>, grants: Vec<Grant>) -> (Running, Step) {
+fn opened(saved: Option<String>) -> (Running, Step) {
     let mut chat = Running::default();
-    let step = chat.init(Flags { saved, grants, ..Flags::default() }, 0);
+    let step = chat.init(Flags { saved, ..Flags::default() }, 0);
     (chat, step)
 }
 
 fn fresh() -> Running {
-    opened(None, vec![Grant::Models, Grant::Tools]).0
+    opened(None).0
 }
 
 fn model(chat: &Running) -> &Chat {
@@ -22,7 +22,32 @@ fn model(chat: &Running) -> &Chat {
 }
 
 fn agent(command: Command) -> Cmd {
-    Cmd::Agent(MAIN, command)
+    agent_cmd(command)
+}
+
+/// Its use of `command` in `step`: the call, and the input.
+fn used<'a>(step: &'a Step, command: &str) -> Option<(u64, &'a Value)> {
+    step.cmds.iter().find_map(|c| match c {
+        Cmd::Use { call, command: used, input } if used == command => Some((*call, input)),
+        _ => None,
+    })
+}
+
+fn reply(chat: &mut Running, call: u64, said: Result<Value, String>) -> Step {
+    chat.update(Msg::Reply { call, part: Part::Done(said) }, 0)
+}
+
+/// Whether `step` tells its agent to allow `call`; or to refuse it, why.
+fn allowed(step: &Step, call: &str) -> bool {
+    step.cmds.contains(&agent(Command::Allow { call: call.into() }))
+}
+
+fn refused(step: &Step, call: &str) -> Option<String> {
+    used(step, "agent.refuse").filter(|(_, input)| input["call"] == call).map(|(_, input)| input["why"].as_str().unwrap_or_default().to_string())
+}
+
+fn told_agent(step: &Step) -> bool {
+    step.cmds.iter().any(|c| matches!(c, Cmd::Use { command, .. } if command.starts_with("agent.")))
 }
 
 fn send(chat: &mut Running, text: &str, when: When) -> Step {
@@ -34,7 +59,7 @@ fn hear(chat: &mut Running, heard: Heard, now: u64) -> Step {
 }
 
 fn started(step: &Step) -> Option<&str> {
-    step.cmds.iter().find_map(|c| if let Cmd::Agent(MAIN, Command::Run(prompt)) = c { Some(prompt.as_str()) } else { None })
+    used(step, "agent.run").and_then(|(_, input)| input["prompt"].as_str())
 }
 
 fn done(chat: &mut Running, left: &[&str]) -> Step {
@@ -43,6 +68,11 @@ fn done(chat: &mut Running, left: &[&str]) -> Step {
 
 fn view(step: &Step) -> &View {
     step.view.as_ref().unwrap()
+}
+
+/// Every block, as text.
+fn shown_all(step: &Step) -> String {
+    format!("{:?}", view(step).blocks)
 }
 
 /// The blocks told whole, as text.
@@ -62,7 +92,7 @@ fn what_is_typed_while_working_waits_its_turn() {
     send(&mut chat, "then that", When::Later);
     let ended = done(&mut chat, &["also this"]);
     assert_eq!(started(&ended), Some("also this"), "what wasn't handed over goes first");
-    assert!(ended.cmds.iter().position(|c| *c == Cmd::Save) < ended.cmds.iter().position(|c| matches!(c, Cmd::Agent(_, Command::Run(_)))));
+    assert!(ended.cmds.iter().position(|c| *c == Cmd::Save) < ended.cmds.iter().position(|c| matches!(c, Cmd::Use { command, .. } if command == "agent.run")));
     assert_eq!(started(&done(&mut chat, &[])), Some("then that"));
     assert_eq!(started(&done(&mut chat, &[])), None);
 }
@@ -85,7 +115,7 @@ fn sending_now_interrupts_before_it_steers() {
     let mut chat = fresh();
     send(&mut chat, "go", When::Next);
     let now = send(&mut chat, "instead", When::Now);
-    let told: Vec<&Cmd> = now.cmds.iter().filter(|c| matches!(c, Cmd::Agent(..))).collect();
+    let told: Vec<&Cmd> = now.cmds.iter().filter(|c| matches!(c, Cmd::Use { command, .. } if command.starts_with("agent."))).collect();
     assert_eq!(told, [&agent(Command::Cancel), &agent(Command::Steer("instead".into()))]);
     let ended = done(&mut chat, &["instead"]);
     assert!(shown(&ended).contains("Interrupted."));
@@ -94,7 +124,7 @@ fn sending_now_interrupts_before_it_steers() {
 
 #[test]
 fn commands_are_in_its_presence_and_what_is_typed_is_a_prompt() {
-    let (mut chat, first) = opened(None, vec![Grant::Models, Grant::Tools]);
+    let (mut chat, first) = opened(None);
     assert!(view(&first).presence.as_ref().unwrap().actions.iter().any(|a| a.id == "clear"));
     let done = chat.update(Msg::Owner(Message::Do("model claude/sonnet".into())), 0);
     assert!(done.cmds.contains(&agent(Command::SetModel("claude/sonnet".into()))));
@@ -121,9 +151,9 @@ fn its_opener_can_want_it_on_a_family_of_models() {
     let model = |id: &str, name: &str| Model { provider: "claude".into(), id: id.into(), name: name.into(), about: String::new() };
     let models = vec![model("sonnet", "Sonnet"), model("opus", "Opus")];
     let out = chat.update(Msg::Agent(MAIN, Heard::Models { models: models.clone(), current: "claude/sonnet".into() }), 0);
-    assert!(out.cmds.contains(&Cmd::Agent(MAIN, Command::SetModel("claude/opus".into()))));
+    assert!(out.cmds.contains(&agent(Command::SetModel("claude/opus".into()))));
     let again = chat.update(Msg::Agent(MAIN, Heard::Models { models, current: "claude/sonnet".into() }), 0);
-    assert!(!again.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::SetModel(_)))), "only at the start");
+    assert!(used(&again, "agent.model").is_none(), "only at the start");
 }
 
 #[test]
@@ -135,7 +165,7 @@ fn a_saved_conversation_comes_back_as_it_was() {
         { "error": "no" },
         { "note": "Stopped." },
     ], "title": "Fixing" });
-    let (chat, first) = opened(Some(saved.to_string()), vec![]);
+    let (chat, first) = opened(Some(saved.to_string()));
     assert_eq!(view(&first).blocks.len(), 5);
     assert_eq!(view(&first).title, "Fixing");
     let again: Value = serde_json::from_str(&chat.save().unwrap()).unwrap();
@@ -144,11 +174,13 @@ fn a_saved_conversation_comes_back_as_it_was() {
 }
 
 #[test]
-fn its_agent_is_there_once_it_may_use_the_models_and_the_tools() {
-    let (mut chat, first) = opened(None, vec![Grant::Models]);
-    assert!(view(&first).agents.is_empty() && view(&first).children.is_empty());
-    let given = chat.update(Msg::Grants(vec![Grant::Models, Grant::Tools]), 0);
-    assert!(setup(&given).unwrap().instructions.contains("You are tau"));
+fn its_agent_uses_its_tools_and_it_watches_its_jobs() {
+    let (_, first) = opened(None);
+    let setup = setup(&first).unwrap();
+    assert!(setup.instructions.contains("You are tau"));
+    assert!(setup.tools.as_ref().unwrap().contains(&"shell.bash".to_string()));
+    assert!(TOOLS.iter().all(|tool| !tool.contains('.') || Chat::manifest().uses(tool)), "it uses what its agent's given");
+    assert_eq!(used(&first, "shell.jobs").unwrap().1["action"], "watch");
 }
 
 #[test]
@@ -225,15 +257,15 @@ fn in_manual_mode_y_allows_n_refuses_and_reads_can_pass() {
     send(&mut chat, "go", When::Next);
     let asks = |call: &str, name: &str| Heard::Asks { call: call.into(), name: name.into(), input: "{}".into(), always: false };
     hear(&mut chat, asks("a", "bash"), 0);
-    assert!(send(&mut chat, "y", When::Next).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "a")));
+    assert!(allowed(&send(&mut chat, "y", When::Next), "a"));
     hear(&mut chat, asks("b", "bash"), 0);
     let no = send(&mut chat, "n", When::Next);
-    assert!(no.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Refuse { call, why }) if call == "b" && why == "The user refused this call.")));
-    assert!(!hear(&mut chat, asks("c", "read"), 0).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))), "reads wait too, at first");
+    assert_eq!(refused(&no, "b").as_deref(), Some("The user refused this call."));
+    assert!(!told_agent(&hear(&mut chat, asks("c", "files_read"), 0)), "reads wait too, at first");
     send(&mut chat, "", When::Next);
     chat.update(Msg::Owner(Message::Do("reads".into())), 0);
-    assert!(hear(&mut chat, asks("d", "mcp__tau__read"), 0).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "d")));
-    assert!(!hear(&mut chat, asks("e", "edit"), 0).cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))), "edits still wait");
+    assert!(allowed(&hear(&mut chat, asks("d", "mcp__tau__files_read"), 0), "d"));
+    assert!(!told_agent(&hear(&mut chat, asks("e", "files_edit"), 0)), "edits still wait");
 }
 
 #[test]
@@ -241,7 +273,7 @@ fn out_of_manual_mode_every_call_is_allowed_at_once() {
     let mut chat = fresh();
     send(&mut chat, "write", When::Next);
     let asks = Heard::Asks { call: "c".into(), name: "bash".into(), input: "{}".into(), always: false };
-    assert!(matches!(&hear(&mut chat, asks, 0).cmds[..], [Cmd::Agent(_, Command::Allow { .. })]));
+    assert_eq!(hear(&mut chat, asks, 0).cmds, [agent(Command::Allow { call: "c".into() })]);
 }
 
 #[test]
@@ -250,9 +282,14 @@ fn a_call_that_always_asks_waits_even_out_of_manual_mode() {
     send(&mut chat, "write", When::Next);
     let input = r#"{"front": "What is $x$?", "back": "A variable."}"#;
     let asks = Heard::Asks { call: "c".into(), name: "cards_add".into(), input: input.into(), always: true };
-    assert!(hear(&mut chat, asks, 0).cmds.iter().all(|cmd| !matches!(cmd, Cmd::Agent(_, Command::Allow { .. }))));
-    let added = send(&mut chat, "", When::Next);
-    assert!(added.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "c")));
+    let asked = hear(&mut chat, asks, 0);
+    assert!(!allowed(&asked, "c"));
+    assert!(
+        asked.cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask { question, detail: Some(_), .. } if question == "Add this flashcard?")),
+        "asked in tau's strip"
+    );
+    let added = chat.update(Msg::Answered { tag: 1, choice: Some(0) }, 0);
+    assert!(allowed(&added, "c"));
 }
 
 #[test]
@@ -263,24 +300,25 @@ fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
     let asks = |call: &str| Heard::Asks { call: call.into(), name: "bash".into(), input: "{}".into(), always: false };
     hear(&mut chat, Heard::ToolCall { id: "a".into(), name: "bash".into(), summary: "rm -rf build".into() }, 0);
     let asked = hear(&mut chat, asks("a"), 0);
-    assert!(!asked.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(..))));
-    let footer = format!("{:?}", view(&asked).ui);
-    assert!(footer.contains("rm -rf build") && footer.contains(ASKING_PLACEHOLDER));
-    let allowed = send(&mut chat, "", When::Next);
-    assert!(allowed.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "a")));
+    assert!(!told_agent(&asked));
+    assert!(asked.cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask { tag: 1, detail: Some(detail), .. } if format!("{detail:?}").contains("rm -rf build"))));
+    assert!(format!("{:?}", view(&asked).ui).contains(ASKING_PLACEHOLDER));
+    let allowed_ = send(&mut chat, "", When::Next);
+    assert!(allowed_.cmds.contains(&Cmd::Unask(1)), "answered here, it's taken back from the strip");
+    assert!(allowed(&allowed_, "a"));
     hear(&mut chat, Heard::ToolCall { id: "b".into(), name: "edit".into(), summary: "a.rs".into() }, 0);
     let proposed = hear(&mut chat, Heard::Diff { id: "b".into(), diff: "@@ -1 +1 @@\n-old line\n+new line".into() }, 0);
     assert!(shown(&proposed).contains("new line"));
     hear(&mut chat, asks("b"), 0);
-    let refused = send(&mut chat, "not that folder", When::Next);
-    assert!(refused.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Refuse { call, why }) if call == "b" && why.contains("not that folder"))));
-    assert!(!refused.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Steer(_)))));
+    let refused_ = send(&mut chat, "not that folder", When::Next);
+    assert!(refused(&refused_, "b").unwrap().contains("not that folder"));
+    assert!(used(&refused_, "agent.steer").is_none());
     let undone = hear(&mut chat, Heard::ToolResult { id: "b".into(), output: "refused".into(), error: true }, 0);
     assert!(!shown(&undone).contains("new line"));
     hear(&mut chat, asks("c"), 0);
     assert!(model(&chat).save().unwrap_or_default().contains("\"mode\":\"manual\""));
     let left = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
-    assert!(left.cmds.iter().any(|cmd| matches!(cmd, Cmd::Agent(_, Command::Allow { call }) if call == "c")));
+    assert!(allowed(&left, "c"));
 }
 
 #[test]
@@ -300,11 +338,12 @@ fn a_tool_shows_its_clock_and_unfolds_when_pressed() {
 fn a_bang_runs_a_command_and_the_model_hears_it_with_the_next_message() {
     let mut chat = fresh();
     let ran = send(&mut chat, "!ls -a", When::Next);
-    assert!(ran.cmds.contains(&agent(Command::Shell("ls -a".into()))) && started(&ran).is_none());
-    hear(&mut chat, Heard::ToolCall { id: "shell-1".into(), name: "bash".into(), summary: "ls -a".into() }, 0);
+    let (call, input) = used(&ran, "shell.bash").unwrap();
+    assert!(input["command"] == "ls -a" && started(&ran).is_none());
     let escaped = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::Escape }, 0);
-    assert_eq!(escaped.cmds, [agent(Command::Cancel)], "Esc stops it");
-    let result = hear(&mut chat, Heard::ToolResult { id: "shell-1".into(), output: ".\n..".into(), error: false }, 0);
+    assert_eq!(escaped.cmds, [Cmd::Stop(call)], "Esc stops it");
+    send(&mut chat, "!ls -a", When::Next);
+    let result = reply(&mut chat, call + 1, Ok(json!(".\n..")));
     assert!(shown(&result).contains("ls -a"));
     let next = send(&mut chat, "what's here?", When::Next);
     let prompt = started(&next).unwrap();
@@ -318,9 +357,10 @@ fn tab_completes_a_command_as_a_shell_would() {
     let type_in = |chat: &mut Running, text: &str| chat.update(Msg::Typed { field: PROMPT.into(), text: text.into() }, 0);
     let tab = |chat: &mut Running| chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::Tab }, 0);
     type_in(&mut chat, "!ls Doc");
-    assert!(tab(&mut chat).cmds.contains(&agent(Command::CompleteShell("ls Doc".into()))));
-    let options = vec!["Documents/".to_string(), "Docs.txt".to_string()];
-    let many = hear(&mut chat, Heard::ShellCompleted { line: "ls Doc".into(), from: 3, options }, 0);
+    let asked = tab(&mut chat);
+    let (call, input) = used(&asked, "shell.complete").unwrap();
+    assert_eq!(input["line"], "ls Doc");
+    let many = reply(&mut chat, call, Ok(json!({ "from": 3, "options": ["Documents/", "Docs.txt"] })));
     assert!(!many.cmds.iter().any(|c| matches!(c, Cmd::SetField { .. })), "nothing more in common than what's typed");
     assert!(format!("{:?}", view(&many).ui).contains("Docs.txt"));
     let first = tab(&mut chat);
@@ -330,11 +370,14 @@ fn tab_completes_a_command_as_a_shell_would() {
     let back = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
     assert!(back.cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Docs.txt".into() }), "⇧Tab steps back");
     assert!(format!("{:?}", view(&back).ui).contains("Documents/"), "the list stays while stepping");
+    type_in(&mut chat, "!ls Do");
+    let stale_call = used(&tab(&mut chat), "shell.complete").unwrap().0;
     type_in(&mut chat, "!ls Docu");
     assert!(!format!("{:?}", view(&type_in(&mut chat, "!ls Docu")).ui).contains("Docs.txt"), "typing clears the list");
-    let one = hear(&mut chat, Heard::ShellCompleted { line: "ls Docu".into(), from: 3, options: vec!["Documents/".into()] }, 0);
+    let call = used(&tab(&mut chat), "shell.complete").unwrap().0;
+    let one = reply(&mut chat, call, Ok(json!({ "from": 3, "options": ["Documents/"] })));
     assert!(one.cmds.contains(&Cmd::SetField { id: PROMPT.into(), text: "!ls Documents/".into() }));
-    let stale = hear(&mut chat, Heard::ShellCompleted { line: "ls Doc".into(), from: 3, options: vec!["Docs.txt".into()] }, 0);
+    let stale = reply(&mut chat, stale_call, Ok(json!({ "from": 3, "options": ["Docs.txt", "Downloads/"] })));
     assert!(!stale.cmds.iter().any(|c| matches!(c, Cmd::SetField { .. })), "an answer to what's no longer typed is dropped");
     assert_eq!(common_prefix(&["cargo".into(), "cargo-clippy".into(), "carl".into()]), "car");
     assert_eq!(shown_name("src/ui/"), "ui/");
@@ -367,18 +410,24 @@ fn what_hasnt_changed_isnt_built_again() {
 
 #[test]
 fn the_jobs_panel_lists_the_jobs_shows_their_output_and_kills_them() {
-    let mut chat = fresh();
-    let opened = chat.update(Msg::Owner(Message::Do("jobs".into())), 0);
-    assert!(opened.cmds.contains(&agent(Command::ListJobs)));
+    let (_, first) = opened(None);
+    let watch = used(&first, "shell.jobs").unwrap().0;
+    let mut chat = Running::default();
+    chat.init(Flags::default(), 0);
     let job = JobShown { id: 3, command: "sleep 100".into(), ended: None, secs: 4 };
-    hear(&mut chat, Heard::JobList(vec![job.clone()]), 0);
-    assert_eq!(model(&chat).job_list, Some(vec![job]));
+    chat.update(Msg::Reply { call: watch, part: Part::Data(json!([job])) }, 0);
+    chat.update(Msg::Owner(Message::Do("jobs".into())), 0);
+    assert_eq!(model(&chat).job_list, Some(vec![job.clone()]));
     let shown = chat.update(Msg::Pressed("job-output:3".into()), 0);
-    assert!(shown.cmds.contains(&agent(Command::JobOutput(3))));
-    hear(&mut chat, Heard::JobOutput { id: 3, text: "tick".into() }, 0);
+    let (call, input) = used(&shown, "shell.jobs").unwrap();
+    assert_eq!(input["action"], "output");
+    reply(&mut chat, call, Ok(json!("[job 3 running]\ntick")));
     assert_eq!(model(&chat).job_output, Some((3, "tick".into())));
     let killed = chat.update(Msg::Pressed("job-kill:3".into()), 0);
-    assert!(killed.cmds.contains(&agent(Command::KillJob(3))));
+    assert_eq!(used(&killed, "shell.jobs").unwrap().1["action"], "kill");
+    let ended = JobShown { ended: Some("exit code 0".into()), ..job };
+    let told = chat.update(Msg::Reply { call: watch, part: Part::Data(json!([ended])) }, 0);
+    assert!(shown_all(&told).contains("Background job 3 finished") && started(&told).is_some(), "the model hears of it");
     chat.update(Msg::Owner(Message::Do("jobs".into())), 0);
     assert_eq!(model(&chat).job_list, None, "the same again closes it");
 }
@@ -387,12 +436,15 @@ fn the_jobs_panel_lists_the_jobs_shows_their_output_and_kills_them() {
 fn the_prompt_opens_to_edit_with_taus_own_written_first() {
     let mut chat = fresh();
     let asked = chat.update(Msg::Owner(Message::Do("prompt".into())), 0);
-    assert!(asked.cmds.contains(&Cmd::Read(PROMPT_FILE.into())));
-    let missing = chat.update(Msg::Read { path: PROMPT_FILE.into(), text: Err("no such file".into()) }, 0);
-    assert!(missing.cmds.contains(&Cmd::Write { path: PROMPT_FILE.into(), text: TAU_PROMPT.into() }));
+    let (call, input) = used(&asked, "files.read").unwrap();
+    assert_eq!(input["path"], PROMPT_FILE);
+    let missing = reply(&mut chat, call, Err("no such file".into()));
+    let (call, input) = used(&missing, "files.write").unwrap();
+    assert_eq!(input["content"], TAU_PROMPT);
     let open = Cmd::Start { plugin: "editor".into(), props: json!({ "path": PROMPT_FILE, "show": true }) };
-    assert!(chat.update(Msg::Wrote { path: PROMPT_FILE.into(), done: Ok(()) }, 0).cmds.contains(&open));
-    let had = chat.update(Msg::Read { path: PROMPT_FILE.into(), text: Ok("You are terse.".into()) }, 0);
-    assert!(had.cmds.contains(&open) && !had.cmds.iter().any(|cmd| matches!(cmd, Cmd::Write { .. })));
+    assert!(reply(&mut chat, call, Ok(json!({ "text": "wrote" }))).cmds.contains(&open));
+    let call = used(&chat.update(Msg::Owner(Message::Do("prompt".into())), 0), "files.read").unwrap().0;
+    let had = reply(&mut chat, call, Ok(json!("You are terse.")));
+    assert!(had.cmds.contains(&open) && used(&had, "files.write").is_none());
     assert!(instructions().starts_with(TAU_PROMPT));
 }

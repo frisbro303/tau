@@ -1,13 +1,12 @@
 use tau_protocol::{Color, Div, Node, div, size, text};
 
-use super::items::Item;
 use super::{Chat, MOST_LISTED, Mode, PROMPT, shown_name, source};
 
 const IDLE_PLACEHOLDER: &str = "Ask tau… (Enter to send, ⇧Enter new line, !command to run it yourself, ⌘⇧P for commands)";
 
 const WORKING_PLACEHOLDER: &str = "Steer tau… (Enter: at its next step · ⌥Enter: after this turn · ⌘Enter: now · Esc: stop)";
 
-pub(super) const ASKING_PLACEHOLDER: &str = "Enter or y: allow · n, or type why then Enter: refuse · Esc: stop";
+pub(super) const ASKING_PLACEHOLDER: &str = "Answer below; or Enter or y: allow · n, or type why then Enter: refuse · Esc: stop";
 
 impl Chat {
     /// The conversation; under it what's waiting, and the prompt.
@@ -25,7 +24,6 @@ impl Chat {
             .pad(16, 12)
             .gap(8)
             .rule(if self.working { Color::Accent } else { Color::Border })
-            .children(self.asked())
             .children(self.waiting())
             .children(self.jobs_panel())
             .children(self.completion_list())
@@ -86,58 +84,6 @@ impl Chat {
         Some(div().size(size::SMALL).child(Node::Typst { source: source::choices(&shown, picked, more), whole: true }))
     }
 
-    pub(super) fn asked(&self) -> Option<Div> {
-        let asking = self.asking.front()?;
-        let (call, name) = (&asking.call, &asking.name);
-        let summary = self.items.iter().rev().find_map(|item| match item {
-            Item::Tool(tool) if tool.id == *call => Some(tool.summary.clone()),
-            _ => None,
-        });
-        let more = match self.asking.len() - 1 {
-            0 => String::new(),
-            n => format!(" (and {n} more)"),
-        };
-        let button = |label: &str, press: &str| div().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
-        if let Some((front, back)) = card(&asking.input) {
-            let side = |body: &str| Node::Typst {
-                source: format!(
-                    "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
-                    body.trim()
-                ),
-                whole: true,
-            };
-            let card = div()
-                .gap(10)
-                .pad(16, 12)
-                .round(6)
-                .fill(Color::Background)
-                .border(Color::Border)
-                .child(side(&front))
-                .child(div().rule(Color::Border))
-                .child(side(&back));
-            let row = div()
-                .row()
-                .gap(12)
-                .center()
-                .size(size::SMALL)
-                .child(text(format!("Add this flashcard?{more}")).color(Color::Accent).grow())
-                .child(button("add", "allow"))
-                .child(button("discard", "refuse"));
-            return Some(div().gap(8).child(card).child(row));
-        }
-        Some(
-            div()
-                .row()
-                .gap(12)
-                .center()
-                .size(size::SMALL)
-                .child(text(format!("run {name}?{more}")).color(Color::Accent).width(120))
-                .child(text(summary.unwrap_or_default()).color(Color::Muted).grow())
-                .child(button("allow", "allow"))
-                .child(button("refuse", "refuse")),
-        )
-    }
-
     /// What's waiting: steers (at the model's next step), then follow-ups (each a turn, in order).
     pub(super) fn waiting(&self) -> Vec<Div> {
         let row = |label: String, said: &str, send: String, withdraw: String| {
@@ -196,4 +142,30 @@ fn tokens(n: u64) -> String {
 fn card(input: &str) -> Option<(String, String)> {
     let input: serde_json::Value = serde_json::from_str(input).ok()?;
     Some((input["front"].as_str()?.to_string(), input["back"].as_str()?.to_string()))
+}
+
+/// A call that waits for the user, as tau's strip asks it: the question, what's to be seen to
+/// answer it, and the choices.
+pub(super) fn asked(name: &str, input: &str, summary: String) -> (String, Option<Node>, Vec<String>) {
+    if let Some((front, back)) = card(input) {
+        let side = |body: &str| Node::Typst {
+            source: format!(
+                "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
+                body.trim()
+            ),
+            whole: true,
+        };
+        let card = div()
+            .gap(10)
+            .pad(16, 12)
+            .round(6)
+            .fill(Color::Background)
+            .border(Color::Border)
+            .child(side(&front))
+            .child(div().rule(Color::Border))
+            .child(side(&back));
+        return ("Add this flashcard?".into(), Some(card.into()), vec!["Add".into(), "Discard".into()]);
+    }
+    let shown = name.replacen('_', ".", 1);
+    (format!("Run {shown}?"), Some(text(summary).color(Color::Muted).into()), vec!["Allow".into(), "Refuse".into()])
 }
