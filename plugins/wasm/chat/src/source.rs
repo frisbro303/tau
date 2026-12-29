@@ -1,8 +1,8 @@
 //! Typst for what isn't a reply: a tool's command and output, and a file's diff, each typeset
 //! whole, in the theme's colors (`tau-theme.dim` and so on).
 
-pub use tau_sdk::typst::plain;
 use tau_protocol::calls::lsp::CODE;
+pub use tau_sdk::typst::plain;
 use tau_sdk::typst::string;
 
 /// `text` as code: in `lang`'s colors, or all in `color`.
@@ -29,7 +29,6 @@ const PRESS: &str = "tau-press:";
 pub fn headed(name: &str, body: &str) -> String {
     format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau-theme.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
 }
-
 
 /// What links each line of code to its line in file `path` (the app asks the file's language
 /// server what a word in it is), or nothing, with no file.

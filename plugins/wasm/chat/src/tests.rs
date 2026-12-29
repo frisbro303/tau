@@ -1,4 +1,5 @@
 use serde_json::json;
+use tau_protocol::calls::{Call, cards, files, shell};
 use tau_protocol::{Heard, Part, Plugin, Step};
 use tau_sdk::Runtime;
 
@@ -13,6 +14,22 @@ fn opened(saved: Option<String>) -> (Running, Step) {
     let mut chat = Running::default();
     let step = chat.init(Flags { saved, ..Flags::default() }, 0);
     (chat, step)
+}
+
+/// A call of `C`, as the agent says it made it.
+fn called<C: Call>(id: &str, call: C, summary: &str) -> Heard {
+    let name = C::COMMAND.replace('.', "_");
+    Heard::ToolCall { id: id.into(), name, command: Some(C::COMMAND.into()), input: serde_json::to_value(call).unwrap(), summary: summary.into() }
+}
+
+fn bash(command: &str) -> shell::Bash {
+    shell::Bash { command: command.into(), ..shell::Bash::default() }
+}
+
+/// A call of `C` asked about.
+fn asks<C: Call + Default>(call: &str, always: bool) -> Heard {
+    let input = serde_json::to_value(C::default()).unwrap();
+    Heard::Asks { call: call.into(), name: C::COMMAND.replace('.', "_"), command: Some(C::COMMAND.into()), input, always }
 }
 
 fn fresh() -> Running {
@@ -221,29 +238,29 @@ fn a_chat_is_in_one_mode_or_the_other_and_shift_tab_switches() {
     let switched = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
     let shown = format!("{:?}", view(&switched).presence);
     assert!(shown.contains("\"manual\"") && !shown.contains("\"auto\""), "{shown}");
-    let (old, _) = opened(Some(r#"{"manual":true}"#.into()));
-    let old = old.app().expect("opened");
-    assert_eq!(old.mode, Mode::Manual);
-    assert!(serde_json::to_string(old).unwrap().contains(r#""mode":"manual""#));
 }
 
 #[test]
 fn a_file_a_tool_changed_or_read_opens_in_the_editor_when_pressed() {
     let mut chat = fresh();
     send(&mut chat, "go", When::Next);
-    let edit = hear(&mut chat, Heard::ToolCall { id: "e".into(), name: "edit".into(), summary: "/d/main.rs".into() }, 0);
-    let read = hear(&mut chat, Heard::ToolCall { id: "r".into(), name: "read".into(), summary: "/d/a.txt :3+10".into() }, 0);
-    let bash = hear(&mut chat, Heard::ToolCall { id: "b".into(), name: "bash".into(), summary: "ls".into() }, 0);
+    let edit = hear(&mut chat, called("e", files::Edit { path: "/d/main.rs".into(), ..files::Edit::default() }, "/d/main.rs"), 0);
+    let read = files::Read { path: "/d/a.txt".into(), offset: Some(3), limit: Some(10), ..files::Read::default() };
+    let read = hear(&mut chat, called("r", read, "/d/a.txt :3+10"), 0);
+    let bash = hear(&mut chat, called("b", bash("ls"), "ls"), 0);
     assert!(shown(&edit).contains("open:1:0") && shown(&read).contains("open:2:0") && !shown(&bash).contains("open:"));
     let cat = "cd ~/p && cat src/a.rs \"b c.md\" | head -n 20; sed -n '1,40p' /x/y.rs 2>&1 && tail -f log/*.txt";
-    let catted = hear(&mut chat, Heard::ToolCall { id: "c".into(), name: "bash".into(), summary: cat.into() }, 0);
+    let catted = hear(&mut chat, called("c", self::bash(cat), cat), 0);
     assert!(shown(&catted).contains("tau-press:open:4:2") && !shown(&catted).contains("open a.rs"));
     let opened = chat.update(Msg::Pressed("open:4:1".into()), 0);
     assert!(opened.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "~/p/b c.md", "show": true }) }));
     let tool = |summary: &str| items::Tool {
         id: String::new(),
-        name: "bash".into(),
+        name: "shell_bash".into(),
+        command: Some(shell::Bash::COMMAND.into()),
+        input: serde_json::to_value(self::bash(summary)).unwrap(),
         summary: summary.into(),
+        image: false,
         output: None,
         diff: None,
         open: false,
@@ -262,33 +279,32 @@ fn in_manual_mode_y_allows_n_refuses_and_reads_can_pass() {
     let mut chat = fresh();
     chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
     send(&mut chat, "go", When::Next);
-    let asks = |call: &str, name: &str| Heard::Asks { call: call.into(), name: name.into(), input: "{}".into(), always: false };
-    hear(&mut chat, asks("a", "bash"), 0);
+    hear(&mut chat, asks::<shell::Bash>("a", false), 0);
     assert!(allowed(&send(&mut chat, "y", When::Next), "a"));
-    hear(&mut chat, asks("b", "bash"), 0);
+    hear(&mut chat, asks::<shell::Bash>("b", false), 0);
     let no = send(&mut chat, "n", When::Next);
     assert_eq!(refused(&no, "b").as_deref(), Some("The user refused this call."));
-    assert!(!told_agent(&hear(&mut chat, asks("c", "files_read"), 0)), "reads wait too, at first");
+    assert!(!told_agent(&hear(&mut chat, asks::<files::Read>("c", false), 0)), "reads wait too, at first");
     send(&mut chat, "", When::Next);
     chat.update(Msg::Owner(Message::Do("reads".into())), 0);
-    assert!(allowed(&hear(&mut chat, asks("d", "mcp__tau__files_read"), 0), "d"));
-    assert!(!told_agent(&hear(&mut chat, asks("e", "files_edit"), 0)), "edits still wait");
+    assert!(allowed(&hear(&mut chat, asks::<files::Read>("d", false), 0), "d"));
+    assert!(!told_agent(&hear(&mut chat, asks::<files::Edit>("e", false), 0)), "edits still wait");
 }
 
 #[test]
 fn out_of_manual_mode_every_call_is_allowed_at_once() {
     let mut chat = fresh();
     send(&mut chat, "write", When::Next);
-    let asks = Heard::Asks { call: "c".into(), name: "bash".into(), input: "{}".into(), always: false };
-    assert_eq!(hear(&mut chat, asks, 0).cmds, [agent(Command::Allow { call: "c".into() })]);
+    assert_eq!(hear(&mut chat, asks::<shell::Bash>("c", false), 0).cmds, [agent(Command::Allow { call: "c".into() })]);
 }
 
 #[test]
 fn a_call_that_always_asks_waits_even_out_of_manual_mode() {
     let mut chat = fresh();
     send(&mut chat, "write", When::Next);
-    let input = r#"{"front": "What is $x$?", "back": "A variable."}"#;
-    let asks = Heard::Asks { call: "c".into(), name: "cards_add".into(), input: input.into(), always: true };
+    let input = json!({ "front": "What is $x$?", "back": "A variable." });
+    let command = Some(cards::Add::COMMAND.into());
+    let asks = Heard::Asks { call: "c".into(), name: "cards_add".into(), command, input, always: true };
     let asked = hear(&mut chat, asks, 0);
     assert!(!allowed(&asked, "c"));
     assert!(
@@ -304,8 +320,8 @@ fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
     let mut chat = fresh();
     chat.update(Msg::Owner(Message::Do("mode manual".into())), 0);
     send(&mut chat, "go", When::Next);
-    let asks = |call: &str| Heard::Asks { call: call.into(), name: "bash".into(), input: "{}".into(), always: false };
-    hear(&mut chat, Heard::ToolCall { id: "a".into(), name: "bash".into(), summary: "rm -rf build".into() }, 0);
+    let asks = |call: &str| asks::<shell::Bash>(call, false);
+    hear(&mut chat, called("a", bash("rm -rf build"), "rm -rf build"), 0);
     let asked = hear(&mut chat, asks("a"), 0);
     assert!(!told_agent(&asked));
     assert!(asked.cmds.iter().any(|cmd| matches!(cmd, Cmd::Ask { tag: 1, detail: Some(detail), .. } if format!("{detail:?}").contains("rm -rf build"))));
@@ -313,14 +329,14 @@ fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
     let allowed_ = send(&mut chat, "", When::Next);
     assert!(allowed_.cmds.contains(&Cmd::Unask(1)), "answered here, it's taken back from the strip");
     assert!(allowed(&allowed_, "a"));
-    hear(&mut chat, Heard::ToolCall { id: "b".into(), name: "edit".into(), summary: "a.rs".into() }, 0);
+    hear(&mut chat, called("b", files::Edit { path: "a.rs".into(), ..files::Edit::default() }, "a.rs"), 0);
     let proposed = hear(&mut chat, Heard::Diff { id: "b".into(), diff: "@@ -1 +1 @@\n-old line\n+new line".into() }, 0);
     assert!(shown(&proposed).contains("new line"));
     hear(&mut chat, asks("b"), 0);
     let refused_ = send(&mut chat, "not that folder", When::Next);
     assert!(refused(&refused_, "b").unwrap().contains("not that folder"));
     assert!(used(&refused_, "agent.steer").is_none());
-    let undone = hear(&mut chat, Heard::ToolResult { id: "b".into(), output: "refused".into(), error: true }, 0);
+    let undone = hear(&mut chat, Heard::ToolResult { id: "b".into(), output: "refused".into(), error: true, image: false }, 0);
     assert!(!shown(&undone).contains("new line"));
     hear(&mut chat, asks("c"), 0);
     assert!(model(&chat).save().unwrap_or_default().contains("\"mode\":\"manual\""));
@@ -332,10 +348,10 @@ fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
 fn a_tool_shows_its_clock_and_unfolds_when_pressed() {
     let mut chat = fresh();
     send(&mut chat, "go", When::Next);
-    let call = hear(&mut chat, Heard::ToolCall { id: "t".into(), name: "bash".into(), summary: "seq 20".into() }, 1000);
+    let call = hear(&mut chat, called("t", bash("seq 20"), "seq 20"), 1000);
     assert!(shown(&call).contains("Clock { since: 1000 }"));
     let output = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-    let result = hear(&mut chat, Heard::ToolResult { id: "t".into(), output, error: false }, 3500);
+    let result = hear(&mut chat, Heard::ToolResult { id: "t".into(), output, error: false, image: false }, 3500);
     assert!(shown(&result).contains("2.5s") && shown(&result).contains("12 more lines"));
     let open = chat.update(Msg::Pressed("toggle:1".into()), 4000);
     assert!(!shown(&open).contains("more lines"));
@@ -460,7 +476,8 @@ fn the_prompt_opens_to_edit_with_taus_own_written_first() {
 fn a_word_in_code_it_shows_is_asked_about_near_the_files_it_read() {
     let mut chat = fresh();
     send(&mut chat, "go", When::Next);
-    hear(&mut chat, Heard::ToolCall { id: "r".into(), name: "read".into(), summary: "/d/a.rs :3+10".into() }, 0);
+    let read = files::Read { path: "/d/a.rs".into(), offset: Some(3), limit: Some(10), ..files::Read::default() };
+    hear(&mut chat, called("r", read, "/d/a.rs :3+10"), 0);
     let on = Peek::Link { url: "tau-word:rust".into(), word: "push".into(), column: 4 };
     let asked = chat.update(Msg::Peek { asked: 9, on }, 0);
     let (call, input) = used(&asked, "lsp.peek").expect("asked");

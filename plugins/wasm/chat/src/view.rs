@@ -1,3 +1,5 @@
+use serde_json::Value;
+use tau_protocol::calls::{self, Call};
 use tau_protocol::{Color, Div, Node, div, size, text};
 
 use crate::shell::shown_name;
@@ -140,15 +142,12 @@ fn tokens(n: u64) -> String {
     }
 }
 
-fn card(input: &str) -> Option<(String, String)> {
-    let input: serde_json::Value = serde_json::from_str(input).ok()?;
-    Some((input["front"].as_str()?.to_string(), input["back"].as_str()?.to_string()))
-}
-
 /// A call that waits for the user, as tau's strip asks it: the question, what's to be seen to
 /// answer it, and the choices.
-pub(super) fn asked(name: &str, input: &str, summary: String) -> (String, Option<Node>, Vec<String>) {
-    if let Some((front, back)) = card(input) {
+pub(super) fn asked(name: &str, command: Option<&str>, input: Value, summary: String) -> (String, Option<Node>, Vec<String>) {
+    if command == Some(calls::cards::Add::COMMAND)
+        && let Ok(calls::cards::Add { front, back, .. }) = calls::cards::Add::read(input)
+    {
         let side = |body: &str| Node::Typst {
             source: format!(
                 "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#align(center, box(align(left)[\n{}\n]))",
@@ -167,6 +166,6 @@ pub(super) fn asked(name: &str, input: &str, summary: String) -> (String, Option
             .child(side(&back));
         return ("Add this flashcard?".into(), Some(card.into()), vec!["Add".into(), "Discard".into()]);
     }
-    let shown = name.replacen('_', ".", 1);
+    let shown = command.map_or_else(|| name.to_string(), str::to_string);
     (format!("Run {shown}?"), Some(text(summary).color(Color::Muted).into()), vec!["Allow".into(), "Refuse".into()])
 }

@@ -160,8 +160,6 @@ pub struct Chat {
     completions: Option<Completions>,
     #[serde(default)]
     mode: Mode,
-    #[serde(default, skip_serializing)]
-    manual: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reads_pass: bool,
     #[serde(skip)]
@@ -203,9 +201,6 @@ impl App for Chat {
     fn init(flags: Flags) -> (Chat, Vec<Cmd>) {
         let mut chat: Chat = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         chat.titled = chat.title.is_some() || !chat.items.is_empty();
-        if std::mem::take(&mut chat.manual) {
-            chat.mode = Mode::Manual;
-        }
         chat.props(&flags.props);
         chat.watching =
             Some(watch(tasks::stream(calls::shell::Jobs::COMMAND, serde_json::json!(calls::shell::Jobs { action: calls::shell::Action::Watch, id: None }))));
@@ -310,9 +305,9 @@ impl Chat {
         for item in self.items.iter().rev() {
             if let Item::Tool(tool) = item
                 && let Some((path, _)) = tool.file()
-                && !near.iter().any(|had| had == path)
+                && !near.contains(&path)
             {
-                near.push(path.to_string());
+                near.push(path);
             }
         }
         self.peeks.peek(asked, url, word, column, near, |chat: &mut Chat| &mut chat.peeks)

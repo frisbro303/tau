@@ -398,6 +398,10 @@ impl Tools for Host {
         first_string(input)
     }
 
+    fn command(&self, tool: &str) -> Option<String> {
+        Host::command(self, tool).map(|listed| listed.name)
+    }
+
     fn asks(&self, tool: &str) -> bool {
         self.command(tool).is_some_and(|listed| listed.asks)
     }

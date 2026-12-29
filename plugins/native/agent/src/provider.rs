@@ -111,7 +111,7 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
         tools::SKILL => input["name"].as_str().unwrap_or_default().to_string(),
         _ => turn.commands.summary(name, input),
     };
-    emit(Event::ToolCall { id: id.into(), name: name.into(), summary });
+    emit(Event::ToolCall { id: id.into(), name: name.into(), command: turn.commands.command(name), input: input.clone(), summary });
     let verdict = match () {
         _ if cancel.load(Ordering::SeqCst) => Verdict::Refuse("stopped by the user".into()),
         _ if !had => Verdict::Refuse(format!("there's no tool `{name}` here")),
@@ -137,7 +137,7 @@ pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &Atom
     if let Some(diff) = said.diff.filter(|_| !said.error) {
         emit(Event::Diff { id: id.into(), diff });
     }
-    emit(Event::ToolResult { id: id.into(), output: said.text.clone(), error: said.error });
+    emit(Event::ToolResult { id: id.into(), output: said.text.clone(), error: said.error, image: said.picture.is_some() });
     (hand_over(&turn.inbox, said.text, cancel, emit), said.picture, said.error)
 }
 

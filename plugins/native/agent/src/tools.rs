@@ -8,9 +8,7 @@ use serde_json::{Value, json};
 
 use crate::inbox::Inbox;
 
-/// The tool the model keeps its session's description with.
-pub const DESCRIBE: &str = "describe";
-pub const SKILL: &str = "skill";
+pub use tau_protocol::calls::agent::{DESCRIBE, SKILL};
 
 /// An image a tool shows the model: its type, and its bytes in base64.
 pub struct Picture {
@@ -48,6 +46,10 @@ pub trait Tools: Send + Sync {
     fn summary(&self, name: &str, input: &Value) -> String;
     /// A call of it waits for the user, always.
     fn asks(&self, name: &str) -> bool;
+    /// The command tool `name` is, in full (`files.read`): none if it's not one.
+    fn command(&self, _name: &str) -> Option<String> {
+        None
+    }
     fn skill(&self, name: &str) -> Option<String>;
     /// Each skill's name and description.
     fn skills(&self) -> Vec<(String, String)>;

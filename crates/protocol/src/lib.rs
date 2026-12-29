@@ -28,7 +28,7 @@ pub use view::*;
 // - Never rename or remove: add, and deprecate what's replaced.
 // - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
 // - Both sides skip what they can't read: plugins a message, tau a command.
-pub const PROTOCOL: &str = "5.0";
+pub const PROTOCOL: &str = "1.0";
 
 /// Who the chat's agent is told it is, and how it works, till the user writes their own in
 /// [`PROMPT_FILE`].
@@ -50,8 +50,8 @@ pub fn compatible(theirs: &str) -> bool {
 mod tests {
     #[test]
     fn a_plugin_is_refused_only_for_another_major() {
-        assert!(super::compatible("5.0") && super::compatible("5.7") && super::compatible("5"));
-        assert!(!super::compatible("4.1") && !super::compatible("6.0") && !super::compatible("0f1e2d3c4b5a6978"));
+        assert!(super::compatible("1.0") && super::compatible("1.7") && super::compatible("1"));
+        assert!(!super::compatible("0.9") && !super::compatible("2.0") && !super::compatible("0f1e2d3c4b5a6978"));
     }
 
     #[test]

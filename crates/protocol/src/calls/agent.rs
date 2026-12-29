@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 use super::Call;
 use crate::{AgentId, Command, Skill};
 
+/// An agent's own tool, not a command: the model keeps its session's description with it.
+pub const DESCRIBE: &str = "describe";
+/// An agent's own tool, not a command: a skill's text.
+pub const SKILL: &str = "skill";
+
 /// One of its agents set up as it's declared, anew if it was before: what it may use is what
 /// its instance may.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

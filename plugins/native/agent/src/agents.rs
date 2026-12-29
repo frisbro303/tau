@@ -19,7 +19,7 @@ pub struct Incoming(AgentId, From);
 
 enum From {
     Said(Event),
-    Asks { call: String, name: String, input: String, answer: mpsc::Sender<Verdict> },
+    Asks { call: String, name: String, input: Value, answer: mpsc::Sender<Verdict> },
     Models { models: Vec<crate::Model>, current: String, wanted: Option<Result<String, String>> },
 }
 
@@ -209,7 +209,7 @@ impl Agents {
             let stopped = cancel.clone();
             let gate = move |call: &str, name: &str, input: &Value| {
                 let (answer, answered) = mpsc::channel();
-                asking(Incoming(id, From::Asks { call: call.into(), name: name.into(), input: input.to_string(), answer }));
+                asking(Incoming(id, From::Asks { call: call.into(), name: name.into(), input: input.clone(), answer }));
                 loop {
                     match answered.recv_timeout(Duration::from_millis(50)) {
                         Ok(verdict) => return verdict,
@@ -229,8 +229,8 @@ impl Agents {
         match from {
             From::Asks { call, name, input, answer } => {
                 hosted.asking.insert(call.clone(), answer);
-                let always = hosted.tools.asks(&name);
-                heard.push(Heard::Asks { call, name, input, always });
+                let (always, command) = (hosted.tools.asks(&name), hosted.tools.command(&name));
+                heard.push(Heard::Asks { call, name, command, input, always });
             }
             From::Models { models, current, wanted } => {
                 hosted.model = current.clone();

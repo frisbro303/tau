@@ -2,7 +2,8 @@
 //! write finished with Tab.
 
 use serde_json::Value;
-use tau_protocol::{Cmd, calls};
+use tau_protocol::Cmd;
+use tau_protocol::calls::{self, Call};
 
 use crate::items::{Item, Tool};
 use crate::{Chat, Completions, SHELL, text};
@@ -11,10 +12,14 @@ impl Chat {
     /// A command the user runs themselves, shown as a call of its own.
     pub(crate) fn shell(&mut self, command: String) {
         let id = format!("{SHELL}{}", self.calls_made());
+        let bash = calls::shell::Bash { command: command.clone(), ..calls::shell::Bash::default() };
         self.push(Item::Tool(Tool {
             id: id.clone(),
             name: "!".into(),
-            summary: command.clone(),
+            command: Some(calls::shell::Bash::COMMAND.into()),
+            input: serde_json::to_value(&bash).unwrap_or_default(),
+            summary: command,
+            image: false,
             output: None,
             diff: None,
             open: false,
@@ -25,10 +30,10 @@ impl Chat {
             let id = id.clone();
             move |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, _: &mut Vec<Cmd>| {
                 chat.shells.remove(&id);
-                chat.tool_result(id, text(&said), said.is_err());
+                chat.tool_result(id, text(&said), said.is_err(), false);
             }
         };
-        let task = self.using(calls::shell::Bash { command, ..calls::shell::Bash::default() }, ran);
+        let task = self.using(bash, ran);
         self.shells.insert(id, task);
     }
 

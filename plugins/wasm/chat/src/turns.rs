@@ -1,6 +1,9 @@
 //! Turns of its agent: what's sent, what it says as it works, the calls it asks about, and
 //! what's waiting for it, steering or following up.
 
+use serde_json::Value;
+use tau_protocol::calls::agent::SKILL;
+use tau_protocol::calls::{self, Call};
 use tau_protocol::{Cmd, Heard, MAIN, Model, Scroll, When};
 
 use crate::items::{Item, Tool};
@@ -27,19 +30,21 @@ impl Chat {
                 self.model = model;
             }
             Heard::ModelSet(Err(why)) => self.say(format!("Couldn't switch: {why}."), out),
-            Heard::Asks { call, name, input, always } if always || (self.mode == Mode::Manual && !(self.reads_pass && reading(&name))) => {
-                self.ask(call, name, input, always, out);
+            Heard::Asks { call, name, command, input, always }
+                if always || (self.mode == Mode::Manual && !(self.reads_pass && reading(&name, command.as_deref()))) =>
+            {
+                self.ask(call, name, command, input, always, out);
                 out.push(Cmd::Scroll(Scroll::End));
             }
             Heard::Asks { call, .. } => self.agent(Command::Allow { call }, out),
             Heard::Text(text) => self.reply(text),
             Heard::Thinking(more) => self.think(more),
             Heard::Steered(said) => self.steered(said),
-            Heard::ToolCall { id, name, summary } => {
-                let name = if id.starts_with(SHELL) { "!".into() } else { name };
-                self.push(Item::Tool(Tool { id, name, summary, output: None, diff: None, open: false, started: self.now, took: None }));
+            Heard::ToolCall { id, name, command, input, summary } => {
+                let tool = Tool { id, name, command, input, summary, image: false, output: None, diff: None, open: false, started: self.now, took: None };
+                self.push(Item::Tool(tool));
             }
-            Heard::ToolResult { id, output, error } => self.tool_result(id, output, error),
+            Heard::ToolResult { id, output, error, image } => self.tool_result(id, output, error, image),
             Heard::Diff { id, diff } => self.change_tool(&id, |tool| tool.diff = Some(diff)),
             Heard::Described(description) => {
                 self.titled = true;
@@ -56,13 +61,13 @@ impl Chat {
     }
 
     /// A call to wait for the user, asked in tau's strip.
-    pub(crate) fn ask(&mut self, call: String, name: String, input: String, always: bool, out: &mut Vec<Cmd>) {
+    pub(crate) fn ask(&mut self, call: String, name: String, command: Option<String>, input: Value, always: bool, out: &mut Vec<Cmd>) {
         self.asked += 1;
         let summary = self.items.iter().rev().find_map(|item| match item {
             Item::Tool(tool) if tool.id == call => Some(tool.summary.clone()),
             _ => None,
         });
-        let (question, detail, choices) = view::asked(&name, &input, summary.unwrap_or_default());
+        let (question, detail, choices) = view::asked(&name, command.as_deref(), input, summary.unwrap_or_default());
         out.push(Cmd::Ask { tag: self.asked, question, detail: detail.map(Box::new), choices });
         self.asking.push_back(Asking { tag: self.asked, call, always });
     }
@@ -106,12 +111,12 @@ impl Chat {
         }
     }
 
-    pub(crate) fn tool_result(&mut self, id: String, output: String, error: bool) {
+    pub(crate) fn tool_result(&mut self, id: String, output: String, error: bool, image: bool) {
         let now = self.now;
         let mut ran = None;
         self.change_tool(&id, |tool| {
             ran = Some(tool.summary.clone());
-            (tool.output, tool.took) = (Some((output.clone(), error)), Some(now.saturating_sub(tool.started)));
+            (tool.output, tool.image, tool.took) = (Some((output.clone(), error)), image, Some(now.saturating_sub(tool.started)));
             if error {
                 tool.diff = None;
             }
@@ -288,9 +293,12 @@ pub(crate) fn agent_cmd(command: Command) -> Cmd {
     }
 }
 
-fn reading(tool: &str) -> bool {
-    let tool = tool.rsplit("__").next().unwrap_or(tool);
-    matches!(tool, "files_read" | "web_fetch" | "skill" | "shell_jobs")
+/// Whether the call only reads: a file, a page, a skill or a job's output.
+fn reading(name: &str, command: Option<&str>) -> bool {
+    match command {
+        Some(command) => [calls::files::Read::COMMAND, calls::web::Fetch::COMMAND, calls::shell::Jobs::COMMAND].contains(&command),
+        None => name == SKILL,
+    }
 }
 
 /// A model of `family` ("opus"), on the provider of `current` if it has one; none if it's on one.

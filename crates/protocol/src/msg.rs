@@ -230,23 +230,30 @@ pub enum Heard {
     Asks {
         call: String,
         name: String,
-        input: String,
+        /// The command the tool is, in full (`files.write`): none for the agent's own tools.
+        command: Option<String>,
+        input: serde_json::Value,
         /// Its command waits for the user whatever else lets calls run (`Command::asks`).
-        #[serde(default)]
         always: bool,
     },
     Text(String),
     Thinking(String),
     Steered(Vec<String>),
+    /// A tool called: `name` as the model knows it, the `command` it is, in full (none for the
+    /// agent's own tools: `skill`, `describe`), what it was given, and that in a line.
     ToolCall {
         id: String,
         name: String,
+        command: Option<String>,
+        input: serde_json::Value,
         summary: String,
     },
+    /// What a tool said; with `image`, it showed the model a picture too.
     ToolResult {
         id: String,
         output: String,
         error: bool,
+        image: bool,
     },
     Diff {
         id: String,

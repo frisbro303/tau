@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use tau_protocol::calls::{Call, files, shell};
 use tau_protocol::size;
 use tau_protocol::{Color, Node, Text, div, elapsed};
 
@@ -24,7 +25,13 @@ pub enum Item {
 pub struct Tool {
     pub id: String,
     pub name: String,
+    /// The command it uses, by its full name (`files.read`), if it's one of tau's.
+    pub command: Option<String>,
+    /// What it was given.
+    pub input: Value,
     pub summary: String,
+    /// Whether what it said was a picture.
+    pub image: bool,
     pub output: Option<(String, bool)>,
     pub diff: Option<String>,
     pub open: bool,
@@ -62,8 +69,15 @@ impl Item {
             Item::User(text) => json!({ "user": text }),
             Item::Reply(text) => json!({ "assistant": text }),
             Item::Thought { text, .. } => json!({ "thinking": text }),
-            Item::Tool(Tool { id, name, summary, output, diff, took, .. }) => {
-                json!({ "tool": name, "id": id, "summary": summary, "output": output, "diff": diff, "took_ms": took })
+            Item::Tool(Tool { id, name, command, input, summary, image, output, diff, took, .. }) => {
+                let mut saved = json!({ "tool": name, "id": id, "summary": summary, "output": output, "diff": diff, "took_ms": took });
+                if let Some(command) = command {
+                    (saved["command"], saved["input"]) = (json!(command), input.clone());
+                }
+                if *image {
+                    saved["image"] = json!(true);
+                }
+                saved
             }
             Item::Error(text) => json!({ "error": text }),
             Item::Note(text) => json!({ "note": text }),
@@ -75,7 +89,9 @@ impl Item {
         if let Some(name) = text("tool") {
             let output = saved["output"][0].as_str().map(|out| (out.to_string(), saved["output"][1] == true));
             let took = Some(saved["took_ms"].as_u64().unwrap_or(0));
-            let tool = Tool { id: text("id")?, name, summary: text("summary")?, output, diff: text("diff"), open: false, started: 0, took };
+            let (command, input, image) = (text("command"), saved["input"].clone(), saved["image"] == true);
+            let tool =
+                Tool { id: text("id")?, name, command, input, summary: text("summary")?, image, output, diff: text("diff"), open: false, started: 0, took };
             return Some(Item::Tool(tool));
         }
         text("user")
@@ -94,29 +110,30 @@ impl Tool {
             Some(took) => said(&elapsed(took, true)).color(Color::Dim).width(66).into(),
             None => div().color(Color::Dim).child(Node::Clock { since: self.started }).into(),
         };
-        let lang = matches!(self.name.as_str(), "bash" | "!").then_some("bash");
+        let lang = self.called::<shell::Bash>().is_some().then_some("bash");
         let links: Vec<(String, String)> = self.named().into_iter().enumerate().map(|(k, (word, _))| (word, format!("open:{ix}:{k}"))).collect();
         let command = Node::Typst { source: source::headed(&self.name, &source::linked(&command, lang, "accent", &links)), whole: true };
         let head = div().row().gap(8).child(command).child(clock);
         let mut tool = div().pad(12, 8).mono().press(format!("toggle:{ix}")).child(head);
         if let Some(diff) = &self.diff {
-            let lang = std::path::Path::new(&self.summary).extension().and_then(|e| e.to_str());
+            let path = self.path();
+            let lang = path.as_deref().and_then(extension);
             let (text, more) = self.folded(diff, FOLDED_DIFF);
             let path = self.file().map(|(path, _)| path);
-            let shown = Node::Typst { source: source::diff(&text, lang, path), whole: true };
+            let shown = Node::Typst { source: source::diff(&text, lang, path.as_deref()), whole: true };
             tool = tool.child(div().fill(Color::Background).pad(8, 4).round(3).child(shown).children(more));
         } else if let Some((output, _)) = self.output.as_ref().filter(|(out, _)| !out.is_empty()) {
             let (text, more) = self.folded(output, FOLDED_LINES);
             let error = matches!(self.output, Some((_, true)));
-            let source = match self.file().filter(|_| self.name.ends_with("read") && self.picture().is_none()) {
-                Some((path, first)) => source::file_lines(&text, "muted", path, first, language(&[path.to_string()])),
+            let source = match self.file().filter(|_| self.called::<files::Read>().is_some() && !self.image) {
+                Some((path, first)) => source::file_lines(&text, "muted", &path, first, language(std::slice::from_ref(&path))),
                 None => source::code(&text, self.opens_shown().filter(|_| !error).as_deref().and_then(|paths| language(paths)), "muted"),
             };
             let shown = Node::Typst { source, whole: true };
             tool = tool.child(div().child(shown).children(more));
         }
         if let Some(path) = self.picture() {
-            tool = tool.child(Node::Typst { source: source::picture(path), whole: true });
+            tool = tool.child(Node::Typst { source: source::picture(&path), whole: true });
         }
         let fill = match self.output {
             None => Color::Pending,
@@ -126,9 +143,13 @@ impl Tool {
         tool.gap(4).fill(fill).into()
     }
 
+    /// What it was given, as `C`'s input, if it uses `C`.
+    pub fn called<C: Call>(&self) -> Option<C> {
+        (self.command.as_deref() == Some(C::COMMAND)).then(|| C::read(self.input.clone()).ok()).flatten()
+    }
+
     fn opens_shown(&self) -> Option<Vec<String>> {
-        let name = self.name.to_ascii_lowercase();
-        (matches!(name.as_str(), "bash" | "!") || name.ends_with("__bash")).then(|| self.opens()).filter(|paths| !paths.is_empty())
+        self.called::<shell::Bash>().map(|_| self.opens()).filter(|paths| !paths.is_empty())
     }
 
     pub fn opens(&self) -> Vec<String> {
@@ -137,38 +158,32 @@ impl Tool {
 
     /// The files the call names: each as it's written in it, and its path.
     fn named(&self) -> Vec<(String, String)> {
-        let name = self.name.to_ascii_lowercase();
-        if matches!(name.as_str(), "bash" | "!") || name.ends_with("__bash") {
-            return shown_files(&self.summary);
+        if let Some(bash) = self.called::<shell::Bash>() {
+            return shown_files(&bash.command);
         }
-        if !["read", "edit", "write"].iter().any(|tool| name.ends_with(tool)) {
-            return vec![];
-        }
-        let path = self.summary.rsplit_once(" :").map_or(self.summary.as_str(), |(path, _)| path).trim();
-        (path.starts_with('/') || path.starts_with("~/")).then(|| (path.to_string(), path.to_string())).into_iter().collect()
+        self.path().filter(|path| path.starts_with('/') || path.starts_with("~/")).map(|path| (path.clone(), path)).into_iter().collect()
+    }
+
+    /// The file it reads, edits or writes.
+    fn path(&self) -> Option<String> {
+        let read = || self.called::<files::Read>().map(|read| read.path);
+        let edit = || self.called::<files::Edit>().map(|edit| edit.path);
+        read().or_else(edit).or_else(|| self.called::<files::Write>().map(|write| write.path))
     }
 
     /// The file the call showed or changed, and its first line shown.
-    pub fn file(&self) -> Option<(&str, usize)> {
+    pub fn file(&self) -> Option<(String, usize)> {
         if matches!(self.output, Some((_, true))) {
             return None;
         }
-        let name = self.name.to_ascii_lowercase();
-        if name.ends_with("read") {
-            return Some(match self.summary.rsplit_once(" :") {
-                Some((path, at)) => (path, at.split('+').next().and_then(|from| from.parse().ok()).unwrap_or(1)),
-                None => (self.summary.as_str(), 1),
-            });
-        }
-        (name.ends_with("edit") || name.ends_with("write")).then_some((self.summary.as_str(), 1))
+        let first = self.called::<files::Read>().and_then(|read| read.offset).map_or(1, |offset| offset.max(1) as usize);
+        Some((self.path()?, first))
     }
 
-    fn picture(&self) -> Option<&str> {
-        let (output, false) = self.output.as_ref()? else { return None };
-        if !self.name.ends_with("read") || !output.ends_with("shown to you.") {
-            return None;
-        }
-        output.rsplit_once(": an image (").map(|(path, _)| path)
+    /// The picture it showed.
+    fn picture(&self) -> Option<String> {
+        let (_, false) = self.output.as_ref()? else { return None };
+        self.image.then(|| self.called::<files::Read>().map(|read| read.path)).flatten()
     }
 
     fn folded(&self, text: &str, most: usize) -> (String, Option<Text>) {
