@@ -221,16 +221,26 @@ A command is a plugin's, known as `<plugin>.<name>`, and to models as the tool
 `<plugin>_<name>`. A plugin uses one with `Cmd::Use { call, command, input }`, numbering its
 calls itself (with the SDK, `tau_sdk::tasks` does): it's told `Msg::Reply { call, part }`, as many
 `Part::Data(value)` as the command says before it's done, then `Part::Done(Ok(value))` or
-`Err(why)`. `Stop(call)` gives up on one. A plugin may use only the commands its manifest lists
+`Err(error)`. `Stop(call)` gives up on one. A plugin may use only the commands its manifest lists
 in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once (with the
-SDK, a debug build panics first, so a plugin's tests find it).
+SDK's `strict` feature, which tau's plugins turn on for their tests, using one panics first, so
+a plugin's tests find it).
 
-Why a call failed is said for people and models; where its caller can act on it, the error
-starts with what it is (`tau_protocol::Failure`): `[refused]` (its manifest doesn't list it),
-`[no command]`, or `[unavailable]` (what it needs isn't there: a model, a key, a server), each
-saying that asking again won't help. The commands tau's own plugins give other plugins are typed
-in `tau_protocol::calls`: what each is given, and what it says (`tasks::call(lsp::Complete {
-… }).await`, and on its side `answer_call`).
+An error (`tau_protocol::Error`) is what it is, for its caller to act on, and what's said of it,
+for people and models: `{ kind, message }`. Its `kind` is `failed` (asking again may go
+otherwise), `invalid` (what it was given can't be read), `refused` (the caller's manifest doesn't
+list it), `no_command`, `unavailable` (what it needs isn't there: a model, a key, a server),
+`out_of_step` (what it has isn't as the caller thinks: it's to send it all again) or `stopped`
+(given up on). Refused, no command and unavailable are `lasting()`: asking again comes to the same.
+
+Every command tau's plugins give is typed, in `tau_protocol::calls`: what it's given is a type
+of its own (`calls::files::Read`), which says what it says (`Said`). Its manifest entry is made
+from the type (`tau_sdk::command::<files::Read>()`): the type's doc comment is the command's
+description, its fields' are theirs, and its input's JSON Schema is made by `schemars`, so the
+schema a model's given is what the plugin reads. A caller uses one with `tasks::call(…).await`,
+or `tau_sdk::send(…)` when what comes of it is told otherwise (an agent's `run`); its plugin
+reads it with `Call::read`, or answers it with `answer_call`. A plugin the user writes types its
+own commands the same way.
 
 A plugin's own commands are in its manifest's `provides`. They're told one instance of it,
 started the first time one is used (`resident`; it's not a session), and kept:
@@ -240,12 +250,13 @@ it's ready, the last `Done`, and is told `Stopped(call)` if that's given up on a
 when the caller closes. A wasm plugin restarted (a call took too long) or failed answers each
 call it hadn't with why. Its calls are answered one after another: what takes long is best
 answered later. With the SDK, a task does so (`tau_sdk::tasks`): `answer(call, async { … })`,
-where `uses(…).await` waits for a command without holding the plugin up, `stream(…)` hears
-one's parts as they come, `sleep(ms).await` waits a while, and `yield_now().await` lets other
-calls through a long computation; `spawn(work, then)` gives the app what a task comes to, and
-dropping its handle stops it, and what it was using. In a plugin built into tau,
-`blocking(…).await` does work on a thread of its own, told to stop with its task
-(`answer_blocking`, a call answered so). An app says how its editors' text looks (`marks`) and
+where `call(…).await` (untyped, `uses`) waits for a command without holding the plugin up,
+`stream(…)` hears one's parts as they come, `sleep(ms).await` waits a while, and
+`yield_now().await` lets other calls through a long computation; `spawn(work, then)` gives the
+app what a task comes to, `tell(…)` hands it something on the way, and dropping a task's handle
+stops it, and what it was using. In a plugin built into tau, `blocking(…).await` does work on a
+thread of its own, told to stop with its task (`answer_blocking`, a call answered so), and a
+`channel()` carries what threads send to a task (`each`: each item handed the app as it comes). An app says how its editors' text looks (`marks`) and
 the files it keeps beside its save (`save_files`) as it says its view: the SDK tells what
 changed, whatever changed it. It may use the commands it lists itself, and, while it answers a call,
 those its caller may, as the caller (`UseWithin { within, call, command, input }`: how an
@@ -263,9 +274,9 @@ use but its own plugin's, described, and `skills`, every skill there is), and `h
 plugins only: no agent has it as a tool).
 
 Tau's own plugins are written in Rust, built in, and trusted, and run as any other does
-(`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own and
-send from there (`tau_sdk::outbox`, what tasks' threads and the agents' use). Only a wasm plugin
-can be installed.
+(`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own,
+heard through tasks (`blocking`, `channel`: the agents' threads say what they hear, and use their
+tools, so). Only a wasm plugin can be installed.
 
 - `files`: `read` (by lines; `whole`, or `bytes` in base64; a picture, seen), `write` (`append`,
   folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
@@ -275,7 +286,8 @@ can be installed.
 - `web`: `fetch` (a page, as text).
 - `typst`: `check` (what Typst finds wrong in a source) and `complete`.
 - `agent`: `setup` (`given`: the commands its caller may use are its tools), `run` (done when
-  the turn is: its tools are used within it, as the caller), `cancel`, `steer`, `withdraw`,
+  the turn is: its tools are used within it, as the caller, with `tasks::uses_within`, and
+  stopped with it), `cancel`, `steer`, `withdraw`,
   `model`, `clear`, `allow`, `refuse`, each for one of the caller's agents (`agent` in the input);
   and `ask` (hidden: a model asked once, with no agent).
   What they say is told the caller (`Msg::Agent(id, Heard)`); a turn is `Working`; the main
@@ -286,8 +298,10 @@ can be installed.
   as it's typed (`edit`: the whole, or what changed since the version it has, else it's out of
   step; `close`), and asks what's wrong in it (`problems`, answered once that's changed since
   `after`), what could be typed (`complete`) and where something's made (`definition`); what a
-  word is, as Typst, in a file (`hover`) or in a link round code (`peek`), `settled` unless the
-  server's still reading the project.
+  word is, as Typst, in a file (`hover`) or in a link round code (`peek`: `calls::lsp::CODE`,
+  a file's line, or `WORD`, code with no file, looked for near the files the caller gives, and
+  nothing if it gives none), `settled` unless the server's still reading the project; the SDK's
+  `Peeks` keeps what's settled.
 
 
 ## Installing

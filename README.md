@@ -49,8 +49,8 @@ What you want every session's model told (where your papers live, say) goes in `
 ![tau, across the crates](docs/architecture.png)
 
 ```
-crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md), and the commands plugins give each other, typed
-crates/sdk       writing a plugin the Elm way: an App, and app! to build it; tasks, what waits written as async (a call, a while, a thread's work); peeks, hovers on code kept; Typst helpers
+crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md), its errors, and every command typed, its schema made from its type
+crates/sdk       writing a plugin the Elm way: an App, and app! to build it; tasks, what waits written as async (a call, a while, a thread's work, what threads send); peeks, hovers on code kept; Typst helpers
 crates/config    ~/.tau's files, and the settings in it, typed
 crates/process   the processes tau starts: killed when it ends, run under the login PATH
 crates/host      the tree of plugin instances and the manager at its root, the commands they use,
