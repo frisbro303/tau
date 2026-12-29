@@ -179,7 +179,7 @@ or `Canvas` says what else it's told in `on`, each a tag:
 What isn't a part of how it is: `Send { to, body }` (to its owner, or a child by name), the
 fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`), `Scroll` (the
 transcript), `Reveal { block, at }` (the point `at` of the way down a block, 0 its top and 1 its bottom, brought into view: if it's near an edge of the view or out of it, the transcript's scrolled to put it a third of the way down) and `ScrollIn { id, to }` (a box that scrolls), `Copy`, `Clock` (the time, and the local zone),
-`Wake { after, tag }`, `Start` (a session), commands (`Use`, `Stop`, `Reply`: see below), the
+`Wake { after, tag }`, `Start` (a session), commands (`Use`, `UseWithin`, `Stop`, `Reply`: see below), the
 user asked (`Ask`, `Unask`), and `Save`; and the manager's `Manage(Request)`. What answers,
 answers as a `Msg`. A line set as it was before what's been typed in it since keeps what's typed.
 
@@ -196,13 +196,15 @@ after it saved something starts a new session; the old one stays.
 
 Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`, `Pointer`, `Dropped`), its agents
 (`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`),
-commands (`Reply` to one it used, `Used` for one of its own), `Answered`, `FilesChanged` (an
-agent or a command changed files), `Woke`, `Clock`, `Failed`, and `Closing`. The manager's own:
+commands (`Reply` to one it used; `Used` for one of its own, `Stopped` when that's given up on,
+`Left` when one that used it is gone), `Answered`, `FilesChanged` (an agent or a command changed
+files), `Woke`, `Clock`, `Failed`, and `Closing`. The manager's own:
 `Open`, `Sessions`, `Entries`, `Plugins`, `Start`.
 
 ## Flags: what it starts with
 
-What it saved, and its `props` from its owner.
+What it saved, and its `props` from its owner: `{"resident": true}` for the instance a plugin's
+commands are told (see Commands).
 
 ## Commands
 
@@ -213,13 +215,20 @@ calls itself (`tau_sdk::Calls`): it's told `Msg::Reply { call, part }`, as many
 `Err(why)`. `Stop(call)` gives up on one. A plugin may use only the commands its manifest lists
 in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once.
 
-A plugin's own commands are in its manifest's `provides`. Used, a fresh instance is started,
-given nothing, told `Msg::Used { call, command: <name>, input }`, and answers with `Reply`s, the
-last `Done`; then it's let go of. It may use the commands it lists itself, and ask for a session
-(`Start`), of itself, say, to show what was asked for. One that `asks` waits for the user when
-an agent calls it, even where others' calls run without asking (`Heard::Asks` says `always`).
+A plugin's own commands are in its manifest's `provides`. They're told one instance of it,
+started the first time one is used (its props `{"resident": true}`; it's not a session), and kept:
+`Msg::Used { call, command: <name>, input, caller }`, `caller` the instance that used it (what a
+plugin keeps for each, jobs or agents, is theirs). It answers with `Reply`s of `call` whenever
+it's ready, the last `Done`, and is told `Stopped(call)` if that's given up on and `Left(caller)`
+when the caller's gone. It may use the commands it lists itself, and, while it answers a call,
+those its caller may, as the caller (`UseWithin { within, call, command, input }`: how an
+agent's tools are used). It may ask for a session (`Start`), of itself, say, to show what was
+asked for. One that `asks` waits for the user when an agent calls it, even where others' calls
+run without asking (`Heard::Asks` says `always`).
 
-Tau's own plugins are written in Rust, built in, and trusted:
+Tau's own plugins are written in Rust, built in, and trusted, and run as any other does
+(`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own and
+send from there (`tau_sdk::outbox`). Only a wasm plugin can be installed.
 
 - `files`: `read` (by lines; `whole`, or `bytes` in base64; a picture, seen), `write` (`append`,
   folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
@@ -228,7 +237,12 @@ Tau's own plugins are written in Rust, built in, and trusted:
 - `web`: `fetch` (a page, as text).
 - `typst`: `check` (what Typst finds wrong in a source) and `complete`.
 - `agent`: `run`, `cancel`, `steer`, `withdraw`, `model`, `clear`, `allow`, `refuse`, each for
-  one of the plugin's agents (`agent` in the input).
+  one of the plugin's agents (`agent` in the input). Tau opens an instance's agents itself
+  (`open`, a call that goes on as long as they do, what they say said on it) and sets each up as
+  its view declares it (`setup`), with the commands it may use as its tools and the skills there
+  are.
+- `ghost`: `complete` (the rest of the line at the cursor in code, as a small model would go on;
+  the editor shows it grey, as a `Look::Ghost` mark).
 
 What's written with `files.write` or `files.edit`, or run with `shell.bash`, tells the other
 instances `FilesChanged`.
