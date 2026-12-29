@@ -210,7 +210,16 @@ pub mod lsp {
 
     impl Call for Hover {
         const COMMAND: &'static str = "lsp.hover";
-        type Said = Option<String>;
+        type Said = Option<Hovered>;
+    }
+
+    /// What a word is, as Typst; not `settled` if its server's still reading the project, and
+    /// may say more if it's asked again.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Hovered {
+        pub typst: String,
+        #[serde(default)]
+        pub settled: bool,
     }
 
     /// What `word` in a link round code is (`tau-code:<line>:<path>`, or `tau-word:<lang>` for
@@ -227,7 +236,7 @@ pub mod lsp {
 
     impl Call for Peek {
         const COMMAND: &'static str = "lsp.peek";
-        type Said = Option<String>;
+        type Said = Option<Hovered>;
     }
 }
 

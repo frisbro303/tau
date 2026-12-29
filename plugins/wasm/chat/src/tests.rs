@@ -463,6 +463,9 @@ fn a_word_in_code_it_shows_is_asked_about_near_the_files_it_read() {
     let asked = chat.update(Msg::Peek { asked: 9, on }, 0);
     let (call, input) = used(&asked, "lsp.peek").expect("asked");
     assert_eq!((input["url"].clone(), input["near"].clone()), (json!("tau-word:rust"), json!(["/d/a.rs"])));
-    let said = reply(&mut chat, call, Ok(json!("#raw(\"fn push()\")")));
+    let said = reply(&mut chat, call, Ok(json!({ "typst": "#raw(\"fn push()\")", "settled": true })));
     assert!(said.cmds.contains(&Cmd::Peek { asked: 9, typst: Some("#raw(\"fn push()\")".into()) }));
+    let again = chat.update(Msg::Peek { asked: 10, on: Peek::Link { url: "tau-word:rust".into(), word: "push".into(), column: 4 } }, 0);
+    assert!(used(&again, "lsp.peek").is_none(), "kept");
+    assert!(again.cmds.contains(&Cmd::Peek { asked: 10, typst: Some("#raw(\"fn push()\")".into()) }));
 }

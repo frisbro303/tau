@@ -576,7 +576,8 @@ impl Editor {
         let Some(buffer) = self.buffers.iter().find(|buffer| buffer.field() == field && buffer.served == Some(true)) else { return };
         let (line, column) = buffer::place(&buffer.text, at);
         let hover = lsp::Hover { path: buffer.path.clone(), line: line + 1, column, word };
-        let said = move |_: &mut Editor, said: Result<Option<String>, String>| vec![Cmd::Peek { asked, typst: said.ok().flatten() }];
+        let said =
+            move |_: &mut Editor, said: Result<Option<lsp::Hovered>, String>| vec![Cmd::Peek { asked, typst: said.ok().flatten().map(|said| said.typst) }];
         tasks::spawn(call(hover), said).detach();
     }
 
@@ -996,7 +997,7 @@ mod tests {
         assert!(reads(&opened, "/d/b.rs") && opened.contains(&Cmd::FocusField("text:2".into())));
         let peeked = run.tell(Msg::Peek { asked: 7, on: Peek::Field { id: TEXT.into(), at: 10, word: "f".into() } });
         assert_eq!(used(&peeked, "lsp.hover").map(|(_, input)| (input["line"].clone(), input["column"].clone())), Some((json!(2), json!(0))));
-        let said = run.answer(&peeked, "lsp.hover", Ok(json!("#raw(\"fn f()\")")));
+        let said = run.answer(&peeked, "lsp.hover", Ok(json!({ "typst": "#raw(\"fn f()\")", "settled": true })));
         assert!(said.contains(&Cmd::Peek { asked: 7, typst: Some("#raw(\"fn f()\")".into()) }));
     }
 

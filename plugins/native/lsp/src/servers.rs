@@ -43,7 +43,7 @@ impl Servers {
     /// What the word `word` near character `column` (counted from 0) of line `line` (from 1) of
     /// `path` is, as its language server says: Markdown, or why there's nothing. With no server
     /// for it, nothing.
-    pub fn hover(&self, path: &Path, line: usize, column: usize, word: &str, editing: bool) -> Result<Option<String>, String> {
+    pub fn hover(&self, path: &Path, line: usize, column: usize, word: &str, editing: bool) -> Result<Option<Hovered>, String> {
         let path = resolve(path);
         let Some(language) = language_of(&path).filter(|language| installed(language)) else { return Ok(None) };
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -57,7 +57,7 @@ impl Servers {
         if edited.is_none() {
             server.sync(&path, &text)?;
         }
-        let reading = || format!("_{} is still reading the project…_", server.language);
+        let reading = || Hovered { markdown: format!("_{} is still reading the project…_", server.language), settled: false };
         let params = json!({ "textDocument": { "uri": uri(&path) }, "position": { "line": row, "character": character } });
         for _ in 0..3 {
             match server.ask("textDocument/hover", params.clone()) {
@@ -65,7 +65,7 @@ impl Servers {
                 Err(why) => return Err(why),
                 Ok(asked) => {
                     return match markdown(&asked["contents"]) {
-                        Some(found) => Ok(Some(found)),
+                        Some(found) => Ok(Some(Hovered { markdown: found, settled: true })),
                         None if server.working.load(Ordering::SeqCst) > 0 => Ok(Some(reading())),
                         None => Ok(None),
                     };
@@ -74,6 +74,13 @@ impl Servers {
         }
         Ok(Some(reading()))
     }
+}
+
+/// What a word is, as its server says: Markdown; not `settled` if it's still reading the project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hovered {
+    pub markdown: String,
+    pub settled: bool,
 }
 
 /// What a server finds wrong in a file: lines from 0, UTF-16 units along.
@@ -218,7 +225,7 @@ impl Servers {
     /// What the name `word` is, in code with no file (in `lang`, if it's said): found by the
     /// language servers of the projects of the files `near` (the nearest first), then asked about
     /// where it's made.
-    pub fn hover_symbol(&self, word: &str, lang: Option<&str>, near: &[PathBuf]) -> Result<Option<String>, String> {
+    pub fn hover_symbol(&self, word: &str, lang: Option<&str>, near: &[PathBuf]) -> Result<Option<Hovered>, String> {
         let wanted = lang.filter(|lang| !lang.trim().is_empty()).map(|lang| language_named(lang).ok_or("no language server for this language"));
         let wanted = wanted.transpose()?;
         let mut asked = HashSet::new();

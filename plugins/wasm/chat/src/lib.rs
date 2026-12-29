@@ -135,6 +135,9 @@ pub struct Chat {
     /// What finishes the shell line, asked for.
     #[serde(skip)]
     finishing: Option<Task>,
+    /// What words in its code are, as said.
+    #[serde(skip)]
+    peeks: tau_sdk::peeks::Peeks,
     /// Its jobs, as last told.
     #[serde(skip)]
     jobs_seen: Vec<JobShown>,
@@ -278,7 +281,7 @@ impl Chat {
             Msg::Woke(tag) if tag == JOBS => self.jobs_ticked(out),
             Msg::Pressed(what) if what.starts_with("job") => self.job_pressed(&what),
             Msg::Pressed(what) => self.pressed(&what, out),
-            Msg::Peek { asked, on: Peek::Link { url, word, column } } => self.peek(asked, url, word, column),
+            Msg::Peek { asked, on: Peek::Link { url, word, column } } => out.extend(self.peek(asked, url, word, column)),
             Msg::Answered { tag, choice } => self.answered(tag, choice, out),
             Msg::Agent(MAIN, heard) => self.heard(heard, out),
             Msg::Owner(Message::Text(said)) => self.say(said, out),
@@ -334,7 +337,7 @@ impl Chat {
 
     /// What the word `word` in its link `url` is, `column` characters into its line: asked of
     /// the language servers, looked for near the files it's shown, the latest first.
-    fn peek(&mut self, asked: u64, url: String, word: String, column: usize) {
+    fn peek(&mut self, asked: u64, url: String, word: String, column: usize) -> Vec<Cmd> {
         let mut near: Vec<String> = vec![];
         for item in self.items.iter().rev() {
             if let Item::Tool(tool) = item
@@ -344,9 +347,7 @@ impl Chat {
                 near.push(path.to_string());
             }
         }
-        let peek = tau_protocol::calls::lsp::Peek { url, word, column, near };
-        let said = move |_: &mut Chat, said: Result<Option<String>, String>| vec![Cmd::Peek { asked, typst: said.ok().flatten() }];
-        tasks::spawn(tasks::call(peek), said).detach();
+        self.peeks.peek(asked, url, word, column, near, |chat: &mut Chat| &mut chat.peeks)
     }
 
     /// What `command` says, used with `input`, given `done` with the chat.

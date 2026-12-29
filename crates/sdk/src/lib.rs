@@ -2,6 +2,7 @@
 //! which says what it asks for), and how it is (`view`), whole, which tau makes the world match.
 //! `app!` makes one a plugin tau runs. What waits can be written as `async` ([`tasks`]).
 
+pub mod peeks;
 pub mod tasks;
 pub mod typst;
 

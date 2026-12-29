@@ -120,6 +120,8 @@ pub struct Reader {
     /// The PDF and what it made of it before, being read; and the deck.
     loading_tasks: Vec<Task>,
     reading_deck: Option<Task>,
+    /// What words in the code its answers show are, as said.
+    code_peeks: tau_sdk::peeks::Peeks,
 }
 
 impl App for Reader {
@@ -137,7 +139,7 @@ impl App for Reader {
             asks: false,
             ..Command::default()
         };
-        let uses = ["agent.*", "files.read", "files.write", ADD_CARD].map(String::from).to_vec();
+        let uses = ["agent.*", "files.read", "files.write", ADD_CARD, "lsp.peek"].map(String::from).to_vec();
         Manifest { provides: vec![open], uses, ..tau_sdk::manifest("reader") }
     }
 
@@ -277,6 +279,9 @@ impl Reader {
             }
             Msg::Entered { field, text, .. } if field == ASK => self.send(text, &mut out),
             Msg::Agent(agent, heard) => self.heard(agent, heard, &mut out),
+            Msg::Peek { asked, on: tau_protocol::Peek::Link { url, word, column } } => {
+                out.extend(self.code_peeks.peek(asked, url, word, column, vec![], |reader: &mut Reader| &mut reader.code_peeks));
+            }
             _ => {}
         }
         out

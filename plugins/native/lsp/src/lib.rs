@@ -167,8 +167,8 @@ fn path(path: &str) -> PathBuf {
     languages::resolve(Path::new(path))
 }
 
-fn typst(said: Result<Option<String>, String>) -> Result<Option<String>, String> {
-    said.map(|said| said.map(|markdown| typst::typst(&markdown)))
+fn typst(said: Result<Option<servers::Hovered>, String>) -> Result<Option<lsp::Hovered>, String> {
+    said.map(|said| said.map(|said| lsp::Hovered { typst: typst::typst(&said.markdown), settled: said.settled }))
 }
 
 impl Lsp {
@@ -263,7 +263,14 @@ impl Lsp {
 }
 
 /// What `word` in a link round code is.
-fn peek(servers: &servers::Servers, url: &str, word: &str, column: usize, near: &[PathBuf], editing: &HashSet<PathBuf>) -> Result<Option<String>, String> {
+fn peek(
+    servers: &servers::Servers,
+    url: &str,
+    word: &str,
+    column: usize,
+    near: &[PathBuf],
+    editing: &HashSet<PathBuf>,
+) -> Result<Option<servers::Hovered>, String> {
     if let Some(lang) = url.strip_prefix(WORD) {
         return servers.hover_symbol(word, Some(lang), near);
     }
