@@ -37,8 +37,9 @@ pub const WORD: &str = "tau-word:";
 pub struct Lsp {
     servers: servers::Servers,
     problems: Arc<Problems>,
-    /// The files each caller has open, as it's sent them: a hover reads one as it was sent.
-    editing: HashMap<u64, HashSet<PathBuf>>,
+    /// The files each caller has open, as it's sent them, each with its version: a hover reads
+    /// one as it was sent.
+    editing: HashMap<u64, HashMap<PathBuf, (u64, String)>>,
     /// Each file's latest edit, by its number: one sent at a time, and one older than another
     /// waiting, not at all.
     edits: Arc<Mutex<HashMap<PathBuf, u64>>>,
@@ -163,6 +164,19 @@ impl App for Lsp {
     }
 }
 
+/// `text` with `changes` made, each to what the last made: none if one isn't in it.
+fn changed(text: &str, changes: &[lsp::Change]) -> Option<String> {
+    let mut text = text.to_string();
+    for change in changes {
+        let fits = change.from <= change.to && change.to <= text.len() && text.is_char_boundary(change.from) && text.is_char_boundary(change.to);
+        if !fits {
+            return None;
+        }
+        text.replace_range(change.from..change.to, &change.text);
+    }
+    Some(text)
+}
+
 fn path(path: &str) -> PathBuf {
     languages::resolve(Path::new(path))
 }
@@ -192,8 +206,17 @@ impl Lsp {
                 if !servers::has_server(&path) {
                     return Some(Err(Failure::Unavailable.say("no language server for this kind of file")));
                 }
-                self.editing.entry(caller).or_default().insert(path.clone());
-                self.edit(call, path, edit.text);
+                let copies = self.editing.entry(caller).or_default();
+                let text = match (edit.text, copies.get_mut(&path)) {
+                    (Some(text), _) => text,
+                    (None, Some((version, text))) if *version == edit.base => match changed(text, &edit.changes) {
+                        Some(now) => now,
+                        None => return Some(Err(lsp::OUT_OF_STEP.into())),
+                    },
+                    (None, _) => return Some(Err(lsp::OUT_OF_STEP.into())),
+                };
+                copies.insert(path.clone(), (edit.version, text.clone()));
+                self.edit(call, path, text);
             }
             "close" => {
                 let close = lsp::Close::read(input).map(|close| path(&close.path));
@@ -228,14 +251,14 @@ impl Lsp {
                 Ok(found.map(|(path, line, character)| lsp::Place { path: path.to_string_lossy().into_owned(), line, character }))
             }),
             "hover" => {
-                let editing: HashSet<PathBuf> = self.editing.values().flatten().cloned().collect();
+                let editing: HashSet<PathBuf> = self.editing.values().flat_map(HashMap::keys).cloned().collect();
                 answer_call_blocking(call, input, move |asked: lsp::Hover, _| {
                     let file = path(&asked.path);
                     typst(servers.hover(&file, asked.line, asked.column, &asked.word, editing.contains(&file)))
                 });
             }
             "peek" => {
-                let editing: HashSet<PathBuf> = self.editing.values().flatten().cloned().collect();
+                let editing: HashSet<PathBuf> = self.editing.values().flat_map(HashMap::keys).cloned().collect();
                 answer_call_blocking(call, input, move |asked: lsp::Peek, _| {
                     let near: Vec<PathBuf> = asked.near.iter().map(PathBuf::from).collect();
                     typst(peek(&servers, &asked.url, &asked.word, asked.column, &near, &editing))
@@ -329,6 +352,21 @@ mod app {
         let [Cmd::Reply { call: 2, part: Part::Done(Ok(said)) }] = &told[..] else { panic!("{told:?}") };
         assert_eq!((said["changed"].clone(), said["problems"][0]["message"].clone()), (json!(1), json!("no")));
         assert_eq!((said["problems"][0]["from"].clone(), said["problems"][0]["to"].clone()), (json!(4), json!(5)));
+    }
+
+    #[test]
+    fn an_edit_is_what_changed_since_the_version_it_had_or_out_of_step() {
+        use tau_protocol::{Part, Plugin};
+        let (mut lsp, _, outbox) = running();
+        let edit = |lsp: &mut tau_sdk::Runtime<Lsp>, call, input: Value| {
+            tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Used { call, command: "edit".into(), input, caller: 1 }, 0).cmds)
+        };
+        edit(&mut lsp, 1, json!({ "path": "/d/a.rs", "version": 1, "text": "ab" }));
+        edit(&mut lsp, 2, json!({ "path": "/d/a.rs", "version": 2, "base": 1, "changes": [{ "from": 2, "to": 2, "text": "c" }] }));
+        let copy = lsp.app().unwrap().editing[&1].get(Path::new("/d/a.rs")).cloned();
+        assert_eq!(copy, Some((2, "abc".to_string())));
+        let stale = edit(&mut lsp, 3, json!({ "path": "/d/a.rs", "version": 9, "base": 5, "changes": [] }));
+        assert!(matches!(&stale[..], [Cmd::Reply { call: 3, part: Part::Done(Err(why)) }] if why == lsp::OUT_OF_STEP), "{stale:?}");
     }
 
     #[test]

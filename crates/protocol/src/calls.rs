@@ -98,12 +98,33 @@ pub mod ghost {
 pub mod lsp {
     use super::*;
 
-    /// A file as it is in the caller's editor, to its language server.
+    /// A file as it is in the caller's editor, to its language server, as of its `version`:
+    /// its whole `text`, or the `changes` made to it since `base`, the version last sent. If
+    /// what it has of the file isn't as of `base`, it's out of step, and says so: the whole
+    /// text's to be sent again.
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     pub struct Edit {
         pub path: String,
+        #[serde(default)]
+        pub version: u64,
+        #[serde(default)]
+        pub text: Option<String>,
+        #[serde(default)]
+        pub base: u64,
+        #[serde(default)]
+        pub changes: Vec<Change>,
+    }
+
+    /// `from..to` of the text (bytes), as it was after the changes before, made `text`.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Change {
+        pub from: usize,
+        pub to: usize,
         pub text: String,
     }
+
+    /// Why an edit's refused: what it has of the file isn't as of the edit's `base`.
+    pub const OUT_OF_STEP: &str = "out of step: send the whole text";
 
     impl Call for Edit {
         const COMMAND: &'static str = "lsp.edit";

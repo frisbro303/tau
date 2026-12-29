@@ -944,7 +944,15 @@ mod tests {
         let typed = run.typed(0, 0, "  ");
         assert_eq!(run.buffer().problems[0].from, 10, "it moves with what's typed");
         let sent = run.wake(&typed, buffer::SEND_AFTER);
-        assert_eq!(used(&sent, "lsp.edit").map(|(_, input)| input["text"].clone()), Some(json!("  let x = ;\n")));
+        let (_, edit) = used(&sent, "lsp.edit").expect("sent");
+        assert_eq!(
+            (edit["text"].clone(), edit["changes"].clone()),
+            (Value::Null, json!([{ "from": 0, "to": 0, "text": "  " }])),
+            "what's changed, not the whole"
+        );
+        assert_eq!(edit["base"], json!(1));
+        let resent = run.answer(&sent, "lsp.edit", Err(tau_protocol::calls::lsp::OUT_OF_STEP));
+        assert_eq!(used(&resent, "lsp.edit").map(|(_, input)| input["text"].clone()), Some(json!("  let x = ;\n")), "out of step, the whole again");
     }
 
     #[test]

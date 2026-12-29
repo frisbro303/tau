@@ -25,6 +25,10 @@ pub struct Buffer {
     pub at: Option<(usize, usize)>,
     /// It has a language server: none yet known, then whether it has.
     pub served: Option<bool>,
+    /// The version its server has, and what's changed since, to send it: with none, the whole
+    /// text's sent.
+    synced: Option<u64>,
+    unsent: Vec<lsp::Change>,
     pub problems: Vec<Problem>,
     reading: Option<Task>,
     looking: Option<Task>,
@@ -79,7 +83,7 @@ impl Buffer {
         }
         match text {
             Ok(text) if first => {
-                (self.text, self.on_disk) = (text.clone(), Some(text.clone()));
+                (self.text, self.on_disk, self.synced) = (text.clone(), Some(text.clone()), None);
                 out.push(Cmd::SetField { id: self.field(), text });
                 let placed = self.go_to_place(out);
                 self.changed();
@@ -100,7 +104,7 @@ impl Buffer {
             }
             Ok(_) => {}
             Err(why) if first && why.contains("os error 2") => {
-                self.text.clear();
+                (self.text, self.synced) = (String::new(), None);
                 out.push(Cmd::SetField { id: self.field(), text: String::new() });
                 self.write();
                 self.changed();
@@ -132,6 +136,9 @@ impl Buffer {
 
     fn applied(&mut self, from: usize, to: usize, text: &str) {
         self.text.replace_range(from..to, text);
+        if self.served != Some(false) {
+            self.unsent.push(lsp::Change { from, to, text: text.to_string() });
+        }
         let (a, b) = self.selected;
         self.selected = (moved(a, from, to, text.len()), moved(b, from, to, text.len()));
         for problem in &mut self.problems {
@@ -152,21 +159,36 @@ impl Buffer {
         }
         if self.served != Some(false) {
             let after = if self.served.is_none() { 0 } else { SEND_AFTER };
-            let edit = lsp::Edit { path: self.path.clone(), text: self.text.clone() };
-            let send = async move {
-                sleep(after).await;
-                call(edit).await
-            };
-            self.sending = Some(tasks::spawn(send, then(self.key, |buffer: &mut Buffer, said, _| buffer.sent(said))));
+            self.sending = Some(tasks::spawn(sleep(after), then(self.key, |buffer: &mut Buffer, (), _| buffer.send())));
         }
     }
 
-    /// Its server has its text: what it finds wrong is watched for, from the first time.
+    /// Its server sent what's changed since it last was, or, if it's not in step, the whole text.
+    fn send(&mut self) {
+        let unsent = std::mem::take(&mut self.unsent);
+        let (text, base, changes) = match self.synced {
+            Some(base) => (None, base, unsent),
+            None => (Some(self.text.clone()), 0, vec![]),
+        };
+        self.synced = Some(self.version);
+        let edit = lsp::Edit { path: self.path.clone(), version: self.version, text, base, changes };
+        tasks::spawn(call(edit), then(self.key, |buffer: &mut Buffer, said, _| buffer.sent(said))).detach();
+    }
+
+    /// Its server has its text: what it finds wrong is watched for, from the first time. If
+    /// it's out of step, it's sent the whole text.
     fn sent(&mut self, said: Result<(), String>) {
-        let first = self.served.is_none();
-        self.served = Some(said.is_ok());
-        if first && said.is_ok() {
-            self.watch(0);
+        match said {
+            Ok(()) if self.served.is_none() => {
+                self.served = Some(true);
+                self.watch(0);
+            }
+            Ok(()) => {}
+            Err(why) if why == lsp::OUT_OF_STEP => {
+                self.synced = None;
+                self.send();
+            }
+            Err(_) => self.served = Some(false),
         }
     }
 
