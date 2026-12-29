@@ -243,6 +243,13 @@ impl Instance {
         self.runner.name()
     }
 
+    /// The commands it's using, given up on: it's gone, or its plugin's another.
+    fn stop_calls(&self) {
+        for stop in self.calls.values() {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// What it's listed as: its title, or till it has one "New session".
     pub fn description(&self) -> String {
         match self.title.trim() {
@@ -291,8 +298,8 @@ pub struct Question {
     pub at: Id,
     pub tag: Option<u64>,
     pub question: String,
-    /// What's said beneath it, if anything.
-    pub detail: Vec<String>,
+    /// What's to be seen to answer it, if anything.
+    pub detail: Option<Node>,
     pub choices: Vec<String>,
 }
 
@@ -398,14 +405,15 @@ impl Tree {
     /// Tau's own question, before a plugin it hasn't installed runs: the plugin has no part in it.
     fn consent(&self, at: Id, plugin: &Available) -> Question {
         let wants = plugin.unaccepted();
-        let mut detail = vec![format!("From {}.", plugin.file.display())];
+        let mut lines = vec![format!("From {}.", plugin.file.display())];
         match wants.is_empty() {
-            true => detail.push("It uses no commands: it can only show what it is, and save its sessions.".into()),
+            true => lines.push("It uses no commands: it can only show what it is, and save its sessions.".into()),
             false => {
-                detail.push("It will use, freely:".into());
-                detail.extend(wants.iter().map(|command| format!("• {command} ({})", self.router.bound(command))));
+                lines.push("It will use, freely:".into());
+                lines.extend(wants.iter().map(|command| format!("• {command} ({})", self.router.bound(command))));
             }
         }
+        let detail = Some(tau_protocol::div().gap(4).children(lines.into_iter().map(|line| tau_protocol::text(line).color(tau_protocol::Color::Muted))).into());
         let choices = vec!["Install".into(), "Install, and its rebuilds without asking".into(), "Don't install".into()];
         Question { at, tag: None, question: format!("Install the plugin “{}”?", plugin.name), detail, choices }
     }

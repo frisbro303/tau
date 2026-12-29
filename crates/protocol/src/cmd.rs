@@ -63,12 +63,17 @@ pub enum Cmd {
         call: u64,
         part: Part,
     },
-    /// A question for the user, in tau's strip at the bottom of the window: told `Answered`.
+    /// A question for the user, in tau's strip at the bottom of the window, with what's to be
+    /// seen to answer it, if anything: told `Answered`.
     Ask {
         tag: u64,
         question: String,
+        #[serde(default)]
+        detail: Option<Node>,
         choices: Vec<String>,
     },
+    /// An `Ask` of its own taken back, answered some other way: it's told nothing of it.
+    Unask(u64),
     /// The time, told as `Clock`.
     Clock,
     /// The computer's time zone, told as `Zone`.

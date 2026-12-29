@@ -127,7 +127,9 @@ impl Tree {
         let done: Vec<Id> =
             self.instances.iter().filter(|(id, instance)| instance.closing && instance.ended && !self.router.agents.working(**id)).map(|(id, _)| *id).collect();
         for id in done {
-            self.instances.remove(&id);
+            if let Some(instance) = self.instances.remove(&id) {
+                instance.stop_calls();
+            }
             self.router.closed(id);
             self.out.push(Out::Gone(id));
         }

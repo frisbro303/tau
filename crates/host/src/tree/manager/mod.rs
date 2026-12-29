@@ -170,6 +170,7 @@ impl Manager {
             Msg::Start { plugin, props } => self.start(plugin, props),
             Msg::Pressed(what) => self.pressed(&what, out),
             Msg::Child { id, body: Message::Close } => self.close(&id),
+            Msg::Child { body: Message::Do(what), .. } if what == "plugins" => out.push(Cmd::Manage(Request::Plugins)),
             Msg::Failed(said) | Msg::Plugins(said) => self.say(said, out),
             _ => {}
         }

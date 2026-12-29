@@ -665,7 +665,7 @@ fn question(asked: &tau_host::tree::Question, from: Option<String>) -> Node {
         .gap(6)
         .children(from.map(|from| text(format!("From “{from}”")).color(Color::Dim).size(tau_protocol::size::SMALL)))
         .child(text(&asked.question).bold())
-        .children(asked.detail.iter().map(|line| text(line).color(Color::Muted)))
+        .children(asked.detail.clone())
         .child(buttons)
         .into()
 }

@@ -59,6 +59,7 @@ impl Tree {
         };
         let Some(instance) = self.instances.get_mut(&at) else { return };
         instance.runner.swap(Box::new(plugin.open()));
+        instance.stop_calls();
         let saved = match instance.asking.take() {
             Some((_, saved)) => saved,
             None => instance.saved.clone(),

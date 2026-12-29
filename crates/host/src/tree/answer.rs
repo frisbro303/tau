@@ -80,8 +80,13 @@ impl Tree {
                 None
             }
             Cmd::Reply { .. } => None,
-            Cmd::Ask { tag, question, choices } => {
-                self.questions.push(Question { at, tag: Some(tag), question, detail: vec![], choices });
+            Cmd::Ask { tag, question, detail, choices } => {
+                self.questions.push(Question { at, tag: Some(tag), question, detail, choices });
+                self.out.push(Out::Asked);
+                None
+            }
+            Cmd::Unask(tag) => {
+                self.questions.retain(|question| !(question.at == at && question.tag == Some(tag)));
                 self.out.push(Out::Asked);
                 None
             }
