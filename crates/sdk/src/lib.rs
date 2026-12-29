@@ -11,7 +11,7 @@ use serde_json::Value;
 
 pub use serde_json;
 pub use tau_protocol as protocol;
-use tau_protocol::{Agent, AgentId, BlockId, Cmd, Flags, Heard, Manifest, Msg, Node, PROTOCOL, Part, Plugin, Shown, Step, View};
+use tau_protocol::{Agent, AgentId, BlockId, Cmd, Flags, Heard, Manifest, Mark, Msg, Node, PROTOCOL, Part, Plugin, Shown, Step, View};
 
 pub trait App: Sized {
     fn manifest() -> Manifest;
@@ -23,8 +23,18 @@ pub trait App: Sized {
     fn agents(&self) -> Vec<Agent> {
         vec![]
     }
+    /// How its editors' text looks, by their fields: told each as it changes, and an editor no
+    /// longer here told it has none.
+    fn marks(&self) -> Vec<(String, Vec<Mark>)> {
+        vec![]
+    }
     fn save(&self) -> Option<String> {
         None
+    }
+    /// Files it keeps beside what it saves, by their paths: each written, when it's changed, as
+    /// it saves (`Cmd::Save`).
+    fn save_files(&self) -> Vec<(String, String)> {
+        vec![]
     }
 }
 
@@ -156,6 +166,8 @@ pub struct Runtime<A: App> {
     name: String,
     sent: HashMap<BlockId, (bool, Node)>,
     agents: Vec<Agent>,
+    marked: HashMap<String, Vec<Mark>>,
+    written: HashMap<String, String>,
     tasks: tasks::Shared,
     /// Its agents' setups and cancels going on, by their numbers.
     setting: HashMap<u64, AgentId>,
@@ -169,6 +181,8 @@ impl<A: App> Default for Runtime<A> {
             name: A::manifest().name,
             sent: HashMap::new(),
             agents: vec![],
+            marked: HashMap::new(),
+            written: HashMap::new(),
             tasks: tasks::Shared::default(),
             setting: HashMap::new(),
             next: OWN_CALLS,
@@ -192,6 +206,9 @@ impl<A: App> Runtime<A> {
                 set
             }
         };
+        let mut cmds = cmds;
+        self.mark(&mut cmds);
+        self.write(&mut cmds);
         let Some(app) = &self.app else { return Step { cmds, view: None } };
         let mut view = app.view();
         let mut sent = HashMap::with_capacity(view.blocks.len());
@@ -210,6 +227,35 @@ impl<A: App> Runtime<A> {
         }
         self.sent = sent;
         Step { cmds, view: Some(view) }
+    }
+
+    /// Its editors' marks told, those that changed, after what it asked for.
+    fn mark(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(app) = &self.app else { return };
+        let marks: HashMap<String, Vec<Mark>> = app.marks().into_iter().collect();
+        for (id, had) in &self.marked {
+            if !had.is_empty() && !marks.contains_key(id) {
+                cmds.push(Cmd::Mark { id: id.clone(), marks: vec![] });
+            }
+        }
+        for (id, now) in &marks {
+            if self.marked.get(id).map_or(!now.is_empty(), |had| had != now) {
+                cmds.push(Cmd::Mark { id: id.clone(), marks: now.clone() });
+            }
+        }
+        self.marked = marks;
+    }
+
+    /// The files it keeps beside what it saves, written if it saves and they've changed.
+    fn write(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(app) = self.app.as_ref().filter(|_| cmds.contains(&Cmd::Save)) else { return };
+        for (path, text) in app.save_files() {
+            if self.written.get(&path) != Some(&text) {
+                self.next += 1;
+                cmds.push(Cmd::Use { call: self.next, command: "files.write".into(), input: serde_json::json!({ "path": path, "content": text }) });
+                self.written.insert(path, text);
+            }
+        }
     }
 
     /// Its agents, from now on: each new or changed one set up, each gone cancelled.
@@ -269,6 +315,8 @@ impl<A: App + 'static> Plugin for Runtime<A> {
         self.tasks = tasks::Shared::default();
         self.sent.clear();
         self.agents.clear();
+        self.marked.clear();
+        self.written.clear();
         let cmds = self.told(|app| {
             let (started, cmds) = A::init(flags);
             *app = Some(started);

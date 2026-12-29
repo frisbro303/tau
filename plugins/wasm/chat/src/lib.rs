@@ -37,7 +37,7 @@ use tau_protocol::{
 };
 
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Stream, Task, uses};
+use tau_sdk::tasks::{self, Stream, Task, then, uses};
 
 use items::{Item, Tool};
 
@@ -234,15 +234,6 @@ impl App for Chat {
     fn save(&self) -> Option<String> {
         let kept = self.items.iter().any(|item| matches!(item, Item::User(_) | Item::Reply(_)));
         kept.then(|| serde_json::to_string(self).ok()).flatten()
-    }
-}
-
-/// What a task comes to, done with the chat.
-fn then<T: Send + 'static>(done: impl FnOnce(&mut Chat, T, &mut Vec<Cmd>) + Send + 'static) -> impl FnOnce(&mut Chat, T) -> Vec<Cmd> + Send + 'static {
-    move |chat: &mut Chat, said: T| {
-        let mut out = vec![];
-        done(chat, said, &mut out);
-        out
     }
 }
 

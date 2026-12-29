@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{Cmd, Color, Command, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Peek, Skill, To, View, When, div, text};
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Task, sleep, uses};
+use tau_sdk::tasks::{self, Task, sleep, then, uses};
 
 use buffer::Buffer;
 #[cfg(test)]
@@ -24,7 +24,6 @@ pub struct Editor {
     current: usize,
     made: u64,
     seek: Option<find::Seek>,
-    marked: Vec<Mark>,
     /// A Typst file's shown typeset beside it, as it's written.
     previewing: bool,
     ghost: ghost::Ghost,
@@ -202,7 +201,6 @@ impl App for Editor {
             }
             _ => {}
         }
-        self.mark(&mut out);
         out
     }
 
@@ -211,21 +209,15 @@ impl App for Editor {
         View { title, listed: !self.buffers.is_empty(), ui: Some(self.layout()), ..View::default() }
     }
 
+    fn marks(&self) -> Vec<(String, Vec<Mark>)> {
+        self.buffers.get(self.current).map(|buffer| (buffer.field(), self.shown_marks())).into_iter().collect()
+    }
+
     fn save(&self) -> Option<String> {
         (!self.buffers.is_empty()).then(|| {
             let paths: Vec<&str> = self.buffers.iter().map(|buffer| buffer.path.as_str()).collect();
             json!({ "buffers": paths, "current": self.current, "preview": self.previewing }).to_string()
         })
-    }
-}
-
-/// What a task comes to, done with the editor: its marks told again, if that changed them.
-fn then<T: Send + 'static>(done: impl FnOnce(&mut Editor, T, &mut Vec<Cmd>) + Send + 'static) -> impl FnOnce(&mut Editor, T) -> Vec<Cmd> + Send + 'static {
-    move |editor: &mut Editor, said: T| {
-        let mut out = vec![];
-        done(editor, said, &mut out);
-        editor.mark(&mut out);
-        out
     }
 }
 
@@ -331,10 +323,6 @@ impl Editor {
             self.seek = None;
             self.ghost.let_go();
             self.close_completion();
-            if !self.marked.is_empty() && self.current < self.buffers.len() {
-                out.push(Cmd::Mark { id: self.buffer().field(), marks: vec![] });
-            }
-            self.marked.clear();
             self.current = ix;
             out.push(Cmd::Save);
         }
@@ -358,7 +346,6 @@ impl Editor {
         }
         if ix == self.current {
             self.seek = None;
-            self.marked.clear();
         }
         let current = if ix < self.current || self.current >= self.buffers.len() { self.current.saturating_sub(1) } else { self.current };
         self.current = usize::MAX;
@@ -605,15 +592,6 @@ impl Editor {
         let after = at + text.len();
         buffer.selected = (after, after);
         out.push(Cmd::Select { id: buffer.field(), from: after, to: after });
-    }
-
-    fn mark(&mut self, out: &mut Vec<Cmd>) {
-        let Some(buffer) = self.buffers.get(self.current) else { return };
-        let marks = self.shown_marks();
-        if marks != self.marked {
-            self.marked = marks.clone();
-            out.push(Cmd::Mark { id: buffer.field(), marks });
-        }
     }
 
     /// The keys taken for what's shown at the cursor: what could be typed, or what's likely next.

@@ -9,7 +9,7 @@ use tau_protocol::{
     Setup, Shape, Shown, Sides, Stroke, To, View, ViewBox, div, text,
 };
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Task, files, uses};
+use tau_sdk::tasks::{self, Task, files, then, uses};
 
 use text::{Entry, Page};
 use thread::{Thread, Turn};
@@ -163,9 +163,7 @@ impl App for Reader {
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
-        let out = self.handle(msg, now);
-        self.keep(&out);
-        out
+        self.handle(msg, now)
     }
 
     fn agents(&self) -> Vec<Agent> {
@@ -188,6 +186,11 @@ impl App for Reader {
 
     fn save(&self) -> Option<String> {
         self.path.as_ref().map(|_| self.kept().to_string())
+    }
+
+    /// What it's made of its PDF, kept where any session of it finds it, once it's read what it had.
+    fn save_files(&self) -> Vec<(String, String)> {
+        self.path.as_deref().filter(|_| self.notes_read).map(|path| (notes_file(path), self.kept().to_string())).into_iter().collect()
     }
 }
 
@@ -234,16 +237,6 @@ fn ordered(a: usize, b: usize) -> (usize, usize) {
 
 fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 < b.1 && b.0 < a.1
-}
-
-/// What a task comes to, done with the reader: what it made written down, if it's saved.
-fn then<T: Send + 'static>(done: impl FnOnce(&mut Reader, T, &mut Vec<Cmd>) + Send + 'static) -> impl FnOnce(&mut Reader, T) -> Vec<Cmd> + Send + 'static {
-    move |reader: &mut Reader, said: T| {
-        let mut out = vec![];
-        done(reader, said, &mut out);
-        reader.keep(&out);
-        out
-    }
 }
 
 impl Reader {
@@ -323,14 +316,6 @@ impl Reader {
     fn read_deck(&mut self) {
         let read = |reader: &mut Reader, text: Result<String, String>, _: &mut Vec<Cmd>| reader.deck = text.map(|text| deck::cards(&text)).unwrap_or_default();
         self.reading_deck = Some(tasks::spawn(files::read(deck::FILE), then(read)));
-    }
-
-    /// What it made of its PDF written down, once it's read what it had, if `out` saves.
-    fn keep(&self, out: &[Cmd]) {
-        if let Some(path) = self.path.as_deref().filter(|_| self.notes_read && out.contains(&Cmd::Save)) {
-            let (notes, kept) = (notes_file(path), self.kept().to_string());
-            tasks::spawn(async move { files::write(&notes, &kept).await }, |_: &mut Reader, _| vec![]).detach();
-        }
     }
 
     fn kept(&self) -> Value {

@@ -48,7 +48,7 @@ fn then<T: Send + 'static>(
     key: u64,
     done: impl FnOnce(&mut Buffer, T, &mut Vec<Cmd>) + Send + 'static,
 ) -> impl FnOnce(&mut Editor, T) -> Vec<Cmd> + Send + 'static {
-    crate::then(move |editor: &mut Editor, said: T, out: &mut Vec<Cmd>| {
+    tasks::then(move |editor: &mut Editor, said: T, out: &mut Vec<Cmd>| {
         if let Some(buffer) = editor.by_key(key) {
             done(buffer, said, out);
         }
@@ -74,7 +74,7 @@ impl Buffer {
     pub fn read(&mut self) {
         let (path, key) = (self.path.clone(), self.key);
         let work = async move { files::read(&path).await };
-        self.reading = Some(tasks::spawn(work, crate::then(move |editor: &mut Editor, text, out: &mut Vec<Cmd>| editor.came(key, text, out))));
+        self.reading = Some(tasks::spawn(work, tasks::then(move |editor: &mut Editor, text, out: &mut Vec<Cmd>| editor.came(key, text, out))));
     }
 
     /// What's on disk, read: whether the cursor's been put where it was asked to be.

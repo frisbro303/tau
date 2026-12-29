@@ -190,6 +190,15 @@ impl Future for Using {
     }
 }
 
+/// What a task comes to, given the app and what it asks for to add to: for [`spawn`].
+pub fn then<A, T>(done: impl FnOnce(&mut A, T, &mut Vec<Cmd>) + Send + 'static) -> impl FnOnce(&mut A, T) -> Vec<Cmd> + Send + 'static {
+    move |app: &mut A, said: T| {
+        let mut out = vec![];
+        done(app, said, &mut out);
+        out
+    }
+}
+
 /// What `command` says as it goes, used with `input`: each part (`Part::Data`) in turn, from
 /// [`Stream::next_part`]. Dropped before it's done, it's stopped.
 pub fn stream(command: &str, input: Value) -> Stream {
