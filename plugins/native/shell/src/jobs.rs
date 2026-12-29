@@ -113,33 +113,30 @@ impl Jobs {
         }
     }
 
-    /// The `shell.jobs` command.
-    pub fn act(&self, action: &str, id: Option<u64>) -> Result<String, String> {
-        let find = |id: Option<u64>| -> Result<Job, String> {
-            let id = id.ok_or("which job? give its `id`")?;
-            self.all().into_iter().find(|job| job.id == id).ok_or(format!("there's no job {id}"))
-        };
-        match action {
-            "list" => Ok(self.list()),
-            "output" => {
-                let job = find(id)?;
-                let text = std::fs::read_to_string(&job.log).unwrap_or_default();
-                let lines: Vec<&str> = text.lines().collect();
-                let shown = crate::tools::tail(&lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n"));
-                let state = job.ended.as_deref().unwrap_or("running");
-                Ok(format!("[job {} {state}]\n{}", job.id, if shown.is_empty() { "(no output yet)" } else { &shown }))
-            }
-            "kill" => {
-                let job = find(id)?;
-                if job.ended.is_some() {
-                    return Ok(format!("Job {} had already finished.", job.id));
-                }
-                unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
-                tau_process::reaper::forget(job.pgid);
-                Ok(format!("Killed job {}.", job.id))
-            }
-            other => Err(format!("no action `{other}`: list, output or kill")),
+    /// Job `id`.
+    fn find(&self, id: u64) -> Result<Job, String> {
+        self.all().into_iter().find(|job| job.id == id).ok_or(format!("there's no job {id}"))
+    }
+
+    /// The end of job `id`'s output, and whether it's ended.
+    pub fn output(&self, id: u64) -> Result<String, String> {
+        let job = self.find(id)?;
+        let text = std::fs::read_to_string(&job.log).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let shown = crate::tools::tail(&lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n"));
+        let state = job.ended.as_deref().unwrap_or("running");
+        Ok(format!("[job {} {state}]\n{}", job.id, if shown.is_empty() { "(no output yet)" } else { &shown }))
+    }
+
+    /// Job `id` killed, if it's running.
+    pub fn kill_one(&self, id: u64) -> Result<String, String> {
+        let job = self.find(id)?;
+        if job.ended.is_some() {
+            return Ok(format!("Job {} had already finished.", job.id));
         }
+        unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
+        tau_process::reaper::forget(job.pgid);
+        Ok(format!("Killed job {}.", job.id))
     }
 
     /// Each, as a list shows it.

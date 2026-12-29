@@ -18,9 +18,9 @@ mod view;
 mod writing;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::{ghost as ghostly, lsp};
+use tau_protocol::calls::{self, Call, ghost as ghostly, lsp};
 use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Command, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Peek, Skill, To, View, When, div, text};
+use tau_protocol::{Cmd, Color, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Peek, Skill, To, View, When, div, text};
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task, call, sleep, then};
 
@@ -50,25 +50,7 @@ pub struct Editor {
 
 impl App for Editor {
     fn manifest() -> Manifest {
-        let open = Command {
-            name: "open".into(),
-            description: "Open a file in tau's editor, a session of its own beside this one that the user goes to with ⌥Tab: a Typst \
-                          document or code, say. Files opened join the editor's others, a tab each. Give `line` (from 1) to put the cursor \
-                          there: where you left the user something to write, say. What they type is saved to the file as they go, so read \
-                          it again before you change it. Your own edits to it show up in the editor."
-                .into(),
-            input: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "The file's full path. It's made if it isn't there." },
-                    "line": { "type": "integer", "description": "The line to put the cursor on, from 1." },
-                    "column": { "type": "integer", "description": "The column on that line, from 1." },
-                },
-                "required": ["path"],
-            }),
-            asks: false,
-            ..Command::default()
-        };
+        let open = tau_sdk::command::<calls::editor::Open>();
         let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
         let uses = vec!["files.read".into(), "files.write".into(), "ghost.complete".into(), "lsp.*".into()];
@@ -99,7 +81,7 @@ impl App for Editor {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input, .. } if command == "open" => return called(call, &input),
+            Msg::Used { call, command, input, .. } if command == "open" => return called(call, input),
             Msg::Edited { field, from, to, text } => {
                 if let Some(buffer) = self.by_field(&field) {
                     let to = to.min(buffer.text.len());
@@ -240,20 +222,22 @@ fn place_in(props: &Value) -> Option<(usize, usize)> {
     Some((at["line"].as_u64()? as usize, at["character"].as_u64().unwrap_or(0) as usize))
 }
 
-fn called(call: u64, input: &Value) -> Vec<Cmd> {
-    match input["path"].as_str() {
-        Some(path) if path.starts_with('/') => {
-            let mut props = json!({ "path": path });
-            if let Some(line) = input["line"].as_u64() {
-                let column = input["column"].as_u64().unwrap_or(1);
-                props["at"] = json!({ "line": line.saturating_sub(1), "character": column.saturating_sub(1) });
-            }
-            let at = input["line"].as_u64().map_or(String::new(), |line| format!(", at line {line}"));
-            vec![Cmd::Start { plugin: "editor".into(), props }, tau_sdk::reply(call, Ok(format!("{path} is open in the editor{at}, beside this session.")))]
-        }
-        Some(_) => vec![tau_sdk::reply(call, Err("give the file's full path".into()))],
-        None => vec![tau_sdk::reply(call, Err("missing `path`".into()))],
+fn called(call: u64, input: Value) -> Vec<Cmd> {
+    let open = match calls::editor::Open::read(input) {
+        Ok(open) => open,
+        Err(why) => return vec![tau_sdk::reply(call, Err(why))],
+    };
+    let path = &open.path;
+    if !path.starts_with('/') {
+        return vec![tau_sdk::reply(call, Err("give the file's full path".into()))];
     }
+    let mut props = json!({ "path": path });
+    if let Some(line) = open.line {
+        let column = open.column.unwrap_or(1);
+        props["at"] = json!({ "line": line.saturating_sub(1), "character": column.saturating_sub(1) });
+    }
+    let at = open.line.map_or(String::new(), |line| format!(", at line {line}"));
+    vec![Cmd::Start { plugin: "editor".into(), props }, tau_sdk::reply(call, Ok(format!("{path} is open in the editor{at}, beside this session.")))]
 }
 
 impl Editor {

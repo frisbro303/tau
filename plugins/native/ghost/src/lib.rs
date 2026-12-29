@@ -2,7 +2,6 @@
 //! the cursor, written by a small, fast model (Claude Haiku, asked through `agent.ask`, with the
 //! Anthropic API key) from what's around it. The editor shows it grey till it's taken.
 
-use serde_json::json;
 use tau_protocol::calls::{Call, agent, ghost};
 use tau_protocol::{Cmd, Command, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks;
@@ -13,19 +12,7 @@ pub struct Ghost;
 
 impl App for Ghost {
     fn manifest() -> Manifest {
-        let provides = vec![Command {
-            hidden: true,
-            ..command(
-                "complete",
-                "The rest of the line at byte offset `at` in `text` (of the file `path`), as a model would go on: none, if nothing's \
-                 clearly next.",
-                json!({ "type": "object", "properties": {
-                    "path": { "type": "string" },
-                    "text": { "type": "string" },
-                    "at": { "type": "integer" }
-                }, "required": ["path", "text", "at"] }),
-            )
-        }];
+        let provides = vec![Command { hidden: true, ..command::<ghost::Complete>() }];
         let uses = vec![agent::Ask::COMMAND.into()];
         Manifest { about: "send what's around the cursor in a file to Anthropic's API".into(), provides, uses, ..tau_sdk::manifest("ghost") }
     }

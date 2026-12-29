@@ -53,7 +53,7 @@ impl Reader {
     pub(crate) fn delete(&mut self, k: usize, out: &mut Vec<Cmd>) {
         let agent = self.threads[k].agent;
         if self.working.contains(&agent) {
-            out.push(tau_sdk::to_agent(agent, "cancel", json!({})));
+            out.push(tau_sdk::send(calls::agent::Cancel { agent }));
             self.working.retain(|a| *a != agent);
         }
         let thread = self.threads.remove(k);
@@ -116,7 +116,7 @@ impl Reader {
         self.working.push(agent);
         self.tick(out);
         self.failed = None;
-        out.push(tau_sdk::to_agent(agent, "run", json!({ "prompt": prompt })));
+        out.push(tau_sdk::send(calls::agent::Run { agent, prompt }));
     }
 
     pub(crate) fn tick(&mut self, out: &mut Vec<Cmd>) {

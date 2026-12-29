@@ -3,68 +3,21 @@
 
 mod tools;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
+use tau_protocol::calls::Call;
+use tau_protocol::calls::files::{Edit, List, Read, Write, Written};
+use tau_protocol::{Cmd, Command, Error, Flags, Manifest, Msg, View};
 use tau_sdk::{App, command};
-
-use tools::{MAX_BYTES, MAX_LINES};
 
 pub struct Files;
 
 impl App for Files {
     fn manifest() -> Manifest {
-        let path = json!({ "type": "string", "description": "Path to the file (from home, or absolute)" });
-        let dry = json!({ "type": "boolean", "description": "Only say what it would change, as a diff: nothing's written" });
-        let mut provides = vec![
-            command(
-                "read",
-                &format!(
-                    "Read a text file, or look at an image (PNG, JPEG, GIF, WebP). Text is cut at {MAX_LINES} lines or {}KB; use offset/limit for more. \
-                     With whole: the text whole, uncut; with bytes: the file's bytes, in base64.",
-                    MAX_BYTES / 1024
-                ),
-                json!({ "type": "object", "properties": {
-                    "path": path,
-                    "offset": { "type": "integer", "description": "Line to start at (1-indexed)" },
-                    "limit": { "type": "integer", "description": "Most lines to read" },
-                    "whole": { "type": "boolean" },
-                    "bytes": { "type": "boolean" }
-                }, "required": ["path"] }),
-            ),
-            command(
-                "write",
-                "Write a file, creating it and its folders if need be, or replacing it (or, with append, adding to its end).",
-                json!({ "type": "object", "properties": {
-                    "path": path,
-                    "content": { "type": "string" },
-                    "append": { "type": "boolean" },
-                    "dry": dry
-                }, "required": ["path", "content"] }),
-            ),
-            command(
-                "edit",
-                "Edit a file by exact replacement. Each oldText must match exactly once in the original file; edits must not overlap.",
-                json!({ "type": "object", "properties": {
-                    "path": path,
-                    "edits": { "type": "array", "items": { "type": "object", "properties": {
-                        "oldText": { "type": "string" },
-                        "newText": { "type": "string" }
-                    }, "required": ["oldText", "newText"] } },
-                    "dry": dry
-                }, "required": ["path", "edits"] }),
-            ),
-            command(
-                "list",
-                "What's in a folder: each file's name, whether it's a folder, and when it last changed (milliseconds since 1970).",
-                json!({ "type": "object", "properties": { "path": path }, "required": ["path"] }),
-            ),
-        ];
-        for changing in provides.iter_mut().filter(|command| matches!(command.name.as_str(), "write" | "edit")) {
-            (changing.changes, changing.dry) = (true, true);
-        }
+        let changing = |listed: Command| Command { changes: true, dry: true, ..listed };
+        let provides = vec![command::<Read>(), changing(command::<Write>()), changing(command::<Edit>()), command::<List>()];
         Manifest { about: "read, write and change any of your files".into(), provides, ..tau_sdk::manifest("files") }
     }
 
@@ -74,7 +27,7 @@ impl App for Files {
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
-            Msg::Used { call, command, input, .. } => vec![tau_sdk::done(call, used(&command, &input))],
+            Msg::Used { call, command, input, .. } => vec![tau_sdk::done(call, used(&command, input))],
             _ => vec![],
         }
     }
@@ -84,61 +37,88 @@ impl App for Files {
     }
 }
 
-fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
-    input[key].as_str().ok_or(format!("missing `{key}`"))
-}
-
-/// `path`, from home.
-fn path(input: &Value) -> Result<PathBuf, String> {
-    let home = std::env::home_dir().unwrap_or_else(|| "/".into());
-    Ok(tools::resolve(&home, string(input, "path")?))
-}
-
 /// What a use of `command` says.
-fn used(command: &str, input: &Value) -> Result<Value, Error> {
-    let path = path(input)?;
+fn used(command: &str, input: Value) -> Result<Value, Error> {
     match command {
-        "read" if input["bytes"] == true => {
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
+        "read" => read(Read::read(input)?),
+        "write" => write(Write::read(input)?).map(|written| json!(written)),
+        "edit" => edit(Edit::read(input)?).map(|written| json!(written)),
+        "list" => {
+            let path = path(&List::read(input)?.path);
+            Ok(json!(listed(&path).map_err(unreadable(&path))?))
         }
-        "read" if input["whole"] == true => Ok(Value::String(std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)),
-        "read" => match tools::look(&path) {
-            Some(looked) => {
-                let (text, picture) = looked?;
-                Ok(json!({ "text": text, "image": { "mime": picture.mime, "data": picture.data } }))
-            }
-            None => Ok(Value::String(tools::read(&path, input["offset"].as_u64(), input["limit"].as_u64())?)),
-        },
-        "write" | "edit" => {
-            let after = match command {
-                "write" if input["append"] == true => {
-                    let had = std::fs::read_to_string(&path).unwrap_or_default();
-                    format!("{had}{}", string(input, "content")?)
-                }
-                "write" => string(input, "content")?.to_string(),
-                _ => {
-                    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    tools::edited(&text, input["edits"].as_array().ok_or("missing `edits`")?)?.0
-                }
-            };
-            if input["dry"] == true {
-                return Ok(json!({ "text": "", "diff": tools::proposed(&path, &after) }));
-            }
-            let before = tools::before(&path);
-            let said = match command {
-                "write" if input["append"] == true => append(&path, string(input, "content")?)?,
-                "write" => tools::write(&path, &after)?,
-                _ => tools::edit(&path, input["edits"].as_array().ok_or("missing `edits`")?)?,
-            };
-            Ok(json!({ "text": said, "diff": before.and_then(|before| tools::diff(&path, &before)) }))
-        }
-        "list" => Ok(json!(listed(&path).map_err(|e| format!("{}: {e}", path.display()))?)),
         other => Err(Error::no_command("files", other)),
     }
 }
 
-fn append(path: &std::path::Path, text: &str) -> Result<String, String> {
+/// `path`, from home.
+fn path(path: &str) -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_else(|| "/".into());
+    tools::resolve(&home, path)
+}
+
+/// Why `path` couldn't be read.
+fn unreadable(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |why| format!("{}: {why}", path.display())
+}
+
+fn read(read: Read) -> Result<Value, Error> {
+    let path = path(&read.path);
+    if read.bytes {
+        let bytes = std::fs::read(&path).map_err(unreadable(&path))?;
+        return Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+    }
+    if read.whole {
+        return Ok(Value::String(std::fs::read_to_string(&path).map_err(unreadable(&path))?));
+    }
+    match tools::look(&path) {
+        Some(looked) => {
+            let (text, picture) = looked?;
+            Ok(json!({ "text": text, "image": { "mime": picture.mime, "data": picture.data } }))
+        }
+        None => Ok(Value::String(tools::read(&path, read.offset, read.limit)?)),
+    }
+}
+
+fn write(write: Write) -> Result<Written, Error> {
+    let path = path(&write.path);
+    let after = match write.append {
+        true => format!("{}{}", std::fs::read_to_string(&path).unwrap_or_default(), write.content),
+        false => write.content.clone(),
+    };
+    if write.dry {
+        return Ok(proposed(&path, &after));
+    }
+    let before = tools::before(&path);
+    let text = match write.append {
+        true => append(&path, &write.content)?,
+        false => tools::write(&path, &after)?,
+    };
+    Ok(Written { text, diff: changed(&path, before) })
+}
+
+fn edit(edit: Edit) -> Result<Written, Error> {
+    let path = path(&edit.path);
+    if edit.dry {
+        let text = std::fs::read_to_string(&path).map_err(unreadable(&path))?;
+        return Ok(proposed(&path, &tools::edited(&text, &edit.edits)?.0));
+    }
+    let before = tools::before(&path);
+    let text = tools::edit(&path, &edit.edits)?;
+    Ok(Written { text, diff: changed(&path, before) })
+}
+
+/// What writing `after` to `path` would change, with nothing written.
+fn proposed(path: &Path, after: &str) -> Written {
+    Written { text: String::new(), diff: tools::proposed(path, after) }
+}
+
+/// What's changed in `path` since it was `before`.
+fn changed(path: &Path, before: Option<String>) -> Option<String> {
+    before.and_then(|before| tools::diff(path, &before))
+}
+
+fn append(path: &Path, text: &str) -> Result<String, String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -149,7 +129,7 @@ fn append(path: &std::path::Path, text: &str) -> Result<String, String> {
 }
 
 /// What's in `folder`, by name.
-fn listed(folder: &std::path::Path) -> std::io::Result<Vec<tau_protocol::File>> {
+fn listed(folder: &Path) -> std::io::Result<Vec<tau_protocol::File>> {
     let mut files = vec![];
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
@@ -187,5 +167,11 @@ mod tests {
         let listed = call("list", json!({ "path": dir.to_string_lossy() })).unwrap();
         assert_eq!(listed[0]["name"], "a.txt");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn reading_says_how_much_is_read_at_once() {
+        let said = format!("{} lines or {}KB", tools::MAX_LINES, tools::MAX_BYTES / 1024);
+        assert!(command::<Read>().description.contains(&said), "{said}");
     }
 }

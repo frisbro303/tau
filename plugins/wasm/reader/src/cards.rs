@@ -38,7 +38,7 @@ impl Reader {
         self.making.push(Making { agent, page, glyphs: (from, to), reply: String::new() });
         self.working.push(agent);
         self.tick(out);
-        out.push(tau_sdk::to_agent(agent, "run", json!({ "prompt": prompt })));
+        out.push(tau_sdk::send(calls::agent::Run { agent, prompt }));
         out.push(Cmd::Save);
     }
 
@@ -82,20 +82,16 @@ impl Reader {
         let on = &self.pages[page];
         let range = glyphs.0..glyphs.1;
         let marks: Vec<(f32, f32, f32, f32)> = on.boxes(range.clone()).iter().map(|b| (b.x, b.y, b.width, b.height)).collect();
-        let source = json!({
-            "path": path,
-            "page": page + 1,
-            "glyphs": [glyphs.0, glyphs.1],
-            "quote": on.words(range),
-            "peek": thread::peek(&path, page + 1, on.width, on.height, &marks),
-        });
+        let peek = thread::peek(&path, page + 1, on.width, on.height, &marks);
+        let source = calls::cards::Source { path, page: page + 1, quote: on.words(range), glyphs: Some(glyphs), peek: Some(peek) };
         let (left, added) = match &self.made {
             Some(Note { said: Said::Adding { left, added }, .. }) => (*left, *added),
             _ => (0, 0),
         };
         for (front, back) in &taken {
-            let added = then(|reader: &mut Reader, said: Result<Value, tau_protocol::Error>, out: &mut Vec<Cmd>| reader.card_added(said.map(|_| ()), out));
-            tasks::spawn(uses(ADD_CARD, json!({ "front": front, "back": back, "source": source })), added).detach();
+            let added = then(|reader: &mut Reader, said: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>| reader.card_added(said.map(drop), out));
+            let add = calls::cards::Add { front: front.clone(), back: back.clone(), source: Some(source.clone()) };
+            tasks::spawn(tasks::call(add), added).detach();
         }
         self.note(page, glyphs, Said::Adding { left: left + taken.len(), added }, out);
     }

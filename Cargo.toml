@@ -62,6 +62,8 @@ typst-render = "0.15.1"
 typst-ide = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
 serde = { version = "1", features = ["derive"] }
+# Commands' input schemas, made from their types.
+schemars = "1.2"
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
 # Plugins: WebAssembly components, compiled by Cranelift, sandboxed by WASI.

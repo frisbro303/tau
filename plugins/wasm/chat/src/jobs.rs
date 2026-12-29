@@ -67,7 +67,7 @@ impl Chat {
     }
 
     pub(crate) fn kill(&mut self, id: u64) {
-        self.using("shell.jobs", serde_json::json!({ "action": "kill", "id": id }), |_, _, _| {}).detach();
+        self.using(calls::shell::Jobs { action: calls::shell::Action::Kill, id: Some(id) }, |_, _, _| {}).detach();
     }
 
     /// The end of job `id`'s output, for the panel, if it still shows it.
@@ -80,7 +80,7 @@ impl Chat {
                 *shows = said.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string());
             }
         };
-        self.using("shell.jobs", serde_json::json!({ "action": "output", "id": id }), said).detach();
+        self.using(calls::shell::Jobs { action: calls::shell::Action::Output, id: Some(id) }, said).detach();
     }
 
     pub(crate) fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {

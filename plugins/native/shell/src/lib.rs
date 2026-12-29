@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Doing, Error, Flags, Manifest, Msg, View};
+use tau_protocol::calls::Call;
+use tau_protocol::calls::shell::{self, Action, Completed};
+use tau_protocol::{Cmd, Command, Doing, Error, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{self, answer_blocking, blocking};
 use tau_sdk::{App, command};
 
@@ -28,44 +30,9 @@ fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| "/".into())
 }
 
-fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
-    input[key].as_str().ok_or(format!("missing `{key}`"))
-}
-
 impl App for Shell {
     fn manifest() -> Manifest {
-        let mut provides = vec![
-            command(
-                "bash",
-                &format!(
-                    "Run a shell command in the home folder. stdout and stderr together; the end is kept if it's long. Timeout {BASH_TIMEOUT}s unless given. \
-                     With background: true it returns at once with a job id, its output going to a log: for servers, watchers and long builds."
-                ),
-                json!({ "type": "object", "properties": {
-                    "command": { "type": "string" },
-                    "timeout": { "type": "integer", "description": "Seconds (not for background jobs)" },
-                    "background": { "type": "boolean", "description": "Run as a background job" }
-                }, "required": ["command"] }),
-            ),
-            command(
-                "jobs",
-                "Background jobs: list them, read the end of one's output, kill one, or wait for one to end. \
-                 (`shown`: each as a list shows it; `watch`: that, again each time they change, till it's stopped.)",
-                json!({ "type": "object", "properties": {
-                    "action": { "type": "string", "enum": ["list", "output", "kill", "wait", "shown", "watch"] },
-                    "id": { "type": "integer", "description": "The job, for output, kill and wait" }
-                }, "required": ["action"] }),
-            ),
-            command(
-                "complete",
-                "What finishes the last word of a command line: commands first, then files. Where the word starts, and the choices.",
-                json!({ "type": "object", "properties": { "line": { "type": "string" } }, "required": ["line"] }),
-            ),
-        ];
-        for command in &mut provides {
-            command.changes = command.name == "bash";
-            command.hidden = command.name == "complete";
-        }
+        let provides = vec![Command { changes: true, ..command::<shell::Bash>() }, command::<shell::Jobs>(), Command { hidden: true, ..command::<shell::Complete>() }];
         Manifest { about: "run any command: which can do anything you can".into(), provides, ..tau_sdk::manifest("shell") }
     }
 
@@ -77,7 +44,7 @@ impl App for Shell {
         match msg {
             Msg::Used { call, command, input, caller } => {
                 let mut busy = vec![];
-                let said = self.used(call, &command, input, caller, &mut busy);
+                let said = self.used(call, &command, input, caller, &mut busy).transpose();
                 busy.extend(said.map(|said| tau_sdk::done(call, said)));
                 busy
             }
@@ -130,54 +97,60 @@ fn busy_till_done(caller: u64, id: u64, jobs: Jobs) -> Cmd {
 
 impl Shell {
     /// A use of `command`: what it says now, or none if it's answered later, from a thread.
-    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64, busy: &mut Vec<Cmd>) -> Option<Result<Value, Error>> {
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64, busy: &mut Vec<Cmd>) -> Result<Option<Value>, Error> {
         let jobs = self.jobs.entry(caller).or_default().clone();
-        Some(match command {
-            "bash" if input["background"] == true => {
-                let command = string(&input, "command").map(str::to_string);
-                let started = command.and_then(|command| jobs.start(&command, &home()));
-                if let Ok((id, _)) = &started {
-                    busy.push(busy_till_done(caller, *id, jobs.clone()));
-                }
-                started.map(|(id, said)| json!({ "text": said, "job": id })).map_err(Error::from)
-            }
+        match command {
             "bash" => {
-                let command = match string(&input, "command") {
-                    Ok(command) => command.to_string(),
-                    Err(why) => return Some(Err(why.into())),
-                };
-                let timeout = input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT);
-                answer_blocking(call, move |stop| tools::bash(&command, &home(), timeout, stop).map(Value::String).map_err(Error::from));
-                return None;
+                let bash = shell::Bash::read(input)?;
+                if bash.background {
+                    let (id, said) = jobs.start(&bash.command, &home())?;
+                    busy.push(busy_till_done(caller, id, jobs));
+                    return Ok(Some(json!({ "text": said, "job": id })));
+                }
+                let timeout = bash.timeout.unwrap_or(BASH_TIMEOUT);
+                answer_blocking(call, move |stop| Ok(Value::String(tools::bash(&bash.command, &home(), timeout, stop)?)));
+                Ok(None)
             }
-            "jobs" => match input["action"].as_str().unwrap_or("list") {
-                "wait" => {
-                    let Some(id) = input["id"].as_u64() else { return Some(Err("which job? give its `id`".into())) };
-                    answer_blocking(call, move |stop| jobs.wait(id, stop).map(Value::String).map_err(Error::from));
-                    return None;
+            "jobs" => {
+                let asked = shell::Jobs::read(input)?;
+                let id = || asked.id.ok_or("which job? give its `id`");
+                match asked.action {
+                    Action::List => Ok(Some(Value::String(jobs.list()))),
+                    Action::Output => Ok(Some(Value::String(jobs.output(id()?)?))),
+                    Action::Kill => Ok(Some(Value::String(jobs.kill_one(id()?)?))),
+                    Action::Shown => Ok(Some(json!(jobs.shown()))),
+                    Action::Wait => {
+                        let id = id()?;
+                        answer_blocking(call, move |stop| Ok(Value::String(jobs.wait(id, stop)?)));
+                        Ok(None)
+                    }
+                    Action::Watch => {
+                        watch(call, jobs);
+                        Ok(None)
+                    }
                 }
-                "shown" => Ok(json!(jobs.shown())),
-                "watch" => {
-                    tasks::answer(call, async move {
-                        let mut told = None;
-                        loop {
-                            let (jobs, was) = (jobs.clone(), told.clone());
-                            let (now, shown) = blocking(move |stop| changed(&jobs, was, stop)).await?.ok_or_else(Error::stopped)?;
-                            tasks::data(json!(shown));
-                            told = Some(now);
-                        }
-                    });
-                    return None;
-                }
-                action => jobs.act(action, input["id"].as_u64()).map(Value::String).map_err(Error::from),
-            },
-            "complete" => string(&input, "line").map(|line| {
-                let (from, options) = tools::complete_shell(line, &home());
-                json!({ "from": from, "options": options })
-            }).map_err(Error::from),
+            }
+            "complete" => {
+                let (from, options) = tools::complete_shell(&shell::Complete::read(input)?.line, &home());
+                Ok(Some(json!(Completed { from, options })))
+            }
             other => Err(Error::no_command("shell", other)),
-        })
+        }
     }
+}
+
+/// `call` answered with the jobs as a list shows them, and again each time they change, till
+/// it's stopped.
+fn watch(call: u64, jobs: Jobs) {
+    tasks::answer(call, async move {
+        let mut told = None;
+        loop {
+            let (jobs, was) = (jobs.clone(), told.clone());
+            let (now, shown) = blocking(move |stop| changed(&jobs, was, stop)).await?.ok_or_else(Error::stopped)?;
+            tasks::data(json!(shown));
+            told = Some(now);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -221,5 +194,10 @@ mod tests {
         shell.update(Msg::Left(3), 0);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(jobs.running(), 0);
+    }
+
+    #[test]
+    fn running_says_how_long_it_waits() {
+        assert!(command::<shell::Bash>().description.contains(&format!("Timeout {BASH_TIMEOUT}s")));
     }
 }

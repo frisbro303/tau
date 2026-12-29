@@ -13,7 +13,8 @@ use std::sync::{Arc, RwLock, mpsc};
 
 use serde_json::{Value, json};
 use tau_protocol::calls::agent;
-use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Heard, Manifest, Msg, Setup, Skill, View};
+use tau_protocol::calls::Call;
+use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Heard, Manifest, Msg, Skill, View};
 use tau_sdk::tasks::{self, Sender, Task};
 use tau_sdk::{command, done};
 
@@ -61,49 +62,17 @@ struct Given {
 
 impl tau_sdk::App for App {
     fn manifest() -> Manifest {
-        let agent = json!({ "type": "integer", "description": "Which of its agents" });
-        let only = |what: &str, about: &str| command(what, about, json!({ "type": "object", "properties": { "agent": agent }, "required": ["agent"] }));
-        let with = |what: &str, about: &str, key: &str| {
-            command(what, about, json!({ "type": "object", "properties": { "agent": agent, key: { "type": "string" } }, "required": ["agent", key] }))
-        };
-        let setup = Listed {
-            given: true,
-            ..command(
-                "setup",
-                "One of its agents set up as it's declared, anew if it was before: what it may use is what its instance may.",
-                json!({ "type": "object", "properties": { "agent": agent, "setup": {} }, "required": ["agent", "setup"] }),
-            )
-        };
         let provides = vec![
-            setup,
-            with(
-                "run",
-                "A turn of one of its agents: `prompt`, then as many rounds of tools as the model wants. What it says comes as `Msg::Agent`; \
-                 the call's done when the turn is.",
-                "prompt",
-            ),
-            only("cancel", "Its turn stopped."),
-            with("steer", "Words for it while it works, handed over at its next step.", "text"),
-            with("withdraw", "Words given with `steer`, taken back if they're not yet handed over.", "text"),
-            with("model", "The model it goes on with: `provider/model`, or a model's id.", "model"),
-            only("clear", "Its conversation forgotten."),
-            with("allow", "A call it asked about (`Heard::Asks`), let run.", "call"),
-            command(
-                "refuse",
-                "A call it asked about, refused: the model's told why.",
-                json!({ "type": "object", "properties": { "agent": agent, "call": { "type": "string" }, "why": { "type": "string" } }, "required": ["agent", "call"] }),
-            ),
-            Listed {
-                hidden: true,
-                ..command(
-                    "ask",
-                    "A model asked once, with no agent: `model` (an Anthropic model's id) given `instructions` and `prompt`, its \
-                     reply's text; with `line`, only its first line.",
-                    json!({ "type": "object", "properties": {
-                        "model": { "type": "string" }, "instructions": { "type": "string" }, "prompt": { "type": "string" }, "line": { "type": "boolean" }
-                    }, "required": ["model", "prompt"] }),
-                )
-            },
+            Listed { given: true, ..command::<agent::Setup>() },
+            command::<agent::Run>(),
+            command::<agent::Cancel>(),
+            command::<agent::Steer>(),
+            command::<agent::Withdraw>(),
+            command::<agent::Model>(),
+            command::<agent::Clear>(),
+            command::<agent::Allow>(),
+            command::<agent::Refuse>(),
+            Listed { hidden: true, ..command::<agent::Ask>() },
         ];
         Manifest { about: "run agents on your models, which can use the commands its plugin uses".into(), provides, ..tau_sdk::manifest("agent") }
     }
@@ -125,7 +94,7 @@ impl tau_sdk::App for App {
                 tasks::answer_call(call, input, |ask: agent::Ask| async move { tasks::blocking(move |stop| crate::api::once(&ask, stop)).await? });
                 vec![]
             }
-            Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller),
+            Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller),
             Msg::Stopped(call) => {
                 let run = self.callers.iter().find_map(|(&caller, theirs)| theirs.runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent)));
                 if let Some((caller, agent)) = run {
@@ -162,25 +131,79 @@ impl tau_sdk::App for App {
     }
 }
 
+/// A use of one of its commands, read.
+enum Asked {
+    Setup(agent::Setup),
+    Cancel(AgentId),
+    Work(AgentId, Command),
+}
+
+impl Asked {
+    fn read(command: &str, input: Value) -> Result<Self, Error> {
+        Ok(match command {
+            "setup" => Asked::Setup(agent::Setup::read(input)?),
+            "cancel" => Asked::Cancel(agent::Cancel::read(input)?.agent),
+            "run" => {
+                let run = agent::Run::read(input)?;
+                Asked::Work(run.agent, Command::Run(run.prompt))
+            }
+            "steer" => {
+                let steer = agent::Steer::read(input)?;
+                Asked::Work(steer.agent, Command::Steer(steer.text))
+            }
+            "withdraw" => {
+                let withdraw = agent::Withdraw::read(input)?;
+                Asked::Work(withdraw.agent, Command::Withdraw(withdraw.text))
+            }
+            "model" => {
+                let model = agent::Model::read(input)?;
+                Asked::Work(model.agent, Command::SetModel(model.model))
+            }
+            "clear" => Asked::Work(agent::Clear::read(input)?.agent, Command::Clear),
+            "allow" => {
+                let allow = agent::Allow::read(input)?;
+                Asked::Work(allow.agent, Command::Allow { call: allow.call })
+            }
+            "refuse" => {
+                let refuse = agent::Refuse::read(input)?;
+                Asked::Work(refuse.agent, Command::Refuse { call: refuse.call, why: refuse.why.unwrap_or_else(|| "refused".into()) })
+            }
+            other => return Err(Error::no_command("agent", other)),
+        })
+    }
+
+    fn agent(&self) -> AgentId {
+        match self {
+            Asked::Setup(setup) => setup.agent,
+            Asked::Cancel(agent) | Asked::Work(agent, _) => *agent,
+        }
+    }
+}
+
 impl App {
-    fn used(&mut self, call: u64, command: &str, input: &Value, caller: u64) -> Vec<Cmd> {
-        let Some(agent) = input["agent"].as_u64().map(|agent| agent as AgentId) else { return vec![done(call, Err("missing `agent`".into()))] };
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Vec<Cmd> {
+        let asked = match Asked::read(command, input) {
+            Ok(asked) => asked,
+            Err(why) => return vec![done(call, Err(why))],
+        };
         if !self.callers.contains_key(&caller) {
             self.open(caller, None);
         }
-        let mut cmds = match command {
-            "setup" => self.set_up(caller, agent, input),
-            "cancel" => {
-                self.cancel(caller, Some(agent));
-                vec![]
+        let agent = asked.agent();
+        let mut cmds = vec![];
+        let running = matches!(asked, Asked::Work(_, Command::Run(_)));
+        let said = match asked {
+            Asked::Setup(setup) => {
+                cmds.extend(self.set_up(caller, setup));
+                Ok(())
             }
-            _ => vec![],
+            Asked::Cancel(agent) => {
+                self.cancel(caller, Some(agent));
+                Ok(())
+            }
+            Asked::Work(_, command) => self.worked(caller, agent, call, command, &mut cmds),
         };
-        let said = match command {
-            "setup" | "cancel" => Ok(()),
-            _ => self.worked(caller, agent, call, command, input, &mut cmds),
-        };
-        let running = command == "run" && said.is_ok();
+        let running = running && said.is_ok();
         cmds.extend(self.news(caller));
         if !running {
             cmds.push(done(call, said.map(|()| Value::Null)));
@@ -204,32 +227,15 @@ impl App {
     }
 
     /// One of its agents set up, with what tau gives it.
-    fn set_up(&mut self, caller: u64, agent: AgentId, input: &Value) -> Vec<Cmd> {
+    fn set_up(&mut self, caller: u64, setup: agent::Setup) -> Vec<Cmd> {
         let Some(theirs) = self.callers.get_mut(&caller) else { return vec![] };
-        let setup: Setup = match serde_json::from_value(input["setup"].clone()) {
-            Ok(setup) => setup,
-            Err(why) => return vec![tell(caller, agent, Heard::Error(format!("Its setup couldn't be read: {why}")))],
-        };
-        let tools = serde_json::from_value(input["commands"].clone()).unwrap_or_default();
-        let skills = serde_json::from_value(input["skills"].clone()).unwrap_or_default();
-        *theirs.given.write().unwrap_or_else(|e| e.into_inner()) = Given { tools, skills };
-        vec![tell(caller, agent, theirs.agents.create(agent, setup))]
+        *theirs.given.write().unwrap_or_else(|e| e.into_inner()) = Given { tools: setup.commands, skills: setup.skills };
+        vec![tell(caller, setup.agent, theirs.agents.create(setup.agent, setup.setup))]
     }
 
     /// One of its agents worked: what it says of it is told it. A turn goes on within `call`.
-    fn worked(&mut self, caller: u64, agent: AgentId, call: u64, command: &str, input: &Value, cmds: &mut Vec<Cmd>) -> Result<(), Error> {
+    fn worked(&mut self, caller: u64, agent: AgentId, call: u64, command: Command, cmds: &mut Vec<Cmd>) -> Result<(), Error> {
         let theirs = self.callers.get_mut(&caller).ok_or("it has no agents")?;
-        let text = |key: &str| input[key].as_str().map(str::to_string).ok_or(format!("missing `{key}`"));
-        let command = match command {
-            "run" => Command::Run(text("prompt")?),
-            "steer" => Command::Steer(text("text")?),
-            "withdraw" => Command::Withdraw(text("text")?),
-            "model" => Command::SetModel(text("model")?),
-            "clear" => Command::Clear,
-            "allow" => Command::Allow { call: text("call")? },
-            "refuse" => Command::Refuse { call: text("call")?, why: input["why"].as_str().unwrap_or("refused").to_string() },
-            other => return Err(Error::no_command("agent", other)),
-        };
         let run = matches!(command, Command::Run(_));
         if run {
             theirs.runs.insert(agent, call);
@@ -444,7 +450,7 @@ mod tests {
     #[test]
     fn an_instances_agents_are_its_own_told_it_and_kept_for_it() {
         let mut app = started();
-        let setup = json!({ "agent": 0, "setup": Setup { tools: Some(vec![]), ..Setup::default() } });
+        let setup = json!({ "agent": 0, "setup": tau_protocol::Setup { tools: Some(vec![]), ..tau_protocol::Setup::default() } });
         let set = app.update(used(1, "setup", setup, 7), 0).cmds;
         let told = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Tell { caller: 7, msg } if matches!(**msg, Msg::Agent(0, Heard::Created { .. }))));
         assert!(told(&set), "{set:?}");
@@ -462,7 +468,7 @@ mod tests {
         let outbox = tau_sdk::outbox::Outbox::new(move |cmds| drop(send.send(cmds)));
         let mut app = Runtime::<App>::default();
         tau_sdk::outbox::with(&outbox, || app.init(Flags::default(), 0));
-        let setup = json!({ "agent": 0, "setup": Setup { tools: Some(vec![]), ..Setup::default() } });
+        let setup = json!({ "agent": 0, "setup": tau_protocol::Setup { tools: Some(vec![]), ..tau_protocol::Setup::default() } });
         app.update(used(1, "setup", setup, 7), 0);
         let theirs = app.app_mut().unwrap().callers.get_mut(&7).unwrap();
         theirs.runs.insert(0, 5);

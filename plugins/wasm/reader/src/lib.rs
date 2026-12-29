@@ -17,11 +17,12 @@ mod view;
 use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll,
+    Agent, AgentId, BlockId, Canvas, Cmd, Color, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll,
     Setup, Shape, Shown, Sides, Stroke, To, View, ViewBox, div, text,
 };
+use tau_protocol::calls::{self, Call};
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Task, files, then, uses};
+use tau_sdk::tasks::{self, Task, files, then};
 
 use text::{Entry, Page};
 use thread::{Thread, Turn};
@@ -35,7 +36,6 @@ const THREAD: &str = "thread:";
 const AT: &str = "at:";
 const HIGHLIGHT: &str = "highlight";
 const FLASHCARD: &str = "flashcard";
-const ADD_CARD: &str = "cards.add";
 const PROPOSED: &str = "proposed:";
 const MADE: &str = "made";
 const MADE_FOR: u64 = 2500;
@@ -139,20 +139,8 @@ pub struct Reader {
 
 impl App for Reader {
     fn manifest() -> Manifest {
-        let open = Command {
-            name: "open".into(),
-            description: "Open a PDF in tau's reader, a session of its own beside this one that the user goes to with ⌥Tab. There they \
-                          start threads at passages and ask about them; the answers link to the text, and the threads stay as notes."
-                .into(),
-            input: json!({
-                "type": "object",
-                "properties": { "path": { "type": "string", "description": "The PDF's full path." } },
-                "required": ["path"],
-            }),
-            asks: false,
-            ..Command::default()
-        };
-        let uses = ["agent.*", "files.read", "files.write", ADD_CARD, "lsp.peek"].map(String::from).to_vec();
+        let open = tau_sdk::command::<calls::reader::Open>();
+        let uses = ["agent.*", "files.read", "files.write", calls::cards::Add::COMMAND, "lsp.peek"].map(String::from).to_vec();
         Manifest { provides: vec![open], uses, ..tau_sdk::manifest("reader") }
     }
 
@@ -216,15 +204,18 @@ fn notes_file(path: &str) -> String {
     format!("~/.tau/reader/{}.json", name.trim_start_matches('_'))
 }
 
-fn called(call: u64, input: &Value) -> Vec<Cmd> {
-    match input["path"].as_str() {
-        Some(path) if path.starts_with('/') || path.starts_with("~/") => vec![
-            Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) },
-            tau_sdk::reply(call, Ok(format!("{path} is open in the reader, beside this session."))),
-        ],
-        Some(_) => vec![tau_sdk::reply(call, Err("give the PDF's full path".into()))],
-        None => vec![tau_sdk::reply(call, Err("missing `path`".into()))],
+fn called(call: u64, input: Value) -> Vec<Cmd> {
+    let path = match calls::reader::Open::read(input) {
+        Ok(open) => open.path,
+        Err(why) => return vec![tau_sdk::reply(call, Err(why))],
+    };
+    if !(path.starts_with('/') || path.starts_with("~/")) {
+        return vec![tau_sdk::reply(call, Err("give the PDF's full path".into()))];
     }
+    vec![
+        Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) },
+        tau_sdk::reply(call, Ok(format!("{path} is open in the reader, beside this session."))),
+    ]
 }
 
 fn scrolled(key: &Key) -> Option<Scroll> {
@@ -258,7 +249,7 @@ impl Reader {
     fn handle(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input, .. } if command == "open" => return called(call, &input),
+            Msg::Used { call, command, input, .. } if command == "open" => return called(call, input),
             Msg::Pointer { what: Pointer::Pan { dx }, .. } => self.pan_by(-dx * 100.),
             Msg::Pointer { tag, what: Pointer::Secondary, .. } if tag.starts_with(THREAD) => {
                 if let Some(k) = tag.strip_prefix(THREAD).and_then(|k| k.parse().ok()).filter(|k| *k < self.threads.len()) {
@@ -306,7 +297,7 @@ impl Reader {
         let noted = then(|reader: &mut Reader, text, out: &mut Vec<Cmd>| reader.noted(text, out));
         let loaded = then(|reader: &mut Reader, bytes, out: &mut Vec<Cmd>| reader.loaded(bytes, out));
         let bytes = async move {
-            uses("files.read", json!({ "path": path, "bytes": true })).await.and_then(|said| said.as_str().map(str::to_string).ok_or("not text".into()))
+            tasks::call(calls::files::Read { path, bytes: true, ..calls::files::Read::default() }).await.and_then(|said| said.as_str().map(str::to_string).ok_or("not text".into()))
         };
         self.loading_tasks = vec![tasks::spawn(async move { files::read(&notes).await }, noted), tasks::spawn(bytes, loaded)];
         out.extend([Cmd::FocusField(KEYS.into()), Cmd::Save]);

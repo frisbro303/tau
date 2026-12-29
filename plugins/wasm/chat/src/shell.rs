@@ -24,7 +24,7 @@ impl Chat {
                 chat.tool_result(id, text(&said), said.is_err());
             }
         };
-        let task = self.using("shell.bash", serde_json::json!({ "command": command }), ran);
+        let task = self.using(calls::shell::Bash { command, ..calls::shell::Bash::default() }, ran);
         self.shells.insert(id, task);
     }
 

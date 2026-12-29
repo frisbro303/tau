@@ -12,7 +12,8 @@ use serde_json::Value;
 
 pub use serde_json;
 pub use tau_protocol as protocol;
-use tau_protocol::{Agent, AgentId, BlockId, Cmd, Flags, Heard, Manifest, Mark, Msg, Node, PROTOCOL, Part, Plugin, Shown, Step, View};
+use tau_protocol::calls::{agent, files};
+use tau_protocol::{Agent, AgentId, BlockId, Call, Cmd, Flags, Heard, Manifest, Mark, Msg, Node, PROTOCOL, Part, Plugin, Shown, Step, View};
 
 pub trait App: Sized {
     fn manifest() -> Manifest;
@@ -81,10 +82,7 @@ pub mod outbox {
     }
 }
 
-/// A command, described, for a manifest's `provides`.
-pub fn command(name: &str, description: &str, input: Value) -> tau_protocol::Command {
-    tau_protocol::Command { name: name.into(), description: description.into(), input, ..tau_protocol::Command::default() }
-}
+pub use tau_protocol::calls::command;
 
 /// The answer to a `Used` of `call`, at once.
 pub fn done(call: u64, said: Result<Value, tau_protocol::Error>) -> Cmd {
@@ -101,15 +99,15 @@ pub fn reply(call: u64, said: Result<String, tau_protocol::Error>) -> Cmd {
     done(call, said.map(Value::String))
 }
 
-/// Its agent `agent` asked to `command` (`run`, `cancel`, `steer`, …), with `fields` beside
-/// which agent: what comes of it is told as `Msg::Agent`, so its reply (of call 0) needn't be.
-pub fn to_agent(agent: tau_protocol::AgentId, command: &str, fields: Value) -> Cmd {
-    let mut input = match fields {
-        Value::Object(map) => Value::Object(map),
-        _ => serde_json::json!({}),
-    };
-    input["agent"] = serde_json::json!(agent);
-    Cmd::Use { call: 0, command: format!("agent.{command}"), input }
+/// `asked` used, its reply (of call 0) not heard: for what's told otherwise, as what comes of
+/// an agent's `agent.run` is, as `Msg::Agent`.
+pub fn send<C: Call>(asked: C) -> Cmd {
+    Cmd::Use { call: 0, command: C::COMMAND.into(), input: input(&asked) }
+}
+
+/// What a use of `C` is given, as JSON.
+fn input<C: Call>(asked: &C) -> Value {
+    serde_json::to_value(asked).unwrap_or_default()
 }
 
 /// A block, whole.
@@ -235,7 +233,8 @@ impl<A: App> Runtime<A> {
         for (path, text) in app.save_files() {
             if self.written.get(&path) != Some(&text) {
                 self.next += 1;
-                cmds.push(Cmd::Use { call: self.next, command: "files.write".into(), input: serde_json::json!({ "path": path, "content": text }) });
+                let write = files::Write { path: path.clone(), content: text.clone(), ..files::Write::default() };
+                cmds.push(Cmd::Use { call: self.next, command: files::Write::COMMAND.into(), input: input(&write) });
                 self.written.insert(path, text);
             }
         }
@@ -246,19 +245,19 @@ impl<A: App> Runtime<A> {
         let had = std::mem::replace(&mut self.agents, agents);
         let mut cmds = vec![];
         for agent in self.agents.clone().into_iter().filter(|agent| !had.contains(agent)) {
-            cmds.push(self.use_for(agent.id, "agent.setup", serde_json::json!({ "agent": agent.id, "setup": agent.setup })));
+            cmds.push(self.use_for(agent.id, agent::Setup { agent: agent.id, setup: agent.setup, ..agent::Setup::default() }));
         }
         let gone: Vec<AgentId> = had.iter().filter(|had| !self.agents.iter().any(|agent| agent.id == had.id)).map(|had| had.id).collect();
         for gone in gone {
-            cmds.push(self.use_for(gone, "agent.cancel", serde_json::json!({ "agent": gone })));
+            cmds.push(self.use_for(gone, agent::Cancel { agent: gone }));
         }
         cmds
     }
 
-    fn use_for(&mut self, agent: AgentId, command: &str, input: Value) -> Cmd {
+    fn use_for<C: Call>(&mut self, agent: AgentId, asked: C) -> Cmd {
         self.next += 1;
         self.setting.insert(self.next, agent);
-        Cmd::Use { call: self.next, command: command.into(), input }
+        Cmd::Use { call: self.next, command: C::COMMAND.into(), input: input(&asked) }
     }
 
     /// What's told the app of `msg`: a reply to one of the runtime's own calls isn't, but why it

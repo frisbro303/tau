@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use base64::Engine as _;
-use serde_json::Value;
+use tau_protocol::calls::files::Replace;
 
 /// What a tool says back at most: more is cut, with a note.
 pub const MAX_LINES: usize = 2000;
@@ -161,18 +161,17 @@ pub fn write(path: &Path, content: &str) -> Result<String, String> {
     Ok(format!("Wrote {} bytes to {}", content.len(), path.display()))
 }
 
-pub fn edit(path: &Path, edits: &[Value]) -> Result<String, String> {
+pub fn edit(path: &Path, edits: &[Replace]) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (out, made) = edited(&text, edits)?;
     std::fs::write(path, &out).map_err(|e| e.to_string())?;
     Ok(format!("Made {made} edit{} to {}", if made == 1 { "" } else { "s" }, path.display()))
 }
 
-pub fn edited(text: &str, edits: &[Value]) -> Result<(String, usize), String> {
+pub fn edited(text: &str, edits: &[Replace]) -> Result<(String, usize), String> {
     let mut spans = vec![];
     for (i, edit) in edits.iter().enumerate() {
-        let old = edit["oldText"].as_str().ok_or(format!("edit {i}: missing `oldText`"))?;
-        let new = edit["newText"].as_str().ok_or(format!("edit {i}: missing `newText`"))?;
+        let (old, new) = (edit.old_text.as_str(), edit.new_text.as_str());
         if old.is_empty() {
             return Err(format!("edit {i}: `oldText` is empty"));
         }
@@ -213,7 +212,6 @@ pub fn head(text: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use serde_json::json;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tau-test-{name}-{}", std::process::id()));
@@ -226,8 +224,9 @@ pub mod tests {
         let dir = scratch("edit");
         let file = dir.join("a.txt");
         std::fs::write(&file, "one two three two").unwrap();
-        assert!(edit(&file, &[json!({"oldText": "two", "newText": "2"})]).is_err());
-        edit(&file, &[json!({"oldText": "one", "newText": "1"}), json!({"oldText": "three", "newText": "3"})]).unwrap();
+        let replace = |old: &str, new: &str| Replace { old_text: old.into(), new_text: new.into() };
+        assert!(edit(&file, &[replace("two", "2")]).is_err());
+        edit(&file, &[replace("one", "1"), replace("three", "3")]).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1 two 3 two");
     }
 

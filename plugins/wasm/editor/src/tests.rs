@@ -119,7 +119,7 @@ fn a_call_opens_a_session_beside_the_models() {
     let opened = Editor::default().update(Msg::Used { call: 4, command: "open".into(), input: json!({ "path": "/d/a.typ" }), caller: 1 }, 0);
     assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.typ" }) });
     assert!(matches!(&opened[1], Cmd::Reply { call: 4, part: Part::Done(Ok(_)) }));
-    assert!(matches!(&called(5, &json!({ "path": "a.typ" }))[..], [Cmd::Reply { call: 5, part: Part::Done(Err(_)) }]));
+    assert!(matches!(&called(5, json!({ "path": "a.typ" }))[..], [Cmd::Reply { call: 5, part: Part::Done(Err(_)) }]));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn what_is_typed_is_saved_once_typing_pauses_and_the_editor_colours_it_as_its_la
     assert!(run.wake(&first, SAVE_AFTER).iter().all(|cmd| !matches!(cmd, Cmd::Use { .. })), "an older change's wait");
     let saved = run.wake(&second, SAVE_AFTER);
     assert!(writes(&saved, "/d/main.rs", "fn main() {}\nxy"));
-    run.answer(&saved, "files.write", Ok(json!("Wrote it")));
+    run.answer(&saved, "files.write", Ok(json!({ "text": "Wrote it" })));
     assert!(!run.buffer().edited());
     assert_eq!(run.buffer().place(), (2, 3));
 }
@@ -219,7 +219,7 @@ fn files_opened_join_the_editor_as_buffers_each_kept_as_it_is() {
 
 #[test]
 fn a_call_with_a_line_puts_the_cursor_there() {
-    let opened = called(1, &json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
+    let opened = called(1, json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
     assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.rs", "at": { "line": 2, "character": 4 } }) });
 }
 

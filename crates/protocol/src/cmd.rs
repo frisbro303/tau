@@ -154,7 +154,7 @@ pub enum Request {
     Reload(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Setup {
     pub instructions: String,
     /// The commands it may use as tools, of those its instance's plugin uses: all of them, if

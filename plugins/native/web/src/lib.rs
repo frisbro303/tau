@@ -1,9 +1,9 @@
 //! `web`, a plugin built into tau: fetch what's at a URL, from a thread of its own.
 
 use base64::Engine as _;
-use serde_json::{Value, json};
-use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
-use tau_sdk::tasks::answer_blocking;
+use tau_protocol::calls::web::Fetch;
+use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
+use tau_sdk::tasks::answer_call_blocking;
 use tau_sdk::{App, command};
 
 /// The most a fetch takes in.
@@ -16,15 +16,7 @@ pub struct Web;
 
 impl App for Web {
     fn manifest() -> Manifest {
-        let provides = vec![command(
-            "fetch",
-            "Fetch what's at a URL. A web page comes as its text, without its markup, cut if it's long; \
-             with bytes: what's there exactly, in base64 (for a file, a picture, a PDF).",
-            json!({ "type": "object", "properties": {
-                "url": { "type": "string" },
-                "bytes": { "type": "boolean" }
-            }, "required": ["url"] }),
-        )];
+        let provides = vec![command::<Fetch>()];
         Manifest { about: "fetch anything from the internet, and so send what's in the address to anyone".into(), provides, ..tau_sdk::manifest("web") }
     }
 
@@ -35,10 +27,10 @@ impl App for Web {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
             Msg::Used { call, command, input, .. } if command == "fetch" => {
-                answer_blocking(call, move |_| fetched(&input).map_err(tau_protocol::Error::from));
+                answer_call_blocking(call, input, |fetch: Fetch, _| Ok(fetched(&fetch)?));
                 vec![]
             }
-            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(tau_protocol::Error::no_command("web", &command)))],
+            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(Error::no_command("web", &command)))],
             _ => vec![],
         }
     }
@@ -48,18 +40,18 @@ impl App for Web {
     }
 }
 
-fn fetched(input: &Value) -> Result<Value, String> {
-    let url = input["url"].as_str().ok_or("missing `url`")?;
+fn fetched(asked: &Fetch) -> Result<String, String> {
+    let url = asked.url.as_str();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err(format!("{url}: only http and https"));
     }
     let (bytes, kind) = fetch(url)?;
-    if input["bytes"] == true {
-        return Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+    if asked.bytes {
+        return Ok(base64::engine::general_purpose::STANDARD.encode(bytes));
     }
     let text = String::from_utf8_lossy(&bytes);
     let text = if kind.contains("html") { unmarked(&text) } else { text.into_owned() };
-    Ok(json!(head(&text)))
+    Ok(head(&text))
 }
 
 /// `text`, cut to its first `MAX_BYTES`, if it's longer, at a line's end.

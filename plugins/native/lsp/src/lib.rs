@@ -22,10 +22,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tau_protocol::calls::{Call, lsp};
-use tau_protocol::{Error, ErrorKind};
-use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Command, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{answer_blocking, answer_call_blocking};
 use tau_sdk::{App, command};
 
@@ -92,54 +91,21 @@ fn said(found: &Found) -> lsp::Found {
     lsp::Found { changed: found.changed, problems: found.problems.iter().map(problem).collect() }
 }
 
-fn hidden(name: &str, description: &str, input: Value) -> Command {
-    Command { hidden: true, ..command(name, description, input) }
+/// `C`, for plugins only.
+fn hidden<C: Call>() -> Command {
+    Command { hidden: true, ..command::<C>() }
 }
 
 impl App for Lsp {
     fn manifest() -> Manifest {
-        let path = json!({ "type": "string" });
         let provides = vec![
-            hidden(
-                "edit",
-                "A file as it is in an editor, to its language server: an error if it has none.",
-                json!({ "type": "object", "properties": { "path": path, "text": { "type": "string" } }, "required": ["path", "text"] }),
-            ),
-            hidden("close", "A file no longer in the caller's editor.", json!({ "type": "object", "properties": { "path": path }, "required": ["path"] })),
-            hidden(
-                "problems",
-                "What's wrong in a file, once it's changed `after` times: `changed`, and the problems (byte offsets `from` and `to`, \
-                 `error`, `message`).",
-                json!({ "type": "object", "properties": { "path": path, "after": { "type": "integer" } }, "required": ["path"] }),
-            ),
-            hidden(
-                "complete",
-                "What could be typed at byte `at` of a file whose text is `text`: `label`, `insert`, `from` (where what's put in starts, \
-                 if the server says), `detail`, `filter`.",
-                json!({ "type": "object", "properties": { "path": path, "text": { "type": "string" }, "at": { "type": "integer" } }, "required": ["path", "text", "at"] }),
-            ),
-            hidden(
-                "definition",
-                "Where what's at byte `at` of a file whose text is `text` is made: `path`, `line` (from 0) and `character` (UTF-16 \
-                 units), or null.",
-                json!({ "type": "object", "properties": { "path": path, "text": { "type": "string" }, "at": { "type": "integer" } }, "required": ["path", "text", "at"] }),
-            ),
-            hidden(
-                "hover",
-                "What `word`, near `column` (characters, from 0) on `line` (from 1) of a file, is: Typst, or null.",
-                json!({ "type": "object", "properties": {
-                    "path": path, "line": { "type": "integer" }, "column": { "type": "integer" }, "word": { "type": "string" }
-                }, "required": ["path", "line", "word"] }),
-            ),
-            hidden(
-                "peek",
-                "What `word` in a link round code is (`tau-code:<line>:<path>`, or `tau-word:<lang>` for code with no file, looked for \
-                 in the projects of the files `near`): Typst, or null.",
-                json!({ "type": "object", "properties": {
-                    "url": { "type": "string" }, "word": { "type": "string" }, "column": { "type": "integer" },
-                    "near": { "type": "array", "items": { "type": "string" } }
-                }, "required": ["url", "word"] }),
-            ),
+            hidden::<lsp::Edit>(),
+            hidden::<lsp::Close>(),
+            hidden::<lsp::Problems>(),
+            hidden::<lsp::Complete>(),
+            hidden::<lsp::Definition>(),
+            hidden::<lsp::Hover>(),
+            hidden::<lsp::Peek>(),
         ];
         Manifest { about: "language servers: what's wrong in code, what could be typed, and what a word is".into(), provides, ..tau_sdk::manifest("lsp") }
     }
@@ -312,6 +278,8 @@ fn peek(
 #[cfg(test)]
 mod app {
     use tau_sdk::outbox::Outbox;
+
+    use serde_json::json;
 
     use super::*;
 

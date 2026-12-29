@@ -12,6 +12,7 @@ use tau_protocol::{
     Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div,
     size, text,
 };
+use tau_protocol::calls::{agent, cards};
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task};
 use tau_sdk::typst::escaped;
@@ -103,30 +104,7 @@ impl App for Cards {
             passing: true,
             ..Entry::default()
         };
-        let add = Command {
-            name: "add".into(),
-            description: format!(
-                "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, and added \
-                 if they accept it. Write it as the `{}` skill says (read it first). Give its `source` if it comes from a PDF.",
-                skill::NAME
-            ),
-            input: json!({
-                "type": "object",
-                "properties": {
-                    "front": { "type": "string", "description": "The question, in Typst." },
-                    "back": { "type": "string", "description": "The answer, in Typst." },
-                    "source": {
-                        "type": "object",
-                        "description": "Where it's from: the PDF's full path, the page (from 1), and a few words copied exactly from that page.",
-                        "properties": { "path": { "type": "string" }, "page": { "type": "integer" }, "quote": { "type": "string" } },
-                        "required": ["path", "page"],
-                    },
-                },
-                "required": ["front", "back"],
-            }),
-            asks: true,
-            ..Command::default()
-        };
+        let add = Command { asks: true, ..tau_sdk::command::<cards::Add>() };
         let rules = Skill { name: skill::NAME.into(), description: skill::DESCRIPTION.into(), text: skill::RULES.into() };
         let uses = ["agent.*", "files.read", "files.write"].map(String::from).to_vec();
         Manifest { entries: vec![review], provides: vec![add], uses, skills: vec![rules], ..tau_sdk::manifest("cards") }
@@ -166,19 +144,20 @@ impl App for Cards {
 }
 
 /// The card `input` proposes, added to the deck, unless one like it's there already: read first.
-async fn add(input: Value, now: u64) -> Result<Value, tau_protocol::Error> {
-    let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else { return Err("give both `front` and `back`".into()) };
+async fn add(asked: cards::Add, now: u64) -> Result<String, tau_protocol::Error> {
+    let (front, back) = (asked.front.as_str(), asked.back.as_str());
     let ops = tasks::files::read(DECK).await.map(|text| deck::parse(&text)).unwrap_or_default();
     let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
     if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
         return Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim()).into());
     }
-    let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
+    let source = asked.source.filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
+    let source = source.map(|source| Source { path: source.path, page: source.page, quote: source.quote, peek: source.peek, glyphs: source.glyphs });
     let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
     let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
     let line = serde_json::to_string(&op).unwrap_or_default();
     tasks::files::append(DECK, &format!("{line}\n")).await?;
-    Ok(json!("Added to the deck."))
+    Ok("Added to the deck.".into())
 }
 
 /// Weights learnt from `histories`, from the defaults, a slice at a time: how far it's come
@@ -202,7 +181,7 @@ impl Cards {
         self.now = now;
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input, .. } if command == "add" => tasks::answer(call, add(input, now)),
+            Msg::Used { call, command, input, .. } if command == "add" => tasks::answer_call(call, input, move |asked: cards::Add| add(asked, now)),
 
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc * 1000, i64::from(offset) * 60_000, now));
@@ -373,7 +352,7 @@ impl Cards {
         asking.working = true;
         self.ask_failed = None;
         out.push(Cmd::SetField { id: ask::ASK.into(), text: String::new() });
-        out.push(tau_sdk::to_agent(asking.agent, "run", json!({ "prompt": prompt })));
+        out.push(tau_sdk::send(agent::Run { agent: asking.agent, prompt }));
     }
 
     fn heard(&mut self, agent: AgentId, heard: Heard, _: &mut Vec<Cmd>) {
@@ -663,7 +642,7 @@ mod tests {
             match &added[..] {
                 [Cmd::Use { call, command, input }] if command == "files.write" && input["append"] == true => {
                     let line = input["content"].as_str().unwrap().to_string();
-                    let done = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!("Wrote it"))) }, now).cmds;
+                    let done = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!({ "text": "Wrote it" }))) }, now).cmds;
                     assert!(matches!(&done[..], [Cmd::Reply { call: 7, part: Part::Done(Ok(_)) }]), "{done:?}");
                     Ok(line)
                 }

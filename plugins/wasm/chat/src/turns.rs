@@ -271,17 +271,18 @@ impl Chat {
 
 /// What's asked of its agent, as a command.
 pub(crate) fn agent_cmd(command: Command) -> Cmd {
-    let (name, fields) = match command {
-        Command::Run(prompt) => ("run", serde_json::json!({ "prompt": prompt })),
-        Command::Cancel => ("cancel", serde_json::json!({})),
-        Command::Steer(text) => ("steer", serde_json::json!({ "text": text })),
-        Command::Withdraw(text) => ("withdraw", serde_json::json!({ "text": text })),
-        Command::SetModel(model) => ("model", serde_json::json!({ "model": model })),
-        Command::Clear => ("clear", serde_json::json!({})),
-        Command::Allow { call } => ("allow", serde_json::json!({ "call": call })),
-        Command::Refuse { call, why } => ("refuse", serde_json::json!({ "call": call, "why": why })),
-    };
-    tau_sdk::to_agent(MAIN, name, fields)
+    use tau_protocol::calls::agent;
+    let agent = MAIN;
+    match command {
+        Command::Run(prompt) => tau_sdk::send(agent::Run { agent, prompt }),
+        Command::Cancel => tau_sdk::send(agent::Cancel { agent }),
+        Command::Steer(text) => tau_sdk::send(agent::Steer { agent, text }),
+        Command::Withdraw(text) => tau_sdk::send(agent::Withdraw { agent, text }),
+        Command::SetModel(model) => tau_sdk::send(agent::Model { agent, model }),
+        Command::Clear => tau_sdk::send(agent::Clear { agent }),
+        Command::Allow { call } => tau_sdk::send(agent::Allow { agent, call }),
+        Command::Refuse { call, why } => tau_sdk::send(agent::Refuse { agent, call, why: Some(why) }),
+    }
 }
 
 pub(crate) fn reading(tool: &str) -> bool {
