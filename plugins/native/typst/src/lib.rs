@@ -3,7 +3,7 @@
 //! begun.
 
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::answer_blocking;
 use tau_sdk::{App, command};
 
@@ -53,7 +53,7 @@ impl App for Typst {
 }
 
 /// What Typst makes of the source a use of `command` gives, for `caller`.
-fn made(caller: u64, command: &str, input: &Value) -> Result<Value, String> {
+fn made(caller: u64, command: &str, input: &Value) -> Result<Value, Error> {
     let source = input["source"].as_str().ok_or("missing `source`")?.to_string();
     let root = input["root"].as_str().map(tau_config::home);
     let (send, found) = std::sync::mpsc::channel();
@@ -66,7 +66,7 @@ fn made(caller: u64, command: &str, input: &Value) -> Result<Value, String> {
                 drop(send.send(offered.unwrap_or(Value::Null)));
             });
         }
-        other => return Err(tau_protocol::calls::no_command("typst", other)),
+        other => return Err(Error::no_command("typst", other)),
     }
-    found.recv().map_err(|_| "a newer one took its place".to_string())
+    found.recv().map_err(|_| Error::new(ErrorKind::Stopped, "a newer one took its place"))
 }

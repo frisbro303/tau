@@ -24,3 +24,6 @@ opt-level = "s"
 strip = true
 
 [workspace]
+
+[dev-dependencies]
+tau-sdk = { path = "../../../crates/sdk", features = ["strict"] }

@@ -18,7 +18,6 @@ mod view;
 mod writing;
 
 use serde_json::{Value, json};
-use tau_protocol::Failure;
 use tau_protocol::calls::{ghost as ghostly, lsp};
 use tau_protocol::size;
 use tau_protocol::{Cmd, Color, Command, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Peek, Skill, To, View, When, div, text};
@@ -260,7 +259,7 @@ fn called(call: u64, input: &Value) -> Vec<Cmd> {
 impl Editor {
     /// What's on disk of buffer `key`, read: the cursor put where it was asked to be, and there
     /// if it's shown.
-    fn came(&mut self, key: u64, text: Result<String, String>, out: &mut Vec<Cmd>) {
+    fn came(&mut self, key: u64, text: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>) {
         let current = self.buffers.get(self.current).is_some_and(|buffer| buffer.key == key);
         if let Some(buffer) = self.by_key(key)
             && buffer.came(text, out)

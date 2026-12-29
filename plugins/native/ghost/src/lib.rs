@@ -3,8 +3,8 @@
 //! Anthropic API key) from what's around it. The editor shows it grey till it's taken.
 
 use serde_json::json;
-use tau_protocol::calls::{Call, agent, ghost, no_command};
-use tau_protocol::{Cmd, Command, Failure, Flags, Manifest, Msg, View};
+use tau_protocol::calls::{Call, agent, ghost};
+use tau_protocol::{Cmd, Command, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks;
 use tau_sdk::{App, command};
 
@@ -37,10 +37,10 @@ impl App for Ghost {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
             Msg::Used { call, command, input, .. } if command == "complete" => tasks::answer_call(call, input, |complete: ghost::Complete| async move {
-                let (ask, after) = asked(&complete)?.ok_or_else(|| Failure::Unavailable.say(NO_MODEL))?;
+                let (ask, after) = asked(&complete)?.ok_or_else(|| Error::new(ErrorKind::Unavailable, NO_MODEL))?;
                 Ok(line(&tasks::call(ask).await?, &after))
             }),
-            Msg::Used { call, command, .. } => return vec![tau_sdk::done(call, Err(no_command("ghost", &command)))],
+            Msg::Used { call, command, .. } => return vec![tau_sdk::done(call, Err(Error::no_command("ghost", &command)))],
             _ => {}
         }
         vec![]

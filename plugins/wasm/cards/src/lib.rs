@@ -166,12 +166,12 @@ impl App for Cards {
 }
 
 /// The card `input` proposes, added to the deck, unless one like it's there already: read first.
-async fn add(input: Value, now: u64) -> Result<Value, String> {
+async fn add(input: Value, now: u64) -> Result<Value, tau_protocol::Error> {
     let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else { return Err("give both `front` and `back`".into()) };
     let ops = tasks::files::read(DECK).await.map(|text| deck::parse(&text)).unwrap_or_default();
     let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
     if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
-        return Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim()));
+        return Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim()).into());
     }
     let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
     let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
@@ -230,7 +230,7 @@ impl Cards {
         out
     }
 
-    fn deck_read(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) {
+    fn deck_read(&mut self, text: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>) {
         self.read = true;
         self.ops = text.map(|text| deck::parse(&text)).unwrap_or_default();
         self.pending.retain(|op| !self.ops.contains(op));
@@ -244,7 +244,7 @@ impl Cards {
     }
 
     fn read_deck(&mut self) {
-        let read = |cards: &mut Cards, text: Result<String, String>| {
+        let read = |cards: &mut Cards, text: Result<String, tau_protocol::Error>| {
             let mut out = vec![];
             cards.deck_read(text, &mut out);
             out
@@ -335,7 +335,7 @@ impl Cards {
         let line = serde_json::to_string(&op).unwrap_or_default();
         self.pending.push(op);
         let line = format!("{line}\n");
-        let saved = |cards: &mut Cards, said: Result<(), String>| {
+        let saved = |cards: &mut Cards, said: Result<(), tau_protocol::Error>| {
             if let Err(why) = said {
                 cards.failed = Some(format!("Couldn't save: {why}"));
             }
@@ -672,7 +672,7 @@ mod tests {
             }
         };
         let line = propose("What is 2+2?", "4", "", 5).unwrap();
-        assert!(propose("What is 2+2?", "four", &line, 6).unwrap_err().contains("in the deck already"));
+        assert!(propose("What is 2+2?", "four", &line, 6).unwrap_err().message.contains("in the deck already"));
     }
 
     #[test]

@@ -160,7 +160,7 @@ impl Plugin for Sandboxed {
         self.open.retain(|call| !answered.contains(call));
         if let Some(why) = why {
             let unanswered = std::mem::take(&mut self.open);
-            step.cmds.extend(unanswered.into_iter().map(|call| Cmd::Reply { call, part: tau_protocol::Part::Done(Err(why.clone())) }));
+            step.cmds.extend(unanswered.into_iter().map(|call| Cmd::Reply { call, part: tau_protocol::Part::Done(Err(why.as_str().into())) }));
         }
         step
     }

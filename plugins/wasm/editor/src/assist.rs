@@ -26,12 +26,12 @@ impl Editor {
         self.ghost.asking = Some(tasks::spawn(call(asked), said));
     }
 
-    pub(crate) fn ghost_said(&mut self, key: u64, at: usize, said: Result<String, String>) {
+    pub(crate) fn ghost_said(&mut self, key: u64, at: usize, said: Result<String, tau_protocol::Error>) {
         self.ghost.asking = None;
         let still = self.buffers.get(self.current).is_some_and(|buffer| buffer.key == key && buffer.selected == (at, at));
         match said {
             Ok(text) if still && !text.trim().is_empty() => self.ghost.shown = Some((at, text)),
-            Err(why) if Failure::of(&why).is_some() => self.ghost.off = true,
+            Err(why) if why.lasting() => self.ghost.off = true,
             _ => {}
         }
     }
@@ -68,13 +68,13 @@ impl Editor {
         };
         self.asking = Some(tasks::spawn(
             work,
-            then(move |editor: &mut Editor, said: Result<Vec<complete::Item>, String>, _: &mut Vec<Cmd>| editor.choices(key, start, said)),
+            then(move |editor: &mut Editor, said: Result<Vec<complete::Item>, tau_protocol::Error>, _: &mut Vec<Cmd>| editor.choices(key, start, said)),
         ));
     }
 
     /// What could be typed at the word starting at `start` in buffer `key`, said: shown, narrowed
     /// to what's typed of it, if the cursor's still in it.
-    pub(crate) fn choices(&mut self, key: u64, start: usize, said: Result<Vec<complete::Item>, String>) {
+    pub(crate) fn choices(&mut self, key: u64, start: usize, said: Result<Vec<complete::Item>, tau_protocol::Error>) {
         self.asking = None;
         let Some(buffer) = self.buffers.get(self.current).filter(|buffer| buffer.key == key) else { return };
         let (here, to) = buffer.selected;
@@ -115,7 +115,7 @@ impl Editor {
             return;
         }
         let asked = lsp::Definition { path: buffer.path.clone(), text: buffer.text.clone(), at: buffer.selected.1 };
-        let found = |editor: &mut Editor, said: Result<Option<lsp::Place>, String>, out: &mut Vec<Cmd>| {
+        let found = |editor: &mut Editor, said: Result<Option<lsp::Place>, tau_protocol::Error>, out: &mut Vec<Cmd>| {
             if let Ok(Some(place)) = said {
                 editor.open(place.path, Some((place.line, place.character)), out);
             }
@@ -129,7 +129,7 @@ impl Editor {
         let (line, column) = buffer::place(&buffer.text, at);
         let hover = lsp::Hover { path: buffer.path.clone(), line: line + 1, column, word };
         let said =
-            move |_: &mut Editor, said: Result<Option<lsp::Hovered>, String>| vec![Cmd::Peek { asked, typst: said.ok().flatten().map(|said| said.typst) }];
+            move |_: &mut Editor, said: Result<Option<lsp::Hovered>, tau_protocol::Error>| vec![Cmd::Peek { asked, typst: said.ok().flatten().map(|said| said.typst) }];
         tasks::spawn(call(hover), said).detach();
     }
 

@@ -44,7 +44,7 @@ fn used(plugin: &mut dyn Plugin, call: u64, command: &str, input: serde_json::Va
     plugin.update(Msg::Used { call, command: command.into(), input, caller: 1 }, 0).cmds
 }
 
-fn done(call: u64, said: Result<serde_json::Value, String>) -> Cmd {
+fn done(call: u64, said: Result<serde_json::Value, tau_protocol::Error>) -> Cmd {
     Cmd::Reply { call, part: Part::Done(said) }
 }
 
@@ -80,7 +80,7 @@ fn a_panic_is_an_error() {
     instance.init(Flags::default(), 0);
     let said = used(&mut instance, 5, "fail", json!({}));
     let Some(Cmd::Reply { call: 5, part: Part::Done(Err(why)) }) = said.last() else { panic!("{said:?}") };
-    assert!(why.starts_with("it crashed"), "{why}");
+    assert!(why.message.starts_with("it crashed"), "{why}");
 }
 
 #[test]

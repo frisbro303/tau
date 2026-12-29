@@ -8,7 +8,7 @@
 //! what's to be saved with their sessions (`Keep`, given back as `Kept` when they're resumed),
 //! and, if it's built into tau, tell them what it likes (`Tell`): how an agent's news comes.
 
-use tau_protocol::{Doing, Part};
+use tau_protocol::{Doing, Error, ErrorKind, Part};
 
 use super::*;
 
@@ -37,11 +37,11 @@ impl Tree {
     }
 
     /// `command`, told its plugin's instance, for `caller`, if it may.
-    fn call(&mut self, to: (Id, u64), caller: Id, command: &str, mut input: Value) -> Result<(), String> {
+    fn call(&mut self, to: (Id, u64), caller: Id, command: &str, mut input: Value) -> Result<(), Error> {
         if !self.may(caller, command) {
-            return Err(tau_protocol::Failure::Refused.say(format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`")));
+            return Err(Error::new(ErrorKind::Refused, format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`")));
         }
-        let listed = crate::commands::find(command).ok_or(tau_protocol::Failure::NoCommand.say(format!("there's no command `{command}`")))?;
+        let listed = crate::commands::find(command).ok_or_else(|| Error::new(ErrorKind::NoCommand, format!("there's no command `{command}`")))?;
         if listed.command.given {
             self.give(caller, &listed, &mut input);
         }
@@ -70,16 +70,16 @@ impl Tree {
     }
 
     /// The instance of `plugin` its commands are told: started, if it isn't yet.
-    fn provider(&mut self, plugin: &str) -> Result<Id, String> {
+    fn provider(&mut self, plugin: &str) -> Result<Id, Error> {
         if let Some(&id) = self.providers.get(plugin).filter(|id| self.instances.get(id).is_some_and(|instance| !instance.closing)) {
             return Ok(id);
         }
         let (opened, from) = match crate::bundled::open(plugin) {
             Some(opened) => (opened, None),
             None => {
-                let available = crate::plugins::named(plugin).ok_or(format!("there's no plugin `{plugin}`"))?;
+                let available = crate::plugins::named(plugin).ok_or_else(|| Error::new(ErrorKind::NoCommand, format!("there's no plugin `{plugin}`")))?;
                 if !available.allowed() {
-                    return Err(format!("the plugin `{plugin}` isn't installed"));
+                    return Err(Error::new(ErrorKind::Unavailable, format!("the plugin `{plugin}` isn't installed")));
                 }
                 (Box::new(available.open()) as Box<dyn Plugin + Send>, Some(available))
             }
@@ -111,7 +111,7 @@ impl Tree {
         match self.pending.get(&within).filter(|pending| pending.provider == at).map(|pending| pending.caller) {
             Some(caller) => self.use_as((at, call), caller, command, input),
             None => {
-                let why = "it's used within a call it isn't answering".to_string();
+                let why = Error::new(ErrorKind::Refused, "it's used within a call it isn't answering");
                 self.queue.push_back((at, Msg::Reply { call, part: Part::Done(Err(why)) }));
             }
         }

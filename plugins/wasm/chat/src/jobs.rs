@@ -72,7 +72,7 @@ impl Chat {
 
     /// The end of job `id`'s output, for the panel, if it still shows it.
     pub(crate) fn job_output(&mut self, id: u64) {
-        let said = move |chat: &mut Chat, said: Result<Value, String>, _: &mut Vec<Cmd>| {
+        let said = move |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, _: &mut Vec<Cmd>| {
             let said = text(&said);
             if let Some((shown, shows)) = &mut chat.job_output
                 && *shown == id

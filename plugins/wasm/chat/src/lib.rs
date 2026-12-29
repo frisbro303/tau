@@ -251,12 +251,12 @@ impl App for Chat {
 }
 
 /// What a command said, as text.
-fn text(said: &Result<Value, String>) -> String {
+fn text(said: &Result<Value, tau_protocol::Error>) -> String {
     match said {
         Ok(Value::String(text)) => text.clone(),
         Ok(Value::Null) => String::new(),
         Ok(said) => said["text"].as_str().map_or_else(|| said.to_string(), str::to_string),
-        Err(why) => why.clone(),
+        Err(why) => why.message.clone(),
     }
 }
 
@@ -323,7 +323,7 @@ impl Chat {
     }
 
     /// What `command` says, used with `input`, given `done` with the chat.
-    fn using(&mut self, command: &str, input: Value, done: impl FnOnce(&mut Chat, Result<Value, String>, &mut Vec<Cmd>) + Send + 'static) -> Task {
+    fn using(&mut self, command: &str, input: Value, done: impl FnOnce(&mut Chat, Result<Value, tau_protocol::Error>, &mut Vec<Cmd>) + Send + 'static) -> Task {
         tasks::spawn(uses(command, input), then(done))
     }
 
@@ -333,7 +333,7 @@ impl Chat {
             Some(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
             None => {
                 let input = serde_json::json!({ "path": PROMPT_FILE, "content": TAU_PROMPT });
-                let written = |chat: &mut Chat, said: Result<Value, String>, out: &mut Vec<Cmd>| match said {
+                let written = |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, out: &mut Vec<Cmd>| match said {
                     Ok(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
                     Err(why) => chat.say(format!("Couldn't write {PROMPT_FILE}: {why}"), out),
                 };
@@ -405,7 +405,7 @@ impl Chat {
                 if let Some(line) = self.typed.trim_start().strip_prefix('!') {
                     let line = line.to_string();
                     let input = serde_json::json!({ "line": line });
-                    let finished = move |chat: &mut Chat, said: Result<Value, String>, out: &mut Vec<Cmd>| {
+                    let finished = move |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, out: &mut Vec<Cmd>| {
                         let said = said.unwrap_or_default();
                         let options = said["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
                         chat.completed(line, said["from"].as_u64().unwrap_or(0) as usize, options, out);
@@ -515,7 +515,7 @@ impl Chat {
             "jobs" => self.toggle_jobs(out),
             "plugins" => out.push(Cmd::Send { to: To::Owner, body: Message::Do("plugins".into()) }),
             "prompt" => {
-                let read = |chat: &mut Chat, said: Result<Value, String>, out: &mut Vec<Cmd>| {
+                let read = |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, out: &mut Vec<Cmd>| {
                     chat.edit_prompt(said.ok().and_then(|text| text.as_str().map(str::to_string)), out)
                 };
                 self.using("files.read", serde_json::json!({ "path": PROMPT_FILE, "whole": true }), read).detach();

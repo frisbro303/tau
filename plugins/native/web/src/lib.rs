@@ -35,10 +35,10 @@ impl App for Web {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
             Msg::Used { call, command, input, .. } if command == "fetch" => {
-                answer_blocking(call, move |_| fetched(&input));
+                answer_blocking(call, move |_| fetched(&input).map_err(tau_protocol::Error::from));
                 vec![]
             }
-            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(tau_protocol::calls::no_command("web", &command)))],
+            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(tau_protocol::Error::no_command("web", &command)))],
             _ => vec![],
         }
     }

@@ -10,3 +10,6 @@ serde_json.workspace = true
 tau-config.workspace = true
 tau-protocol.workspace = true
 tau-sdk.workspace = true
+
+[dev-dependencies]
+tau-sdk = { workspace = true, features = ["strict"] }

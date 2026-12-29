@@ -23,8 +23,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tau_protocol::Failure;
-use tau_protocol::calls::{Call, lsp, no_command};
+use tau_protocol::calls::{Call, lsp};
+use tau_protocol::{Error, ErrorKind};
 use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{answer_blocking, answer_call_blocking};
 use tau_sdk::{App, command};
@@ -177,12 +177,17 @@ fn changed(text: &str, changes: &[lsp::Change]) -> Option<String> {
     Some(text)
 }
 
+/// The caller's copy of a file isn't what it thinks: it's to send all of it again.
+fn out_of_step() -> Error {
+    Error::new(ErrorKind::OutOfStep, "out of step: send the whole text")
+}
+
 fn path(path: &str) -> PathBuf {
     languages::resolve(Path::new(path))
 }
 
-fn typst(said: Result<Option<servers::Hovered>, String>) -> Result<Option<lsp::Hovered>, String> {
-    said.map(|said| said.map(|said| lsp::Hovered { typst: typst::typst(&said.markdown), settled: said.settled }))
+fn typst(said: Result<Option<servers::Hovered>, String>) -> Result<Option<lsp::Hovered>, Error> {
+    Ok(said?.map(|said| lsp::Hovered { typst: typst::typst(&said.markdown), settled: said.settled }))
 }
 
 impl Lsp {
@@ -194,7 +199,7 @@ impl Lsp {
     }
 
     /// A use of `command`, answered now or later.
-    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Option<Result<Value, String>> {
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Option<Result<Value, Error>> {
         let servers = self.servers.clone();
         match command {
             "edit" => {
@@ -204,16 +209,16 @@ impl Lsp {
                 };
                 let path = path(&edit.path);
                 if !servers::has_server(&path) {
-                    return Some(Err(Failure::Unavailable.say("no language server for this kind of file")));
+                    return Some(Err(Error::new(ErrorKind::Unavailable, "no language server for this kind of file")));
                 }
                 let copies = self.editing.entry(caller).or_default();
                 let text = match (edit.text, copies.get_mut(&path)) {
                     (Some(text), _) => text,
                     (None, Some((version, text))) if *version == edit.base => match changed(text, &edit.changes) {
                         Some(now) => now,
-                        None => return Some(Err(lsp::OUT_OF_STEP.into())),
+                        None => return Some(Err(out_of_step())),
                     },
-                    (None, _) => return Some(Err(lsp::OUT_OF_STEP.into())),
+                    (None, _) => return Some(Err(out_of_step())),
                 };
                 copies.insert(path.clone(), (edit.version, text.clone()));
                 self.edit(call, path, text);
@@ -228,7 +233,7 @@ impl Lsp {
             "problems" => {
                 let problems = self.problems.clone();
                 answer_call_blocking(call, input, move |asked: lsp::Problems, stop| {
-                    problems.after(&path(&asked.path), asked.after, stop).ok_or("stopped".into())
+                    problems.after(&path(&asked.path), asked.after, stop).ok_or_else(Error::stopped)
                 });
             }
             "complete" => answer_call_blocking(call, input, move |asked: lsp::Complete, _| {
@@ -264,7 +269,7 @@ impl Lsp {
                     typst(peek(&servers, &asked.url, &asked.word, asked.column, &near, &editing))
                 });
             }
-            other => return Some(Err(no_command("lsp", other))),
+            other => return Some(Err(Error::no_command("lsp", other))),
         }
         None
     }
@@ -280,7 +285,8 @@ impl Lsp {
             if edits.lock().unwrap_or_else(|e| e.into_inner()).get(&path) != Some(&this) {
                 return Ok(Value::Null);
             }
-            servers.edit(&path, &text).map(|()| Value::Null)
+            servers.edit(&path, &text)?;
+            Ok(Value::Null)
         });
     }
 }
@@ -366,7 +372,7 @@ mod app {
         let copy = lsp.app().unwrap().editing[&1].get(Path::new("/d/a.rs")).cloned();
         assert_eq!(copy, Some((2, "abc".to_string())));
         let stale = edit(&mut lsp, 3, json!({ "path": "/d/a.rs", "version": 9, "base": 5, "changes": [] }));
-        assert!(matches!(&stale[..], [Cmd::Reply { call: 3, part: Part::Done(Err(why)) }] if why == lsp::OUT_OF_STEP), "{stale:?}");
+        assert!(matches!(&stale[..], [Cmd::Reply { call: 3, part: Part::Done(Err(why)) }] if why.kind == ErrorKind::OutOfStep), "{stale:?}");
     }
 
     #[test]

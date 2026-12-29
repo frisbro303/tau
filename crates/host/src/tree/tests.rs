@@ -297,7 +297,7 @@ fn a_plugin_on_its_thread_answers_through_the_inbox() {
 }
 
 /// What `script` was told last of `call`, waited for.
-fn replied(tree: &mut Tree, script: &Script, call: u64) -> Result<serde_json::Value, String> {
+fn replied(tree: &mut Tree, script: &Script, call: u64) -> Result<serde_json::Value, tau_protocol::Error> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let done = script.told().into_iter().find_map(|msg| match msg {
@@ -325,7 +325,7 @@ fn commands_are_used_only_as_listed_and_a_wake_comes() {
     let (mut tree, root) = rooted(&script);
     tree.instances.get_mut(&root).unwrap().uses = crate::commands::Uses::Listed(vec!["files.read".into()]);
     go(&mut tree, root, &script, vec![using(1, "files.write", serde_json::json!({ "path": file, "content": "= Hi" }))], None);
-    assert!(replied(&mut tree, &script, 1).unwrap_err().contains("uses"));
+    assert_eq!(replied(&mut tree, &script, 1).unwrap_err().kind, tau_protocol::ErrorKind::Refused);
     let (mut tree, root) = rooted(&script);
     go(&mut tree, root, &script, vec![using(2, "files.write", serde_json::json!({ "path": file, "content": "= Hi" }))], None);
     replied(&mut tree, &script, 2).unwrap();

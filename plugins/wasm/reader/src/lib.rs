@@ -319,7 +319,7 @@ impl Reader {
 
     /// What's kept of the PDF, read: it's what this session shows from now on. Not there yet, what
     /// this session had is written there.
-    fn noted(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) {
+    fn noted(&mut self, text: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>) {
         self.notes_read = true;
         let Some(saved) = text.ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
             return out.push(Cmd::Save);
@@ -340,12 +340,12 @@ impl Reader {
         }
     }
 
-    fn loaded(&mut self, base64: Result<String, String>, out: &mut Vec<Cmd>) {
+    fn loaded(&mut self, base64: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>) {
         use base64::Engine as _;
         self.loading = false;
         self.peeks.borrow_mut().clear();
-        let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string()));
-        match bytes.and_then(text::pages) {
+        let bytes = base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| tau_protocol::Error::from(e.to_string())));
+        match bytes.and_then(|bytes| text::pages(bytes).map_err(tau_protocol::Error::from)) {
             Ok(doc) => {
                 (self.pages, self.outline) = (doc.pages, doc.outline);
                 self.read_deck();

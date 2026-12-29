@@ -25,7 +25,7 @@ impl Peeks {
         if let Some(typst) = self.kept.get(&key) {
             return vec![Cmd::Peek { asked, typst: Some(typst.clone()) }];
         }
-        let said = move |app: &mut A, said: Result<Option<lsp::Hovered>, String>| {
+        let said = move |app: &mut A, said: Result<Option<lsp::Hovered>, tau_protocol::Error>| {
             let said = said.ok().flatten();
             if let Some(said) = said.as_ref().filter(|said| said.settled) {
                 let kept = &mut peeks(app).kept;

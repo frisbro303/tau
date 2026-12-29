@@ -349,7 +349,7 @@ fn blocking_work_wakes_its_task_from_its_thread_and_is_stopped_with_it() {
                 }
                 Msg::Pressed(_) => {
                     let work = crate::tasks::blocking(|_: &AtomicBool| 6 * 7);
-                    self.task = Some(crate::tasks::spawn(work, |app: &mut Blocks, said: Result<u32, String>| {
+                    self.task = Some(crate::tasks::spawn(work, |app: &mut Blocks, said: Result<u32, tau_protocol::Error>| {
                         app.said = said.ok();
                         vec![]
                     }));

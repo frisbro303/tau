@@ -19,7 +19,7 @@ impl Chat {
         }));
         let ran = {
             let id = id.clone();
-            move |chat: &mut Chat, said: Result<Value, String>, _: &mut Vec<Cmd>| {
+            move |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, _: &mut Vec<Cmd>| {
                 chat.shells.remove(&id);
                 chat.tool_result(id, text(&said), said.is_err());
             }

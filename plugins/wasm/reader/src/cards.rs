@@ -4,7 +4,7 @@
 use super::*;
 
 impl Reader {
-    pub(crate) fn card_added(&mut self, said: Result<(), String>, out: &mut Vec<Cmd>) {
+    pub(crate) fn card_added(&mut self, said: Result<(), tau_protocol::Error>, out: &mut Vec<Cmd>) {
         if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
             if said.is_ok() && !self.carded.contains(&(page, glyphs)) {
                 self.carded.push((page, glyphs));
@@ -24,7 +24,7 @@ impl Reader {
 
     /// The deck read: what's in it known, so what's made isn't made again.
     pub(crate) fn read_deck(&mut self) {
-        let read = |reader: &mut Reader, text: Result<String, String>, _: &mut Vec<Cmd>| reader.deck = text.map(|text| deck::cards(&text)).unwrap_or_default();
+        let read = |reader: &mut Reader, text: Result<String, tau_protocol::Error>, _: &mut Vec<Cmd>| reader.deck = text.map(|text| deck::cards(&text)).unwrap_or_default();
         self.reading_deck = Some(tasks::spawn(files::read(deck::FILE), then(read)));
     }
 
@@ -94,7 +94,7 @@ impl Reader {
             _ => (0, 0),
         };
         for (front, back) in &taken {
-            let added = then(|reader: &mut Reader, said: Result<Value, String>, out: &mut Vec<Cmd>| reader.card_added(said.map(|_| ()), out));
+            let added = then(|reader: &mut Reader, said: Result<Value, tau_protocol::Error>, out: &mut Vec<Cmd>| reader.card_added(said.map(|_| ()), out));
             tasks::spawn(uses(ADD_CARD, json!({ "front": front, "back": back, "source": source })), added).detach();
         }
         self.note(page, glyphs, Said::Adding { left: left + taken.len(), added }, out);

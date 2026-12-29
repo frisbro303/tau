@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Doing, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Doing, Error, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{self, answer_blocking, blocking};
 use tau_sdk::{App, command};
 
@@ -120,7 +120,7 @@ fn changed(jobs: &Jobs, was: Option<JobsNow>, stop: &AtomicBool) -> Option<(Jobs
 /// `caller`'s busy while its job `id` runs, or any other of its: tau's told so.
 fn busy_till_done(caller: u64, id: u64, jobs: Jobs) -> Cmd {
     let waited = blocking(move |stop| jobs.wait(id, stop).is_ok() && jobs.running() == 0);
-    let done = move |_: &mut Shell, idle: Result<bool, String>| match idle {
+    let done = move |_: &mut Shell, idle: Result<bool, Error>| match idle {
         Ok(true) => vec![Cmd::Doing { caller, doing: Doing::Nothing }],
         _ => vec![],
     };
@@ -130,7 +130,7 @@ fn busy_till_done(caller: u64, id: u64, jobs: Jobs) -> Cmd {
 
 impl Shell {
     /// A use of `command`: what it says now, or none if it's answered later, from a thread.
-    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64, busy: &mut Vec<Cmd>) -> Option<Result<Value, String>> {
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64, busy: &mut Vec<Cmd>) -> Option<Result<Value, Error>> {
         let jobs = self.jobs.entry(caller).or_default().clone();
         Some(match command {
             "bash" if input["background"] == true => {
@@ -139,21 +139,21 @@ impl Shell {
                 if let Ok((id, _)) = &started {
                     busy.push(busy_till_done(caller, *id, jobs.clone()));
                 }
-                started.map(|(id, said)| json!({ "text": said, "job": id }))
+                started.map(|(id, said)| json!({ "text": said, "job": id })).map_err(Error::from)
             }
             "bash" => {
                 let command = match string(&input, "command") {
                     Ok(command) => command.to_string(),
-                    Err(why) => return Some(Err(why)),
+                    Err(why) => return Some(Err(why.into())),
                 };
                 let timeout = input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT);
-                answer_blocking(call, move |stop| tools::bash(&command, &home(), timeout, stop).map(Value::String));
+                answer_blocking(call, move |stop| tools::bash(&command, &home(), timeout, stop).map(Value::String).map_err(Error::from));
                 return None;
             }
             "jobs" => match input["action"].as_str().unwrap_or("list") {
                 "wait" => {
                     let Some(id) = input["id"].as_u64() else { return Some(Err("which job? give its `id`".into())) };
-                    answer_blocking(call, move |stop| jobs.wait(id, stop).map(Value::String));
+                    answer_blocking(call, move |stop| jobs.wait(id, stop).map(Value::String).map_err(Error::from));
                     return None;
                 }
                 "shown" => Ok(json!(jobs.shown())),
@@ -162,20 +162,20 @@ impl Shell {
                         let mut told = None;
                         loop {
                             let (jobs, was) = (jobs.clone(), told.clone());
-                            let (now, shown) = blocking(move |stop| changed(&jobs, was, stop)).await?.ok_or("stopped")?;
+                            let (now, shown) = blocking(move |stop| changed(&jobs, was, stop)).await?.ok_or_else(Error::stopped)?;
                             tasks::data(json!(shown));
                             told = Some(now);
                         }
                     });
                     return None;
                 }
-                action => jobs.act(action, input["id"].as_u64()).map(Value::String),
+                action => jobs.act(action, input["id"].as_u64()).map(Value::String).map_err(Error::from),
             },
             "complete" => string(&input, "line").map(|line| {
                 let (from, options) = tools::complete_shell(line, &home());
                 json!({ "from": from, "options": options })
-            }),
-            other => Err(tau_protocol::calls::no_command("shell", other)),
+            }).map_err(Error::from),
+            other => Err(Error::no_command("shell", other)),
         })
     }
 }
@@ -187,7 +187,7 @@ mod tests {
 
     use super::*;
 
-    fn used(shell: &mut Runtime<Shell>, caller: u64, command: &str, input: Value) -> Result<Value, String> {
+    fn used(shell: &mut Runtime<Shell>, caller: u64, command: &str, input: Value) -> Result<Value, Error> {
         let said = shell.update(Msg::Used { call: 1, command: command.into(), input, caller }, 0).cmds;
         said.into_iter().find_map(|cmd| if let Cmd::Reply { call: 1, part: Part::Done(said) } = cmd { Some(said) } else { None }).expect("answered at once")
     }

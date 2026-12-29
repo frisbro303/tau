@@ -28,7 +28,7 @@ impl Run {
 
     fn answer(&mut self, out: &[Cmd], command: &str, said: Result<Value, &str>) -> Vec<Cmd> {
         let (call, _) = used(out, command).unwrap_or_else(|| panic!("no {command} in {out:?}"));
-        self.tell(Msg::Reply { call, part: Part::Done(said.map_err(String::from)) })
+        self.tell(Msg::Reply { call, part: Part::Done(said.map_err(tau_protocol::Error::from)) })
     }
 
     /// What waits `after` milliseconds, woken.
@@ -266,7 +266,9 @@ fn what_its_server_finds_wrong_is_marked_and_said_and_watched_for() {
     let (_, edit) = used(&sent, "lsp.edit").expect("sent");
     assert_eq!((edit["text"].clone(), edit["changes"].clone()), (Value::Null, json!([{ "from": 0, "to": 0, "text": "  " }])), "what's changed, not the whole");
     assert_eq!(edit["base"], json!(1));
-    let resent = run.answer(&sent, "lsp.edit", Err(tau_protocol::calls::lsp::OUT_OF_STEP));
+    let (call, _) = used(&sent, "lsp.edit").expect("sent");
+    let stale = tau_protocol::Error::new(tau_protocol::ErrorKind::OutOfStep, "out of step");
+    let resent = run.tell(Msg::Reply { call, part: Part::Done(Err(stale)) });
     assert_eq!(used(&resent, "lsp.edit").map(|(_, input)| input["text"].clone()), Some(json!("  let x = ;\n")), "out of step, the whole again");
 }
 

@@ -1,8 +1,6 @@
 //! The commands tau's own plugins give other plugins, typed: what each is given, and what it
 //! says. A caller uses one with `tau_sdk::tasks::call`, its plugin reads it with [`Call::read`];
-//! on the wire, each is its JSON. Why one fails, where a caller can act on it, is a [`Failure`].
-
-use std::fmt::Display;
+//! on the wire, each is its JSON.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -14,48 +12,9 @@ pub trait Call: Serialize + DeserializeOwned {
     type Said: Serialize + DeserializeOwned;
 
     /// What a use of it was given, read.
-    fn read(input: Value) -> Result<Self, String> {
-        serde_json::from_value(input).map_err(|why| format!("`{}` was given what it can't read: {why}", Self::COMMAND))
+    fn read(input: Value) -> Result<Self, crate::Error> {
+        serde_json::from_value(input).map_err(|why| crate::Error::new(crate::ErrorKind::Invalid, format!("`{}` was given what it can't read: {why}", Self::COMMAND)))
     }
-}
-
-/// Why a call failed, where its caller can act on it: at the start of its error, as `[tag]`.
-/// Each says asking again won't help.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure {
-    /// The caller may not use it: its manifest doesn't list it.
-    Refused,
-    /// There's no such command: its plugin isn't there, or has no command of that name.
-    NoCommand,
-    /// What it needs isn't there: a model, a key, a server.
-    Unavailable,
-}
-
-impl Failure {
-    const ALL: [Failure; 3] = [Failure::Refused, Failure::NoCommand, Failure::Unavailable];
-
-    fn tag(self) -> &'static str {
-        match self {
-            Failure::Refused => "[refused] ",
-            Failure::NoCommand => "[no command] ",
-            Failure::Unavailable => "[unavailable] ",
-        }
-    }
-
-    /// `why` it failed, as this.
-    pub fn say(self, why: impl Display) -> String {
-        format!("{}{why}", self.tag())
-    }
-
-    /// What failed with `why` failed as, if it says.
-    pub fn of(why: &str) -> Option<Failure> {
-        Self::ALL.into_iter().find(|failure| why.starts_with(failure.tag()))
-    }
-}
-
-/// There's no command `command` of `plugin`'s.
-pub fn no_command(plugin: &str, command: &str) -> String {
-    Failure::NoCommand.say(format!("there's no command `{plugin}.{command}`"))
 }
 
 pub mod agent {
@@ -100,8 +59,8 @@ pub mod lsp {
 
     /// A file as it is in the caller's editor, to its language server, as of its `version`:
     /// its whole `text`, or the `changes` made to it since `base`, the version last sent. If
-    /// what it has of the file isn't as of `base`, it's out of step, and says so: the whole
-    /// text's to be sent again.
+    /// what it has of the file isn't as of `base`, it fails as `OutOfStep`: the whole text's to
+    /// be sent again.
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     pub struct Edit {
         pub path: String,
@@ -123,8 +82,6 @@ pub mod lsp {
         pub text: String,
     }
 
-    /// Why an edit's refused: what it has of the file isn't as of the edit's `base`.
-    pub const OUT_OF_STEP: &str = "out of step: send the whole text";
 
     impl Call for Edit {
         const COMMAND: &'static str = "lsp.edit";
@@ -266,17 +223,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failure_says_what_it_is_and_is_known_again() {
-        let why = Failure::Refused.say("it may not use `x.y`");
-        assert_eq!(Failure::of(&why), Some(Failure::Refused));
-        assert_eq!(Failure::of(&no_command("a", "b")), Some(Failure::NoCommand));
-        assert_eq!(Failure::of("it broke"), None);
-    }
-
-    #[test]
     fn a_call_reads_what_it_is_given_and_says_what_it_cannot() {
         let asked = lsp::Problems::read(serde_json::json!({ "path": "/a.rs" })).unwrap();
         assert_eq!(asked, lsp::Problems { path: "/a.rs".into(), after: 0 });
-        assert!(lsp::Complete::read(serde_json::json!({ "path": "/a.rs" })).unwrap_err().contains("lsp.complete"));
+        let wrong = lsp::Complete::read(serde_json::json!({ "path": "/a.rs" })).unwrap_err();
+        assert!(wrong.kind == crate::ErrorKind::Invalid && wrong.message.contains("lsp.complete"));
     }
 }

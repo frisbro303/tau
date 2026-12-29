@@ -76,7 +76,7 @@ impl Buffer {
     }
 
     /// What's on disk, read: whether the cursor's been put where it was asked to be.
-    pub fn came(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) -> bool {
+    pub fn came(&mut self, text: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>) -> bool {
         let first = std::mem::take(&mut self.loading);
         if first {
             self.look_soon();
@@ -103,7 +103,7 @@ impl Buffer {
                 self.changed();
             }
             Ok(_) => {}
-            Err(why) if first && why.contains("os error 2") => {
+            Err(why) if first && why.message.contains("os error 2") => {
                 (self.text, self.synced) = (String::new(), None);
                 out.push(Cmd::SetField { id: self.field(), text: String::new() });
                 self.write();
@@ -177,14 +177,14 @@ impl Buffer {
 
     /// Its server has its text: what it finds wrong is watched for, from the first time. If
     /// it's out of step, it's sent the whole text.
-    fn sent(&mut self, said: Result<(), String>) {
+    fn sent(&mut self, said: Result<(), tau_protocol::Error>) {
         match said {
             Ok(()) if self.served.is_none() => {
                 self.served = Some(true);
                 self.watch(0);
             }
             Ok(()) => {}
-            Err(why) if why == lsp::OUT_OF_STEP => {
+            Err(why) if why.kind == tau_protocol::ErrorKind::OutOfStep => {
                 self.synced = None;
                 self.send();
             }
@@ -195,7 +195,7 @@ impl Buffer {
     /// What its server finds wrong, once it's changed `after` times.
     fn watch(&mut self, after: u64) {
         let work = call(lsp::Problems { path: self.path.clone(), after });
-        let heard = |buffer: &mut Buffer, said: Result<lsp::Found, String>, _: &mut Vec<Cmd>| {
+        let heard = |buffer: &mut Buffer, said: Result<lsp::Found, tau_protocol::Error>, _: &mut Vec<Cmd>| {
             let Ok(found) = said else { return };
             buffer.problems = found.problems;
             buffer.watch(found.changed);
@@ -219,7 +219,7 @@ impl Buffer {
         self.writes = Some(tasks::spawn(work, then(self.key, |buffer: &mut Buffer, done, _| buffer.wrote(done))));
     }
 
-    fn wrote(&mut self, done: Result<(), String>) {
+    fn wrote(&mut self, done: Result<(), tau_protocol::Error>) {
         match done {
             Ok(()) => (self.on_disk, self.failed) = (self.writing.take(), None),
             Err(why) => (self.writing, self.failed) = (None, Some(format!("Couldn't save: {why}"))),

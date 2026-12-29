@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
 use tau_sdk::{App, command};
 
 use tools::{MAX_BYTES, MAX_LINES};
@@ -95,20 +95,20 @@ fn path(input: &Value) -> Result<PathBuf, String> {
 }
 
 /// What a use of `command` says.
-fn used(command: &str, input: &Value) -> Result<Value, String> {
+fn used(command: &str, input: &Value) -> Result<Value, Error> {
     let path = path(input)?;
     match command {
         "read" if input["bytes"] == true => {
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
         }
-        "read" if input["whole"] == true => std::fs::read_to_string(&path).map(Value::String).map_err(|e| format!("{}: {e}", path.display())),
+        "read" if input["whole"] == true => Ok(Value::String(std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)),
         "read" => match tools::look(&path) {
             Some(looked) => {
                 let (text, picture) = looked?;
                 Ok(json!({ "text": text, "image": { "mime": picture.mime, "data": picture.data } }))
             }
-            None => tools::read(&path, input["offset"].as_u64(), input["limit"].as_u64()).map(Value::String),
+            None => Ok(Value::String(tools::read(&path, input["offset"].as_u64(), input["limit"].as_u64())?)),
         },
         "write" | "edit" => {
             let after = match command {
@@ -133,8 +133,8 @@ fn used(command: &str, input: &Value) -> Result<Value, String> {
             };
             Ok(json!({ "text": said, "diff": before.and_then(|before| tools::diff(&path, &before)) }))
         }
-        "list" => listed(&path).map(|files| json!(files)).map_err(|e| format!("{}: {e}", path.display())),
-        other => Err(tau_protocol::calls::no_command("files", other)),
+        "list" => Ok(json!(listed(&path).map_err(|e| format!("{}: {e}", path.display()))?)),
+        other => Err(Error::no_command("files", other)),
     }
 }
 
@@ -165,7 +165,7 @@ fn listed(folder: &std::path::Path) -> std::io::Result<Vec<tau_protocol::File>> 
 mod tests {
     use super::*;
 
-    fn call(command: &str, input: Value) -> Result<Value, String> {
+    fn call(command: &str, input: Value) -> Result<Value, Error> {
         let mut said = Files.update(Msg::Used { call: 7, command: command.into(), input, caller: 1 }, 0);
         match said.pop() {
             Some(Cmd::Reply { call: 7, part: tau_protocol::Part::Done(said) }) => said,

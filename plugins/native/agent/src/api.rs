@@ -165,7 +165,7 @@ pub(crate) fn tokens_in(usage: &Value) -> u64 {
 }
 
 /// A model asked once, as `agent.ask` says: its reply's text, or with `line`, its first line.
-pub fn once(ask: &tau_protocol::calls::agent::Ask, stop: &AtomicBool) -> Result<String, String> {
+pub fn once(ask: &tau_protocol::calls::agent::Ask, stop: &AtomicBool) -> Result<String, tau_protocol::Error> {
     static CLIENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Client>>>> = std::sync::OnceLock::new();
     let model = Some(ask.model.as_str()).filter(|model| !model.is_empty()).ok_or("missing `model`")?;
     let (prompt, instructions, line) = (ask.prompt.as_str(), ask.instructions.as_str(), ask.line);
@@ -174,7 +174,7 @@ pub fn once(ask: &tau_protocol::calls::agent::Ask, stop: &AtomicBool) -> Result<
         match clients.get(model) {
             Some(client) => client.clone(),
             None => {
-                let key = key().ok_or_else(|| tau_protocol::Failure::Unavailable.say("there's no Anthropic API key"))?;
+                let key = key().ok_or_else(|| tau_protocol::Error::new(tau_protocol::ErrorKind::Unavailable, "there's no Anthropic API key"))?;
                 let client = std::sync::Arc::new(Client::new(&key, model));
                 clients.insert(model.to_string(), client.clone());
                 client

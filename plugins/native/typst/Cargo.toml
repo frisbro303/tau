@@ -12,3 +12,6 @@ tau-config.workspace = true
 tau-protocol.workspace = true
 tau-sdk.workspace = true
 tau-typeset.workspace = true
+
+[dev-dependencies]
+tau-sdk = { workspace = true, features = ["strict"] }

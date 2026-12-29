@@ -87,7 +87,7 @@ pub fn command(name: &str, description: &str, input: Value) -> tau_protocol::Com
 }
 
 /// The answer to a `Used` of `call`, at once.
-pub fn done(call: u64, said: Result<Value, String>) -> Cmd {
+pub fn done(call: u64, said: Result<Value, tau_protocol::Error>) -> Cmd {
     Cmd::Reply { call, part: tau_protocol::Part::Done(said) }
 }
 
@@ -97,8 +97,8 @@ pub fn manifest(name: &str) -> Manifest {
 }
 
 /// An app's answer to a `Used` of one of its commands, `call`: what it says, last.
-pub fn reply(call: u64, said: Result<String, String>) -> Cmd {
-    Cmd::Reply { call, part: tau_protocol::Part::Done(said.map(Value::String)) }
+pub fn reply(call: u64, said: Result<String, tau_protocol::Error>) -> Cmd {
+    done(call, said.map(Value::String))
 }
 
 /// Its agent `agent` asked to `command` (`run`, `cancel`, `steer`, …), with `fields` beside
@@ -131,7 +131,9 @@ const OWN_CALLS: u64 = 1 << 62;
 pub struct Runtime<A: App> {
     app: Option<A>,
     name: String,
-    /// The commands its manifest lists in `uses`: in a debug build, using another is a bug.
+    /// The commands its manifest lists in `uses`: with the `strict` feature (a plugin's tests),
+    /// using another panics.
+    #[cfg_attr(not(any(test, feature = "strict")), allow(dead_code))]
     uses: Vec<String>,
     sent: HashMap<BlockId, (bool, Node)>,
     agents: Vec<Agent>,
@@ -166,6 +168,10 @@ impl<A: App> Runtime<A> {
         self.app.as_ref()
     }
 
+    pub fn app_mut(&mut self) -> Option<&mut A> {
+        self.app.as_mut()
+    }
+
     pub fn step(&mut self, cmds: Vec<Cmd>) -> Step {
         let Some(app) = &self.app else { return Step { cmds, view: None } };
         let agents = app.agents();
@@ -180,9 +186,10 @@ impl<A: App> Runtime<A> {
         let mut cmds = cmds;
         self.mark(&mut cmds);
         self.write(&mut cmds);
+        #[cfg(any(test, feature = "strict"))]
         for cmd in &cmds {
             if let Cmd::Use { command, .. } = cmd {
-                debug_assert!(tau_protocol::uses(&self.uses, command), "`{}` uses `{command}`, which its manifest doesn't list in `uses`", self.name);
+                assert!(tau_protocol::uses(&self.uses, command), "`{}` uses `{command}`, which its manifest doesn't list in `uses`", self.name);
             }
         }
         let Some(app) = &self.app else { return Step { cmds, view: None } };

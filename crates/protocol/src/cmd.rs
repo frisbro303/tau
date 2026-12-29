@@ -127,7 +127,7 @@ pub enum Cmd {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Part {
     Data(serde_json::Value),
-    Done(Result<serde_json::Value, String>),
+    Done(Result<serde_json::Value, crate::Error>),
 }
 
 /// Who a message goes to: its owner, or one it owns, by name.

@@ -34,7 +34,7 @@ fn used<'a>(step: &'a Step, command: &str) -> Option<(u64, &'a Value)> {
     })
 }
 
-fn reply(chat: &mut Running, call: u64, said: Result<Value, String>) -> Step {
+fn reply(chat: &mut Running, call: u64, said: Result<Value, tau_protocol::Error>) -> Step {
     chat.update(Msg::Reply { call, part: Part::Done(said) }, 0)
 }
 

@@ -13,3 +13,6 @@ tau-process.workspace = true
 tau-protocol.workspace = true
 tau-sdk.workspace = true
 ureq.workspace = true
+
+[dev-dependencies]
+tau-sdk = { workspace = true, features = ["strict"] }
