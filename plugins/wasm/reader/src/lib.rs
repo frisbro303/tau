@@ -15,8 +15,8 @@ mod thread;
 mod view;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::{self, Call};
-use tau_protocol::{Agent, AgentId, BlockId, Cmd, Flags, Key, Manifest, Message, Msg, Pointer, Scroll, Setup, Shown, To, View};
+use tau_protocol::calls::{self, Call, Told};
+use tau_protocol::{Agent, AgentId, BlockId, Cmd, Error, ErrorKind, Flags, Key, Manifest, Message, Msg, Pointer, Scroll, Setup, Shown, To, View};
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task, files, then};
 
@@ -135,7 +135,7 @@ pub struct Reader {
 
 impl App for Reader {
     fn manifest() -> Manifest {
-        let open = tau_sdk::command::<calls::reader::Open>();
+        let open = tau_sdk::tool::<calls::reader::Open>();
         let uses = ["agent.*", "files.read", "files.write", calls::cards::Add::COMMAND, "lsp.peek"].map(String::from).to_vec();
         Manifest { provides: vec![open], uses, ..tau_sdk::manifest("reader") }
     }
@@ -203,15 +203,13 @@ fn notes_file(path: &str) -> String {
 fn called(call: u64, input: Value) -> Vec<Cmd> {
     let path = match calls::reader::Open::read(input) {
         Ok(open) => open.path,
-        Err(why) => return vec![tau_sdk::reply(call, Err(why))],
+        Err(why) => return vec![tau_sdk::reply::<calls::reader::Open>(call, Err(why))],
     };
     if !(path.starts_with('/') || path.starts_with("~/")) {
-        return vec![tau_sdk::reply(call, Err("give the PDF's full path".into()))];
+        return vec![tau_sdk::reply::<calls::reader::Open>(call, Err(Error::new(ErrorKind::Invalid, "give the PDF's full path")))];
     }
-    vec![
-        Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) },
-        tau_sdk::reply(call, Ok(format!("{path} is open in the reader, beside this session."))),
-    ]
+    let told = Told::from(format!("{path} is open in the reader, beside this session."));
+    vec![Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) }, tau_sdk::reply::<calls::reader::Open>(call, Ok(told))]
 }
 
 fn scrolled(key: &Key) -> Option<Scroll> {
@@ -292,11 +290,7 @@ impl Reader {
         let notes = notes_file(&path);
         let noted = then(|reader: &mut Reader, text, out: &mut Vec<Cmd>| reader.noted(text, out));
         let loaded = then(|reader: &mut Reader, bytes, out: &mut Vec<Cmd>| reader.loaded(bytes, out));
-        let bytes = async move {
-            tasks::call(calls::files::Read { path, bytes: true, ..calls::files::Read::default() })
-                .await
-                .and_then(|said| said.as_str().map(str::to_string).ok_or("not text".into()))
-        };
+        let bytes = async move { tasks::call(calls::files::Read { path, bytes: true, ..calls::files::Read::default() }).await.map(|said| said.text) };
         self.loading_tasks = vec![tasks::spawn(async move { files::read(&notes).await }, noted), tasks::spawn(bytes, loaded)];
         out.extend([Cmd::FocusField(KEYS.into()), Cmd::Save]);
     }

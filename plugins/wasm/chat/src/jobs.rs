@@ -1,8 +1,9 @@
 //! Background jobs: watched as they change (`shell.jobs`), each told the model when it ends, and
 //! listed in a panel, its output shown, to kill.
 
-use serde_json::Value;
-use tau_protocol::{Cmd, JobShown, calls};
+use tau_protocol::calls::shell::{JobShown, Watch};
+use tau_protocol::calls::{self, Told};
+use tau_protocol::{Cmd, Error};
 use tau_sdk::tasks::{self, Stream, Task, then};
 
 use crate::items::Item;
@@ -10,9 +11,8 @@ use crate::{Chat, JOBS, JOBS_EVERY, text};
 
 impl Chat {
     /// Its jobs, as they are now.
-    fn jobs_changed(&mut self, data: Value, out: &mut Vec<Cmd>) {
+    fn jobs_changed(&mut self, jobs: Vec<JobShown>, out: &mut Vec<Cmd>) {
         {
-            let jobs: Vec<JobShown> = serde_json::from_value(data).unwrap_or_default();
             self.jobs = jobs.iter().filter(|job| job.ended.is_none()).count();
             let ended: Vec<JobShown> =
                 jobs.iter().filter(|job| job.ended.is_some() && self.jobs_seen.iter().any(|seen| seen.id == job.id && seen.ended.is_none())).cloned().collect();
@@ -77,7 +77,7 @@ impl Chat {
 
     /// The end of job `id`'s output, for the panel, if it still shows it.
     pub(crate) fn job_output(&mut self, id: u64) {
-        let said = move |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, _: &mut Vec<Cmd>| {
+        let said = move |chat: &mut Chat, said: Result<Told, Error>, _: &mut Vec<Cmd>| {
             let said = text(&said);
             if let Some((shown, shows)) = &mut chat.job_output
                 && *shown == id
@@ -99,18 +99,19 @@ impl Chat {
 }
 
 /// Its jobs, watched: each time they change, told the chat.
-pub(crate) fn watch(mut jobs: Stream) -> Task {
+pub(crate) fn watch(mut jobs: Stream<Watch>) -> Task {
     let next = async move {
         let changed = jobs.next_part().await;
         (changed, jobs)
     };
     tasks::spawn(
         next,
-        then(|chat: &mut Chat, (changed, jobs): (Option<Value>, Stream), out: &mut Vec<Cmd>| {
-            if let Some(changed) = changed {
+        then(|chat: &mut Chat, (changed, jobs): (Option<Result<Vec<JobShown>, Error>>, Stream<Watch>), out: &mut Vec<Cmd>| {
+            let Some(changed) = changed else { return };
+            if let Ok(changed) = changed {
                 chat.jobs_changed(changed, out);
-                chat.watching = Some(watch(jobs));
             }
+            chat.watching = Some(watch(jobs));
         }),
     )
 }

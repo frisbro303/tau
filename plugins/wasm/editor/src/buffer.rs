@@ -1,5 +1,5 @@
 use tau_protocol::calls::lsp;
-use tau_protocol::{Cmd, Color, Look, Mark, MarkStyle};
+use tau_protocol::{Cmd, Color, ErrorKind, Look, Mark, MarkStyle};
 use tau_sdk::tasks::{self, Task, call, files, sleep};
 
 use crate::Editor;
@@ -103,7 +103,7 @@ impl Buffer {
                 self.changed();
             }
             Ok(_) => {}
-            Err(why) if first && why.message.contains("os error 2") => {
+            Err(why) if first && why.kind == ErrorKind::NotFound => {
                 (self.text, self.synced) = (String::new(), None);
                 out.push(Cmd::SetField { id: self.field(), text: String::new() });
                 self.write();

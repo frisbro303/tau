@@ -82,7 +82,7 @@ pub mod outbox {
     }
 }
 
-pub use tau_protocol::calls::command;
+pub use tau_protocol::calls::{command, tool};
 
 /// The answer to a `Used` of `call`, at once.
 pub fn done(call: u64, said: Result<Value, tau_protocol::Error>) -> Cmd {
@@ -94,9 +94,9 @@ pub fn manifest(name: &str) -> Manifest {
     Manifest { name: name.into(), protocol: PROTOCOL.into(), ..Manifest::default() }
 }
 
-/// An app's answer to a `Used` of one of its commands, `call`: what it says, last.
-pub fn reply(call: u64, said: Result<String, tau_protocol::Error>) -> Cmd {
-    done(call, said.map(Value::String))
+/// An app's answer to a `Used` of its command `C`, `call`: what it says, last.
+pub fn reply<C: Call>(call: u64, said: Result<C::Said, tau_protocol::Error>) -> Cmd {
+    done(call, said.and_then(|said| serde_json::to_value(said).map_err(|why| tau_protocol::Error::new(tau_protocol::ErrorKind::Invalid, why.to_string()))))
 }
 
 /// `asked` used, its reply (of call 0) not heard: for what's told otherwise, as what comes of

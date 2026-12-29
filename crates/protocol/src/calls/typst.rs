@@ -1,10 +1,8 @@
 //! `typst`'s commands: what Typst makes of a source.
 
+use super::Call;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-use super::Call;
 
 /// What's wrong in a Typst source: each problem's byte range, what it is, and whether it's an
 /// error.
@@ -34,6 +32,12 @@ pub struct Complete {
 
 impl Call for Complete {
     const COMMAND: &'static str = "typst.complete";
-    /// `{from, choices}`, or null.
-    type Said = Value;
+    type Said = Option<Offered>;
+}
+
+/// What Typst offers to finish what's typed: each choice replaces `from` up to where it's typed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Offered {
+    pub from: usize,
+    pub choices: Vec<crate::Completion>,
 }

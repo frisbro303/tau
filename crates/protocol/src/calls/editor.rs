@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::Call;
+use super::{Call, Told, Tool};
 
 /// Open a file in tau's editor, a session of its own beside this one that the user goes to
 /// with ⌥Tab: a Typst document or code, say. Files opened join the editor's others, a tab
@@ -24,5 +24,7 @@ pub struct Open {
 
 impl Call for Open {
     const COMMAND: &'static str = "editor.open";
-    type Said = String;
+    type Said = Told;
 }
+
+impl Tool for Open {}

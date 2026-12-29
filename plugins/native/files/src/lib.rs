@@ -7,17 +7,18 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use tau_protocol::calls::Call;
-use tau_protocol::calls::files::{Edit, List, Read, Write, Written};
-use tau_protocol::{Cmd, Command, Error, Flags, Manifest, Msg, View};
-use tau_sdk::{App, command};
+use tau_protocol::calls::files::{Edit, List, Read, Write};
+use tau_protocol::calls::{Call, Told};
+use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
+use tau_sdk::{App, command, tool};
+
+use tools::unreadable;
 
 pub struct Files;
 
 impl App for Files {
     fn manifest() -> Manifest {
-        let changing = |listed: Command| Command { changes: true, dry: true, ..listed };
-        let provides = vec![command::<Read>(), changing(command::<Write>()), changing(command::<Edit>()), command::<List>()];
+        let provides = vec![tool::<Read>(), tool::<Write>(), tool::<Edit>(), command::<List>()];
         Manifest { about: "read, write and change any of your files".into(), provides, ..tau_sdk::manifest("files") }
     }
 
@@ -40,9 +41,9 @@ impl App for Files {
 /// What a use of `command` says.
 fn used(command: &str, input: Value) -> Result<Value, Error> {
     match command {
-        "read" => read(Read::read(input)?),
-        "write" => write(Write::read(input)?).map(|written| json!(written)),
-        "edit" => edit(Edit::read(input)?).map(|written| json!(written)),
+        "read" => read(Read::read(input)?).map(|told| json!(told)),
+        "write" => write(Write::read(input)?).map(|told| json!(told)),
+        "edit" => edit(Edit::read(input)?).map(|told| json!(told)),
         "list" => {
             let path = path(&List::read(input)?.path);
             Ok(json!(listed(&path).map_err(unreadable(&path))?))
@@ -57,30 +58,25 @@ fn path(path: &str) -> PathBuf {
     tools::resolve(&home, path)
 }
 
-/// Why `path` couldn't be read.
-fn unreadable(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
-    move |why| format!("{}: {why}", path.display())
-}
-
-fn read(read: Read) -> Result<Value, Error> {
+fn read(read: Read) -> Result<Told, Error> {
     let path = path(&read.path);
     if read.bytes {
         let bytes = std::fs::read(&path).map_err(unreadable(&path))?;
-        return Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+        return Ok(Told::from(base64::engine::general_purpose::STANDARD.encode(bytes)));
     }
     if read.whole {
-        return Ok(Value::String(std::fs::read_to_string(&path).map_err(unreadable(&path))?));
+        return Ok(Told::from(std::fs::read_to_string(&path).map_err(unreadable(&path))?));
     }
     match tools::look(&path) {
         Some(looked) => {
-            let (text, picture) = looked?;
-            Ok(json!({ "text": text, "image": { "mime": picture.mime, "data": picture.data } }))
+            let (text, image) = looked?;
+            Ok(Told { text, image: Some(image), diff: None })
         }
-        None => Ok(Value::String(tools::read(&path, read.offset, read.limit)?)),
+        None => Ok(Told::from(tools::read(&path, read.offset, read.limit)?)),
     }
 }
 
-fn write(write: Write) -> Result<Written, Error> {
+fn write(write: Write) -> Result<Told, Error> {
     let path = path(&write.path);
     let after = match write.append {
         true => format!("{}{}", std::fs::read_to_string(&path).unwrap_or_default(), write.content),
@@ -94,10 +90,10 @@ fn write(write: Write) -> Result<Written, Error> {
         true => append(&path, &write.content)?,
         false => tools::write(&path, &after)?,
     };
-    Ok(Written { text, diff: changed(&path, before) })
+    Ok(Told { text, image: None, diff: changed(&path, before) })
 }
 
-fn edit(edit: Edit) -> Result<Written, Error> {
+fn edit(edit: Edit) -> Result<Told, Error> {
     let path = path(&edit.path);
     if edit.dry {
         let text = std::fs::read_to_string(&path).map_err(unreadable(&path))?;
@@ -105,12 +101,12 @@ fn edit(edit: Edit) -> Result<Written, Error> {
     }
     let before = tools::before(&path);
     let text = tools::edit(&path, &edit.edits)?;
-    Ok(Written { text, diff: changed(&path, before) })
+    Ok(Told { text, image: None, diff: changed(&path, before) })
 }
 
 /// What writing `after` to `path` would change, with nothing written.
-fn proposed(path: &Path, after: &str) -> Written {
-    Written { text: String::new(), diff: tools::proposed(path, after) }
+fn proposed(path: &Path, after: &str) -> Told {
+    Told { text: String::new(), image: None, diff: tools::proposed(path, after) }
 }
 
 /// What's changed in `path` since it was `before`.
@@ -160,10 +156,13 @@ mod tests {
         call("write", json!({ "path": file, "content": "one\n" })).unwrap();
         let added = call("write", json!({ "path": file, "content": "two\n", "append": true })).unwrap();
         assert!(added["diff"].as_str().unwrap().contains("+two"));
-        assert_eq!(call("read", json!({ "path": file, "whole": true })).unwrap(), "one\ntwo\n");
+        assert_eq!(call("read", json!({ "path": file, "whole": true })).unwrap()["text"], "one\ntwo\n");
         let dry = call("edit", json!({ "path": file, "edits": [{ "oldText": "one", "newText": "1" }], "dry": true })).unwrap();
         assert!(dry["diff"].as_str().unwrap().contains("+1"));
-        assert_eq!(call("read", json!({ "path": file, "whole": true })).unwrap(), "one\ntwo\n", "a dry run changes nothing");
+        assert_eq!(call("read", json!({ "path": file, "whole": true })).unwrap()["text"], "one\ntwo\n", "a dry run changes nothing");
+        let missing = dir.join("none.txt").to_string_lossy().into_owned();
+        assert_eq!(call("read", json!({ "path": missing })).unwrap_err().kind, tau_protocol::ErrorKind::NotFound);
+        assert_eq!(call("read", json!({ "path": missing, "whole": true })).unwrap_err().kind, tau_protocol::ErrorKind::NotFound);
         let listed = call("list", json!({ "path": dir.to_string_lossy() })).unwrap();
         assert_eq!(listed[0]["name"], "a.txt");
         std::fs::remove_dir_all(dir).ok();
@@ -172,6 +171,6 @@ mod tests {
     #[test]
     fn reading_says_how_much_is_read_at_once() {
         let said = format!("{} lines or {}KB", tools::MAX_LINES, tools::MAX_BYTES / 1024);
-        assert!(command::<Read>().description.contains(&said), "{said}");
+        assert!(tool::<Read>().description.contains(&said), "{said}");
     }
 }

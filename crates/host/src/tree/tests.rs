@@ -332,7 +332,7 @@ fn commands_are_used_only_as_listed_and_a_wake_comes() {
     go(&mut tree, root, &script, vec![using(3, "files.write", serde_json::json!({ "path": file, "content": "!", "append": true }))], None);
     replied(&mut tree, &script, 3).unwrap();
     go(&mut tree, root, &script, vec![using(4, "files.read", serde_json::json!({ "path": file, "whole": true }))], None);
-    assert_eq!(replied(&mut tree, &script, 4), Ok(serde_json::json!("= Hi!")));
+    assert_eq!(replied(&mut tree, &script, 4), Ok(serde_json::json!({ "text": "= Hi!" })));
     go(&mut tree, root, &script, vec![Cmd::Wake { after: 10, tag: "later".into() }], None);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !script.was_told(&Msg::Woke("later".into())) && std::time::Instant::now() < until {

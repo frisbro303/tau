@@ -1,4 +1,5 @@
-use tau_protocol::{Text, View};
+use tau_protocol::calls::shell::{JobShown, Watch};
+use tau_protocol::{Error, Text, View};
 
 use super::*;
 
@@ -185,21 +186,21 @@ fn a_task_goes_on_in_turns_and_stops_when_its_handle_goes() {
     assert_eq!(runtime.app().unwrap().counted, Some(3));
 }
 
-/// An app that keeps what `other.watch` says as it goes, and wakes a while after it's told.
+/// An app that keeps what `shell.watch` says as it goes, and wakes a while after it's told.
 #[derive(Default)]
 struct Streams {
-    heard: Vec<serde_json::Value>,
+    heard: Vec<Vec<JobShown>>,
     watching: Option<crate::tasks::Task>,
     slept: bool,
 }
 
-fn watch(mut stream: crate::tasks::Stream) -> crate::tasks::Task {
+fn watch(mut stream: crate::tasks::Stream<Watch>) -> crate::tasks::Task {
     let next = async move {
         let part = stream.next_part().await;
         (part, stream)
     };
-    crate::tasks::spawn(next, |app: &mut Streams, (part, stream): (Option<serde_json::Value>, crate::tasks::Stream)| {
-        if let Some(part) = part {
+    crate::tasks::spawn(next, |app: &mut Streams, (part, stream): (Option<Result<Vec<JobShown>, Error>>, crate::tasks::Stream<Watch>)| {
+        if let Some(Ok(part)) = part {
             app.heard.push(part);
             app.watching = Some(watch(stream));
         }
@@ -209,11 +210,11 @@ fn watch(mut stream: crate::tasks::Stream) -> crate::tasks::Task {
 
 impl App for Streams {
     fn manifest() -> Manifest {
-        Manifest { uses: vec!["other.*".into()], ..crate::manifest("streams") }
+        Manifest { uses: vec!["shell.*".into()], ..crate::manifest("streams") }
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
-        let watching = Some(watch(crate::tasks::stream("other.watch", serde_json::json!({}))));
+        let watching = Some(watch(crate::tasks::stream(Watch {})));
         (Streams { watching, ..Streams::default() }, vec![])
     }
 
@@ -241,13 +242,14 @@ fn a_stream_is_heard_part_by_part_across_tasks_and_stopped_when_dropped() {
     let mut runtime = Runtime::<Streams>::default();
     let started = runtime.init(Flags::default(), 0).cmds;
     let [Cmd::Use { call, command, .. }] = &started[..] else { panic!("{started:?}") };
-    assert_eq!(command, "other.watch");
+    assert_eq!(command, "shell.watch");
+    let job = |id: u64| JobShown { id, command: "sleep 1".into(), ended: None, secs: 0 };
     for n in 0..3 {
-        assert!(runtime.update(Msg::Reply { call: *call, part: Part::Data(serde_json::json!(n)) }, 0).cmds.is_empty());
+        assert!(runtime.update(Msg::Reply { call: *call, part: Part::Data(serde_json::json!([job(n)])) }, 0).cmds.is_empty());
     }
-    assert_eq!(runtime.app().unwrap().heard, vec![serde_json::json!(0), serde_json::json!(1), serde_json::json!(2)]);
+    assert_eq!(runtime.app().unwrap().heard, vec![vec![job(0)], vec![job(1)], vec![job(2)]]);
     assert_eq!(runtime.update(Msg::Closing, 0).cmds, vec![Cmd::Stop(*call)]);
-    runtime.update(Msg::Reply { call: *call, part: Part::Data(serde_json::json!(3)) }, 0);
+    runtime.update(Msg::Reply { call: *call, part: Part::Data(serde_json::json!([job(3)])) }, 0);
     assert_eq!(runtime.app().unwrap().heard.len(), 3, "no more once it's stopped");
 }
 

@@ -28,9 +28,9 @@ impl Run {
         self.editor().buffer()
     }
 
-    fn answer(&mut self, out: &[Cmd], command: &str, said: Result<Value, &str>) -> Vec<Cmd> {
+    fn answer(&mut self, out: &[Cmd], command: &str, said: Result<Value, tau_protocol::Error>) -> Vec<Cmd> {
         let (call, _) = used(out, command).unwrap_or_else(|| panic!("no {command} in {out:?}"));
-        self.tell(Msg::Reply { call, part: Part::Done(said.map_err(tau_protocol::Error::from)) })
+        self.tell(Msg::Reply { call, part: Part::Done(said) })
     }
 
     /// What waits `after` milliseconds, woken.
@@ -73,8 +73,8 @@ fn writes(out: &[Cmd], path: &str, text: &str) -> bool {
     used(out, "files.write").is_some_and(|(_, input)| input["path"] == path && input["content"] == text)
 }
 
-fn read_as(run: &mut Run, out: &[Cmd], text: Result<&str, &str>) -> Vec<Cmd> {
-    run.answer(out, "files.read", text.map(|text| json!(text)))
+fn read_as(run: &mut Run, out: &[Cmd], text: Result<&str, tau_protocol::Error>) -> Vec<Cmd> {
+    run.answer(out, "files.read", text.map(|text| json!({ "text": text })))
 }
 
 /// An editor with `path` open, read as `text`; what its language server's sent, left waiting.
@@ -176,7 +176,7 @@ fn it_opens_what_it_had_again_and_makes_what_is_not_there() {
     let (_, again) = Run::start(Flags { saved: run.editor().save(), ..Flags::default() });
     assert!(reads(&again, "/d/a.typ"));
     let (mut new, out) = Run::start(Flags { props: json!({ "path": "/d/new.typ" }), ..Flags::default() });
-    let read = read_as(&mut new, &out, Err("No such file or directory (os error 2)"));
+    let read = read_as(&mut new, &out, Err(tau_protocol::Error::new(tau_protocol::ErrorKind::NotFound, "/d/new.typ: no such file")));
     assert!(writes(&read, "/d/new.typ", ""));
 }
 
@@ -278,7 +278,7 @@ fn what_its_server_finds_wrong_is_marked_and_said_and_watched_for() {
 fn a_file_without_a_server_is_not_sent_again() {
     let (mut run, out) = given("/d/notes.txt", "hi");
     let sending = run.wake(&out, 0);
-    let refused = run.answer(&sending, "lsp.edit", Err("no language server for this kind of file"));
+    let refused = run.answer(&sending, "lsp.edit", Err("no language server for this kind of file".into()));
     assert!(used(&refused, "lsp.problems").is_none());
     let typed = run.typed(2, 2, "!");
     assert!(woken(&typed, buffer::SEND_AFTER).is_none() && woken(&typed, complete::PAUSE).is_none());

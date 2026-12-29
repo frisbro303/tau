@@ -7,8 +7,7 @@ use super::call;
 
 /// The text at `path`, whole.
 pub async fn read(path: &str) -> Result<String, Error> {
-    let said = call(Read { path: path.into(), whole: true, ..Read::default() }).await?;
-    said.as_str().map(str::to_string).ok_or_else(|| Error::from("not text"))
+    Ok(call(Read { path: path.into(), whole: true, ..Read::default() }).await?.text)
 }
 
 pub async fn write(path: &str, text: &str) -> Result<(), Error> {

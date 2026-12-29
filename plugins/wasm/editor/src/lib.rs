@@ -18,8 +18,8 @@ mod view;
 mod writing;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::{self, Call};
-use tau_protocol::{Cmd, Entry, Flags, Key, Manifest, Mark, Message, Msg, Peek, Skill, To, View, When};
+use tau_protocol::calls::{self, Call, Told};
+use tau_protocol::{Cmd, Entry, Error, ErrorKind, Flags, Key, Manifest, Mark, Message, Msg, Peek, Skill, To, View, When};
 use tau_sdk::App;
 use tau_sdk::tasks::Task;
 
@@ -47,7 +47,7 @@ pub struct Editor {
 
 impl App for Editor {
     fn manifest() -> Manifest {
-        let open = tau_sdk::command::<calls::editor::Open>();
+        let open = tau_sdk::tool::<calls::editor::Open>();
         let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
         let uses = vec!["files.read".into(), "files.write".into(), "ghost.complete".into(), "lsp.*".into()];
@@ -222,11 +222,11 @@ fn place_in(props: &Value) -> Option<(usize, usize)> {
 fn called(call: u64, input: Value) -> Vec<Cmd> {
     let open = match calls::editor::Open::read(input) {
         Ok(open) => open,
-        Err(why) => return vec![tau_sdk::reply(call, Err(why))],
+        Err(why) => return vec![tau_sdk::reply::<calls::editor::Open>(call, Err(why))],
     };
     let path = &open.path;
     if !path.starts_with('/') {
-        return vec![tau_sdk::reply(call, Err("give the file's full path".into()))];
+        return vec![tau_sdk::reply::<calls::editor::Open>(call, Err(Error::new(ErrorKind::Invalid, "give the file's full path")))];
     }
     let mut props = json!({ "path": path });
     if let Some(line) = open.line {
@@ -234,7 +234,8 @@ fn called(call: u64, input: Value) -> Vec<Cmd> {
         props["at"] = json!({ "line": line.saturating_sub(1), "character": column.saturating_sub(1) });
     }
     let at = open.line.map_or(String::new(), |line| format!(", at line {line}"));
-    vec![Cmd::Start { plugin: "editor".into(), props }, tau_sdk::reply(call, Ok(format!("{path} is open in the editor{at}, beside this session.")))]
+    let told = Told::from(format!("{path} is open in the editor{at}, beside this session."));
+    vec![Cmd::Start { plugin: "editor".into(), props }, tau_sdk::reply::<calls::editor::Open>(call, Ok(told))]
 }
 
 impl Editor {

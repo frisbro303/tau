@@ -205,17 +205,6 @@ pub struct Completion {
     pub kind: String,
 }
 
-/// A background job, as a list shows it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct JobShown {
-    pub id: u64,
-    pub command: String,
-    /// How it ended, once it has.
-    pub ended: Option<String>,
-    /// How long it's run, or ran, in seconds.
-    pub secs: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Heard {
     Created {

@@ -1,6 +1,7 @@
 //! The commands tau's own plugins give, typed: what each is given, and what it says. A caller
 //! uses one with `tau_sdk::tasks::call`, its plugin reads it with [`Call::read`] and lists it
-//! with [`command`]; on the wire, each is its JSON.
+//! with [`tool`], if agents may use it, or [`command`], if only plugins may; on the wire, each
+//! is its JSON.
 //!
 //! What a command's given is described by its type: the type's doc comment is the command's
 //! description, its fields' are theirs, and its JSON Schema is made from it. Models read
@@ -19,17 +20,25 @@ pub mod web;
 
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{Command, Error, ErrorKind};
 
-/// A command, as what it's given: its name, and what it says.
+/// A command, as what it's given: its name, what it says, and what it does past that.
 pub trait Call: Serialize + DeserializeOwned + JsonSchema {
     /// Its name in full: `plugin.command`.
     const COMMAND: &'static str;
     type Said: Serialize + DeserializeOwned;
+    /// An agent's call of it waits for the user even where other calls run without asking.
+    const ASKS: bool = false;
+    /// What it does changes files.
+    const CHANGES: bool = false;
+    /// Given `"dry": true`, it changes nothing, and says what it would (a diff).
+    const DRY: bool = false;
+    /// It's given what its caller may use, and every skill there is.
+    const GIVEN: bool = false;
 
     /// What a use of it was given, read.
     fn read(input: Value) -> Result<Self, Error> {
@@ -37,8 +46,52 @@ pub trait Call: Serialize + DeserializeOwned + JsonSchema {
     }
 }
 
-/// `C`, for its plugin's manifest's `provides`: described by its type's doc comment, its input
-/// by its type's JSON Schema.
+/// A command an agent may use, as a tool: what it says is told its model.
+pub trait Tool: Call<Said = Told> {}
+
+/// A command that says what it does as it goes: each part (`Part::Data`) a `Part`, before what
+/// it says once it's done.
+pub trait Streams: Call {
+    type Part: Serialize + DeserializeOwned;
+}
+
+/// What a tool tells the model that used it: its text; a picture it's shown; and the change it
+/// made, as a diff.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Told {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+impl From<String> for Told {
+    fn from(text: String) -> Self {
+        Told { text, ..Told::default() }
+    }
+}
+
+impl From<&str> for Told {
+    fn from(text: &str) -> Self {
+        Told::from(text.to_string())
+    }
+}
+
+/// A picture: its type (`image/png`), and its bytes in base64.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    pub mime: String,
+    pub data: String,
+}
+
+/// `C`, for its plugin's manifest's `provides`, as a tool agents may use.
+pub fn tool<C: Tool>() -> Command {
+    Command { hidden: false, ..command::<C>() }
+}
+
+/// `C`, for its plugin's manifest's `provides`, for plugins only: described by its type's doc
+/// comment, its input by its type's JSON Schema.
 pub fn command<C: Call>() -> Command {
     let settings = SchemaSettings::draft07().with(|settings| {
         settings.inline_subschemas = true;
@@ -48,7 +101,16 @@ pub fn command<C: Call>() -> Command {
     tidy(&mut input);
     let description = input.as_object_mut().and_then(|schema| schema.remove("description"));
     let name = C::COMMAND.split_once('.').map_or(C::COMMAND, |(_, name)| name);
-    Command { name: name.into(), description: description.and_then(|said| said.as_str().map(str::to_string)).unwrap_or_default(), input, ..Command::default() }
+    Command {
+        name: name.into(),
+        description: description.and_then(|said| said.as_str().map(str::to_string)).unwrap_or_default(),
+        input,
+        asks: C::ASKS,
+        changes: C::CHANGES,
+        dry: C::DRY,
+        given: C::GIVEN,
+        hidden: true,
+    }
 }
 
 /// A schema as a model's given it: with no titles; what may be left out not also null; no
@@ -119,15 +181,18 @@ mod tests {
 
     #[test]
     fn a_command_is_described_by_its_type() {
-        let read = command::<files::Read>();
+        let read = tool::<files::Read>();
+        assert!(!read.hidden && command::<files::Read>().hidden);
+        assert!(tool::<files::Edit>().changes && tool::<files::Edit>().dry && !read.changes);
         assert_eq!(read.name, "read");
         assert!(read.description.starts_with("Read a text file") && !read.description.contains('\n'), "{}", read.description);
         assert_eq!(read.input["required"], serde_json::json!(["path"]));
         assert_eq!(read.input["properties"]["path"]["type"], "string");
         assert_eq!(read.input["properties"]["offset"], serde_json::json!({ "type": "integer", "minimum": 0, "description": "Line to start at (1-indexed)" }));
-        let edit = command::<files::Edit>();
+        let edit = tool::<files::Edit>();
         assert_eq!(edit.input["properties"]["edits"]["items"]["required"], serde_json::json!(["oldText", "newText"]));
-        let add = command::<cards::Add>();
+        let add = tool::<cards::Add>();
+        assert!(add.asks);
         assert_eq!(add.input["properties"]["source"]["type"], "object", "what may be left out isn't also null: {}", add.input);
         assert!(add.input.get("title").is_none() && add.input.get("$schema").is_none());
     }

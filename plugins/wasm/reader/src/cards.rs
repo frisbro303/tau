@@ -94,7 +94,7 @@ impl Reader {
             _ => (0, 0),
         };
         for (front, back) in &taken {
-            let added = then(|reader: &mut Reader, said: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>| reader.card_added(said.map(drop), out));
+            let added = then(|reader: &mut Reader, said: Result<calls::Told, tau_protocol::Error>, out: &mut Vec<Cmd>| reader.card_added(said.map(drop), out));
             let add = calls::cards::Add { front: front.clone(), back: back.clone(), source: Some(source.clone()) };
             tasks::spawn(tasks::call(add), added).detach();
         }

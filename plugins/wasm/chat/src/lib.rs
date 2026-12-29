@@ -36,9 +36,10 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tau_protocol::calls::shell::JobShown;
 use tau_protocol::calls::{self, Call};
 use tau_protocol::{
-    Agent, Cmd, Entry, Flags, JobShown, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To, View, When,
+    Agent, Cmd, Entry, Flags, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To, View, When,
 };
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task, then};
@@ -202,8 +203,7 @@ impl App for Chat {
         let mut chat: Chat = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
         chat.titled = chat.title.is_some() || !chat.items.is_empty();
         chat.props(&flags.props);
-        chat.watching =
-            Some(watch(tasks::stream(calls::shell::Jobs::COMMAND, serde_json::json!(calls::shell::Jobs { action: calls::shell::Action::Watch, id: None }))));
+        chat.watching = Some(watch(tasks::stream(calls::shell::Watch {})));
         (chat, vec![])
     }
 
@@ -242,11 +242,9 @@ impl App for Chat {
 }
 
 /// What a command said, as text.
-fn text(said: &Result<Value, tau_protocol::Error>) -> String {
+fn text(said: &Result<calls::Told, tau_protocol::Error>) -> String {
     match said {
-        Ok(Value::String(text)) => text.clone(),
-        Ok(Value::Null) => String::new(),
-        Ok(said) => said["text"].as_str().map_or_else(|| said.to_string(), str::to_string),
+        Ok(told) => told.text.clone(),
         Err(why) => why.message.clone(),
     }
 }
@@ -327,7 +325,7 @@ impl Chat {
             Some(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
             None => {
                 let write = calls::files::Write { path: PROMPT_FILE.into(), content: TAU_PROMPT.into(), ..calls::files::Write::default() };
-                let written = |chat: &mut Chat, said: Result<calls::files::Written, tau_protocol::Error>, out: &mut Vec<Cmd>| match said {
+                let written = |chat: &mut Chat, said: Result<calls::Told, tau_protocol::Error>, out: &mut Vec<Cmd>| match said {
                     Ok(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
                     Err(why) => chat.say(format!("Couldn't write {PROMPT_FILE}: {why}"), out),
                 };
@@ -508,8 +506,10 @@ impl Chat {
             "jobs" => self.toggle_jobs(out),
             "plugins" => out.push(Cmd::Send { to: To::Owner, body: Message::Do("plugins".into()) }),
             "prompt" => {
-                let read = |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, out: &mut Vec<Cmd>| {
-                    chat.edit_prompt(said.ok().and_then(|text| text.as_str().map(str::to_string)), out)
+                let read = |chat: &mut Chat, said: Result<calls::Told, tau_protocol::Error>, out: &mut Vec<Cmd>| match said {
+                    Ok(told) => chat.edit_prompt(Some(told.text), out),
+                    Err(why) if why.kind == tau_protocol::ErrorKind::NotFound => chat.edit_prompt(None, out),
+                    Err(why) => chat.say(format!("Couldn't read {PROMPT_FILE}: {why}"), out),
                 };
                 self.using(calls::files::Read { path: PROMPT_FILE.into(), whole: true, ..calls::files::Read::default() }, read).detach();
             }

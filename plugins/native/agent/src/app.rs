@@ -12,15 +12,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock, mpsc};
 
 use serde_json::{Value, json};
-use tau_protocol::calls::Call;
-use tau_protocol::calls::agent;
+use tau_protocol::calls::{Call, Told, agent};
 use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Heard, Manifest, Msg, Skill, View};
 use tau_sdk::tasks::{self, Sender, Task};
 use tau_sdk::{command, done};
 
 use crate::agents::{self, Command, Incoming};
 use crate::inbox::Inbox;
-use crate::tools::{Picture, Said, Tools, head};
+use crate::tools::{Said, Tools, head};
 
 pub struct App {
     /// Each instance's agents, by the instance.
@@ -63,7 +62,7 @@ struct Given {
 impl tau_sdk::App for App {
     fn manifest() -> Manifest {
         let provides = vec![
-            Listed { given: true, ..command::<agent::Setup>() },
+            command::<agent::Setup>(),
             command::<agent::Run>(),
             command::<agent::Cancel>(),
             command::<agent::Steer>(),
@@ -72,7 +71,7 @@ impl tau_sdk::App for App {
             command::<agent::Clear>(),
             command::<agent::Allow>(),
             command::<agent::Refuse>(),
-            Listed { hidden: true, ..command::<agent::Ask>() },
+            command::<agent::Ask>(),
         ];
         Manifest { about: "run agents on your models, which can use the commands its plugin uses".into(), provides, ..tau_sdk::manifest("agent") }
     }
@@ -348,6 +347,12 @@ impl Host {
         self.given().tools.iter().find(|listed| tau_protocol::tool_name(&listed.name) == tool).cloned()
     }
 
+    /// Tool `command` used: what it tells the model.
+    fn told(&self, command: &str, input: Value) -> Result<Told, Error> {
+        let said = self.used(command, input)?;
+        serde_json::from_value(said).map_err(|why| Error::new(ErrorKind::Invalid, format!("`{command}` said what a tool can't: {why}")))
+    }
+
     /// `command` used, its answer waited for.
     fn used(&self, command: &str, input: Value) -> Result<Value, Error> {
         let (answer, said) = mpsc::channel();
@@ -371,18 +376,9 @@ impl Tools for Host {
 
     fn call(&self, tool: &str, input: &Value, _: &AtomicBool, _: &Inbox) -> Said {
         let Some(listed) = self.command(tool) else { return Said::error(format!("there's no tool `{tool}`")) };
-        match self.used(&listed.name, input.clone()) {
+        match self.told(&listed.name, input.clone()) {
             Err(why) => Said::error(head(&why.message)),
-            Ok(Value::String(text)) => Said { text: head(&text), ..Said::default() },
-            Ok(said @ Value::Object(_)) => {
-                let picture = said["image"]["data"]
-                    .as_str()
-                    .map(|data| Picture { mime: mime(said["image"]["mime"].as_str().unwrap_or_default()), data: data.to_string() });
-                let text = said["text"].as_str().map_or_else(|| said.to_string(), str::to_string);
-                Said { text: head(&text), picture, diff: said["diff"].as_str().map(str::to_string), error: false }
-            }
-            Ok(Value::Null) => Said { text: "done".into(), ..Said::default() },
-            Ok(said) => Said { text: head(&said.to_string()), ..Said::default() },
+            Ok(Told { text, image, diff }) => Said { text: head(&text), picture: image, diff, error: false },
         }
     }
 
@@ -390,8 +386,7 @@ impl Tools for Host {
         let listed = self.command(tool).filter(|listed| listed.dry)?;
         let mut dry = input.clone();
         dry["dry"] = json!(true);
-        let said = self.used(&listed.name, dry).ok()?;
-        said["diff"].as_str().map(str::to_string)
+        self.told(&listed.name, dry).ok()?.diff
     }
 
     fn summary(&self, _: &str, input: &Value) -> String {
@@ -422,16 +417,6 @@ fn first_string(input: &Value) -> String {
     match text.char_indices().nth(80) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text,
-    }
-}
-
-/// An image's type, as the APIs know it.
-fn mime(kind: &str) -> &'static str {
-    match kind {
-        "image/jpeg" => "image/jpeg",
-        "image/gif" => "image/gif",
-        "image/webp" => "image/webp",
-        _ => "image/png",
     }
 }
 

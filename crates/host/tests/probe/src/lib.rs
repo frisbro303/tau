@@ -32,7 +32,7 @@ impl App for Probe {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let Msg::Used { call, command, input, .. } = msg else { return vec![] };
         match command.as_str() {
-            "echo" => vec![tau_sdk::reply(call, Ok(input["text"].as_str().unwrap_or_default().into()))],
+            "echo" => vec![tau_sdk::done(call, Ok(input["text"].clone()))],
             "spin" => {
                 let mut n: u64 = 0;
                 loop {
@@ -40,7 +40,7 @@ impl App for Probe {
                 }
             }
             "fail" => panic!("the probe was asked to fail"),
-            "open" => vec![Cmd::Start { plugin: "probe".into(), props: input }, tau_sdk::reply(call, Ok("opened".into()))],
+            "open" => vec![Cmd::Start { plugin: "probe".into(), props: input }, tau_sdk::done(call, Ok("opened".into()))],
             _ => vec![],
         }
     }

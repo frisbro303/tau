@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tau_protocol::calls::{Call, lsp};
-use tau_protocol::{Cmd, Command, Error, ErrorKind, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{answer_blocking, answer_call_blocking};
 use tau_sdk::{App, command};
 
@@ -86,21 +86,16 @@ fn said(found: &Found) -> lsp::Found {
     lsp::Found { changed: found.changed, problems: found.problems.iter().map(problem).collect() }
 }
 
-/// `C`, for plugins only.
-fn hidden<C: Call>() -> Command {
-    Command { hidden: true, ..command::<C>() }
-}
-
 impl App for Lsp {
     fn manifest() -> Manifest {
         let provides = vec![
-            hidden::<lsp::Edit>(),
-            hidden::<lsp::Close>(),
-            hidden::<lsp::Problems>(),
-            hidden::<lsp::Complete>(),
-            hidden::<lsp::Definition>(),
-            hidden::<lsp::Hover>(),
-            hidden::<lsp::Peek>(),
+            command::<lsp::Edit>(),
+            command::<lsp::Close>(),
+            command::<lsp::Problems>(),
+            command::<lsp::Complete>(),
+            command::<lsp::Definition>(),
+            command::<lsp::Hover>(),
+            command::<lsp::Peek>(),
         ];
         Manifest { about: "language servers: what's wrong in code, what could be typed, and what a word is".into(), provides, ..tau_sdk::manifest("lsp") }
     }

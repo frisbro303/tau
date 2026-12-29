@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
+use tau_protocol::calls::Image;
 
 use crate::inbox::Inbox;
 use crate::tools::{self, Said, Tools};
@@ -100,7 +101,7 @@ pub trait Provider: Send {
 /// Run a tool the model called, telling `emit` of it and what it said: what goes back to
 /// the model (with what the user wrote meanwhile), the image to show it, if the tool has
 /// one, and whether it failed.
-pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<tools::Picture>, bool) {
+pub fn call_tool(id: &str, name: &str, input: &Value, turn: &Turn, cancel: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, Option<Image>, bool) {
     let had = turn.has(name);
     // Not shown as a call: what it changes is what's seen.
     if name == tools::DESCRIBE && had {

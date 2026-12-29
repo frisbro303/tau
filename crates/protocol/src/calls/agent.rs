@@ -31,6 +31,7 @@ pub struct Setup {
 impl Call for Setup {
     const COMMAND: &'static str = "agent.setup";
     type Said = ();
+    const GIVEN: bool = true;
 }
 
 /// A turn of one of its agents: `prompt`, then as many rounds of tools as the model wants.

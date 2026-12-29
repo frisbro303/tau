@@ -8,10 +8,9 @@ mod train;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tau_protocol::calls::{agent, cards};
+use tau_protocol::calls::{Told, agent, cards};
 use tau_protocol::{
-    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div,
-    size, text,
+    Agent, AgentId, Cmd, Color, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div, size, text,
 };
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task};
@@ -104,7 +103,7 @@ impl App for Cards {
             passing: true,
             ..Entry::default()
         };
-        let add = Command { asks: true, ..tau_sdk::command::<cards::Add>() };
+        let add = tau_sdk::tool::<cards::Add>();
         let rules = Skill { name: skill::NAME.into(), description: skill::DESCRIPTION.into(), text: skill::RULES.into() };
         let uses = ["agent.*", "files.read", "files.write"].map(String::from).to_vec();
         Manifest { entries: vec![review], provides: vec![add], uses, skills: vec![rules], ..tau_sdk::manifest("cards") }
@@ -144,9 +143,13 @@ impl App for Cards {
 }
 
 /// The card `input` proposes, added to the deck, unless one like it's there already: read first.
-async fn add(asked: cards::Add, now: u64) -> Result<String, tau_protocol::Error> {
+async fn add(asked: cards::Add, now: u64) -> Result<Told, tau_protocol::Error> {
     let (front, back) = (asked.front.as_str(), asked.back.as_str());
-    let ops = tasks::files::read(DECK).await.map(|text| deck::parse(&text)).unwrap_or_default();
+    let ops = match tasks::files::read(DECK).await {
+        Ok(text) => deck::parse(&text),
+        Err(why) if why.kind == tau_protocol::ErrorKind::NotFound => vec![],
+        Err(why) => return Err(why),
+    };
     let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
     if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
         return Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim()).into());
@@ -157,7 +160,7 @@ async fn add(asked: cards::Add, now: u64) -> Result<String, tau_protocol::Error>
     let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
     let line = serde_json::to_string(&op).unwrap_or_default();
     tasks::files::append(DECK, &format!("{line}\n")).await?;
-    Ok("Added to the deck.".into())
+    Ok(Told::from("Added to the deck."))
 }
 
 /// Weights learnt from `histories`, from the defaults, a slice at a time: how far it's come
@@ -638,7 +641,7 @@ mod tests {
             let read = cards.update(used, now).cmds;
             let [Cmd::Use { call, command, .. }] = &read[..] else { panic!("{read:?}") };
             assert_eq!(command, "files.read");
-            let added = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(deck))) }, now).cmds;
+            let added = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!({ "text": deck }))) }, now).cmds;
             match &added[..] {
                 [Cmd::Use { call, command, input }] if command == "files.write" && input["append"] == true => {
                     let line = input["content"].as_str().unwrap().to_string();

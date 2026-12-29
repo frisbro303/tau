@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use tau_protocol::{Error, ErrorKind};
+
 /// What the end of a job's output shows at most, in lines.
 const TAIL_LINES: usize = 200;
 
@@ -97,29 +99,29 @@ impl Jobs {
     }
 
     /// Once job `id` has ended: what's said of it.
-    pub fn wait(&self, id: u64, stop: &std::sync::atomic::AtomicBool) -> Result<String, String> {
+    pub fn wait(&self, id: u64, stop: &std::sync::atomic::AtomicBool) -> Result<String, Error> {
         let (all, ended) = &*self.all;
         let mut jobs = all.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let job = jobs.iter().find(|job| job.id == id).ok_or(format!("there's no job {id}"))?;
+            let job = jobs.iter().find(|job| job.id == id).ok_or_else(|| no_job(id))?;
             if let Some(how) = &job.ended {
                 let took = job.started.elapsed().as_secs();
                 return Ok(format!("Background job {id} (`{}`) finished after {took}s: {how}. Its output: shell_jobs output {id}.", first_line(&job.command)));
             }
             if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("stopped".into());
+                return Err(Error::stopped());
             }
             jobs = ended.wait_timeout(jobs, std::time::Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
     /// Job `id`.
-    fn find(&self, id: u64) -> Result<Job, String> {
-        self.all().into_iter().find(|job| job.id == id).ok_or(format!("there's no job {id}"))
+    fn find(&self, id: u64) -> Result<Job, Error> {
+        self.all().into_iter().find(|job| job.id == id).ok_or_else(|| no_job(id))
     }
 
     /// The end of job `id`'s output, and whether it's ended.
-    pub fn output(&self, id: u64) -> Result<String, String> {
+    pub fn output(&self, id: u64) -> Result<String, Error> {
         let job = self.find(id)?;
         let text = std::fs::read_to_string(&job.log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
@@ -129,7 +131,7 @@ impl Jobs {
     }
 
     /// Job `id` killed, if it's running.
-    pub fn kill_one(&self, id: u64) -> Result<String, String> {
+    pub fn kill_one(&self, id: u64) -> Result<String, Error> {
         let job = self.find(id)?;
         if job.ended.is_some() {
             return Ok(format!("Job {} had already finished.", job.id));
@@ -140,10 +142,15 @@ impl Jobs {
     }
 
     /// Each, as a list shows it.
-    pub fn shown(&self) -> Vec<tau_protocol::JobShown> {
+    pub fn shown(&self) -> Vec<tau_protocol::calls::shell::JobShown> {
         self.all()
             .into_iter()
-            .map(|job| tau_protocol::JobShown { id: job.id, command: job.command.clone(), ended: job.ended.clone(), secs: job.started.elapsed().as_secs() })
+            .map(|job| tau_protocol::calls::shell::JobShown {
+                id: job.id,
+                command: job.command.clone(),
+                ended: job.ended.clone(),
+                secs: job.started.elapsed().as_secs(),
+            })
             .collect()
     }
 
@@ -166,6 +173,11 @@ impl Jobs {
             job.left = false;
         }
     }
+}
+
+/// Why job `id` can't be had.
+fn no_job(id: u64) -> Error {
+    Error::new(ErrorKind::NotFound, format!("there's no job {id}"))
 }
 
 fn first_line(text: &str) -> &str {

@@ -2,8 +2,7 @@
 //! would finish what's typed. A newer use by the same caller takes the place of one not yet
 //! begun.
 
-use serde_json::{Value, json};
-use tau_protocol::calls::typst::{Check, Complete};
+use tau_protocol::calls::typst::{Check, Complete, Offered};
 use tau_protocol::{Cmd, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::answer_call_blocking;
 use tau_sdk::{App, command};
@@ -32,7 +31,7 @@ impl App for Typst {
             "complete" => answer_call_blocking(call, input, move |complete: Complete, _| {
                 let (send, found) = std::sync::mpsc::channel();
                 tau_typeset::complete(caller, complete.source, complete.at, root(&complete.root), move |offered| {
-                    drop(send.send(offered.map_or(Value::Null, |(from, choices)| json!({ "from": from, "choices": choices }))));
+                    drop(send.send(offered.map(|(from, choices)| Offered { from, choices })));
                 });
                 found.recv().map_err(|_| superseded())
             }),

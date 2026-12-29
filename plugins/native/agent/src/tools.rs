@@ -8,19 +8,14 @@ use serde_json::{Value, json};
 
 use crate::inbox::Inbox;
 
+use tau_protocol::calls::Image;
 pub use tau_protocol::calls::agent::{DESCRIBE, SKILL};
-
-/// An image a tool shows the model: its type, and its bytes in base64.
-pub struct Picture {
-    pub mime: &'static str,
-    pub data: String,
-}
 
 /// What a tool said.
 #[derive(Default)]
 pub struct Said {
     pub text: String,
-    pub picture: Option<Picture>,
+    pub picture: Option<Image>,
     /// What it changed in a file.
     pub diff: Option<String>,
     pub error: bool,

@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::Call;
+use super::{Call, Told, Tool};
 
 /// Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's
 /// shown to them, and added if they accept it. Write it as the `flashcards` skill says (read it
@@ -22,8 +22,11 @@ pub struct Add {
 
 impl Call for Add {
     const COMMAND: &'static str = "cards.add";
-    type Said = String;
+    type Said = Told;
+    const ASKS: bool = true;
 }
+
+impl Tool for Add {}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {

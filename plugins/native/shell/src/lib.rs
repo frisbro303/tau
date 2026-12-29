@@ -1,6 +1,7 @@
 //! `shell`, a plugin built into tau: run any command, in bash, from home; and the background
-//! jobs commands start, each caller's its own (busy while they run), killed when it closes. What's long (a command
-//! run, a job waited for, the jobs watched) is answered from a thread of its own.
+//! jobs commands start, each caller's its own (busy while they run), killed when it closes.
+//! What's long (a command run, a job waited for, the jobs watched) is answered from a thread of
+//! its own.
 
 mod jobs;
 mod tools;
@@ -11,11 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::Call;
-use tau_protocol::calls::shell::{self, Action, Completed};
-use tau_protocol::{Cmd, Command, Doing, Error, Flags, Manifest, Msg, View};
+use tau_protocol::calls::shell::{self, Action, Completed, JobShown};
+use tau_protocol::calls::{Call, Told};
+use tau_protocol::{Cmd, Doing, Error, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{self, answer_blocking, blocking};
-use tau_sdk::{App, command};
+use tau_sdk::{App, command, tool};
 
 use jobs::Jobs;
 use tools::BASH_TIMEOUT;
@@ -32,8 +33,7 @@ fn home() -> PathBuf {
 
 impl App for Shell {
     fn manifest() -> Manifest {
-        let provides =
-            vec![Command { changes: true, ..command::<shell::Bash>() }, command::<shell::Jobs>(), Command { hidden: true, ..command::<shell::Complete>() }];
+        let provides = vec![tool::<shell::Bash>(), tool::<shell::Jobs>(), command::<shell::Watch>(), command::<shell::Complete>()];
         Manifest { about: "run any command: which can do anything you can".into(), provides, ..tau_sdk::manifest("shell") }
     }
 
@@ -73,7 +73,7 @@ impl App for Shell {
 /// The jobs, once they're not as they were (`was`): how they are, and shown; none if it's stopped first.
 type JobsNow = Vec<(u64, Option<String>)>;
 
-fn changed(jobs: &Jobs, was: Option<JobsNow>, stop: &AtomicBool) -> Option<(JobsNow, Vec<tau_protocol::JobShown>)> {
+fn changed(jobs: &Jobs, was: Option<JobsNow>, stop: &AtomicBool) -> Option<(JobsNow, Vec<JobShown>)> {
     while !stop.load(Ordering::SeqCst) {
         let shown = jobs.shown();
         let now: JobsNow = shown.iter().map(|job| (job.id, job.ended.clone())).collect();
@@ -106,30 +106,30 @@ impl Shell {
                 if bash.background {
                     let (id, said) = jobs.start(&bash.command, &home())?;
                     busy.push(busy_till_done(caller, id, jobs));
-                    return Ok(Some(json!({ "text": said, "job": id })));
+                    return told(said);
                 }
                 let timeout = bash.timeout.unwrap_or(BASH_TIMEOUT);
-                answer_blocking(call, move |stop| Ok(Value::String(tools::bash(&bash.command, &home(), timeout, stop)?)));
+                answer_blocking(call, move |stop| Ok(json!(Told::from(tools::bash(&bash.command, &home(), timeout, stop)?))));
                 Ok(None)
             }
             "jobs" => {
                 let asked = shell::Jobs::read(input)?;
-                let id = || asked.id.ok_or("which job? give its `id`");
+                let id = || asked.id.ok_or_else(|| Error::new(tau_protocol::ErrorKind::Invalid, "which job? give its `id`"));
                 match asked.action {
-                    Action::List => Ok(Some(Value::String(jobs.list()))),
-                    Action::Output => Ok(Some(Value::String(jobs.output(id()?)?))),
-                    Action::Kill => Ok(Some(Value::String(jobs.kill_one(id()?)?))),
-                    Action::Shown => Ok(Some(json!(jobs.shown()))),
+                    Action::List => told(jobs.list()),
+                    Action::Output => told(jobs.output(id()?)?),
+                    Action::Kill => told(jobs.kill_one(id()?)?),
                     Action::Wait => {
                         let id = id()?;
-                        answer_blocking(call, move |stop| Ok(Value::String(jobs.wait(id, stop)?)));
-                        Ok(None)
-                    }
-                    Action::Watch => {
-                        watch(call, jobs);
+                        answer_blocking(call, move |stop| Ok(json!(Told::from(jobs.wait(id, stop)?))));
                         Ok(None)
                     }
                 }
+            }
+            "watch" => {
+                shell::Watch::read(input)?;
+                watch(call, jobs);
+                Ok(None)
             }
             "complete" => {
                 let (from, options) = tools::complete_shell(&shell::Complete::read(input)?.line, &home());
@@ -140,6 +140,11 @@ impl Shell {
     }
 }
 
+/// What's told at once.
+fn told(text: String) -> Result<Option<Value>, Error> {
+    Ok(Some(json!(Told::from(text))))
+}
+
 /// `call` answered with the jobs as a list shows them, and again each time they change, till
 /// it's stopped.
 fn watch(call: u64, jobs: Jobs) {
@@ -148,7 +153,7 @@ fn watch(call: u64, jobs: Jobs) {
         loop {
             let (jobs, was) = (jobs.clone(), told.clone());
             let (now, shown) = blocking(move |stop| changed(&jobs, was, stop)).await?.ok_or_else(Error::stopped)?;
-            tasks::data(json!(shown));
+            tasks::data::<shell::Watch>(&shown);
             told = Some(now);
         }
     });
@@ -161,9 +166,20 @@ mod tests {
 
     use super::*;
 
-    fn used(shell: &mut Runtime<Shell>, caller: u64, command: &str, input: Value) -> Result<Value, Error> {
-        let said = shell.update(Msg::Used { call: 1, command: command.into(), input, caller }, 0).cmds;
-        said.into_iter().find_map(|cmd| if let Cmd::Reply { call: 1, part: Part::Done(said) } = cmd { Some(said) } else { None }).expect("answered at once")
+    /// What `asked` tells, used by `caller`, answered at once.
+    fn told<C: Call<Said = Told>>(shell: &mut Runtime<Shell>, caller: u64, asked: C) -> Result<String, Error> {
+        let command = C::COMMAND.split_once('.').unwrap().1.into();
+        let said = shell.update(Msg::Used { call: 1, command, input: json!(asked), caller }, 0).cmds;
+        let said = said.into_iter().find_map(|cmd| if let Cmd::Reply { call: 1, part: Part::Done(said) } = cmd { Some(said) } else { None });
+        Ok(serde_json::from_value::<Told>(said.expect("answered at once")?).unwrap().text)
+    }
+
+    fn background(command: &str) -> shell::Bash {
+        shell::Bash { command: command.into(), background: true, ..shell::Bash::default() }
+    }
+
+    fn jobs(action: Action, id: Option<u64>) -> shell::Jobs {
+        shell::Jobs { action, id }
     }
 
     fn started() -> Runtime<Shell> {
@@ -175,21 +191,24 @@ mod tests {
     #[test]
     fn a_background_job_is_waited_for_and_its_output_read_by_its_own_caller_only() {
         let mut shell = started();
-        let started = used(&mut shell, 1, "bash", json!({ "command": "echo one; sleep 0.3; echo two", "background": true })).unwrap();
-        let id = started["job"].as_u64().unwrap();
-        assert!(used(&mut shell, 1, "jobs", json!({ "action": "list" })).unwrap().as_str().unwrap().contains("running"));
-        let jobs = shell.app().unwrap().jobs[&1].clone();
-        assert!(jobs.wait(id, &std::sync::atomic::AtomicBool::new(false)).unwrap().contains("exit code 0"));
-        let out = used(&mut shell, 1, "jobs", json!({ "action": "output", "id": id })).unwrap();
-        assert!(out.as_str().unwrap().contains("one\ntwo"), "{out}");
-        assert_eq!(used(&mut shell, 2, "jobs", json!({ "action": "list" })).unwrap(), "No background jobs.");
-        assert!(used(&mut shell, 2, "jobs", json!({ "action": "output", "id": id })).is_err());
+        let started = told(&mut shell, 1, background("echo one; sleep 0.3; echo two")).unwrap();
+        let running = shell.app().unwrap().jobs[&1].clone();
+        let id = running.shown()[0].id;
+        assert!(started.contains(&format!("job {id}")), "{started}");
+        assert!(told(&mut shell, 1, jobs(Action::List, None)).unwrap().contains("running"));
+        assert!(running.wait(id, &AtomicBool::new(false)).unwrap().contains("exit code 0"));
+        let out = told(&mut shell, 1, jobs(Action::Output, Some(id))).unwrap();
+        assert!(out.contains("one\ntwo"), "{out}");
+        assert_eq!(told(&mut shell, 2, jobs(Action::List, None)).unwrap(), "No background jobs.");
+        assert_eq!(told(&mut shell, 2, jobs(Action::Output, Some(id))).unwrap_err().kind, tau_protocol::ErrorKind::NotFound);
+        assert_eq!(running.wait(id + 1, &AtomicBool::new(false)).unwrap_err().kind, tau_protocol::ErrorKind::NotFound);
+        assert_eq!(tools::bash("sleep 5", &home(), 10, &AtomicBool::new(true)).unwrap_err().kind, tau_protocol::ErrorKind::Stopped);
     }
 
     #[test]
     fn a_callers_jobs_are_killed_when_it_leaves() {
         let mut shell = started();
-        used(&mut shell, 3, "bash", json!({ "command": "sleep 30", "background": true })).unwrap();
+        told(&mut shell, 3, background("sleep 30")).unwrap();
         let jobs = shell.app().unwrap().jobs[&3].clone();
         assert_eq!(jobs.running(), 1);
         shell.update(Msg::Left(3), 0);
@@ -199,6 +218,6 @@ mod tests {
 
     #[test]
     fn running_says_how_long_it_waits() {
-        assert!(command::<shell::Bash>().description.contains(&format!("Timeout {BASH_TIMEOUT}s")));
+        assert!(tool::<shell::Bash>().description.contains(&format!("Timeout {BASH_TIMEOUT}s")));
     }
 }

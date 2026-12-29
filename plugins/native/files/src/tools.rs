@@ -7,7 +7,9 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use base64::Engine as _;
+use tau_protocol::calls::Image;
 use tau_protocol::calls::files::Replace;
+use tau_protocol::{Error, ErrorKind};
 
 /// What a tool says back at most: more is cut, with a note.
 pub const MAX_LINES: usize = 2000;
@@ -18,14 +20,8 @@ const MAX_DIFFED: u64 = 1 << 20;
 const MAX_SIDE: u32 = 2000;
 const MAX_IMAGE: usize = 3_700_000;
 
-/// An image a tool shows the model: its type, and its bytes in base64.
-pub struct Picture {
-    pub mime: &'static str,
-    pub data: String,
-}
-
 /// If `path` is an image: what's said of it, and the image itself.
-pub fn look(path: &Path) -> Option<Result<(String, Picture), String>> {
+pub fn look(path: &Path) -> Option<Result<(String, Image), String>> {
     // Anything unreadable is `read`'s to report.
     let mut start = [0; 12];
     std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).ok()?;
@@ -48,7 +44,7 @@ fn image_type(start: &[u8]) -> Option<&'static str> {
 }
 
 /// The image at `path`, within the limits.
-fn picture(path: &Path, mime: &'static str) -> Result<Picture, String> {
+fn picture(path: &Path, mime: &'static str) -> Result<Image, String> {
     let mut bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut mime = mime;
     let too_wide = sides(path).is_some_and(|(w, h)| w.max(h) > MAX_SIDE);
@@ -62,7 +58,7 @@ fn picture(path: &Path, mime: &'static str) -> Result<Picture, String> {
             return Err(format!("{} is too big an image, even made smaller", path.display()));
         }
     }
-    Ok(Picture { mime, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
+    Ok(Image { mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
 /// An image's width and height, as macOS's `sips` has them.
@@ -127,13 +123,21 @@ pub fn resolve(cwd: &Path, path: &str) -> PathBuf {
     if path.is_absolute() { path } else { cwd.join(path) }
 }
 
-pub fn read(path: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// Why `path` couldn't be read: not found, if it isn't there.
+pub fn unreadable(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |why| {
+        let kind = if why.kind() == std::io::ErrorKind::NotFound { ErrorKind::NotFound } else { ErrorKind::Failed };
+        Error::new(kind, format!("{}: {why}", path.display()))
+    }
+}
+
+pub fn read(path: &Path, offset: Option<u64>, limit: Option<u64>) -> Result<String, Error> {
+    let bytes = std::fs::read(path).map_err(unreadable(path))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{} isn't UTF-8 text", path.display()))?;
     let lines: Vec<&str> = text.lines().collect();
     let from = offset.unwrap_or(1).max(1) as usize - 1;
     if from >= lines.len() && !lines.is_empty() {
-        return Err(format!("offset {} is past the end ({} lines)", from + 1, lines.len()));
+        return Err(format!("offset {} is past the end ({} lines)", from + 1, lines.len()).into());
     }
     let wanted = limit.map_or(lines.len() - from, |l| l as usize).min(lines.len() - from);
     let mut out = String::new();
@@ -161,8 +165,8 @@ pub fn write(path: &Path, content: &str) -> Result<String, String> {
     Ok(format!("Wrote {} bytes to {}", content.len(), path.display()))
 }
 
-pub fn edit(path: &Path, edits: &[Replace]) -> Result<String, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub fn edit(path: &Path, edits: &[Replace]) -> Result<String, Error> {
+    let text = std::fs::read_to_string(path).map_err(unreadable(path))?;
     let (out, made) = edited(&text, edits)?;
     std::fs::write(path, &out).map_err(|e| e.to_string())?;
     Ok(format!("Made {made} edit{} to {}", if made == 1 { "" } else { "s" }, path.display()))

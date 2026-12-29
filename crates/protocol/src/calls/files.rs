@@ -1,10 +1,8 @@
 //! `files`' commands: the user's files, read, written and changed.
 
+use super::{Call, Told, Tool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-use super::Call;
 
 /// Read a text file, or look at an image (PNG, JPEG, GIF, WebP). Text is cut at 2000 lines or
 /// 50KB; use offset/limit for more. With whole: the text whole, uncut; with bytes: the file's
@@ -27,9 +25,11 @@ pub struct Read {
 
 impl Call for Read {
     const COMMAND: &'static str = "files.read";
-    /// Text; or, of an image, `{text, image: {mime, data}}`; or with `bytes`, base64.
-    type Said = Value;
+    /// Its text; of an image, what it is, and the image; with `bytes`, its bytes in base64.
+    type Said = Told;
 }
+
+impl Tool for Read {}
 
 /// Write a file, creating it and its folders if need be, or replacing it (or, with append,
 /// adding to its end).
@@ -47,8 +47,13 @@ pub struct Write {
 
 impl Call for Write {
     const COMMAND: &'static str = "files.write";
-    type Said = Written;
+    /// What it did, and the diff of it: none, if nothing changed.
+    type Said = Told;
+    const CHANGES: bool = true;
+    const DRY: bool = true;
 }
+
+impl Tool for Write {}
 
 /// Edit a file by exact replacement. Each oldText must match exactly once in the original
 /// file; edits must not overlap.
@@ -64,8 +69,13 @@ pub struct Edit {
 
 impl Call for Edit {
     const COMMAND: &'static str = "files.edit";
-    type Said = Written;
+    /// What it did, and the diff of it: none, if nothing changed.
+    type Said = Told;
+    const CHANGES: bool = true;
+    const DRY: bool = true;
 }
+
+impl Tool for Edit {}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Replace {
@@ -73,14 +83,6 @@ pub struct Replace {
     pub old_text: String,
     #[serde(rename = "newText")]
     pub new_text: String,
-}
-
-/// What a write or an edit did, and the diff of it: none, if nothing changed.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Written {
-    pub text: String,
-    #[serde(default)]
-    pub diff: Option<String>,
 }
 
 /// What's in a folder: each file's name, whether it's a folder, and when it last changed

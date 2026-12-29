@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Error {
-    #[serde(default)]
     pub kind: ErrorKind,
     pub message: String,
 }
@@ -26,6 +25,8 @@ pub enum ErrorKind {
     NoCommand,
     /// What it needs isn't there: a model, a key, a server.
     Unavailable,
+    /// What it's about isn't there: a file, a job.
+    NotFound,
     /// What it has isn't as the caller thinks: the caller's to send it all again.
     OutOfStep,
     /// It was given up on before it was done.
@@ -82,8 +83,9 @@ mod tests {
     fn an_error_says_what_it_is_on_the_wire_and_what_failed_is_the_default() {
         let refused = Error::new(ErrorKind::Refused, "it may not");
         assert_eq!(serde_json::to_value(&refused).unwrap(), serde_json::json!({ "kind": "refused", "message": "it may not" }));
-        let read: Error = serde_json::from_value(serde_json::json!({ "message": "broke" })).unwrap();
+        let read: Error = serde_json::from_value(serde_json::json!({ "kind": "failed", "message": "broke" })).unwrap();
         assert_eq!(read, Error::from("broke"));
+        assert!(serde_json::from_value::<Error>(serde_json::json!({ "message": "broke" })).is_err(), "what it is is always said");
         assert!(refused.lasting() && !read.lasting() && Error::no_command("a", "b").lasting());
     }
 }

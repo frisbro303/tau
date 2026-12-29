@@ -2,9 +2,8 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::Call;
+use super::{Call, Streams, Told, Tool};
 
 /// Run a shell command in the home folder. stdout and stderr together; the end is kept if it's
 /// long. Timeout 120s unless given. With background: true it returns at once with a job id,
@@ -22,13 +21,14 @@ pub struct Bash {
 
 impl Call for Bash {
     const COMMAND: &'static str = "shell.bash";
-    /// What it printed; in the background, `{text, job}`.
-    type Said = Value;
+    /// What it printed; in the background, the job it started.
+    type Said = Told;
+    const CHANGES: bool = true;
 }
 
+impl Tool for Bash {}
+
 /// Background jobs: list them, read the end of one's output, kill one, or wait for one to end.
-/// (`shown`: each as a list shows it; `watch`: that, again each time they change, till it's
-/// stopped.)
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Jobs {
     pub action: Action,
@@ -39,9 +39,10 @@ pub struct Jobs {
 
 impl Call for Jobs {
     const COMMAND: &'static str = "shell.jobs";
-    /// Text; `shown` and `watch`, the jobs as a list shows them.
-    type Said = Value;
+    type Said = Told;
 }
+
+impl Tool for Jobs {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -51,8 +52,31 @@ pub enum Action {
     Output,
     Kill,
     Wait,
-    Shown,
-    Watch,
+}
+
+/// The caller's background jobs, as a list shows them; again each time they change, till it's
+/// stopped.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Watch {}
+
+impl Call for Watch {
+    const COMMAND: &'static str = "shell.watch";
+    type Said = ();
+}
+
+impl Streams for Watch {
+    type Part = Vec<JobShown>;
+}
+
+/// A background job, as a list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JobShown {
+    pub id: u64,
+    pub command: String,
+    /// How it ended, once it has.
+    pub ended: Option<String>,
+    /// How long it's run, or ran, in seconds.
+    pub secs: u64,
 }
 
 /// What finishes the last word of a command line: commands first, then files. Where the word

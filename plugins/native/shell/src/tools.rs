@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use tau_protocol::{Error, ErrorKind};
+
 /// What a tool says back at most: more is cut, with a note.
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
@@ -55,7 +57,7 @@ pub fn resolve(cwd: &Path, path: &str) -> PathBuf {
     if path.is_absolute() { path } else { cwd.join(path) }
 }
 
-pub fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<String, String> {
+pub fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Result<String, Error> {
     // Its own process group, so that stopping it stops what it started.
     let mut child = Command::new("/bin/bash")
         .arg("-c")
@@ -92,11 +94,11 @@ pub fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Res
         }
         if cancel.load(Ordering::SeqCst) {
             kill();
-            break (child.wait().ok(), Some("stopped".to_string()));
+            break (child.wait().ok(), Some((ErrorKind::Stopped, "stopped".to_string())));
         }
         if start.elapsed() > Duration::from_secs(timeout) {
             kill();
-            break (child.wait().ok(), Some(format!("timed out after {timeout}s")));
+            break (child.wait().ok(), Some((ErrorKind::Failed, format!("timed out after {timeout}s"))));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -110,9 +112,9 @@ pub fn bash(command: &str, cwd: &Path, timeout: u64, cancel: &AtomicBool) -> Res
         out = "(no output)".into();
     }
     match (why, status.and_then(|s| s.code())) {
-        (Some(why), _) => Err(format!("{out}\n[{why}]")),
+        (Some((kind, why)), _) => Err(Error::new(kind, format!("{out}\n[{why}]"))),
         (None, Some(0)) => Ok(out),
-        (None, code) => Err(format!("{out}\n[exit code {}]", code.map_or("signal".into(), |c| c.to_string()))),
+        (None, code) => Err(Error::from(format!("{out}\n[exit code {}]", code.map_or("signal".into(), |c| c.to_string())))),
     }
 }
 
@@ -160,7 +162,7 @@ pub mod tests {
         let dir = scratch("bash");
         let no = AtomicBool::new(false);
         assert_eq!(bash("echo hi; echo err >&2", &dir, 120, &no).unwrap(), "hi\nerr");
-        assert!(bash("exit 3", &dir, 120, &no).unwrap_err().contains("exit code 3"));
-        assert!(bash("sleep 5", &dir, 1, &no).unwrap_err().contains("timed out"));
+        assert!(bash("exit 3", &dir, 120, &no).unwrap_err().message.contains("exit code 3"));
+        assert!(bash("sleep 5", &dir, 1, &no).unwrap_err().message.contains("timed out"));
     }
 }

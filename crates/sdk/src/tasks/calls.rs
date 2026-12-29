@@ -2,10 +2,12 @@
 //! it comes ([`stream`]); and an app's own command answered, typed ([`answer_call`]).
 
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use serde_json::Value;
+use tau_protocol::calls::Streams;
 use tau_protocol::{Call, Cmd, Error, ErrorKind};
 
 use super::{answer, current, current_if, lock};
@@ -71,27 +73,32 @@ where
     });
 }
 
-/// What `command` says as it goes, used with `input`: each part (`Part::Data`) in turn, from
-/// [`Stream::next_part`]. Dropped before it's done, it's stopped.
-pub fn stream(command: &str, input: Value) -> Stream {
-    Stream { call: None, command: command.to_string(), input: Some(input), done: false }
+/// What `asked` says as it goes: each part (`Part::Data`) in turn, from [`Stream::next_part`].
+/// Dropped before it's done, it's stopped.
+pub fn stream<C: Streams>(asked: C) -> Stream<C> {
+    let input = serde_json::to_value(&asked).unwrap_or_default();
+    Stream { call: None, input: Some(input), done: false, parts: PhantomData }
 }
 
-pub struct Stream {
+pub struct Stream<C> {
     call: Option<u64>,
-    command: String,
     input: Option<Value>,
     done: bool,
+    parts: PhantomData<fn() -> C>,
 }
 
-impl Stream {
-    /// Its next part; none once it's done. The task waiting for it owns it: stopped, so is it.
-    pub fn next_part(&mut self) -> impl Future<Output = Option<Value>> + Send + '_ {
-        Next(self)
+impl<C: Streams> Stream<C> {
+    /// Its next part, read; none once it's done. The task waiting for it owns it: stopped, so
+    /// is it.
+    pub fn next_part(&mut self) -> impl Future<Output = Option<Result<C::Part, Error>>> + Send + '_ {
+        let read = |part: Value| {
+            serde_json::from_value(part).map_err(|why| Error::new(ErrorKind::Invalid, format!("`{}` said what can't be read: {why}", C::COMMAND)))
+        };
+        async move { Next(self).await.map(read) }
     }
 }
 
-impl Drop for Stream {
+impl<C> Drop for Stream<C> {
     /// Stopped, if it's still going on. Dropped with its task, as that's stopped, it's let be:
     /// the task's stopping stops it.
     fn drop(&mut self) {
@@ -104,9 +111,9 @@ impl Drop for Stream {
     }
 }
 
-struct Next<'a>(&'a mut Stream);
+struct Next<'a, C: Streams>(&'a mut Stream<C>);
 
-impl Future for Next<'_> {
+impl<C: Streams> Future for Next<'_, C> {
     type Output = Option<Value>;
 
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Value>> {
@@ -126,8 +133,8 @@ impl Future for Next<'_> {
             }
             None => {
                 let call = tasks.calling();
-                let (command, input) = (std::mem::take(&mut self.0.command), self.0.input.take().unwrap_or_default());
-                tasks.out.push(Cmd::Use { call, command, input });
+                let input = self.0.input.take().unwrap_or_default();
+                tasks.out.push(Cmd::Use { call, command: C::COMMAND.into(), input });
                 tasks.streamed.insert(call, Default::default());
                 self.0.call = Some(call);
                 call

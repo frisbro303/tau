@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 
 use serde_json::Value;
+use tau_protocol::calls::Streams;
 use tau_protocol::{Cmd, Error, Msg, Part};
 
 pub use calls::{Stream, answer_call, call, stream, uses, uses_within};
@@ -179,9 +180,10 @@ pub fn answer(call: u64, work: impl Future<Output = Result<Value, Error>> + Send
     start(Box::pin(work), Some(call)).detach();
 }
 
-/// What the call the running task answers says before it's done.
-pub fn data(value: Value) {
+/// What the call of `C` the running task answers says before it's done: a part.
+pub fn data<C: Streams>(part: &C::Part) {
     let Some((shared, id)) = running() else { return };
+    let Ok(value) = serde_json::to_value(part) else { return };
     let mut tasks = lock(&shared);
     if let Some(call) = tasks.work.get(&id).and_then(|running| running.answers) {
         tasks.out.push(Cmd::Reply { call, part: Part::Data(value) });

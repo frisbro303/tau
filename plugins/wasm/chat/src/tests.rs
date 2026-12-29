@@ -1,4 +1,5 @@
 use serde_json::json;
+use tau_protocol::calls::shell::JobShown;
 use tau_protocol::calls::{Call, cards, files, shell};
 use tau_protocol::{Heard, Part, Plugin, Step};
 use tau_sdk::Runtime;
@@ -203,7 +204,7 @@ fn its_agent_uses_its_tools_and_it_watches_its_jobs() {
     assert!(setup.instructions.contains("You are tau"));
     assert!(setup.tools.as_ref().unwrap().contains(&"shell.bash".to_string()));
     assert!(TOOLS.iter().all(|tool| !tool.contains('.') || Chat::manifest().uses(tool)), "it uses what its agent's given");
-    assert_eq!(used(&first, "shell.jobs").unwrap().1["action"], "watch");
+    assert!(used(&first, "shell.watch").is_some());
 }
 
 #[test]
@@ -366,7 +367,7 @@ fn a_bang_runs_a_command_and_the_model_hears_it_with_the_next_message() {
     let escaped = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::Escape }, 0);
     assert_eq!(escaped.cmds, [Cmd::Stop(call)], "Esc stops it");
     send(&mut chat, "!ls -a", When::Next);
-    let result = reply(&mut chat, call + 1, Ok(json!(".\n..")));
+    let result = reply(&mut chat, call + 1, Ok(json!({ "text": ".\n.." })));
     assert!(shown(&result).contains("ls -a"));
     let next = send(&mut chat, "what's here?", When::Next);
     let prompt = started(&next).unwrap();
@@ -434,7 +435,7 @@ fn what_hasnt_changed_isnt_built_again() {
 #[test]
 fn the_jobs_panel_lists_the_jobs_shows_their_output_and_kills_them() {
     let (_, first) = opened(None);
-    let watch = used(&first, "shell.jobs").unwrap().0;
+    let watch = used(&first, "shell.watch").unwrap().0;
     let mut chat = Running::default();
     chat.init(Flags::default(), 0);
     let job = JobShown { id: 3, command: "sleep 100".into(), ended: None, secs: 4 };
@@ -444,7 +445,7 @@ fn the_jobs_panel_lists_the_jobs_shows_their_output_and_kills_them() {
     let shown = chat.update(Msg::Pressed("job-output:3".into()), 0);
     let (call, input) = used(&shown, "shell.jobs").unwrap();
     assert_eq!(input["action"], "output");
-    reply(&mut chat, call, Ok(json!("[job 3 running]\ntick")));
+    reply(&mut chat, call, Ok(json!({ "text": "[job 3 running]\ntick" })));
     assert_eq!(model(&chat).job_output, Some((3, "tick".into())));
     let killed = chat.update(Msg::Pressed("job-kill:3".into()), 0);
     assert_eq!(used(&killed, "shell.jobs").unwrap().1["action"], "kill");
@@ -461,14 +462,17 @@ fn the_prompt_opens_to_edit_with_taus_own_written_first() {
     let asked = chat.update(Msg::Owner(Message::Do("prompt".into())), 0);
     let (call, input) = used(&asked, "files.read").unwrap();
     assert_eq!(input["path"], PROMPT_FILE);
-    let missing = reply(&mut chat, call, Err("no such file".into()));
+    let missing = reply(&mut chat, call, Err(tau_protocol::Error::new(tau_protocol::ErrorKind::NotFound, "no such file")));
     let (call, input) = used(&missing, "files.write").unwrap();
     assert_eq!(input["content"], TAU_PROMPT);
     let open = Cmd::Start { plugin: "editor".into(), props: json!({ "path": PROMPT_FILE, "show": true }) };
     assert!(reply(&mut chat, call, Ok(json!({ "text": "wrote" }))).cmds.contains(&open));
     let call = used(&chat.update(Msg::Owner(Message::Do("prompt".into())), 0), "files.read").unwrap().0;
-    let had = reply(&mut chat, call, Ok(json!("You are terse.")));
+    let had = reply(&mut chat, call, Ok(json!({ "text": "You are terse." })));
     assert!(had.cmds.contains(&open) && used(&had, "files.write").is_none());
+    let call = used(&chat.update(Msg::Owner(Message::Do("prompt".into())), 0), "files.read").unwrap().0;
+    let unreadable = reply(&mut chat, call, Err("permission denied".into()));
+    assert!(used(&unreadable, "files.write").is_none() && !unreadable.cmds.contains(&open), "what can't be read isn't written over");
     assert!(instructions().starts_with(TAU_PROMPT));
 }
 

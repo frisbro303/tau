@@ -1,10 +1,11 @@
 //! `web`, a plugin built into tau: fetch what's at a URL, from a thread of its own.
 
 use base64::Engine as _;
+use tau_protocol::calls::Told;
 use tau_protocol::calls::web::Fetch;
 use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::answer_call_blocking;
-use tau_sdk::{App, command};
+use tau_sdk::{App, tool};
 
 /// The most a fetch takes in.
 const MOST: u64 = 256 << 20;
@@ -16,7 +17,7 @@ pub struct Web;
 
 impl App for Web {
     fn manifest() -> Manifest {
-        let provides = vec![command::<Fetch>()];
+        let provides = vec![tool::<Fetch>()];
         Manifest { about: "fetch anything from the internet, and so send what's in the address to anyone".into(), provides, ..tau_sdk::manifest("web") }
     }
 
@@ -27,7 +28,7 @@ impl App for Web {
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
             Msg::Used { call, command, input, .. } if command == "fetch" => {
-                answer_call_blocking(call, input, |fetch: Fetch, _| Ok(fetched(&fetch)?));
+                answer_call_blocking(call, input, |fetch: Fetch, _| Ok(Told::from(fetched(&fetch)?)));
                 vec![]
             }
             Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(Error::no_command("web", &command)))],

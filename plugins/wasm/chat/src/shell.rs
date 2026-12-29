@@ -1,7 +1,6 @@
 //! Commands the user runs themselves (`!`), each shown as a call of its own, and the line they
 //! write finished with Tab.
 
-use serde_json::Value;
 use tau_protocol::Cmd;
 use tau_protocol::calls::{self, Call};
 
@@ -28,7 +27,7 @@ impl Chat {
         }));
         let ran = {
             let id = id.clone();
-            move |chat: &mut Chat, said: Result<Value, tau_protocol::Error>, _: &mut Vec<Cmd>| {
+            move |chat: &mut Chat, said: Result<calls::Told, tau_protocol::Error>, _: &mut Vec<Cmd>| {
                 chat.shells.remove(&id);
                 chat.tool_result(id, text(&said), said.is_err(), false);
             }
