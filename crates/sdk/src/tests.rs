@@ -106,3 +106,81 @@ fn its_agents_are_set_up_first_and_cancelled_when_gone_and_why_one_failed_is_its
     runtime.update(Msg::Reply { call: setting, part: tau_protocol::Part::Done(Err("no".into())) }, 0);
     assert_eq!(runtime.app().unwrap().0, 9, "told why, as its agent's error");
 }
+
+/// An app that answers `twice` with what `echo` says, twice over, and counts to `n` in steps.
+#[derive(Default)]
+struct Waits {
+    counted: Option<u32>,
+    counting: Option<crate::tasks::Task>,
+}
+
+impl App for Waits {
+    fn manifest() -> Manifest {
+        crate::manifest("waits")
+    }
+
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        (Waits::default(), vec![])
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        match msg {
+            Msg::Used { call, command, input, .. } if command == "twice" => crate::tasks::answer(call, async move {
+                let said = crate::tasks::uses("other.echo", input).await?;
+                Ok(serde_json::json!([said, said]))
+            }),
+            Msg::Pressed(n) => {
+                let n: u32 = n.parse().unwrap();
+                let counting = async move {
+                    let mut counted = 0;
+                    while counted < n {
+                        counted += 1;
+                        crate::tasks::yield_now().await;
+                    }
+                    counted
+                };
+                self.counting = Some(crate::tasks::spawn(counting, |app: &mut Waits, counted| {
+                    app.counted = Some(counted);
+                    vec![Cmd::Save]
+                }));
+            }
+            Msg::Closing => self.counting = None,
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn view(&self) -> View {
+        View::default()
+    }
+}
+
+#[test]
+fn a_command_answered_later_waits_for_what_it_uses_and_the_app_is_told_none_of_it() {
+    let mut runtime = Runtime::<Waits>::default();
+    runtime.init(Flags::default(), 0);
+    let used = runtime.update(Msg::Used { call: 4, command: "twice".into(), input: serde_json::json!("hi"), caller: 1 }, 0).cmds;
+    let [Cmd::Use { call, command, input }] = &used[..] else { panic!("{used:?}") };
+    assert_eq!((command.as_str(), input), ("other.echo", &serde_json::json!("hi")));
+    let answered = runtime.update(Msg::Reply { call: *call, part: tau_protocol::Part::Done(Ok(serde_json::json!("hi"))) }, 0).cmds;
+    assert_eq!(answered, vec![done(4, Ok(serde_json::json!(["hi", "hi"])))]);
+}
+
+#[test]
+fn a_task_goes_on_in_turns_and_stops_when_its_handle_goes() {
+    let mut runtime = Runtime::<Waits>::default();
+    runtime.init(Flags::default(), 0);
+    let mut cmds = runtime.update(Msg::Pressed("3".into()), 0).cmds;
+    let mut turns = 0;
+    while let [Cmd::Wake { after: 0, tag }] = &cmds[..] {
+        turns += 1;
+        cmds = runtime.update(Msg::Woke(tag.clone()), 0).cmds;
+    }
+    assert_eq!((turns, &cmds[..]), (3, &[Cmd::Save][..]));
+    assert_eq!(runtime.app().unwrap().counted, Some(3));
+    let cmds = runtime.update(Msg::Pressed("5".into()), 0).cmds;
+    let [Cmd::Wake { tag, .. }] = &cmds[..] else { panic!("{cmds:?}") };
+    runtime.update(Msg::Closing, 0);
+    assert!(runtime.update(Msg::Woke(tag.clone()), 0).cmds.is_empty(), "stopped");
+    assert_eq!(runtime.app().unwrap().counted, Some(3));
+}

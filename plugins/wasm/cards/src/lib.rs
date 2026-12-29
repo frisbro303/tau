@@ -17,13 +17,14 @@ use tau_sdk::{App, Calls, files};
 
 use deck::{Card, Deck, Op, Source};
 use fsrs::{Rating, Weights};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use train::Training;
 
 pub const DECK: &str = deck_log::FILE;
 const KEYS: &str = "cards";
 const POLL: &str = "poll";
 const POLL_EVERY: u64 = 3000;
-const TRAIN: &str = "train";
 const PEEK: char = '\u{1f}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,8 +82,8 @@ pub struct Cards {
     polling: bool,
     failed: Option<String>,
     learnt: Option<Learnt>,
-    training: Option<Training>,
-    /// A card proposed by the command `add`, its call: the deck's read first, to see it isn't there.
+    /// Its weights learnt from the reviews, and how far that's come: dropped, it stops.
+    training: Option<(tau_sdk::tasks::Task, Arc<AtomicU32>)>,
     asking: Option<ask::Asking>,
     agents: AgentId,
     ask_failed: Option<String>,
@@ -94,8 +95,6 @@ pub struct Cards {
 enum Use {
     Deck,
     Saved,
-    /// The deck read for a card proposed: the call that proposed it, and the card.
-    Add(u64, Value),
 }
 
 impl App for Cards {
@@ -174,19 +173,36 @@ impl App for Cards {
     }
 }
 
-fn added(call: u64, input: &Value, ops: &[Op], now: u64) -> Vec<Cmd> {
-    let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else {
-        return vec![tau_sdk::reply(call, Err("give both `front` and `back`".into()))];
-    };
-    let deck = Deck::replay(ops, &Weights::default(), 0.9, 0);
+/// The card `input` proposes, added to the deck, unless one like it's there already: read first.
+async fn add(input: Value, now: u64) -> Result<Value, String> {
+    let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else { return Err("give both `front` and `back`".into()) };
+    let ops = tau_sdk::tasks::files::read(DECK).await.map(|text| deck::parse(&text)).unwrap_or_default();
+    let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
     if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
-        return vec![tau_sdk::reply(call, Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim())))];
+        return Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim()));
     }
     let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
     let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
     let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
     let line = serde_json::to_string(&op).unwrap_or_default();
-    vec![files::append(DECK, &format!("{line}\n")), tau_sdk::reply(call, Ok("Added to the deck.".into()))]
+    tau_sdk::tasks::files::append(DECK, &format!("{line}\n")).await?;
+    Ok(json!("Added to the deck."))
+}
+
+/// Weights learnt from `histories`, from the defaults, a slice at a time: how far it's come
+/// kept in `step`.
+async fn train(histories: Vec<train::History>, step: Arc<AtomicU32>) -> Learnt {
+    let mut training = Training::new(histories, &Weights::default());
+    while !training.done() {
+        training.advance(training.slice());
+        step.store(training.step, Ordering::Relaxed);
+        tau_sdk::tasks::yield_now().await;
+    }
+    let from = Weights::default();
+    let before = train::log_loss(&from, &training.histories);
+    let weights = training.learnt(&from).unwrap_or(from);
+    let after = train::log_loss(&weights, &training.histories);
+    Learnt { weights, reviews: training.reviews, before, after }
 }
 
 impl Cards {
@@ -194,14 +210,8 @@ impl Cards {
         self.now = now;
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input, .. } if command == "add" => {
-                return vec![self.calls.using("files.read", json!({ "path": DECK, "whole": true }), Use::Add(call, input))];
-            }
+            Msg::Used { call, command, input, .. } if command == "add" => tau_sdk::tasks::answer(call, add(input, now)),
             Msg::Reply { call, part: Part::Done(said) } => match self.calls.done(call) {
-                Some(Use::Add(call, input)) => {
-                    let ops = files::text(said).map(|text| deck::parse(&text)).unwrap_or_default();
-                    return added(call, &input, &ops, now);
-                }
                 Some(Use::Deck) => self.deck_read(files::text(said), &mut out),
                 Some(Use::Saved) => {
                     if let Err(why) = said {
@@ -213,9 +223,8 @@ impl Cards {
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc * 1000, i64::from(offset) * 60_000, now));
                 self.pick();
-                self.learn(&mut out);
+                self.learn();
             }
-            Msg::Woke(tag) if tag == TRAIN => self.trained(&mut out),
             Msg::Woke(tag) if tag == POLL => {
                 self.polling = false;
                 out.push(files::read(DECK));
@@ -247,7 +256,7 @@ impl Cards {
         }
         self.pick();
         self.poll(out);
-        self.learn(out);
+        self.learn();
     }
 
     fn number(&mut self, out: &mut [Cmd]) {
@@ -281,7 +290,7 @@ impl Cards {
         self.learnt.filter(|_| self.settings.learn).map_or_default(|learnt| learnt.weights)
     }
 
-    fn learn(&mut self, out: &mut Vec<Cmd>) {
+    fn learn(&mut self) {
         if !self.settings.learn || self.training.is_some() || !self.read || self.clock.is_none() {
             return;
         }
@@ -290,31 +299,19 @@ impl Cards {
         let reviews = train::scored(&histories);
         let fitted = self.learnt.map_or(0, |learnt| learnt.reviews);
         if reviews >= train::LEAST && (fitted == 0 || reviews >= fitted + train::AGAIN_AFTER) {
-            self.training = Some(Training::new(histories, &Weights::default()));
-            out.push(Cmd::Wake { after: 1, tag: TRAIN.into() });
+            let step = Arc::new(AtomicU32::new(0));
+            let learnt = tau_sdk::tasks::spawn(train(histories, step.clone()), |cards: &mut Cards, learnt| {
+                (cards.training, cards.learnt) = (None, Some(learnt));
+                vec![Cmd::Save]
+            });
+            self.training = Some((learnt, step));
         }
-    }
-
-    fn trained(&mut self, out: &mut Vec<Cmd>) {
-        let Some(training) = &mut self.training else { return };
-        let slice = training.slice();
-        training.advance(slice);
-        if !training.done() {
-            return out.push(Cmd::Wake { after: 1, tag: TRAIN.into() });
-        }
-        let Some(training) = self.training.take() else { return };
-        let from = Weights::default();
-        let before = train::log_loss(&from, &training.histories);
-        let weights = training.learnt(&from).unwrap_or(from);
-        let after = train::log_loss(&weights, &training.histories);
-        self.learnt = Some(Learnt { weights, reviews: training.reviews, before, after });
-        out.push(Cmd::Save);
     }
 
     fn learning(&self) -> pages::Learning {
         match (&self.training, self.learnt) {
             _ if !self.settings.learn => pages::Learning::Off,
-            (Some(training), _) => pages::Learning::Now(training.step),
+            (Some((_, step)), _) => pages::Learning::Now(step.load(Ordering::Relaxed)),
             (None, Some(learnt)) => pages::Learning::Learnt(learnt),
             (None, None) => {
                 let ops: Vec<Op> = self.ops.iter().chain(&self.pending).cloned().collect();
@@ -359,7 +356,7 @@ impl Cards {
     fn rate(&mut self, rating: Rating, out: &mut Vec<Cmd>) {
         let (Some(id), Some(t)) = (self.current.clone(), self.wall()) else { return };
         self.apply(Op::Review { id, rating: rating as u8, t }, out);
-        self.learn(out);
+        self.learn();
     }
 
     /// The thread about the card being reviewed, shown, its field focused.
@@ -460,7 +457,7 @@ impl Cards {
                 self.settings.learn = !self.settings.learn;
                 self.training = None;
                 out.push(Cmd::Save);
-                return self.learn(out);
+                return self.learn();
             }
             _ => {}
         }
@@ -662,21 +659,28 @@ mod tests {
 
     #[test]
     fn a_card_proposed_is_added_after_the_deck_is_read_unless_it_is_there() {
-        let (mut cards, _) = super::Cards::init(Flags { resident: true, ..Flags::default() });
-        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "4" }), caller: 1 }, 5);
-        let Some(Cmd::Use { call, command, .. }) = read.first() else { panic!("{read:?}") };
-        assert_eq!(command, "files.read");
-        let added = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(""))) }, 5);
-        assert!(matches!(&added[0], Cmd::Use { command, input, .. } if command == "files.write" && input["append"] == true), "{added:?}");
-        assert!(matches!(&added[1], Cmd::Reply { call: 0, part: Part::Done(Ok(_)) }));
-        let line = match &added[0] {
-            Cmd::Use { input, .. } => input["content"].as_str().unwrap().to_string(),
-            _ => unreachable!(),
+        use tau_protocol::Plugin as _;
+        let mut cards = tau_sdk::Runtime::<super::Cards>::default();
+        cards.init(Flags { resident: true, ..Flags::default() }, 0);
+        let mut propose = |front: &str, back: &str, deck: &str, now| {
+            let used = Msg::Used { call: 7, command: "add".into(), input: json!({ "front": front, "back": back }), caller: 1 };
+            let read = cards.update(used, now).cmds;
+            let [Cmd::Use { call, command, .. }] = &read[..] else { panic!("{read:?}") };
+            assert_eq!(command, "files.read");
+            let added = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(deck))) }, now).cmds;
+            match &added[..] {
+                [Cmd::Use { call, command, input }] if command == "files.write" && input["append"] == true => {
+                    let line = input["content"].as_str().unwrap().to_string();
+                    let done = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!("Wrote it"))) }, now).cmds;
+                    assert!(matches!(&done[..], [Cmd::Reply { call: 7, part: Part::Done(Ok(_)) }]), "{done:?}");
+                    Ok(line)
+                }
+                [Cmd::Reply { call: 7, part: Part::Done(Err(why)) }] => Err(why.clone()),
+                other => panic!("{other:?}"),
+            }
         };
-        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "four" }), caller: 1 }, 6);
-        let Some(Cmd::Use { call, .. }) = read.first() else { panic!() };
-        let refused = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(line))) }, 6);
-        assert!(matches!(&refused[..], [Cmd::Reply { part: Part::Done(Err(_)), .. }]), "{refused:?}");
+        let line = propose("What is 2+2?", "4", "", 5).unwrap();
+        assert!(propose("What is 2+2?", "four", &line, 6).unwrap_err().contains("in the deck already"));
     }
 
     #[test]

@@ -223,7 +223,9 @@ plugin keeps for each, jobs or agents, is theirs). It answers with `Reply`s of `
 it's ready, the last `Done`, and is told `Stopped(call)` if that's given up on and `Left(caller)`
 when the caller closes. A wasm plugin restarted (a call took too long) or failed answers each
 call it hadn't with why. Its calls are answered one after another: what takes long is best
-answered later (when what it used meanwhile has answered it, say). It may use the commands it lists itself, and, while it answers a call,
+answered later. With the SDK, a task does so (`tau_sdk::tasks`): `answer(call, async { … })`,
+where `uses(…).await` waits for a command without holding the plugin up, and `yield_now().await`
+lets other calls through a long computation. It may use the commands it lists itself, and, while it answers a call,
 those its caller may, as the caller (`UseWithin { within, call, command, input }`: how an
 agent's tools are used). It may ask for a session (`Start`), of itself, say, to show what was
 asked for. For a caller, it can say what it's doing (`Doing { caller, doing }`: `Busy`, closing

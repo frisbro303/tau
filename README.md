@@ -50,7 +50,7 @@ What you want every session's model told (where your papers live, say) goes in `
 
 ```
 crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md)
-crates/sdk       writing a session plugin the Elm way: an App, and app! to build it; Typst helpers (text put in as it is, a thread's turns)
+crates/sdk       writing a plugin the Elm way: an App, and app! to build it; tasks, what waits written as async; Typst helpers (text put in as it is, a thread's turns)
 crates/config    ~/.tau's files, and the settings in it, typed
 crates/services  what tau offers of its own: language servers
 crates/host      the tree of plugin instances and the manager at its root, the commands they use,

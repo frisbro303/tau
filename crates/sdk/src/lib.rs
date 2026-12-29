@@ -1,7 +1,8 @@
 //! A plugin, the Elm way: its state (the `App`), how it changes with what happens (`update`,
 //! which says what it asks for), and how it is (`view`), whole, which tau makes the world match.
-//! `app!` makes one a plugin tau runs.
+//! `app!` makes one a plugin tau runs. What waits can be written as `async` ([`tasks`]).
 
+pub mod tasks;
 pub mod typst;
 
 use std::collections::HashMap;
@@ -257,6 +258,7 @@ pub struct Runtime<A: App> {
     name: String,
     sent: HashMap<BlockId, (bool, Node)>,
     agents: Vec<Agent>,
+    tasks: tasks::Shared,
     /// Its agents' setups and cancels going on, by their numbers.
     setting: HashMap<u64, AgentId>,
     next: u64,
@@ -264,7 +266,7 @@ pub struct Runtime<A: App> {
 
 impl<A: App> Default for Runtime<A> {
     fn default() -> Self {
-        Self { app: None, name: A::manifest().name, sent: HashMap::new(), agents: vec![], setting: HashMap::new(), next: OWN_CALLS }
+        Self { app: None, name: A::manifest().name, sent: HashMap::new(), agents: vec![], tasks: tasks::Shared::default(), setting: HashMap::new(), next: OWN_CALLS }
     }
 }
 
@@ -340,23 +342,41 @@ impl<A: App> Runtime<A> {
     }
 }
 
-impl<A: App> Plugin for Runtime<A> {
+impl<A: App + 'static> Runtime<A> {
+    /// The app told something (`tell`), then its tasks run as far as they go: what it all asks for.
+    fn told(&mut self, tell: impl FnOnce(&mut Option<A>) -> Vec<Cmd>) -> Vec<Cmd> {
+        let tasks = self.tasks.clone();
+        let mut cmds = tasks::with(&tasks, || tell(&mut self.app));
+        if let Some(app) = &mut self.app {
+            cmds.extend(tasks::run(&tasks, app));
+        }
+        cmds
+    }
+}
+
+impl<A: App + 'static> Plugin for Runtime<A> {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn init(&mut self, flags: Flags, _now: u64) -> Step {
-        let (app, cmds) = A::init(flags);
-        self.app = Some(app);
+        self.tasks = tasks::Shared::default();
         self.sent.clear();
         self.agents.clear();
+        let cmds = self.told(|app| {
+            let (started, cmds) = A::init(flags);
+            *app = Some(started);
+            cmds
+        });
         self.step(cmds)
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Step {
-        let cmds = match (self.for_app(msg), &mut self.app) {
-            (Some(msg), Some(app)) => app.update(msg, now),
-            _ => vec![],
+        let theirs = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).told(msg);
+        let msg = theirs.and_then(|msg| self.for_app(msg));
+        let cmds = match msg {
+            Some(msg) => self.told(|app| app.as_mut().map_or_else(Vec::new, |app| app.update(msg, now))),
+            None => self.told(|_| vec![]),
         };
         self.step(cmds)
     }
