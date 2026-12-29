@@ -44,8 +44,8 @@
   node(enclose: (<host-name>, <sandbox>), stroke: host.darken(30%) + 1pt, fill: host.lighten(65%), inset: 12pt, corner-radius: 10pt, layer: -1, name: <host>),
   node(enclose: (<plug-name>, <plugin>), stroke: plug.darken(30%) + 1pt, fill: plug.lighten(65%), inset: 12pt, corner-radius: 10pt, layer: -1, name: <chat>),
 
-  edge((0, 0), (1, 0), snap-to: (<app>, <host>), "-|>", shift: 8pt, label: muted[what happens], label-side: left),
-  edge((1, 0), (0, 0), snap-to: (<host>, <app>), "-|>", shift: 8pt, label: muted[Outs], label-side: left),
+  edge((0, 0), (1, 0), snap-to: (<app>, <host>), "-|>", shift: 8pt, label: muted[keys, presses, typing, \ answers to questions], label-side: left),
+  edge((1, 0), (0, 0), snap-to: (<host>, <app>), "-|>", shift: 8pt, label: muted[views to draw, questions to ask; \ fields, scrolling, the clipboard], label-side: left),
   edge((1, 0), (2, 0), snap-to: (<host>, <chat>), "-|>", shift: 8pt, label: muted[Msg], label-side: left),
   edge((2, 0), (1, 0), snap-to: (<chat>, <host>), "-|>", shift: 8pt, label: muted[View + Cmds], label-side: left),
 
