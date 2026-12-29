@@ -1,6 +1,7 @@
 //! Work that waits, written as `async`: what a command it uses says (`uses(…).await`), a while
-//! (`sleep(ms).await`), or its turn to go on (`yield_now().await`, so what's long lets the rest
-//! through). An app starts it
+//! (`sleep(ms).await`), its turn to go on (`yield_now().await`, so what's long lets the rest
+//! through), or, in a plugin built into tau, work done on a thread of its own
+//! (`blocking(…).await`). An app starts it
 //! in `init` or `update`: as an answer to one of its commands (`answer`), or with what's to be
 //! done with what it comes to (`spawn`, its `then` run as if in `update`, with the app). A task's
 //! handle dropped, it's stopped, and what it was using with it.
@@ -270,6 +271,77 @@ impl Future for Next<'_> {
             }
             None => Poll::Pending,
         }
+    }
+}
+
+/// `work` done on a thread of its own, told to stop (its flag set) if its task is: then its
+/// task's turn to go on, with what it came to. A panic is an error. Only in a plugin built into
+/// tau, which can send from elsewhere: outside tau (in tests, with no outbox), it's done, but
+/// nothing wakes its task.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn blocking<T: Send + 'static>(
+    work: impl FnOnce(&std::sync::atomic::AtomicBool) -> T + Send + 'static,
+) -> impl Future<Output = Result<T, String>> + Send + 'static {
+    Blocking { work: Some(Box::new(work)), came: Arc::default(), stop: Arc::default() }
+}
+
+/// `call` answered by `work`, done on a thread of its own ([`blocking`]): stopped if it's given up on.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn answer_blocking(call: u64, work: impl FnOnce(&std::sync::atomic::AtomicBool) -> Result<Value, String> + Send + 'static) {
+    answer(call, async move { blocking(work).await? });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type Blocked<T> = Box<dyn FnOnce(&std::sync::atomic::AtomicBool) -> T + Send>;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Blocking<T> {
+    work: Option<Blocked<T>>,
+    came: Arc<Mutex<Option<Result<T, String>>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> Unpin for Blocking<T> {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + 'static> Future for Blocking<T> {
+    type Output = Result<T, String>;
+
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<T, String>> {
+        let Some(work) = self.work.take() else {
+            return match self.came.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                Some(came) => {
+                    let shared = current();
+                    let mut tasks = lock(&shared);
+                    if let Some(id) = tasks.running {
+                        tasks.woken.remove(&id);
+                    }
+                    Poll::Ready(came)
+                }
+                None => Poll::Pending,
+            };
+        };
+        let done = |work: Blocked<T>, stop: &std::sync::atomic::AtomicBool| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(stop))).map_err(|_| "it crashed".to_string())
+        };
+        let (outbox, id) = (crate::outbox::current(), lock(&current()).running);
+        let (came, stop) = (self.came.clone(), self.stop.clone());
+        std::thread::spawn(move || {
+            let said = done(work, &stop);
+            *came.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
+            if let (Some(outbox), Some(id)) = (outbox, id) {
+                outbox.send(vec![Cmd::Wake { after: 0, tag: format!("{TURN}{id}") }]);
+            }
+        });
+        Poll::Pending
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> Drop for Blocking<T> {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

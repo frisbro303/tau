@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tau_protocol::{Cmd, Doing, Flags, Manifest, Msg, View};
-use tau_sdk::outbox::Working;
+use tau_sdk::tasks::{self, answer_blocking, blocking};
 use tau_sdk::{App, command};
 
 use jobs::Jobs;
@@ -22,7 +22,6 @@ use tools::BASH_TIMEOUT;
 pub struct Shell {
     /// Each caller's jobs.
     jobs: HashMap<u64, Jobs>,
-    working: Working,
 }
 
 fn home() -> PathBuf {
@@ -76,10 +75,11 @@ impl App for Shell {
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
-            Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect(),
-            Msg::Stopped(call) => {
-                self.working.stop(call);
-                vec![]
+            Msg::Used { call, command, input, caller } => {
+                let mut busy = vec![];
+                let said = self.used(call, &command, input, caller, &mut busy);
+                busy.extend(said.map(|said| tau_sdk::done(call, said)));
+                busy
             }
             Msg::Left(caller) => {
                 if let Some(jobs) = self.jobs.remove(&caller) {
@@ -102,27 +102,42 @@ impl App for Shell {
     }
 }
 
-/// `caller`'s busy while its job `id` runs, or any other of its: tau's told so.
-fn busy_till_done(caller: u64, id: u64, jobs: Jobs) {
-    let Some(outbox) = tau_sdk::outbox::current() else { return };
-    outbox.send(vec![Cmd::Doing { caller, doing: Doing::Busy }]);
-    std::thread::spawn(move || {
-        if jobs.wait(id, &AtomicBool::new(false)).is_ok() && jobs.running() == 0 {
-            outbox.send(vec![Cmd::Doing { caller, doing: Doing::Nothing }]);
+/// The jobs, once they're not as they were (`was`): how they are, and shown; none if it's stopped first.
+type JobsNow = Vec<(u64, Option<String>)>;
+
+fn changed(jobs: &Jobs, was: Option<JobsNow>, stop: &AtomicBool) -> Option<(JobsNow, Vec<tau_protocol::JobShown>)> {
+    while !stop.load(Ordering::SeqCst) {
+        let shown = jobs.shown();
+        let now: JobsNow = shown.iter().map(|job| (job.id, job.ended.clone())).collect();
+        if was.as_ref() != Some(&now) {
+            return Some((now, shown));
         }
-    });
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    None
+}
+
+/// `caller`'s busy while its job `id` runs, or any other of its: tau's told so.
+fn busy_till_done(caller: u64, id: u64, jobs: Jobs) -> Cmd {
+    let waited = blocking(move |stop| jobs.wait(id, stop).is_ok() && jobs.running() == 0);
+    let done = move |_: &mut Shell, idle: Result<bool, String>| match idle {
+        Ok(true) => vec![Cmd::Doing { caller, doing: Doing::Nothing }],
+        _ => vec![],
+    };
+    tasks::spawn(waited, done).detach();
+    Cmd::Doing { caller, doing: Doing::Busy }
 }
 
 impl Shell {
     /// A use of `command`: what it says now, or none if it's answered later, from a thread.
-    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Option<Result<Value, String>> {
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64, busy: &mut Vec<Cmd>) -> Option<Result<Value, String>> {
         let jobs = self.jobs.entry(caller).or_default().clone();
         Some(match command {
             "bash" if input["background"] == true => {
                 let command = string(&input, "command").map(str::to_string);
                 let started = command.and_then(|command| jobs.start(&command, &home()));
                 if let Ok((id, _)) = &started {
-                    busy_till_done(caller, *id, jobs.clone());
+                    busy.push(busy_till_done(caller, *id, jobs.clone()));
                 }
                 started.map(|(id, said)| json!({ "text": said, "job": id }))
             }
@@ -132,29 +147,25 @@ impl Shell {
                     Err(why) => return Some(Err(why)),
                 };
                 let timeout = input["timeout"].as_u64().unwrap_or(BASH_TIMEOUT);
-                self.working.start(call, move |stop, _| tools::bash(&command, &home(), timeout, stop).map(Value::String));
+                answer_blocking(call, move |stop| tools::bash(&command, &home(), timeout, stop).map(Value::String));
                 return None;
             }
             "jobs" => match input["action"].as_str().unwrap_or("list") {
                 "wait" => {
                     let Some(id) = input["id"].as_u64() else { return Some(Err("which job? give its `id`".into())) };
-                    self.working.start(call, move |stop, _| jobs.wait(id, stop).map(Value::String));
+                    answer_blocking(call, move |stop| jobs.wait(id, stop).map(Value::String));
                     return None;
                 }
                 "shown" => Ok(json!(jobs.shown())),
                 "watch" => {
-                    self.working.start(call, move |stop, data| {
-                        let state = |jobs: &Jobs| jobs.shown().into_iter().map(|job| (job.id, job.ended)).collect::<Vec<_>>();
+                    tasks::answer(call, async move {
                         let mut told = None;
-                        while !stop.load(Ordering::SeqCst) {
-                            let now = state(&jobs);
-                            if told.as_ref() != Some(&now) {
-                                data(json!(jobs.shown()));
-                                told = Some(now);
-                            }
-                            std::thread::sleep(Duration::from_millis(250));
+                        loop {
+                            let (jobs, was) = (jobs.clone(), told.clone());
+                            let (now, shown) = blocking(move |stop| changed(&jobs, was, stop)).await?.ok_or("stopped")?;
+                            tasks::data(json!(shown));
+                            told = Some(now);
                         }
-                        Ok(Value::Null)
                     });
                     return None;
                 }
@@ -171,19 +182,29 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use tau_protocol::{Part, Plugin};
+    use tau_sdk::Runtime;
+
     use super::*;
 
-    fn used(shell: &mut Shell, caller: u64, command: &str, input: Value) -> Result<Value, String> {
-        shell.used(1, command, input, caller).expect("answered at once")
+    fn used(shell: &mut Runtime<Shell>, caller: u64, command: &str, input: Value) -> Result<Value, String> {
+        let said = shell.update(Msg::Used { call: 1, command: command.into(), input, caller }, 0).cmds;
+        said.into_iter().find_map(|cmd| if let Cmd::Reply { call: 1, part: Part::Done(said) } = cmd { Some(said) } else { None }).expect("answered at once")
+    }
+
+    fn started() -> Runtime<Shell> {
+        let mut shell = Runtime::default();
+        shell.init(Flags::default(), 0);
+        shell
     }
 
     #[test]
     fn a_background_job_is_waited_for_and_its_output_read_by_its_own_caller_only() {
-        let mut shell = Shell::default();
+        let mut shell = started();
         let started = used(&mut shell, 1, "bash", json!({ "command": "echo one; sleep 0.3; echo two", "background": true })).unwrap();
         let id = started["job"].as_u64().unwrap();
         assert!(used(&mut shell, 1, "jobs", json!({ "action": "list" })).unwrap().as_str().unwrap().contains("running"));
-        let jobs = shell.jobs[&1].clone();
+        let jobs = shell.app().unwrap().jobs[&1].clone();
         assert!(jobs.wait(id, &std::sync::atomic::AtomicBool::new(false)).unwrap().contains("exit code 0"));
         let out = used(&mut shell, 1, "jobs", json!({ "action": "output", "id": id })).unwrap();
         assert!(out.as_str().unwrap().contains("one\ntwo"), "{out}");
@@ -193,9 +214,9 @@ mod tests {
 
     #[test]
     fn a_callers_jobs_are_killed_when_it_leaves() {
-        let mut shell = Shell::default();
+        let mut shell = started();
         used(&mut shell, 3, "bash", json!({ "command": "sleep 30", "background": true })).unwrap();
-        let jobs = shell.jobs[&3].clone();
+        let jobs = shell.app().unwrap().jobs[&3].clone();
         assert_eq!(jobs.running(), 1);
         shell.update(Msg::Left(3), 0);
         std::thread::sleep(Duration::from_millis(300));

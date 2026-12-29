@@ -4,13 +4,11 @@
 
 use serde_json::{Value, json};
 use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
-use tau_sdk::outbox::Working;
+use tau_sdk::tasks::answer_blocking;
 use tau_sdk::{App, command};
 
 #[derive(Default)]
-pub struct Typst {
-    working: Working,
-}
+pub struct Typst;
 
 impl App for Typst {
     fn manifest() -> Manifest {
@@ -36,17 +34,13 @@ impl App for Typst {
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
-        (Typst::default(), vec![])
+        (Typst, vec![])
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
             Msg::Used { call, command, input, caller } => {
-                self.working.start(call, move |_, _| made(caller, &command, &input));
-                vec![]
-            }
-            Msg::Stopped(call) => {
-                self.working.stop(call);
+                answer_blocking(call, move |_| made(caller, &command, &input));
                 vec![]
             }
             _ => vec![],

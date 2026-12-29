@@ -78,40 +78,6 @@ pub mod outbox {
         CURRENT.with(|current| current.replace(had));
         said
     }
-
-    /// Calls to an app's commands, each answered from a thread of its own: what's long (a
-    /// command run, a page fetched) holds up nothing else.
-    #[derive(Clone, Default)]
-    pub struct Working {
-        stops: Arc<std::sync::Mutex<std::collections::HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>>,
-    }
-
-    impl Working {
-        /// `call` answered by `work`, on a thread: what it says before it's done (to `data`) as
-        /// `Part::Data`, then what it says last. A panic is an error. Started from `update`.
-        pub fn start<F>(&self, call: u64, work: F)
-        where
-            F: FnOnce(&std::sync::atomic::AtomicBool, &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> + Send + 'static,
-        {
-            let Some(outbox) = current() else { return };
-            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            self.stops.lock().unwrap_or_else(|e| e.into_inner()).insert(call, stop.clone());
-            let stops = self.stops.clone();
-            std::thread::spawn(move || {
-                let data = |value| outbox.send(vec![Cmd::Reply { call, part: tau_protocol::Part::Data(value) }]);
-                let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&stop, &data))).unwrap_or_else(|_| Err("it crashed".into()));
-                stops.lock().unwrap_or_else(|e| e.into_inner()).remove(&call);
-                outbox.send(vec![Cmd::Reply { call, part: tau_protocol::Part::Done(said) }]);
-            });
-        }
-
-        /// `call` given up on: its work's told to stop.
-        pub fn stop(&self, call: u64) {
-            if let Some(stop) = self.stops.lock().unwrap_or_else(|e| e.into_inner()).remove(&call) {
-                stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-    }
 }
 
 /// A command, described, for a manifest's `provides`.

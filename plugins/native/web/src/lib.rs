@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
-use tau_sdk::outbox::Working;
+use tau_sdk::tasks::answer_blocking;
 use tau_sdk::{App, command};
 
 /// The most a fetch takes in.
@@ -12,9 +12,7 @@ const MOST: u64 = 256 << 20;
 const MAX_BYTES: usize = 50 * 1024;
 
 #[derive(Default)]
-pub struct Web {
-    working: Working,
-}
+pub struct Web;
 
 impl App for Web {
     fn manifest() -> Manifest {
@@ -31,20 +29,16 @@ impl App for Web {
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
-        (Web::default(), vec![])
+        (Web, vec![])
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
             Msg::Used { call, command, input, .. } if command == "fetch" => {
-                self.working.start(call, move |_, _| fetched(&input));
+                answer_blocking(call, move |_| fetched(&input));
                 vec![]
             }
             Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(format!("there's no command `web.{command}`")))],
-            Msg::Stopped(call) => {
-                self.working.stop(call);
-                vec![]
-            }
             _ => vec![],
         }
     }

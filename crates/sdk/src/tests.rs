@@ -318,3 +318,65 @@ fn marks_are_told_as_they_change_and_files_written_as_it_saves() {
     assert_eq!(writes(&typed(&mut runtime, "a")), 0, "unchanged");
     assert_eq!(writes(&typed(&mut runtime, "b")), 1);
 }
+
+#[test]
+fn blocking_work_wakes_its_task_from_its_thread_and_is_stopped_with_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+    #[derive(Default)]
+    struct Blocks {
+        said: Option<u32>,
+        task: Option<crate::tasks::Task>,
+    }
+    impl App for Blocks {
+        fn manifest() -> Manifest {
+            crate::manifest("blocks")
+        }
+        fn init(_: Flags) -> (Self, Vec<Cmd>) {
+            (Blocks::default(), vec![])
+        }
+        fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+            match msg {
+                Msg::Pressed(what) if what == "spin" => {
+                    let work = crate::tasks::blocking(|stop: &AtomicBool| {
+                        while !stop.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        STOPPED.store(true, Ordering::SeqCst);
+                    });
+                    self.task = Some(crate::tasks::spawn(work, |_: &mut Blocks, _| vec![]));
+                }
+                Msg::Pressed(_) => {
+                    let work = crate::tasks::blocking(|_: &AtomicBool| 6 * 7);
+                    self.task = Some(crate::tasks::spawn(work, |app: &mut Blocks, said: Result<u32, String>| {
+                        app.said = said.ok();
+                        vec![]
+                    }));
+                }
+                Msg::Closing => self.task = None,
+                _ => {}
+            }
+            vec![]
+        }
+        fn view(&self) -> View {
+            View::default()
+        }
+    }
+    let (send, sent) = mpsc::channel();
+    let outbox = crate::outbox::Outbox::new(move |cmds| send.send(cmds).unwrap());
+    let mut runtime = Runtime::<Blocks>::default();
+    crate::outbox::with(&outbox, || runtime.init(Flags::default(), 0));
+    assert!(crate::outbox::with(&outbox, || runtime.update(Msg::Pressed("go".into()), 0)).cmds.is_empty());
+    let woken = sent.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let [Cmd::Wake { after: 0, tag }] = &woken[..] else { panic!("{woken:?}") };
+    crate::outbox::with(&outbox, || runtime.update(Msg::Woke(tag.clone()), 0));
+    assert_eq!(runtime.app().unwrap().said, Some(42));
+    crate::outbox::with(&outbox, || runtime.update(Msg::Pressed("spin".into()), 0));
+    crate::outbox::with(&outbox, || runtime.update(Msg::Closing, 0));
+    let started = std::time::Instant::now();
+    while !STOPPED.load(Ordering::SeqCst) && started.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(STOPPED.load(Ordering::SeqCst), "its task dropped, it's told to stop");
+}

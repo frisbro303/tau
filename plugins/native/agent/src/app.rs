@@ -43,8 +43,6 @@ pub struct App {
     waiting: Waiting,
     next: Arc<AtomicU64>,
     outbox: Option<Outbox>,
-    /// Models asked once, each from a thread of its own.
-    asking: tau_sdk::outbox::Working,
 }
 
 struct Caller {
@@ -126,7 +124,7 @@ impl tau_sdk::App for App {
         }
         match msg {
             Msg::Used { call, command, input, .. } if command == "ask" => {
-                self.asking.start(call, move |stop, _| crate::api::once(&input, stop).map(Value::String));
+                tau_sdk::tasks::answer_blocking(call, move |stop| crate::api::once(&input, stop).map(Value::String));
                 vec![]
             }
             Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller),
@@ -142,7 +140,6 @@ impl tau_sdk::App for App {
                 vec![]
             }
             Msg::Stopped(call) => {
-                self.asking.stop(call);
                 let run = self.callers.iter().find_map(|(&caller, theirs)| {
                     let runs = theirs.runs.lock().unwrap_or_else(|e| e.into_inner());
                     runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent))

@@ -18,12 +18,13 @@ pub mod typst;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, View};
-use tau_sdk::outbox::{Outbox, Working};
+use tau_sdk::tasks::answer_blocking;
 use tau_sdk::{App, command};
 
 /// The link round a line of a file's code: `tau-code:<line>:<path>`.
@@ -33,26 +34,22 @@ pub const WORD: &str = "tau-word:";
 
 pub struct Lsp {
     servers: servers::Servers,
-    problems: Arc<Mutex<Problems>>,
-    working: Working,
+    problems: Arc<Problems>,
     /// The files each caller has open, as it's sent them: a hover reads one as it was sent.
     editing: HashMap<u64, HashSet<PathBuf>>,
-    edits: Option<Sender<Edit>>,
-}
-
-struct Edit {
-    call: u64,
-    path: PathBuf,
-    text: String,
+    /// Each file's latest edit, by its number: one sent at a time, and one older than another
+    /// waiting, not at all.
+    edits: Arc<Mutex<HashMap<PathBuf, u64>>>,
+    sending: Arc<Mutex<()>>,
+    edited: u64,
 }
 
 /// What the servers found wrong, by file, each with how many times it's changed and the text
-/// it was found in; and the calls waiting for it to change.
+/// it was found in; and, told when that changes, the calls waiting for it.
 #[derive(Default)]
 struct Problems {
-    found: HashMap<PathBuf, Found>,
-    waiting: Vec<Waiting>,
-    outbox: Option<Outbox>,
+    found: Mutex<HashMap<PathBuf, Found>>,
+    changed: Condvar,
 }
 
 struct Found {
@@ -61,38 +58,39 @@ struct Found {
     text: String,
 }
 
-struct Waiting {
-    call: u64,
-    caller: u64,
-    path: PathBuf,
+impl Problems {
+    /// A server said what's wrong in `path`, in `text`: those waiting for it are told.
+    fn heard(&self, path: PathBuf, problems: Vec<servers::Diagnostic>, text: String) {
+        let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = found.get(&path).map_or(1, |found| found.changed + 1);
+        found.insert(path, Found { changed, problems, text });
+        self.changed.notify_all();
+    }
+
+    /// What's wrong in `path` once it's changed more than `after` times: none if it's stopped first.
+    fn after(&self, path: &Path, after: u64, stop: &AtomicBool) -> Option<Value> {
+        let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        while !stop.load(Ordering::SeqCst) {
+            if let Some(now) = found.get(path).filter(|now| now.changed > after) {
+                return Some(said(now));
+            }
+            found = self.changed.wait_timeout(found, Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        None
+    }
 }
 
-impl Problems {
-    /// A server said what's wrong in `path`, in `text`: those waiting for it are answered.
-    fn heard(&mut self, path: PathBuf, problems: Vec<servers::Diagnostic>, text: String) {
-        let changed = self.found.get(&path).map_or(1, |found| found.changed + 1);
-        self.found.insert(path.clone(), Found { changed, problems, text });
-        let (now, waiting): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut self.waiting).into_iter().partition(|waiting| waiting.path == path);
-        self.waiting = waiting;
-        let answers: Vec<Cmd> = now.iter().map(|waiting| tau_sdk::done(waiting.call, Ok(self.said(&path)))).collect();
-        if let Some(outbox) = self.outbox.clone().filter(|_| !answers.is_empty()) {
-            outbox.send(answers);
-        }
-    }
-
-    /// What's wrong in `path`, as `problems` answers: byte offsets into the text it was found in.
-    fn said(&self, path: &Path) -> Value {
-        let Some(found) = self.found.get(path) else { return json!({ "changed": 0, "problems": [] }) };
-        let problems: Vec<Value> = found
-            .problems
-            .iter()
-            .map(|problem| {
-                let (from, to) = places::range(&found.text, problem.from, problem.to);
-                json!({ "from": from, "to": to, "error": problem.error, "message": problem.message })
-            })
-            .collect();
-        json!({ "changed": found.changed, "problems": problems })
-    }
+/// What's wrong in a file, as `problems` answers: byte offsets into the text it was found in.
+fn said(found: &Found) -> Value {
+    let problems: Vec<Value> = found
+        .problems
+        .iter()
+        .map(|problem| {
+            let (from, to) = places::range(&found.text, problem.from, problem.to);
+            json!({ "from": from, "to": to, "error": problem.error, "message": problem.message })
+        })
+        .collect();
+    json!({ "changed": found.changed, "problems": problems })
 }
 
 fn hidden(name: &str, description: &str, input: Value) -> Command {
@@ -152,19 +150,10 @@ impl App for Lsp {
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
-        if let Some(outbox) = tau_sdk::outbox::current() {
-            self.problems.lock().unwrap_or_else(|e| e.into_inner()).outbox = Some(outbox);
-        }
         match msg {
             Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect(),
-            Msg::Stopped(call) => {
-                self.working.stop(call);
-                self.problems.lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|waiting| waiting.call != call);
-                vec![]
-            }
             Msg::Left(caller) => {
                 self.editing.remove(&caller);
-                self.problems.lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|waiting| waiting.caller != caller);
                 vec![]
             }
             _ => vec![],
@@ -194,10 +183,10 @@ fn typst(said: Result<Option<String>, String>) -> Result<Value, String> {
 
 impl Lsp {
     fn new() -> Self {
-        let problems = Arc::new(Mutex::new(Problems::default()));
+        let problems = Arc::new(Problems::default());
         let told = problems.clone();
-        let servers = servers::Servers::new(move |path, found, text| told.lock().unwrap_or_else(|e| e.into_inner()).heard(path, found, text));
-        Lsp { servers, problems, working: Working::default(), editing: HashMap::new(), edits: None }
+        let servers = servers::Servers::new(move |path, found, text| told.heard(path, found, text));
+        Lsp { servers, problems, editing: HashMap::new(), edits: Arc::default(), sending: Arc::default(), edited: 0 }
     }
 
     /// A use of `command`: what it says now, or none if it's answered later.
@@ -217,7 +206,7 @@ impl Lsp {
                     return Some(Err("no language server for this kind of file".into()));
                 }
                 self.editing.entry(caller).or_default().insert(path.clone());
-                self.edit(Edit { call, path, text });
+                self.edit(call, path, text);
                 return None;
             }
             "close" => {
@@ -228,11 +217,8 @@ impl Lsp {
             }
             "problems" => {
                 let after = input["after"].as_u64().unwrap_or(0);
-                let mut problems = self.problems.lock().unwrap_or_else(|e| e.into_inner());
-                if problems.found.get(&path).is_some_and(|found| found.changed > after) {
-                    return Some(Ok(problems.said(&path)));
-                }
-                problems.waiting.push(Waiting { call, caller, path });
+                let problems = self.problems.clone();
+                answer_blocking(call, move |stop| problems.after(&path, after, stop).ok_or("stopped".into()));
                 return None;
             }
             "complete" => {
@@ -241,7 +227,7 @@ impl Lsp {
                     Err(why) => return Some(Err(why)),
                 };
                 let servers = self.servers.clone();
-                self.working.start(call, move |_, _| {
+                answer_blocking(call, move |_| {
                     let (line, _, character) = places::place(&text, at);
                     let found = servers.complete(&path, &text, line, character)?;
                     let found: Vec<Value> = found
@@ -261,7 +247,7 @@ impl Lsp {
                     Err(why) => return Some(Err(why)),
                 };
                 let servers = self.servers.clone();
-                self.working.start(call, move |_, _| {
+                answer_blocking(call, move |_| {
                     servers.edit(&path, &text)?;
                     let (line, _, character) = places::place(&text, at);
                     let found = servers.definition(&path, line, character)?;
@@ -274,7 +260,7 @@ impl Lsp {
                 let (line, column) = (input["line"].as_u64().unwrap_or(1) as usize, input["column"].as_u64().unwrap_or(0) as usize);
                 let word = input["word"].as_str().unwrap_or_default().to_string();
                 let servers = self.servers.clone();
-                self.working.start(call, move |_, _| typst(servers.hover(&path, line, column, &word, editing)));
+                answer_blocking(call, move |_| typst(servers.hover(&path, line, column, &word, editing)));
                 return None;
             }
             "peek" => {
@@ -284,37 +270,26 @@ impl Lsp {
                 let near: Vec<PathBuf> = input["near"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
                 let editing: HashSet<PathBuf> = self.editing.values().flatten().cloned().collect();
                 let servers = self.servers.clone();
-                self.working.start(call, move |_, _| typst(peek(&servers, &url, &word, column, &near, &editing)));
+                answer_blocking(call, move |_| typst(peek(&servers, &url, &word, column, &near, &editing)));
                 return None;
             }
             other => Err(format!("there's no command `lsp.{other}`")),
         })
     }
 
-    /// `edit` to its server, in turn: of a file's edits waiting, only its latest is sent.
-    fn edit(&mut self, edit: Edit) {
-        let Some(outbox) = tau_sdk::outbox::current() else { return };
-        let servers = self.servers.clone();
-        let edits = self.edits.get_or_insert_with(|| {
-            let (send, heard) = channel::<Edit>();
-            std::thread::spawn(move || {
-                while let Ok(first) = heard.recv() {
-                    let mut latest: HashMap<PathBuf, Edit> = HashMap::new();
-                    let mut answers = vec![];
-                    for edit in std::iter::once(first).chain(heard.try_iter()) {
-                        if let Some(was) = latest.insert(edit.path.clone(), edit) {
-                            answers.push(tau_sdk::done(was.call, Ok(Value::Null)));
-                        }
-                    }
-                    for (path, edit) in latest {
-                        answers.push(tau_sdk::done(edit.call, servers.edit(&path, &edit.text).map(|()| Value::Null)));
-                    }
-                    outbox.send(answers);
-                }
-            });
-            send
+    /// `text`, `path` as it is now, to its server, in turn: unless a newer edit of it's come first.
+    fn edit(&mut self, call: u64, path: PathBuf, text: String) {
+        self.edited += 1;
+        let this = self.edited;
+        self.edits.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), this);
+        let (servers, edits, sending) = (self.servers.clone(), self.edits.clone(), self.sending.clone());
+        answer_blocking(call, move |_| {
+            let _turn = sending.lock().unwrap_or_else(|e| e.into_inner());
+            if edits.lock().unwrap_or_else(|e| e.into_inner()).get(&path) != Some(&this) {
+                return Ok(Value::Null);
+            }
+            servers.edit(&path, &text).map(|()| Value::Null)
         });
-        let _ = edits.send(edit);
     }
 }
 
@@ -331,12 +306,21 @@ fn peek(servers: &servers::Servers, url: &str, word: &str, column: usize, near: 
 
 #[cfg(test)]
 mod app {
-    use std::sync::{Arc, Mutex};
+    use tau_sdk::outbox::Outbox;
 
     use super::*;
 
     fn used(lsp: &mut Lsp, call: u64, command: &str, input: Value) -> Vec<Cmd> {
         lsp.update(Msg::Used { call, command: command.into(), input, caller: 1 }, 0)
+    }
+
+    fn running() -> (tau_sdk::Runtime<Lsp>, std::sync::mpsc::Receiver<Vec<Cmd>>, Outbox) {
+        use tau_protocol::Plugin;
+        let (send, sent) = std::sync::mpsc::channel();
+        let outbox = Outbox::new(move |cmds| drop(send.send(cmds)));
+        let mut lsp = tau_sdk::Runtime::<Lsp>::default();
+        tau_sdk::outbox::with(&outbox, || lsp.init(Flags::default(), 0));
+        (lsp, sent, outbox)
     }
 
     #[test]
@@ -353,22 +337,22 @@ mod app {
 
     #[test]
     fn what_is_wrong_is_waited_for_and_told_once_a_server_says() {
-        let sent = Arc::new(Mutex::new(vec![]));
-        let outbox = {
-            let sent = sent.clone();
-            Outbox::new(move |cmds| sent.lock().unwrap().extend(cmds))
-        };
-        let (mut lsp, _) = Lsp::init(Flags::default());
+        use tau_protocol::{Part, Plugin};
+        let (mut lsp, sent, outbox) = running();
         let path = PathBuf::from("/d/waits.rs");
-        let waiting = tau_sdk::outbox::with(&outbox, || used(&mut lsp, 2, "problems", json!({ "path": path, "after": 0 })));
-        assert!(waiting.is_empty(), "it waits");
+        let asked = |lsp: &mut tau_sdk::Runtime<Lsp>, call| {
+            let input = json!({ "path": path, "after": 0 });
+            tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Used { call, command: "problems".into(), input, caller: 1 }, 0).cmds)
+        };
+        assert!(asked(&mut lsp, 2).is_empty(), "it waits");
         let found = servers::Diagnostic { from: (0, 4), to: (0, 5), error: true, message: "no".into() };
-        lsp.problems.lock().unwrap().heard(path.clone(), vec![found], "let x;".into());
-        let sent = sent.lock().unwrap().clone();
-        let [Cmd::Reply { call: 2, part: tau_protocol::Part::Done(Ok(said)) }] = &sent[..] else { panic!("{sent:?}") };
+        lsp.app().unwrap().problems.heard(path.clone(), vec![found], "let x;".into());
+        let woken = sent.recv_timeout(Duration::from_secs(5)).unwrap();
+        let [Cmd::Wake { tag, .. }] = &woken[..] else { panic!("{woken:?}") };
+        let told = tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Woke(tag.clone()), 0).cmds);
+        let [Cmd::Reply { call: 2, part: Part::Done(Ok(said)) }] = &told[..] else { panic!("{told:?}") };
         assert_eq!((said["changed"].clone(), said["problems"][0]["message"].clone()), (json!(1), json!("no")));
-        let at_once = used(&mut lsp, 3, "problems", json!({ "path": path, "after": 0 }));
-        assert!(matches!(&at_once[..], [Cmd::Reply { call: 3, part: tau_protocol::Part::Done(Ok(_)) }]), "already changed since: at once");
+        assert_eq!((said["problems"][0]["from"].clone(), said["problems"][0]["to"].clone()), (json!(4), json!(5)));
     }
 
     #[test]
