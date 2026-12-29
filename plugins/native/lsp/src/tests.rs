@@ -1,4 +1,8 @@
-use super::*;
+use crate::languages::*;
+use crate::servers::*;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[test]
 fn the_word_nearest_the_column_is_asked_about() {
@@ -31,22 +35,21 @@ fn a_word_moved_since_is_found_on_a_line_near() {
 #[test]
 #[ignore]
 fn rust_analyzer_says_what_a_function_is() {
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lsp.rs");
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/servers.rs");
     let text = std::fs::read_to_string(&file).unwrap();
     let line = text.lines().position(|line| line.contains("let character = utf16_column")).unwrap() + 1;
     let mut said = None;
     for _ in 0..30 {
-        said = hover(&file, line, 24, "utf16_column").unwrap();
+        said = hover(&file, line, 24, "utf16_column", false).unwrap();
         if said.as_deref().is_some_and(|said| said.contains("fn utf16_column")) {
             break;
         }
         std::thread::sleep(Duration::from_secs(2));
     }
     assert!(said.unwrap().contains("fn utf16_column(line: &str, chars: usize) -> usize"));
-    seen(file.to_str().unwrap());
     let mut found = None;
     for _ in 0..30 {
-        found = hover_symbol("language_named", Some("rust")).unwrap();
+        found = hover_symbol("language_named", Some("rust"), std::slice::from_ref(&file)).unwrap();
         if found.is_some() {
             break;
         }

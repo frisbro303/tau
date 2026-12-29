@@ -6130,7 +6130,6 @@ dependencies = [
  "tau-host",
  "tau-protocol",
  "tau-sdk",
- "tau-services",
  "tau-typeset",
  "typst-assets",
 ]
@@ -6172,7 +6171,6 @@ name = "tau-ghost"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "tau-agent",
  "tau-config",
  "tau-protocol",
  "tau-sdk",
@@ -6190,6 +6188,7 @@ dependencies = [
  "tau-config",
  "tau-files",
  "tau-ghost",
+ "tau-lsp",
  "tau-protocol",
  "tau-sdk",
  "tau-shell",
@@ -6197,6 +6196,16 @@ dependencies = [
  "tau-web",
  "wasmtime",
  "wit-component",
+]
+
+[[package]]
+name = "tau-lsp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tau-process",
+ "tau-protocol",
+ "tau-sdk",
 ]
 
 [[package]]
@@ -6218,14 +6227,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tau-protocol",
-]
-
-[[package]]
-name = "tau-services"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tau-process",
 ]
 
 [[package]]

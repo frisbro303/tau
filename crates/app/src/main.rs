@@ -51,7 +51,6 @@ fn main() {
         typeset::init();
         keymap(cx, &[]);
         screen::intercept(cx);
-        ui::code::listen(cx);
         cx.on_action(|_: &Quit, cx| {
             cx.quit();
         });

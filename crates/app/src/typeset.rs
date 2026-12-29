@@ -7,7 +7,7 @@ use tau_typeset::{Hooks, Picture, Pixels};
 use crate::theme::Theme;
 
 pub fn init() {
-    tau_typeset::init(Hooks { picture, seen: crate::hover::seen });
+    tau_typeset::init(Hooks { picture });
 }
 
 fn picture(pixels: Pixels) -> Picture {

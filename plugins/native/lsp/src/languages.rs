@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
-pub(super) struct Language {
-    pub(super) id: &'static str,
-    pub(super) extensions: &'static [&'static str],
-    pub(super) servers: &'static [&'static [&'static str]],
-    pub(super) roots: &'static [&'static str],
+pub(crate) struct Language {
+    pub(crate) id: &'static str,
+    pub(crate) extensions: &'static [&'static str],
+    pub(crate) servers: &'static [&'static [&'static str]],
+    pub(crate) roots: &'static [&'static str],
 }
 
-pub(super) const LANGUAGES: &[Language] = &[
+pub(crate) const LANGUAGES: &[Language] = &[
     Language { id: "rust", extensions: &["rs"], servers: &[&["rust-analyzer"]], roots: &["Cargo.toml"] },
     Language {
         id: "cpp",
@@ -34,7 +34,7 @@ pub(super) const LANGUAGES: &[Language] = &[
 ];
 
 /// The language a code block's `lang` names: its id, an extension, or a common name.
-pub(super) fn language_named(lang: &str) -> Option<&'static Language> {
+pub(crate) fn language_named(lang: &str) -> Option<&'static Language> {
     let lang = lang.trim().to_ascii_lowercase();
     let lang = match lang.as_str() {
         "c++" => "cpp",
@@ -46,7 +46,7 @@ pub(super) fn language_named(lang: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|language| language.id == lang || language.extensions.contains(&lang))
 }
 
-pub(super) fn resolve(path: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &Path) -> PathBuf {
     let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     match path.strip_prefix("~") {
         Ok(rest) => home().join(rest),
@@ -55,13 +55,13 @@ pub(super) fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-pub(super) fn language_of(path: &Path) -> Option<&'static Language> {
+pub(crate) fn language_of(path: &Path) -> Option<&'static Language> {
     let extension = path.extension()?.to_str()?;
     LANGUAGES.iter().find(|language| language.extensions.contains(&extension))
 }
 
 /// Where `word` starts in `line`, of its places the nearest `column`; `column` if it isn't there.
-pub(super) fn nearest(line: &str, word: &str, column: usize) -> usize {
+pub(crate) fn nearest(line: &str, word: &str, column: usize) -> usize {
     let chars: Vec<char> = line.chars().collect();
     let wanted: Vec<char> = word.chars().collect();
     let ident = |c: char| c.is_alphanumeric() || c == '_';
@@ -76,7 +76,7 @@ pub(super) fn nearest(line: &str, word: &str, column: usize) -> usize {
 
 /// The folder a project's in: for Rust the outermost Cargo.toml with a workspace, or else the
 /// nearest of the language's markers.
-pub(super) fn root(language: &Language, path: &Path) -> PathBuf {
+pub(crate) fn root(language: &Language, path: &Path) -> PathBuf {
     let folder = path.parent().unwrap_or(Path::new("/"));
     let has = |dir: &Path, marker: &str| dir.join(marker).exists();
     if language.id == "rust"
@@ -88,10 +88,10 @@ pub(super) fn root(language: &Language, path: &Path) -> PathBuf {
     language.roots.iter().find_map(|marker| folder.ancestors().find(|dir| has(dir, marker))).unwrap_or(folder).to_path_buf()
 }
 
-pub(super) fn found(program: &str) -> Option<PathBuf> {
+pub(crate) fn found(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&tau_process::login_path()).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
-pub(super) fn installed(language: &Language) -> bool {
+pub(crate) fn installed(language: &Language) -> bool {
     language.servers.iter().any(|command| found(command[0]).is_some())
 }

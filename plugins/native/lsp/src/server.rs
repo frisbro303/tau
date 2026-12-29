@@ -10,20 +10,20 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::languages::{Language, found, language_of};
-use super::{ASKING, NEAR, STARTING, has_word, heard_diagnostics, path_of, uri};
+use crate::languages::{Language, found, language_of};
+use crate::servers::{ASKING, NEAR, STARTING, has_word, heard_diagnostics, path_of, uri};
 
-pub(super) struct Server {
-    pub(super) stdin: Mutex<ChildStdin>,
-    pub(super) asked: Mutex<HashMap<i64, Sender<Result<Value, String>>>>,
-    pub(super) next: AtomicI64,
-    pub(super) opened: Mutex<HashMap<PathBuf, (i64, String)>>,
-    pub(super) working: AtomicUsize,
-    pub(super) settings: Value,
-    pub(super) language: &'static str,
+pub(crate) struct Server {
+    pub(crate) stdin: Mutex<ChildStdin>,
+    pub(crate) asked: Mutex<HashMap<i64, Sender<Result<Value, String>>>>,
+    pub(crate) next: AtomicI64,
+    pub(crate) opened: Mutex<HashMap<PathBuf, (i64, String)>>,
+    pub(crate) working: AtomicUsize,
+    pub(crate) settings: Value,
+    pub(crate) language: &'static str,
 }
 
-pub(super) fn start(language: &'static Language, root: &Path) -> Result<Arc<Server>, String> {
+pub(crate) fn start(language: &'static Language, root: &Path) -> Result<Arc<Server>, String> {
     let (program, args) = language.servers.iter().find_map(|command| Some((found(command[0])?, &command[1..]))).ok_or_else(|| {
         format!("no language server for {} is installed ({})", language.id, language.servers.iter().map(|c| c[0]).collect::<Vec<_>>().join(", "))
     })?;
@@ -87,21 +87,21 @@ pub(super) fn start(language: &'static Language, root: &Path) -> Result<Arc<Serv
 }
 
 impl Server {
-    pub(super) fn send(&self, message: &Value) -> Result<(), String> {
+    pub(crate) fn send(&self, message: &Value) -> Result<(), String> {
         let body = message.to_string();
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|()| stdin.flush()).map_err(|e| format!("the language server is gone: {e}"))
     }
 
-    pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+    pub(crate) fn notify(&self, method: &str, params: Value) -> Result<(), String> {
         self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
     }
 
-    pub(super) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
         self.ask_within(method, params, ASKING)
     }
 
-    pub(super) fn ask_within(&self, method: &str, params: Value, within: Duration) -> Result<Value, String> {
+    pub(crate) fn ask_within(&self, method: &str, params: Value, within: Duration) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (send, answer) = channel();
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(id, send);
@@ -119,7 +119,7 @@ impl Server {
 
     /// Where the name `word` is made in the project, by the server: the file, and the line
     /// (from 0) the name's on.
-    pub(super) fn find(&self, word: &str) -> Result<Option<(PathBuf, usize)>, String> {
+    pub(crate) fn find(&self, word: &str) -> Result<Option<(PathBuf, usize)>, String> {
         let found = match self.ask("workspace/symbol", json!({ "query": word })) {
             Err(why) if why.contains("content modified") => return Ok(None),
             found => found?,
@@ -145,7 +145,7 @@ impl Server {
     }
 
     /// The server has `path` as it is now.
-    pub(super) fn sync(&self, path: &Path, text: &str) -> Result<(), String> {
+    pub(crate) fn sync(&self, path: &Path, text: &str) -> Result<(), String> {
         let language = language_of(path).map_or("plaintext", |language| language.id);
         let language = match (language, path.extension().and_then(|e| e.to_str())) {
             ("cpp", Some("c" | "h")) => "c",
@@ -170,7 +170,7 @@ impl Server {
         }
     }
 
-    pub(super) fn listen(&self, stdout: impl Read) {
+    pub(crate) fn listen(&self, stdout: impl Read) {
         let mut reader = BufReader::new(stdout);
         let mut working: HashSet<String> = HashSet::new();
         while let Some(message) = read_message(&mut reader) {
@@ -214,7 +214,7 @@ impl Server {
     }
 }
 
-pub(super) fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+pub(crate) fn read_message(reader: &mut impl BufRead) -> Option<Value> {
     let mut length = None;
     loop {
         let mut header = String::new();

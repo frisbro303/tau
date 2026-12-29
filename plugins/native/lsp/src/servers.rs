@@ -1,8 +1,6 @@
-//! Language servers, for what's under the mouse in code tau shows: rust-analyzer for Rust,
-//! clangd for C, and so on, whichever are installed. One runs per language and project, started
-//! the first time it's asked and kept till tau ends. [`hover`] asks one what a word in a file is:
-//! its signature and docs, as Markdown; [`hover_symbol`], what a name in code with no file is,
-//! looked for in the projects of files [`seen`] (code tau showed from them).
+//! The servers: one per language and project, started the first time it's asked and kept till
+//! tau ends. [`hover`] asks one what a word in a file is: its signature and docs, as Markdown;
+//! [`hover_symbol`], what a name in code with no file is, looked for in the projects of files near.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,17 +14,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-mod languages;
-mod server;
-#[cfg(test)]
-mod tests;
+use crate::languages::*;
+use crate::server::*;
 
-use languages::*;
-use server::*;
+pub(crate) const STARTING: Duration = Duration::from_secs(60);
 
-const STARTING: Duration = Duration::from_secs(60);
-
-const ASKING: Duration = Duration::from_secs(8);
+pub(crate) const ASKING: Duration = Duration::from_secs(8);
 
 type Servers = Mutex<HashMap<(String, PathBuf), Result<Arc<Server>, String>>>;
 
@@ -38,12 +31,12 @@ fn servers() -> &'static Servers {
 /// What the word `word` near character `column` (counted from 0) of line `line` (from 1) of
 /// `path` is, as its language server says: Markdown, or why there's nothing. With no server
 /// for it, nothing.
-pub fn hover(path: &Path, line: usize, column: usize, word: &str) -> Result<Option<String>, String> {
+pub fn hover(path: &Path, line: usize, column: usize, word: &str, editing: bool) -> Result<Option<String>, String> {
     let path = resolve(path);
     let Some(language) = language_of(&path).filter(|language| installed(language)) else { return Ok(None) };
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let server = server(language, &path)?;
-    let edited = server.opened.lock().unwrap_or_else(|e| e.into_inner()).get(&path).map(|(_, text)| text.clone()).filter(|_| editing(&path));
+    let edited = server.opened.lock().unwrap_or_else(|e| e.into_inner()).get(&path).map(|(_, text)| text.clone()).filter(|_| editing);
     let text = edited.clone().unwrap_or(text);
     let row = line.checked_sub(1).ok_or("no line 0")?;
     let lines: Vec<&str> = text.lines().collect();
@@ -70,6 +63,7 @@ pub fn hover(path: &Path, line: usize, column: usize, word: &str) -> Result<Opti
     Ok(Some(reading()))
 }
 
+/// What a server finds wrong in a file: lines from 0, UTF-16 units along.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
     pub from: (usize, usize),
@@ -78,45 +72,35 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-type Noticed = Box<dyn Fn() + Send + Sync>;
+type Heard = Box<dyn Fn(PathBuf, Vec<Diagnostic>) + Send + Sync>;
 
-fn diagnosed() -> &'static Mutex<HashMap<PathBuf, Vec<Diagnostic>>> {
-    static DIAGNOSED: OnceLock<Mutex<HashMap<PathBuf, Vec<Diagnostic>>>> = OnceLock::new();
-    DIAGNOSED.get_or_init(Default::default)
+static HEARD: OnceLock<Heard> = OnceLock::new();
+
+/// What servers find wrong, as they say it, given `heard`.
+pub fn on_diagnostics(heard: impl Fn(PathBuf, Vec<Diagnostic>) + Send + Sync + 'static) {
+    let _ = HEARD.set(Box::new(heard));
 }
 
-fn edited_files() -> &'static Mutex<HashSet<PathBuf>> {
-    static EDITED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    EDITED.get_or_init(Default::default)
-}
-
-fn editing(path: &Path) -> bool {
-    edited_files().lock().unwrap_or_else(|e| e.into_inner()).contains(path)
-}
-
-static NOTICED: OnceLock<Noticed> = OnceLock::new();
-
-pub fn on_diagnostics(noticed: impl Fn() + Send + Sync + 'static) {
-    let _ = NOTICED.set(Box::new(noticed));
-}
-
+/// Whether there's a server for files like `path`, installed or not.
 pub fn has_server(path: &Path) -> bool {
     language_of(&resolve(path)).is_some()
 }
 
+/// `path` as it is now, `text`, to its server.
 pub fn edit(path: &Path, text: &str) -> Result<(), String> {
     let path = resolve(path);
     let language = language_of(&path).ok_or("no language server for this kind of file")?;
-    edited_files().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
     server(language, &path)?.sync(&path, text)
 }
 
-pub fn release(path: &Path) {
-    edited_files().lock().unwrap_or_else(|e| e.into_inner()).remove(&resolve(path));
-}
-
-pub fn diagnostics(path: &Path) -> Vec<Diagnostic> {
-    diagnosed().lock().unwrap_or_else(|e| e.into_inner()).get(&resolve(path)).cloned().unwrap_or_default()
+/// The text its server has of `path`, if it was sent one.
+pub fn synced(path: &Path) -> Option<String> {
+    let path = resolve(path);
+    let language = language_of(&path)?;
+    let key = (language.id.to_string(), root(language, &path));
+    let server = servers().lock().unwrap_or_else(|e| e.into_inner()).get(&key)?.clone().ok()?;
+    let opened = server.opened.lock().unwrap_or_else(|e| e.into_inner());
+    opened.get(&path).map(|(_, text)| text.clone())
 }
 
 pub fn definition(path: &Path, line: usize, character: usize) -> Result<Option<(PathBuf, usize, usize)>, String> {
@@ -181,7 +165,7 @@ pub fn complete(path: &Path, text: &str, line: usize, character: usize) -> Resul
     Ok(items.into_iter().map(|(_, item)| item).take(400).collect())
 }
 
-fn heard_diagnostics(params: &Value) {
+pub(crate) fn heard_diagnostics(params: &Value) {
     let Some(path) = params["uri"].as_str().and_then(path_of) else { return };
     let at = |position: &Value| (position["line"].as_u64().unwrap_or(0) as usize, position["character"].as_u64().unwrap_or(0) as usize);
     let found: Vec<Diagnostic> = params["diagnostics"]
@@ -196,15 +180,14 @@ fn heard_diagnostics(params: &Value) {
             message: found["message"].as_str().unwrap_or_default().to_string(),
         })
         .collect();
-    diagnosed().lock().unwrap_or_else(|e| e.into_inner()).insert(path, found);
-    if let Some(noticed) = NOTICED.get() {
-        noticed();
+    if let Some(heard) = HEARD.get() {
+        heard(path, found);
     }
 }
 
 /// Line `row`, if `word` is on it or nowhere near; else the nearest line it's on (the file
 /// may have changed since the code was shown).
-fn line_with(lines: &[&str], row: usize, word: &str) -> Option<usize> {
+pub(crate) fn line_with(lines: &[&str], row: usize, word: &str) -> Option<usize> {
     let row = row.min(lines.len().checked_sub(1)?);
     let has = |at: usize| lines.get(at).is_some_and(|line| has_word(line, word));
     if word.is_empty() || has(row) {
@@ -213,59 +196,37 @@ fn line_with(lines: &[&str], row: usize, word: &str) -> Option<usize> {
     (1..=NEAR).flat_map(|d| [row.checked_sub(d), Some(row + d)]).flatten().find(|&at| has(at)).or(Some(row))
 }
 
-const NEAR: usize = 40;
+pub(crate) const NEAR: usize = 40;
 
-fn has_word(line: &str, word: &str) -> bool {
+pub(crate) fn has_word(line: &str, word: &str) -> bool {
     let at = nearest(line, word, 0);
     line.chars().skip(at).take(word.chars().count()).eq(word.chars())
 }
 
-fn seen_files() -> &'static Mutex<Vec<PathBuf>> {
-    static SEEN: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
-    SEEN.get_or_init(Default::default)
-}
-
-const MOST_SEEN: usize = 64;
-
-/// Code from `path` was shown: its project is where names in code without a file are looked for.
-pub fn seen(path: &str) {
-    let path = resolve(Path::new(path));
-    if language_of(&path).is_none() {
-        return;
-    }
-    let mut seen = seen_files().lock().unwrap_or_else(|e| e.into_inner());
-    if seen.first() == Some(&path) {
-        return;
-    }
-    seen.retain(|was| *was != path);
-    seen.insert(0, path);
-    seen.truncate(MOST_SEEN);
-}
-
 /// What the name `word` is, in code with no file (in `lang`, if it's said): found by the
-/// language servers of the projects code was last shown from, then asked about where it's made.
-pub fn hover_symbol(word: &str, lang: Option<&str>) -> Result<Option<String>, String> {
+/// language servers of the projects of the files `near` (the nearest first), then asked about
+/// where it's made.
+pub fn hover_symbol(word: &str, lang: Option<&str>, near: &[PathBuf]) -> Result<Option<String>, String> {
     let wanted = lang.filter(|lang| !lang.trim().is_empty()).map(|lang| language_named(lang).ok_or("no language server for this language"));
     let wanted = wanted.transpose()?;
-    let seen = seen_files().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut asked = HashSet::new();
-    for path in seen {
+    for path in near.iter().map(|path| resolve(path)) {
         let Some(language) = language_of(&path) else { continue };
         if wanted.is_some_and(|wanted| wanted.id != language.id) || !asked.insert((language.id, root(language, &path))) {
             continue;
         }
         let Ok(server) = server(language, &path) else { continue };
         let Some((file, line)) = server.find(word)? else { continue };
-        return hover(&file, line + 1, 0, word);
+        return hover(&file, line + 1, 0, word, false);
     }
     Ok(None)
 }
 
-fn utf16_column(line: &str, chars: usize) -> usize {
+pub(crate) fn utf16_column(line: &str, chars: usize) -> usize {
     line.chars().take(chars).map(char::len_utf16).sum()
 }
 
-fn uri(path: &Path) -> String {
+pub(crate) fn uri(path: &Path) -> String {
     let mut out = String::from("file://");
     for byte in path.to_string_lossy().bytes() {
         match byte {
@@ -283,7 +244,7 @@ fn server(language: &'static Language, path: &Path) -> Result<Arc<Server>, Strin
     servers.entry(key).or_insert_with(|| start(language, &root)).clone()
 }
 
-fn path_of(uri: &str) -> Option<PathBuf> {
+pub(crate) fn path_of(uri: &str) -> Option<PathBuf> {
     let encoded = uri.strip_prefix("file://")?.as_bytes();
     let mut bytes = Vec::with_capacity(encoded.len());
     let mut at = 0;
@@ -304,7 +265,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
 }
 
 /// A hover's contents as Markdown: markup, a marked string, or a list of them.
-fn markdown(contents: &Value) -> Option<String> {
+pub(crate) fn markdown(contents: &Value) -> Option<String> {
     let text = match contents {
         Value::String(text) => text.clone(),
         Value::Object(object) if object.contains_key("language") => {

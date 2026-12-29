@@ -59,7 +59,7 @@ impl Tree {
     fn give(&self, caller: Id, listed: &crate::commands::Listed, input: &mut Value) {
         let commands: Vec<Value> = crate::commands::listed()
             .iter()
-            .filter(|other| other.plugin() != listed.plugin() && self.may(caller, &other.name))
+            .filter(|other| other.plugin() != listed.plugin() && !other.command.hidden && self.may(caller, &other.name))
             .map(crate::commands::Listed::described)
             .collect();
         if !input.is_object() {

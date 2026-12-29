@@ -1,56 +1,52 @@
 //! `ghost`, a plugin built into tau: what's likely typed next in code, the rest of the line at
-//! the cursor, written by a small, fast model (Claude Haiku, with the Anthropic API key) from
-//! what's around it. The editor shows it grey till it's taken.
-
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+//! the cursor, written by a small, fast model (Claude Haiku, asked through `agent.ask`, with the
+//! Anthropic API key) from what's around it. The editor shows it grey till it's taken.
 
 use serde_json::{Value, json};
-use tau_agent::api;
-use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
-use tau_sdk::outbox::Working;
+use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, View};
+use tau_sdk::tasks::{self, uses};
 use tau_sdk::{App, command};
 
 #[derive(Default)]
-pub struct Ghost {
-    working: Working,
-}
+pub struct Ghost;
 
 impl App for Ghost {
     fn manifest() -> Manifest {
-        let provides = vec![command(
-            "complete",
-            "The rest of the line at byte offset `at` in `text` (of the file `path`), as a model would go on: none, if nothing's \
-             clearly next.",
-            json!({ "type": "object", "properties": {
-                "path": { "type": "string" },
-                "text": { "type": "string" },
-                "at": { "type": "integer" }
-            }, "required": ["path", "text", "at"] }),
-        )];
-        Manifest { about: "send what's around the cursor in a file to Anthropic's API".into(), provides, ..tau_sdk::manifest("ghost") }
+        let provides = vec![Command {
+            hidden: true,
+            ..command(
+                "complete",
+                "The rest of the line at byte offset `at` in `text` (of the file `path`), as a model would go on: none, if nothing's \
+                 clearly next.",
+                json!({ "type": "object", "properties": {
+                    "path": { "type": "string" },
+                    "text": { "type": "string" },
+                    "at": { "type": "integer" }
+                }, "required": ["path", "text", "at"] }),
+            )
+        }];
+        let uses = vec!["agent.ask".into()];
+        Manifest { about: "send what's around the cursor in a file to Anthropic's API".into(), provides, uses, ..tau_sdk::manifest("ghost") }
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
-        (Ghost::default(), vec![])
+        (Ghost, vec![])
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
-            Msg::Used { call, command, input, .. } if command == "complete" => {
-                if client().is_none() {
-                    return vec![tau_sdk::done(call, Err(NO_MODEL.into()))];
-                }
-                self.working.start(call, move |_, _| completed(&input));
-                vec![]
-            }
-            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(format!("there's no command `ghost.{command}`")))],
-            Msg::Stopped(call) => {
-                self.working.stop(call);
-                vec![]
-            }
-            _ => vec![],
+            Msg::Used { call, command, input, .. } if command == "complete" => match asked(&input) {
+                Ok(Some((ask, after))) => tasks::answer(call, async move {
+                    let said = uses("agent.ask", ask).await.map_err(|why| if why.contains("no model") { NO_MODEL.to_string() } else { why })?;
+                    Ok(Value::String(line(said.as_str().unwrap_or_default(), &after)))
+                }),
+                Ok(None) => return vec![tau_sdk::done(call, Err(NO_MODEL.into()))],
+                Err(why) => return vec![tau_sdk::done(call, Err(why))],
+            },
+            Msg::Used { call, command, .. } => return vec![tau_sdk::done(call, Err(format!("there's no command `ghost.{command}`")))],
+            _ => {}
         }
+        vec![]
     }
 
     fn view(&self) -> View {
@@ -60,16 +56,6 @@ impl App for Ghost {
 
 /// Why there's nothing to complete with.
 pub const NO_MODEL: &str = "no model for completions";
-
-fn completed(input: &Value) -> Result<Value, String> {
-    let path = input["path"].as_str().ok_or("missing `path`")?;
-    let text = input["text"].as_str().ok_or("missing `text`")?;
-    let at = input["at"].as_u64().ok_or("missing `at`")? as usize;
-    if at > text.len() || !text.is_char_boundary(at) {
-        return Err("`at` isn't in the text".into());
-    }
-    complete(path, text, at).map(Value::String)
-}
 
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 
@@ -83,38 +69,27 @@ line: what the programmer is most likely about to type, in their style. No expla
 from before the cursor again, and nothing that's already after it on the line. If nothing is clearly next, reply \
 with nothing.";
 
-/// The model asked: `completion.model` in `~/.tau/settings.json` (`off`, none), else Haiku.
-/// None without an API key.
-fn client() -> Option<&'static Mutex<api::Client>> {
-    static CLIENT: OnceLock<Option<Mutex<api::Client>>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let model = tau_config::raw_value("completion").and_then(|c| c.get("model").and_then(|m| m.as_str()).map(str::to_string));
-            let model = model.unwrap_or_else(|| DEFAULT_MODEL.to_string());
-            (model != "off").then_some(())?;
-            Some(Mutex::new(api::Client::new(&api::key()?, &model)))
-        })
-        .as_ref()
+/// The model: `completion.model` in `~/.tau/settings.json` (`off`, none), else Haiku.
+fn model() -> Option<String> {
+    let model = tau_config::raw_value("completion").and_then(|c| c.get("model").and_then(|m| m.as_str()).map(str::to_string));
+    Some(model.unwrap_or_else(|| DEFAULT_MODEL.to_string())).filter(|model| model != "off")
 }
 
-/// The rest of the line at `cursor` in `text` (of the file `path`), as the model would go on.
-fn complete(path: &str, text: &str, cursor: usize) -> Result<String, String> {
-    let client = client().ok_or(NO_MODEL)?;
+/// What the model's asked, for a `complete` of `input`, and what's after the cursor on its line;
+/// none with no model.
+fn asked(input: &Value) -> Result<Option<(Value, String)>, String> {
+    let path = input["path"].as_str().ok_or("missing `path`")?;
+    let text = input["text"].as_str().ok_or("missing `text`")?;
+    let cursor = input["at"].as_u64().ok_or("missing `at`")? as usize;
+    if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return Err("`at` isn't in the text".into());
+    }
+    let Some(model) = model() else { return Ok(None) };
     let start = floor(text, cursor.saturating_sub(BEFORE));
     let end = floor(text, (cursor + AFTER).min(text.len()));
     let prompt = format!("File: {path}\n\n{}<cursor/>{}", &text[start..cursor], &text[cursor..end]);
-    let cancel = AtomicBool::new(false);
-    let mut said = String::new();
-    let client = client.lock().map_err(|_| "the completer is stuck")?;
-    client.ask(INSTRUCTIONS, &json!([]), &[json!({ "role": "user", "content": prompt })], &cancel, &mut |piece, thinking| {
-        if !thinking {
-            said.push_str(piece);
-            if said.contains('\n') {
-                cancel.store(true, Ordering::SeqCst);
-            }
-        }
-    })?;
-    Ok(line(&said, &text[cursor..]))
+    let after = text[cursor..].lines().next().unwrap_or_default().to_string();
+    Ok(Some((json!({ "model": model, "instructions": INSTRUCTIONS, "prompt": prompt, "line": true }), after)))
 }
 
 /// The first line of what the model said, as it goes after the cursor: without what's

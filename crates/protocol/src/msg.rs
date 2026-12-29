@@ -111,6 +111,12 @@ pub enum Msg {
         plugin: String,
         props: serde_json::Value,
     },
+    /// The mouse rests on `on`, in what it shows: what's to be said of it is asked, `Cmd::Peek`
+    /// of `asked`; nothing, if it isn't answered.
+    Peek {
+        asked: u64,
+        on: Peek,
+    },
     Pointer {
         tag: String,
         what: Pointer,
@@ -121,6 +127,16 @@ pub enum Msg {
         tag: String,
         paths: Vec<String>,
     },
+}
+
+/// What the mouse rests on.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Peek {
+    /// A word in its editor `id`, starting at `at` (a byte offset).
+    Field { id: String, at: usize, word: String },
+    /// A word in a link of its typeset text: the link's `url`, the word, and how many characters
+    /// into its line it starts.
+    Link { url: String, word: String, column: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

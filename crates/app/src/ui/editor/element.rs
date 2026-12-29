@@ -4,7 +4,7 @@ use gpui::{
     App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, LayoutId, PaintQuad, Pixels, Point, SharedString, TextRun, Window, fill,
     point, px, relative, size,
 };
-use tau_protocol::{Color, Look, Mark, MarkStyle};
+use tau_protocol::Mark;
 
 use super::layout::{Base, Laid, Plan, Shaped, column, plan, shape};
 use super::{Editor, MARGIN_LINES, pad};
@@ -138,12 +138,7 @@ impl Element for EditorElement {
             space,
             dpi: window.scale_factor(),
         };
-        let problems = editor.problems.iter().map(|problem| Mark {
-            from: problem.range.start,
-            to: problem.range.end,
-            look: Look::Style(MarkStyle { underline: Some(if problem.error { Color::Danger } else { Color::Warning }), wavy: true, ..MarkStyle::default() }),
-        });
-        let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).filter_map(|mark| editor.shown(mark)).chain(problems).collect();
+        let marks: Vec<Mark> = syntax.iter().chain(&editor.marks).filter_map(|mark| editor.shown(mark)).collect();
         let plans = Rc::new(plan(&editor.text, &marks, editor.marked.as_ref(), &base, theme));
         let (measured, look) = (plans.clone(), editor.look.width);
         let line_height = base.line_height;

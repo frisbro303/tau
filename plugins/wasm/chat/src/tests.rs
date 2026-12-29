@@ -1,5 +1,5 @@
 use serde_json::json;
-use tau_protocol::{Plugin, Step};
+use tau_protocol::{Part, Plugin, Step};
 use tau_sdk::Runtime;
 
 use super::view::ASKING_PLACEHOLDER;
@@ -219,9 +219,10 @@ fn a_chat_is_in_one_mode_or_the_other_and_shift_tab_switches() {
     let switched = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
     let shown = format!("{:?}", view(&switched).presence);
     assert!(shown.contains("\"manual\"") && !shown.contains("\"auto\""), "{shown}");
-    let old = Chat::init(Flags { saved: Some(r#"{"manual":true}"#.into()), ..Flags::default() }).0;
+    let (old, _) = opened(Some(r#"{"manual":true}"#.into()));
+    let old = old.app().expect("opened");
     assert_eq!(old.mode, Mode::Manual);
-    assert!(serde_json::to_string(&old).unwrap().contains(r#""mode":"manual""#));
+    assert!(serde_json::to_string(old).unwrap().contains(r#""mode":"manual""#));
 }
 
 #[test]
@@ -451,4 +452,17 @@ fn the_prompt_opens_to_edit_with_taus_own_written_first() {
     let had = reply(&mut chat, call, Ok(json!("You are terse.")));
     assert!(had.cmds.contains(&open) && used(&had, "files.write").is_none());
     assert!(instructions().starts_with(TAU_PROMPT));
+}
+
+#[test]
+fn a_word_in_code_it_shows_is_asked_about_near_the_files_it_read() {
+    let mut chat = fresh();
+    send(&mut chat, "go", When::Next);
+    hear(&mut chat, Heard::ToolCall { id: "r".into(), name: "read".into(), summary: "/d/a.rs :3+10".into() }, 0);
+    let on = Peek::Link { url: "tau-word:rust".into(), word: "push".into(), column: 4 };
+    let asked = chat.update(Msg::Peek { asked: 9, on }, 0);
+    let (call, input) = used(&asked, "lsp.peek").expect("asked");
+    assert_eq!((input["url"].clone(), input["near"].clone()), (json!("tau-word:rust"), json!(["/d/a.rs"])));
+    let said = reply(&mut chat, call, Ok(json!("#raw(\"fn push()\")")));
+    assert!(said.cmds.contains(&Cmd::Peek { asked: 9, typst: Some("#raw(\"fn push()\")".into()) }));
 }

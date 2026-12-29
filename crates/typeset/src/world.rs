@@ -167,7 +167,6 @@ pub(super) fn drawn(page: &typst_layout::Page, zoom: f32, scale: f32) -> Page {
         let size = page.frame.size();
         let (mut glyphs, mut links, mut baseline) = (vec![], vec![], None);
         walk(&page.frame, Transform::identity(), &mut glyphs, &mut links, &mut baseline);
-        (super::hooks().seen)(&links);
         for g in &mut glyphs {
             (g.x, g.y, g.w, g.h) = (g.x * zoom, g.y * zoom, g.w * zoom, g.h * zoom);
         }

@@ -108,6 +108,7 @@ impl Tau {
                 }
             }
             Cmd::FocusField(id) => self.focus_field(at, &id, window, cx),
+            Cmd::Peek { asked, typst } => crate::hover::said(asked, typst, cx),
             Cmd::Scroll(scroll) => screen.scroll_to(scroll),
             Cmd::Reveal { block, at } => {
                 (screen.reveal, screen.pinned) = (Some((block, at)), false);

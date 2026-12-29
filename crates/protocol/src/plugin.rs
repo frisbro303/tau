@@ -60,6 +60,9 @@ pub struct Command {
     /// skill there is. An agent's tools are so what its instance may use.
     #[serde(default)]
     pub given: bool,
+    /// For plugins only: no agent has it as a tool.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl Manifest {

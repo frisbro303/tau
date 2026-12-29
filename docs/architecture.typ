@@ -17,6 +17,7 @@
   muted(about)
 }
 #let w = 104pt
+#let nw = 86pt
 #let over(at, body) = node(at, place(center + horizon, box(width: 900pt, align(center, body))), stroke: none, width: 0.1pt, height: 0.1pt, inset: 0pt)
 #let tall(at, h) = node(at, [], stroke: none, width: 1pt, height: h)
 #let swatch(color) = box(fill: color, stroke: 0.6pt, width: 9pt, height: 9pt)
@@ -32,7 +33,7 @@
   // The app.
   tall((0, -0.9), 46pt),
   node(enclose: ((0, -0.9), (5, -0.9)), [], fill: app, stroke: app.darken(30%) + 1pt, corner-radius: 10pt, inset: 8pt, name: <app>),
-  over((2.5, -0.9), [#crate("crates/app") \ #muted[the window (gpui): each session drawn, input, the question strip; \ Typst (#crate("crates/typeset")), language servers (#crate("crates/services"))]]),
+  over((2.5, -0.9), [#crate("crates/app") \ #muted[the window (gpui): each session drawn, input, the question strip; \ Typst (#crate("crates/typeset"))]]),
 
   // The host: the tree of instances, and the commands they use.
   tall((0, 1.5), 62pt),
@@ -55,14 +56,15 @@
   node((3, 3.7), named([cards], [add]), fill: wasm, width: w, name: <cards>),
   node((4.5, 3.7), align(left, crate("plugins/wasm/*") + linebreak() + muted[wasm32, with #crate("crates/sdk"); \ installable]), stroke: none, name: <wasm-note>),
 
-  node((0, 4.75), named([files], [read, write, edit, list]), fill: native, width: w, name: <files>),
-  node((1, 4.75), named([shell], [bash, jobs, complete]), fill: native, width: w, name: <shell>),
-  node((2, 4.75), named([web], [fetch]), fill: native, width: w, name: <web>),
-  node((3, 4.75), named([typst], [check, complete]), fill: native, width: w, name: <typst>),
-  node((4, 4.75), named([agent], [setup, run, cancel, …]), fill: native, width: w, name: <agent>),
-  node((5, 4.75), named([ghost], [complete]), fill: native, width: w, name: <ghost>),
+  node((0, 4.75), named([files], [read, write, \ edit, list]), fill: native, width: nw, name: <files>),
+  node((5 / 6, 4.75), named([shell], [bash, jobs]), fill: native, width: nw, name: <shell>),
+  node((10 / 6, 4.75), named([web], [fetch]), fill: native, width: nw, name: <web>),
+  node((15 / 6, 4.75), named([typst], [check, complete]), fill: native, width: nw, name: <typst>),
+  node((20 / 6, 4.75), named([agent], [setup, run, \ cancel, …]), fill: native, width: nw, name: <agent>),
+  node((25 / 6, 4.75), named([lsp], [problems, \ complete, hover, …]), fill: native, width: nw, name: <lsp>),
+  node((5, 4.75), named([ghost], [complete]), fill: native, width: nw, name: <ghost>),
   tall((2, 5.45), 12pt),
-  over((2.5, 5.45), [#crate("plugins/native/*") #h(6pt) #muted[Rust, built in and trusted, the same apps; agents are #crate("agent")'s, the SDK sets up those an app declares]]),
+  over((2.5, 5.45), [#crate("plugins/native/*") #h(6pt) #muted[Rust, built in and trusted, the same apps; agents are #crate("agent")'s, the SDK sets up those an app declares; \ commands for plugins only are hidden from agents]]),
 
   tall((0, 6.0), 12pt),
   over((2.5, 6.0), [*plugins* #h(6pt) #muted[each gives commands, and may open sessions]]),

@@ -1,5 +1,6 @@
-//! Work that waits, written as `async`: what a command it uses says (`uses(…).await`), or its
-//! turn to go on (`yield_now().await`, so what's long lets the rest through). An app starts it
+//! Work that waits, written as `async`: what a command it uses says (`uses(…).await`), a while
+//! (`sleep(ms).await`), or its turn to go on (`yield_now().await`, so what's long lets the rest
+//! through). An app starts it
 //! in `init` or `update`: as an answer to one of its commands (`answer`), or with what's to be
 //! done with what it comes to (`spawn`, its `then` run as if in `update`, with the app). A task's
 //! handle dropped, it's stopped, and what it was using with it.
@@ -40,6 +41,10 @@ pub(crate) struct Tasks {
     /// The task being run, and what's come of the calls tasks are waiting on.
     running: Option<u64>,
     answered: HashMap<u64, Result<Value, String>>,
+    /// The tasks whose sleep is over.
+    woken: std::collections::HashSet<u64>,
+    /// What's come of the calls streamed, not yet taken: a part, or (none) the end.
+    streamed: HashMap<u64, std::collections::VecDeque<Option<Value>>>,
 }
 
 struct Running {
@@ -66,6 +71,11 @@ fn current() -> Shared {
     CURRENT.with(|current| current.borrow().clone()).expect("tasks are started from an app's init or update, as tau runs it")
 }
 
+/// Them, if there are.
+fn current_if() -> Option<Shared> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
 /// `told`, with `tasks` the current ones.
 pub(crate) fn with<R>(tasks: &Shared, told: impl FnOnce() -> R) -> R {
     let had = CURRENT.with(|current| current.replace(Some(tasks.clone())));
@@ -78,6 +88,13 @@ pub(crate) fn with<R>(tasks: &Shared, told: impl FnOnce() -> R) -> R {
 pub struct Task {
     id: u64,
     tasks: Weak<Mutex<Tasks>>,
+}
+
+impl Task {
+    /// Left to go on till it's done, with nothing to stop it.
+    pub fn detach(self) {
+        std::mem::forget(self);
+    }
 }
 
 impl Drop for Task {
@@ -105,10 +122,7 @@ fn start(work: Work, answers: Option<u64>) -> Task {
 }
 
 /// `work` started: what it comes to is given `then`, with the app, as if in `update`.
-pub fn spawn<A: 'static, T: Send + 'static>(
-    work: impl Future<Output = T> + Send + 'static,
-    then: impl FnOnce(&mut A, T) -> Vec<Cmd> + Send + 'static,
-) -> Task {
+pub fn spawn<A: 'static, T: Send + 'static>(work: impl Future<Output = T> + Send + 'static, then: impl FnOnce(&mut A, T) -> Vec<Cmd> + Send + 'static) -> Task {
     let work = async move {
         let done = work.await;
         Box::new(move |app: &mut dyn Any| match app.downcast_mut::<A>() {
@@ -176,26 +190,110 @@ impl Future for Using {
     }
 }
 
-/// Its turn to go on, after what's waiting for the app.
-pub fn yield_now() -> impl Future<Output = ()> + Send + 'static {
-    Yield(false)
+/// What `command` says as it goes, used with `input`: each part (`Part::Data`) in turn, from
+/// [`Stream::next_part`]. Dropped before it's done, it's stopped.
+pub fn stream(command: &str, input: Value) -> Stream {
+    Stream { call: None, command: command.to_string(), input: Some(input), done: false }
 }
 
-struct Yield(bool);
+pub struct Stream {
+    call: Option<u64>,
+    command: String,
+    input: Option<Value>,
+    done: bool,
+}
 
-impl Future for Yield {
+impl Stream {
+    /// Its next part; none once it's done. The task waiting for it owns it: stopped, so is it.
+    pub fn next_part(&mut self) -> impl Future<Output = Option<Value>> + Send + '_ {
+        Next(self)
+    }
+}
+
+impl Drop for Stream {
+    /// Stopped, if it's still going on. Dropped with its task, as that's stopped, it's let be:
+    /// the task's stopping stops it.
+    fn drop(&mut self) {
+        let Some(shared) = current_if() else { return };
+        let Ok(mut tasks) = shared.try_lock() else { return };
+        if let Some(call) = self.call.filter(|call| !self.done && tasks.streamed.contains_key(call)) {
+            tasks.streamed.remove(&call);
+            tasks.out.push(Cmd::Stop(call));
+        }
+    }
+}
+
+struct Next<'a>(&'a mut Stream);
+
+impl Future for Next<'_> {
+    type Output = Option<Value>;
+
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Value>> {
+        if self.0.done {
+            return Poll::Ready(None);
+        }
+        let shared = current();
+        let mut tasks = lock(&shared);
+        let call = match self.0.call {
+            Some(call) => call,
+            None => {
+                tasks.calls += 1;
+                let call = CALLS + tasks.calls;
+                let command = std::mem::take(&mut self.0.command);
+                let input = self.0.input.take().unwrap_or_default();
+                tasks.out.push(Cmd::Use { call, command, input });
+                tasks.streamed.insert(call, Default::default());
+                self.0.call = Some(call);
+                call
+            }
+        };
+        if let Some(running) = tasks.running.and_then(|id| tasks.work.get_mut(&id))
+            && !running.using.contains(&call)
+        {
+            running.using.push(call);
+        }
+        match tasks.streamed.get_mut(&call).and_then(|parts| parts.pop_front()) {
+            Some(Some(part)) => Poll::Ready(Some(part)),
+            Some(None) => {
+                tasks.streamed.remove(&call);
+                self.0.done = true;
+                Poll::Ready(None)
+            }
+            None => Poll::Pending,
+        }
+    }
+}
+
+/// Its turn to go on, after what's waiting for the app.
+pub fn yield_now() -> impl Future<Output = ()> + Send + 'static {
+    sleep(0)
+}
+
+/// `ms` milliseconds gone by: then its turn to go on.
+pub fn sleep(ms: u64) -> impl Future<Output = ()> + Send + 'static {
+    Sleep { ms, asleep: false }
+}
+
+struct Sleep {
+    ms: u64,
+    asleep: bool,
+}
+
+impl Future for Sleep {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
-            return Poll::Ready(());
-        }
-        self.0 = true;
         let shared = current();
         let mut tasks = lock(&shared);
-        if let Some(id) = tasks.running {
-            tasks.out.push(Cmd::Wake { after: 0, tag: format!("{TURN}{id}") });
+        let Some(id) = tasks.running else { return Poll::Pending };
+        if self.asleep {
+            return match tasks.woken.remove(&id) {
+                true => Poll::Ready(()),
+                false => Poll::Pending,
+            };
         }
+        self.asleep = true;
+        tasks.out.push(Cmd::Wake { after: self.ms, tag: format!("{TURN}{id}") });
         Poll::Pending
     }
 }
@@ -205,17 +303,35 @@ impl Tasks {
     pub(crate) fn told(&mut self, msg: Msg) -> Option<Msg> {
         match msg {
             Msg::Reply { call, part } if call > CALLS && call < CALLS * 2 => {
-                if let Part::Done(said) = part
-                    && let Some((&id, running)) = self.work.iter_mut().find(|(_, running)| running.using.contains(&call))
-                {
-                    running.using.retain(|using| *using != call);
-                    self.answered.insert(call, said);
-                    self.ready.push(id);
+                let waiting = self.work.iter_mut().find(|(_, running)| running.using.contains(&call));
+                match (self.streamed.get_mut(&call), part) {
+                    (Some(parts), part) => {
+                        let done = matches!(part, Part::Done(_));
+                        parts.push_back(match part {
+                            Part::Data(data) => Some(data),
+                            Part::Done(_) => None,
+                        });
+                        if let Some((&id, running)) = waiting {
+                            if done {
+                                running.using.retain(|using| *using != call);
+                            }
+                            self.ready.push(id);
+                        }
+                    }
+                    (None, Part::Done(said)) => {
+                        if let Some((&id, running)) = waiting {
+                            running.using.retain(|using| *using != call);
+                            self.answered.insert(call, said);
+                            self.ready.push(id);
+                        }
+                    }
+                    (None, Part::Data(_)) => {}
                 }
                 None
             }
             Msg::Woke(tag) if tag.starts_with(TURN) => {
                 if let Some(id) = tag[TURN.len()..].parse().ok().filter(|id| self.work.contains_key(id)) {
+                    self.woken.insert(id);
                     self.ready.push(id);
                 }
                 None
@@ -233,7 +349,11 @@ impl Tasks {
 
     /// Task `id` stopped, and the calls it's waiting on.
     fn stop(&mut self, id: u64) {
+        self.woken.remove(&id);
         if let Some(running) = self.work.remove(&id) {
+            for call in &running.using {
+                self.streamed.remove(call);
+            }
             self.out.extend(running.using.into_iter().map(Cmd::Stop));
         }
     }
@@ -268,6 +388,7 @@ pub(crate) fn run(shared: &Shared, app: &mut dyn Any) -> Vec<Cmd> {
             }
             Poll::Ready(then) => {
                 tasks.work.remove(&id);
+                tasks.woken.remove(&id);
                 drop(tasks);
                 out.extend(with(shared, || then(app)));
             }
@@ -283,7 +404,8 @@ pub mod files {
 
     /// The text at `path`, whole.
     pub async fn read(path: &str) -> Result<String, String> {
-        crate::files::text(super::uses("files.read", json!({ "path": path, "whole": true })).await)
+        let said = super::uses("files.read", json!({ "path": path, "whole": true })).await?;
+        said.as_str().map(str::to_string).ok_or("not text".into())
     }
 
     pub async fn write(path: &str, text: &str) -> Result<(), String> {

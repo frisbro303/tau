@@ -333,7 +333,7 @@ pub(super) fn plan_line(text: &str, start: usize, end: usize, marks: &[&Mark], b
                 _ => text_piece(mark.from, mark.to, &mut shown, &mut runs, &mut pieces),
             },
             Look::Hide => pieces.push(Piece { from: mark.from, to: mark.to, at: shown.len(), len: 0, kind: Kind::Hidden }),
-            Look::Style(_) | Look::Ghost { .. } => {}
+            Look::Style(_) | Look::Note { .. } | Look::Ghost { .. } | Look::Choices { .. } => {}
         }
         at = mark.to;
     }

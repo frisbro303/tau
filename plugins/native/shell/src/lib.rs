@@ -63,8 +63,9 @@ impl App for Shell {
                 json!({ "type": "object", "properties": { "line": { "type": "string" } }, "required": ["line"] }),
             ),
         ];
-        for bash in provides.iter_mut().filter(|command| command.name == "bash") {
-            bash.changes = true;
+        for command in &mut provides {
+            command.changes = command.name == "bash";
+            command.hidden = command.name == "complete";
         }
         Manifest { about: "run any command: which can do anything you can".into(), provides, ..tau_sdk::manifest("shell") }
     }

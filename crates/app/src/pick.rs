@@ -290,7 +290,7 @@ fn line(glyphs: &[Glyph], i: usize) -> (usize, usize) {
 /// the word, its line and file, about where in the line it starts, and its box.
 fn code_word(glyphs: &[Glyph], links: &[Link], at: Point<f32>) -> Option<(crate::hover::Target, (f32, f32, f32, f32))> {
     let inside = |x: f32, y: f32, w: f32, h: f32| at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h;
-    let (link, anchor) = links.iter().filter(|l| inside(l.x, l.y, l.w, l.h)).find_map(|l| Some((l, crate::hover::anchor(&l.url)?)))?;
+    let link = links.iter().filter(|l| inside(l.x, l.y, l.w, l.h)).find(|l| crate::hover::anchor(&l.url))?;
     let i = glyphs.iter().position(|g| inside(g.x, g.y, g.w, g.h))?;
     let (from, to) = word(glyphs, i);
     let word = text_of(&glyphs[from..to]);
@@ -301,10 +301,7 @@ fn code_word(glyphs: &[Glyph], links: &[Link], at: Point<f32>) -> Option<(crate:
     let start = links.iter().filter(|l| l.url == link.url).map(|l| l.x).fold(link.x, f32::min);
     let column = if first.w > 0. { ((first.x - start) / first.w).round().max(0.) as usize } else { 0 };
     let right = glyphs[to - 1].x + glyphs[to - 1].w;
-    let target = match anchor {
-        crate::hover::Anchor::Line(line, path) => crate::hover::Target { path: path.to_string(), line, column, word, lang: None, peek: None },
-        crate::hover::Anchor::Word(lang) => crate::hover::Target { path: String::new(), line: 0, column: 0, word, lang: Some(lang.to_string()), peek: None },
-    };
+    let target = crate::hover::Target::Asked(tau_protocol::Peek::Link { url: link.url.clone(), word, column });
     Some((target, (first.x, first.y, right - first.x, first.h)))
 }
 
@@ -312,7 +309,7 @@ fn code_word(glyphs: &[Glyph], links: &[Link], at: Point<f32>) -> Option<(crate:
 fn peek_link(links: &[Link], at: Point<f32>) -> Option<(crate::hover::Target, (f32, f32, f32, f32))> {
     let link = links.iter().find(|l| at.x >= l.x && at.x <= l.x + l.w && at.y >= l.y && at.y <= l.y + l.h)?;
     let source = crate::hover::peek(&link.url)?;
-    let target = crate::hover::Target { path: String::new(), line: 0, column: 0, word: String::new(), lang: None, peek: Some(source.to_string()) };
+    let target = crate::hover::Target::Shown(source.to_string());
     Some((target, (link.x, link.y, link.w, link.h)))
 }
 
@@ -321,8 +318,11 @@ pub const PRESS: &str = "tau-press:";
 /// What a `tau-press:` link does: presses what it says in the plugin whose block it's in.
 pub type Press = std::rc::Rc<dyn Fn(String, &mut gpui::Window, &mut App)>;
 
+/// What tells the plugin whose block it is what's asked of it: what a word is, say.
+pub type Ask = crate::hover::Ask;
+
 /// What's drawn over block `id`'s picture: the selection, and what makes it.
-pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla, press: Option<Press>) -> impl IntoElement {
+pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: Hsla, press: Option<Press>, ask: Option<Ask>) -> impl IntoElement {
     let boxes = links.clone();
     canvas(
         move |bounds, window, _| {
@@ -337,7 +337,7 @@ pub fn overlay(id: u64, glyphs: Arc<Vec<Glyph>>, links: Arc<Vec<Link>>, color: H
             block.selection(color, window, cx);
             block.on_link(window);
             block.select(window);
-            block.hover_code(window);
+            block.hover_code(ask, window);
             if let Some(press) = press {
                 block.press(press, window);
             }
@@ -371,7 +371,7 @@ impl Overlay {
     fn cursors(&self, window: &mut Window) {
         window.set_cursor_style(CursorStyle::IBeam, &self.text);
         for (link, hitbox) in self.links.iter().zip(self.on_links.iter()) {
-            if crate::hover::anchor(&link.url).is_none() {
+            if !crate::hover::anchor(&link.url) {
                 window.set_cursor_style(CursorStyle::PointingHand, hitbox);
             }
         }
@@ -446,8 +446,8 @@ impl Overlay {
     }
 
     /// The mouse resting on a word in code asks what it is.
-    fn hover_code(&self, window: &mut Window) {
-        if !self.links.iter().any(|link| crate::hover::anchor(&link.url).is_some() || crate::hover::peek(&link.url).is_some()) {
+    fn hover_code(&self, ask: Option<Ask>, window: &mut Window) {
+        if !self.links.iter().any(|link| crate::hover::anchor(&link.url) || crate::hover::peek(&link.url).is_some()) {
             return;
         }
         let block = self.clone();
@@ -458,7 +458,7 @@ impl Overlay {
             let at = block.local(e.position);
             let on = block.text.is_hovered(window).then(|| code_word(&block.glyphs, &block.links, at).or_else(|| peek_link(&block.links, at))).flatten();
             let on = on.map(|(target, (x, y, w, h))| (target, rect(block.bounds, x, y, w, h)));
-            crate::hover::over(block.id, on, window, cx);
+            crate::hover::over(block.id, on, ask.clone(), window, cx);
         });
         window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && crate::hover::clear(cx) {
@@ -532,7 +532,7 @@ impl Overlay {
 
 /// Where the link the mouse is on goes, if it's one that's pressed (not code's, which is hovered).
 fn link_under(links: &[Link], on_links: &[gpui::Hitbox], window: &Window) -> Option<String> {
-    links.iter().zip(on_links).find(|(link, hitbox)| crate::hover::anchor(&link.url).is_none() && hitbox.is_hovered(window)).map(|(link, _)| link.url.clone())
+    links.iter().zip(on_links).find(|(link, hitbox)| !crate::hover::anchor(&link.url) && hitbox.is_hovered(window)).map(|(link, _)| link.url.clone())
 }
 
 fn rect(bounds: Bounds<Pixels>, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -558,12 +558,13 @@ mod tests {
         let glyphs: Vec<Glyph> = "    let foo = 1;".chars().enumerate().map(|(i, c)| g(10. + i as f32 * 8., 1, &c.to_string())).collect();
         let link = Link { x: 10., y: 20., w: 200., h: 20., url: "tau-code:42:/p/a.rs".into() };
         let (target, (x, _, w, _)) = code_word(&glyphs, std::slice::from_ref(&link), point(10. + 9.5 * 8., 25.)).unwrap();
-        assert_eq!((target.line, target.path.as_str(), target.column, target.word.as_str()), (42, "/p/a.rs", 8, "foo"));
+        let link_of = |url: &str| crate::hover::Target::Asked(tau_protocol::Peek::Link { url: url.into(), word: "foo".into(), column: 8 });
+        assert_eq!(target, link_of("tau-code:42:/p/a.rs"));
         assert_eq!((x, w), (10. + 8. * 8., 24.));
         assert!(code_word(&glyphs, std::slice::from_ref(&link), point(10. + 12.5 * 8., 25.)).is_none(), "not on a word");
         assert!(code_word(&glyphs, &[Link { url: "https://x".into(), ..link.clone() }], point(10. + 9.5 * 8., 25.)).is_none());
         let (target, _) = code_word(&glyphs, &[Link { url: "tau-word:rust".into(), ..link }], point(10. + 9.5 * 8., 25.)).unwrap();
-        assert_eq!((target.word.as_str(), target.lang.as_deref()), ("foo", Some("rust")));
+        assert_eq!(target, link_of("tau-word:rust"));
     }
 
     #[test]

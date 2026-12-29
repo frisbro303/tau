@@ -3,6 +3,7 @@
 //! anything else lets it go.
 
 use tau_protocol::{Look, Mark};
+use tau_sdk::tasks::Task;
 
 /// How long typing pauses before it's asked for.
 pub const PAUSE: u64 = 350;
@@ -14,8 +15,8 @@ pub const LET_GO: &str = "escape";
 pub struct Ghost {
     /// Where it's shown, and what it says.
     pub shown: Option<(usize, String)>,
-    /// How many times it's been asked for: what's said to an older ask is let go.
-    pub asked: u64,
+    /// It's being asked for: let go, it stops.
+    pub asking: Option<Task>,
     /// There's nothing to ask: it isn't asked again.
     pub off: bool,
 }
@@ -36,7 +37,7 @@ impl Ghost {
 
     pub fn let_go(&mut self) {
         self.shown = None;
-        self.asked += 1;
+        self.asking = None;
     }
 
     pub fn mark(&self) -> Option<Mark> {

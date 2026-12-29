@@ -1,5 +1,6 @@
 [package]
-name = "tau-services"
+name = "tau-lsp"
+description = "The plugin `lsp`, built into tau: language servers, for code tau shows and edits."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,4 +9,5 @@ license.workspace = true
 [dependencies]
 serde_json.workspace = true
 tau-process.workspace = true
-
+tau-protocol.workspace = true
+tau-sdk.workspace = true

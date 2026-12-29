@@ -149,7 +149,7 @@ impl Tool {
     }
 
     /// The file the call showed or changed, and its first line shown.
-    fn file(&self) -> Option<(&str, usize)> {
+    pub fn file(&self) -> Option<(&str, usize)> {
         if matches!(self.output, Some((_, true))) {
             return None;
         }

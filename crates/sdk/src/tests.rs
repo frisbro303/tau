@@ -184,3 +184,80 @@ fn a_task_goes_on_in_turns_and_stops_when_its_handle_goes() {
     assert!(runtime.update(Msg::Woke(tag.clone()), 0).cmds.is_empty(), "stopped");
     assert_eq!(runtime.app().unwrap().counted, Some(3));
 }
+
+/// An app that keeps what `other.watch` says as it goes, and wakes a while after it's told.
+#[derive(Default)]
+struct Streams {
+    heard: Vec<serde_json::Value>,
+    watching: Option<crate::tasks::Task>,
+    slept: bool,
+}
+
+fn watch(mut stream: crate::tasks::Stream) -> crate::tasks::Task {
+    let next = async move {
+        let part = stream.next_part().await;
+        (part, stream)
+    };
+    crate::tasks::spawn(next, |app: &mut Streams, (part, stream): (Option<serde_json::Value>, crate::tasks::Stream)| {
+        if let Some(part) = part {
+            app.heard.push(part);
+            app.watching = Some(watch(stream));
+        }
+        vec![]
+    })
+}
+
+impl App for Streams {
+    fn manifest() -> Manifest {
+        crate::manifest("streams")
+    }
+
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        let watching = Some(watch(crate::tasks::stream("other.watch", serde_json::json!({}))));
+        (Streams { watching, ..Streams::default() }, vec![])
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        match msg {
+            Msg::Pressed(_) => crate::tasks::spawn(crate::tasks::sleep(500), |app: &mut Streams, ()| {
+                app.slept = true;
+                vec![]
+            })
+            .detach(),
+            Msg::Closing => self.watching = None,
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn view(&self) -> View {
+        View::default()
+    }
+}
+
+#[test]
+fn a_stream_is_heard_part_by_part_across_tasks_and_stopped_when_dropped() {
+    use tau_protocol::Part;
+    let mut runtime = Runtime::<Streams>::default();
+    let started = runtime.init(Flags::default(), 0).cmds;
+    let [Cmd::Use { call, command, .. }] = &started[..] else { panic!("{started:?}") };
+    assert_eq!(command, "other.watch");
+    for n in 0..3 {
+        assert!(runtime.update(Msg::Reply { call: *call, part: Part::Data(serde_json::json!(n)) }, 0).cmds.is_empty());
+    }
+    assert_eq!(runtime.app().unwrap().heard, vec![serde_json::json!(0), serde_json::json!(1), serde_json::json!(2)]);
+    assert_eq!(runtime.update(Msg::Closing, 0).cmds, vec![Cmd::Stop(*call)]);
+    runtime.update(Msg::Reply { call: *call, part: Part::Data(serde_json::json!(3)) }, 0);
+    assert_eq!(runtime.app().unwrap().heard.len(), 3, "no more once it's stopped");
+}
+
+#[test]
+fn a_sleep_wakes_after_its_while() {
+    let mut runtime = Runtime::<Streams>::default();
+    runtime.init(Flags::default(), 0);
+    let slept = runtime.update(Msg::Pressed("sleep".into()), 0).cmds;
+    let [Cmd::Wake { after: 500, tag }] = &slept[..] else { panic!("{slept:?}") };
+    assert!(!runtime.app().unwrap().slept);
+    runtime.update(Msg::Woke(tag.clone()), 0);
+    assert!(runtime.app().unwrap().slept);
+}

@@ -155,11 +155,19 @@ The builders (`row`, `gap`, `pad`, `grow`, `width`, `center`, `fill`, `border`, 
   `size`, `leading`). Its changes are told as they happen (`Edited { from, to, text }`, byte
   offsets of the text as it was), and its selection (`Selected`); its plugin changes part of it
   with `Edit`, all of it with `SetField`, moves the selection with `Select`, and says how it
-  looks with `Mark`: parts styled, hidden, shown as something else, or typeset by Typst. The
+  looks with `Mark`: parts styled, hidden, shown as something else, or typeset by Typst; what's
+  likely typed next (`Ghost`), grey at the cursor; a `Note`, styled, its text said while the
+  cursor's in it (what's wrong there); and `Choices`, a list under its place, one `picked`. The
   keys it lists in `keys` are told as `Key { field, key: Shortcut }` instead of doing what
-  they'd do. With `language` the app colours its syntax; `code` sets it as code.
+  they'd do (`cmd-click`, a click with ⌘ held, once the cursor's there). With `language` the
+  app colours its syntax; `code` sets it as code.
 
 ### Events
+
+As the mouse rests on a word in an editor or in a link round code in typeset text, its instance
+is asked what it is (`Msg::Peek { asked, on }`: `Field { id, at, word }`, or `Link { url, word,
+column }`); it answers with `Cmd::Peek { asked, typst }`, shown in a box under the word, or
+nothing.
 
 A `Div` is told `Pressed(press)` when it's clicked, and a span with a `press` likewise. A `Div`
 or `Canvas` says what else it's told in `on`, each a tag:
@@ -196,7 +204,7 @@ after it saved something starts a new session; the old one stays.
 ## Msg: what happens
 
 Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`, `Pointer`, `Dropped`), its agents
-(`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`),
+(`Agent(id, Heard)`), what the mouse rests on (`Peek`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`),
 commands (`Reply` to one it used; `Used` for one of its own, `Stopped` when that's given up on,
 `Left` when one that used it closes, `Kept` what it kept for one, given back), `Answered`, `FilesChanged` (an agent or a command changed
 files), `Woke`, `Clock`, `Failed`, and `Closing`. The manager's own:
@@ -211,7 +219,7 @@ commands are told (see Commands).
 
 A command is a plugin's, known as `<plugin>.<name>`, and to models as the tool
 `<plugin>_<name>`. A plugin uses one with `Cmd::Use { call, command, input }`, numbering its
-calls itself (`tau_sdk::Calls`): it's told `Msg::Reply { call, part }`, as many
+calls itself (with the SDK, `tau_sdk::tasks` does): it's told `Msg::Reply { call, part }`, as many
 `Part::Data(value)` as the command says before it's done, then `Part::Done(Ok(value))` or
 `Err(why)`. `Stop(call)` gives up on one. A plugin may use only the commands its manifest lists
 in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once.
@@ -224,8 +232,10 @@ it's ready, the last `Done`, and is told `Stopped(call)` if that's given up on a
 when the caller closes. A wasm plugin restarted (a call took too long) or failed answers each
 call it hadn't with why. Its calls are answered one after another: what takes long is best
 answered later. With the SDK, a task does so (`tau_sdk::tasks`): `answer(call, async { … })`,
-where `uses(…).await` waits for a command without holding the plugin up, and `yield_now().await`
-lets other calls through a long computation. It may use the commands it lists itself, and, while it answers a call,
+where `uses(…).await` waits for a command without holding the plugin up, `stream(…)` hears
+one's parts as they come, `sleep(ms).await` waits a while, and `yield_now().await` lets other
+calls through a long computation; `spawn(work, then)` gives the app what a task comes to, and
+dropping its handle stops it, and what it was using. It may use the commands it lists itself, and, while it answers a call,
 those its caller may, as the caller (`UseWithin { within, call, command, input }`: how an
 agent's tools are used). It may ask for a session (`Start`), of itself, say, to show what was
 asked for. For a caller, it can say what it's doing (`Doing { caller, doing }`: `Busy`, closing
@@ -236,8 +246,9 @@ tell its caller anything (`Tell { caller, msg }`).
 A command's flags, in the manifest: `asks` (an agent's call of it waits for the user, even
 where others run without asking: `Heard::Asks` says `always`), `changes` (once it's done, the
 other instances are told `FilesChanged`), `dry` (given `"dry": true`, it changes nothing, and
-says what it would: a `diff`), and `given` (its input is given `commands`, those its caller may
-use but its own plugin's, described, and `skills`, every skill there is).
+says what it would: a `diff`), `given` (its input is given `commands`, those its caller may
+use but its own plugin's, described, and `skills`, every skill there is), and `hidden` (for
+plugins only: no agent has it as a tool).
 
 Tau's own plugins are written in Rust, built in, and trusted, and run as any other does
 (`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own and
@@ -247,16 +258,21 @@ send from there (`tau_sdk::outbox`). Only a wasm plugin can be installed.
   folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
 - `shell`: `bash` (a command, or one left `background` as a job: the caller's `Busy` while its
   jobs run), `jobs` (`list`, `output`,
-  `kill`, `wait`, `watch`: the jobs as they change), `complete` (what finishes a line).
+  `kill`, `wait`, `watch`: the jobs as they change), `complete` (hidden: what finishes a line).
 - `web`: `fetch` (a page, as text).
 - `typst`: `check` (what Typst finds wrong in a source) and `complete`.
 - `agent`: `setup` (`given`: the commands its caller may use are its tools), `run` (done when
   the turn is: its tools are used within it, as the caller), `cancel`, `steer`, `withdraw`,
-  `model`, `clear`, `allow`, `refuse`, each for one of the caller's agents (`agent` in the input).
+  `model`, `clear`, `allow`, `refuse`, each for one of the caller's agents (`agent` in the input);
+  and `ask` (hidden: a model asked once, with no agent).
   What they say is told the caller (`Msg::Agent(id, Heard)`); a turn is `Working`; the main
   agent's conversation is kept.
-- `ghost`: `complete` (the rest of the line at the cursor in code, as a small model would go on;
-  the editor shows it grey, as a `Look::Ghost` mark).
+- `ghost`: `complete` (hidden: the rest of the line at the cursor in code, as a small model would
+  go on, asked with `agent.ask`; the editor shows it grey, as a `Look::Ghost` mark).
+- `lsp`: language servers, each command hidden. An editor sends its text as it's typed (`edit`,
+  `close`), and asks what's wrong in it (`problems`, answered once that's changed since `after`),
+  what could be typed (`complete`) and where something's made (`definition`); what a word is,
+  as Typst, in a file (`hover`) or in a link round code (`peek`).
 
 
 ## Installing

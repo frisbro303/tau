@@ -32,6 +32,11 @@ pub enum Cmd {
         from: usize,
         to: usize,
     },
+    /// What's said of what the mouse rests on, as `Msg::Peek` of `asked` asked: Typst, or nothing.
+    Peek {
+        asked: u64,
+        typst: Option<String>,
+    },
     /// How an editor's text looks: all of it, anew.
     Mark {
         id: String,

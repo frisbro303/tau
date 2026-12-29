@@ -43,6 +43,8 @@ pub struct App {
     waiting: Waiting,
     next: Arc<AtomicU64>,
     outbox: Option<Outbox>,
+    /// Models asked once, each from a thread of its own.
+    asking: tau_sdk::outbox::Working,
 }
 
 struct Caller {
@@ -96,6 +98,17 @@ impl tau_sdk::App for App {
                 "A call it asked about, refused: the model's told why.",
                 json!({ "type": "object", "properties": { "agent": agent, "call": { "type": "string" }, "why": { "type": "string" } }, "required": ["agent", "call"] }),
             ),
+            Listed {
+                hidden: true,
+                ..command(
+                    "ask",
+                    "A model asked once, with no agent: `model` (an Anthropic model's id) given `instructions` and `prompt`, its \
+                     reply's text; with `line`, only its first line.",
+                    json!({ "type": "object", "properties": {
+                        "model": { "type": "string" }, "instructions": { "type": "string" }, "prompt": { "type": "string" }, "line": { "type": "boolean" }
+                    }, "required": ["model", "prompt"] }),
+                )
+            },
         ];
         Manifest { about: "run agents on your models, which can use the commands its plugin uses".into(), provides, ..tau_sdk::manifest("agent") }
     }
@@ -112,6 +125,10 @@ impl tau_sdk::App for App {
             self.outbox = Some(outbox);
         }
         match msg {
+            Msg::Used { call, command, input, .. } if command == "ask" => {
+                self.asking.start(call, move |stop, _| crate::api::once(&input, stop).map(Value::String));
+                vec![]
+            }
             Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller),
             Msg::Woke(tag) if tag == HEARD => self.hand_over(),
             Msg::Woke(tag) => {
@@ -125,6 +142,7 @@ impl tau_sdk::App for App {
                 vec![]
             }
             Msg::Stopped(call) => {
+                self.asking.stop(call);
                 let run = self.callers.iter().find_map(|(&caller, theirs)| {
                     let runs = theirs.runs.lock().unwrap_or_else(|e| e.into_inner());
                     runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent))

@@ -6,7 +6,7 @@ use tau_protocol::{Manifest, Plugin};
 use tau_sdk::{App, Runtime};
 
 /// Their names: no installed plugin's commands are taken under them.
-pub const NAMES: &[&str] = &["agent", "files", "shell", "web", "typst", "ghost"];
+pub const NAMES: &[&str] = &["agent", "files", "shell", "web", "typst", "ghost", "lsp"];
 
 /// Plugin `name`, if it's built in.
 pub fn open(name: &str) -> Option<Box<dyn Plugin + Send>> {
@@ -17,6 +17,7 @@ pub fn open(name: &str) -> Option<Box<dyn Plugin + Send>> {
         "web" => Box::new(Runtime::<tau_web::Web>::default()),
         "typst" => Box::new(Runtime::<tau_typst::Typst>::default()),
         "ghost" => Box::new(Runtime::<tau_ghost::Ghost>::default()),
+        "lsp" => Box::new(Runtime::<tau_lsp::Lsp>::default()),
         _ => return None,
     })
 }
@@ -30,5 +31,6 @@ pub fn manifests() -> Vec<Manifest> {
         tau_web::Web::manifest(),
         tau_typst::Typst::manifest(),
         tau_ghost::Ghost::manifest(),
+        tau_lsp::Lsp::manifest(),
     ]
 }

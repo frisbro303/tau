@@ -1,0 +1,367 @@
+//! `lsp`, a plugin built into tau: language servers, for code tau shows and edits. rust-analyzer
+//! for Rust, clangd for C, and so on, whichever are installed. For plugins only: an editor
+//! sends its text as it's typed (`edit`), and asks what's wrong in it (`problems`), what could
+//! be typed (`complete`) and where something's made (`definition`); what a word the mouse rests
+//! on is, in a file or in code shown (`hover`, `peek`), comes as Typst.
+//!
+//! - [`servers`]: the servers, one per language and project
+//! - [`places`]: places in a text, as servers count them and as tau does
+//! - [`typst`]: what a server says, as Typst
+
+mod languages;
+pub mod places;
+mod server;
+pub mod servers;
+#[cfg(test)]
+mod tests;
+pub mod typst;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
+
+use serde_json::{Value, json};
+use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, View};
+use tau_sdk::outbox::{Outbox, Working};
+use tau_sdk::{App, command};
+
+/// The link round a line of a file's code: `tau-code:<line>:<path>`.
+pub const ANCHOR: &str = "tau-code:";
+/// The link round code with no file: `tau-word:<lang>`.
+pub const WORD: &str = "tau-word:";
+
+#[derive(Default)]
+pub struct Lsp {
+    working: Working,
+    /// The files each caller has open, as it's sent them: a hover reads one as it was sent.
+    editing: HashMap<u64, HashSet<PathBuf>>,
+    edits: Option<Sender<Edit>>,
+}
+
+struct Edit {
+    call: u64,
+    path: PathBuf,
+    text: String,
+}
+
+/// What the servers found wrong, by file, each with how many times it's changed; and the
+/// calls waiting for it to change.
+#[derive(Default)]
+struct Problems {
+    found: HashMap<PathBuf, (u64, Vec<servers::Diagnostic>)>,
+    waiting: Vec<Waiting>,
+    outbox: Option<Outbox>,
+}
+
+struct Waiting {
+    call: u64,
+    caller: u64,
+    path: PathBuf,
+}
+
+fn problems() -> &'static Mutex<Problems> {
+    static PROBLEMS: OnceLock<Mutex<Problems>> = OnceLock::new();
+    PROBLEMS.get_or_init(|| {
+        servers::on_diagnostics(heard);
+        Mutex::default()
+    })
+}
+
+/// A server said what's wrong in `path`: those waiting for it are answered.
+fn heard(path: PathBuf, found: Vec<servers::Diagnostic>) {
+    let mut problems = problems().lock().unwrap_or_else(|e| e.into_inner());
+    let changed = problems.found.get(&path).map_or(1, |(changed, _)| changed + 1);
+    problems.found.insert(path.clone(), (changed, found));
+    let (now, waiting): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut problems.waiting).into_iter().partition(|waiting| waiting.path == path);
+    problems.waiting = waiting;
+    let answers: Vec<Cmd> = now.iter().map(|waiting| tau_sdk::done(waiting.call, Ok(said(&path, &problems.found)))).collect();
+    if let Some(outbox) = problems.outbox.clone().filter(|_| !answers.is_empty()) {
+        outbox.send(answers);
+    }
+}
+
+/// What's wrong in `path`, as `problems` answers: byte offsets into the text its server has.
+fn said(path: &Path, found: &HashMap<PathBuf, (u64, Vec<servers::Diagnostic>)>) -> Value {
+    let Some((changed, found)) = found.get(path) else { return json!({ "changed": 0, "problems": [] }) };
+    let text = servers::synced(path).unwrap_or_default();
+    let problems: Vec<Value> = found
+        .iter()
+        .map(|found| {
+            let (from, to) = places::range(&text, found.from, found.to);
+            json!({ "from": from, "to": to, "error": found.error, "message": found.message })
+        })
+        .collect();
+    json!({ "changed": changed, "problems": problems })
+}
+
+fn hidden(name: &str, description: &str, input: Value) -> Command {
+    Command { hidden: true, ..command(name, description, input) }
+}
+
+impl App for Lsp {
+    fn manifest() -> Manifest {
+        let path = json!({ "type": "string" });
+        let provides = vec![
+            hidden(
+                "edit",
+                "A file as it is in an editor, to its language server: an error if it has none.",
+                json!({ "type": "object", "properties": { "path": path, "text": { "type": "string" } }, "required": ["path", "text"] }),
+            ),
+            hidden("close", "A file no longer in the caller's editor.", json!({ "type": "object", "properties": { "path": path }, "required": ["path"] })),
+            hidden(
+                "problems",
+                "What's wrong in a file, once it's changed `after` times: `changed`, and the problems (byte offsets `from` and `to`, \
+                 `error`, `message`).",
+                json!({ "type": "object", "properties": { "path": path, "after": { "type": "integer" } }, "required": ["path"] }),
+            ),
+            hidden(
+                "complete",
+                "What could be typed at byte `at` of a file whose text is `text`: `label`, `insert`, `from` (where what's put in starts, \
+                 if the server says), `detail`, `filter`.",
+                json!({ "type": "object", "properties": { "path": path, "text": { "type": "string" }, "at": { "type": "integer" } }, "required": ["path", "text", "at"] }),
+            ),
+            hidden(
+                "definition",
+                "Where what's at byte `at` of a file whose text is `text` is made: `path`, `line` (from 0) and `character` (UTF-16 \
+                 units), or null.",
+                json!({ "type": "object", "properties": { "path": path, "text": { "type": "string" }, "at": { "type": "integer" } }, "required": ["path", "text", "at"] }),
+            ),
+            hidden(
+                "hover",
+                "What `word`, near `column` (characters, from 0) on `line` (from 1) of a file, is: Typst, or null.",
+                json!({ "type": "object", "properties": {
+                    "path": path, "line": { "type": "integer" }, "column": { "type": "integer" }, "word": { "type": "string" }
+                }, "required": ["path", "line", "word"] }),
+            ),
+            hidden(
+                "peek",
+                "What `word` in a link round code is (`tau-code:<line>:<path>`, or `tau-word:<lang>` for code with no file, looked for \
+                 in the projects of the files `near`): Typst, or null.",
+                json!({ "type": "object", "properties": {
+                    "url": { "type": "string" }, "word": { "type": "string" }, "column": { "type": "integer" },
+                    "near": { "type": "array", "items": { "type": "string" } }
+                }, "required": ["url", "word"] }),
+            ),
+        ];
+        Manifest { about: "language servers: what's wrong in code, what could be typed, and what a word is".into(), provides, ..tau_sdk::manifest("lsp") }
+    }
+
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        (Lsp::default(), vec![])
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        if let Some(outbox) = tau_sdk::outbox::current() {
+            problems().lock().unwrap_or_else(|e| e.into_inner()).outbox = Some(outbox);
+        }
+        match msg {
+            Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect(),
+            Msg::Stopped(call) => {
+                self.working.stop(call);
+                problems().lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|waiting| waiting.call != call);
+                vec![]
+            }
+            Msg::Left(caller) => {
+                self.editing.remove(&caller);
+                problems().lock().unwrap_or_else(|e| e.into_inner()).waiting.retain(|waiting| waiting.caller != caller);
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn view(&self) -> View {
+        View::default()
+    }
+}
+
+fn path(input: &Value) -> Result<PathBuf, String> {
+    input["path"].as_str().filter(|path| !path.is_empty()).map(|path| languages::resolve(Path::new(path))).ok_or("missing `path`".into())
+}
+
+fn text(input: &Value) -> Result<String, String> {
+    input["text"].as_str().map(str::to_string).ok_or("missing `text`".into())
+}
+
+fn at(input: &Value) -> usize {
+    input["at"].as_u64().unwrap_or(0) as usize
+}
+
+fn typst(said: Result<Option<String>, String>) -> Result<Value, String> {
+    said.map(|said| said.map_or(Value::Null, |markdown| json!(typst::typst(&markdown))))
+}
+
+impl Lsp {
+    /// A use of `command`: what it says now, or none if it's answered later.
+    fn used(&mut self, call: u64, command: &str, input: &Value, caller: u64) -> Option<Result<Value, String>> {
+        let path = match path(input) {
+            Ok(path) => path,
+            Err(_) if command == "peek" => PathBuf::new(),
+            Err(why) => return Some(Err(why)),
+        };
+        Some(match command {
+            "edit" => {
+                let text = match text(input) {
+                    Ok(text) => text,
+                    Err(why) => return Some(Err(why)),
+                };
+                if !servers::has_server(&path) {
+                    return Some(Err("no language server for this kind of file".into()));
+                }
+                self.editing.entry(caller).or_default().insert(path.clone());
+                self.edit(Edit { call, path, text });
+                return None;
+            }
+            "close" => {
+                if let Some(editing) = self.editing.get_mut(&caller) {
+                    editing.remove(&path);
+                }
+                Ok(Value::Null)
+            }
+            "problems" => {
+                let after = input["after"].as_u64().unwrap_or(0);
+                let mut problems = problems().lock().unwrap_or_else(|e| e.into_inner());
+                if problems.found.get(&path).is_some_and(|(changed, _)| *changed > after) {
+                    return Some(Ok(said(&path, &problems.found)));
+                }
+                problems.waiting.push(Waiting { call, caller, path });
+                return None;
+            }
+            "complete" => {
+                let (text, at) = match text(input) {
+                    Ok(text) => (text, at(input)),
+                    Err(why) => return Some(Err(why)),
+                };
+                self.working.start(call, move |_, _| {
+                    let (line, _, character) = places::place(&text, at);
+                    let found = servers::complete(&path, &text, line, character)?;
+                    let found: Vec<Value> = found
+                        .into_iter()
+                        .map(|item| {
+                            let from = item.from.map(|(line, character)| places::offset(&text, line, character));
+                            json!({ "label": item.label, "insert": item.insert, "from": from, "detail": item.detail, "filter": item.filter })
+                        })
+                        .collect();
+                    Ok(json!(found))
+                });
+                return None;
+            }
+            "definition" => {
+                let (text, at) = match text(input) {
+                    Ok(text) => (text, at(input)),
+                    Err(why) => return Some(Err(why)),
+                };
+                self.working.start(call, move |_, _| {
+                    servers::edit(&path, &text)?;
+                    let (line, _, character) = places::place(&text, at);
+                    let found = servers::definition(&path, line, character)?;
+                    Ok(found.map_or(Value::Null, |(path, line, character)| json!({ "path": path, "line": line, "character": character })))
+                });
+                return None;
+            }
+            "hover" => {
+                let editing = self.editing.values().any(|editing| editing.contains(&path));
+                let (line, column) = (input["line"].as_u64().unwrap_or(1) as usize, input["column"].as_u64().unwrap_or(0) as usize);
+                let word = input["word"].as_str().unwrap_or_default().to_string();
+                self.working.start(call, move |_, _| typst(servers::hover(&path, line, column, &word, editing)));
+                return None;
+            }
+            "peek" => {
+                let url = input["url"].as_str().unwrap_or_default().to_string();
+                let word = input["word"].as_str().unwrap_or_default().to_string();
+                let column = input["column"].as_u64().unwrap_or(0) as usize;
+                let near: Vec<PathBuf> = input["near"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+                let editing: HashSet<PathBuf> = self.editing.values().flatten().cloned().collect();
+                self.working.start(call, move |_, _| typst(peek(&url, &word, column, &near, &editing)));
+                return None;
+            }
+            other => Err(format!("there's no command `lsp.{other}`")),
+        })
+    }
+
+    /// `edit` to its server, in turn: of a file's edits waiting, only its latest is sent.
+    fn edit(&mut self, edit: Edit) {
+        let Some(outbox) = tau_sdk::outbox::current() else { return };
+        let edits = self.edits.get_or_insert_with(|| {
+            let (send, heard) = channel::<Edit>();
+            std::thread::spawn(move || {
+                while let Ok(first) = heard.recv() {
+                    let mut latest: HashMap<PathBuf, Edit> = HashMap::new();
+                    let mut answers = vec![];
+                    for edit in std::iter::once(first).chain(heard.try_iter()) {
+                        if let Some(was) = latest.insert(edit.path.clone(), edit) {
+                            answers.push(tau_sdk::done(was.call, Ok(Value::Null)));
+                        }
+                    }
+                    for (path, edit) in latest {
+                        answers.push(tau_sdk::done(edit.call, servers::edit(&path, &edit.text).map(|()| Value::Null)));
+                    }
+                    outbox.send(answers);
+                }
+            });
+            send
+        });
+        let _ = edits.send(edit);
+    }
+}
+
+/// What `word` in a link round code is.
+fn peek(url: &str, word: &str, column: usize, near: &[PathBuf], editing: &HashSet<PathBuf>) -> Result<Option<String>, String> {
+    if let Some(lang) = url.strip_prefix(WORD) {
+        return servers::hover_symbol(word, Some(lang), near);
+    }
+    let Some((line, path)) = url.strip_prefix(ANCHOR).and_then(|rest| rest.split_once(':')) else { return Ok(None) };
+    let line = line.parse().map_err(|_| "no line in the link")?;
+    let path = languages::resolve(Path::new(path));
+    servers::hover(&path, line, column, word, editing.contains(&path))
+}
+
+#[cfg(test)]
+mod app {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    fn used(lsp: &mut Lsp, call: u64, command: &str, input: Value) -> Vec<Cmd> {
+        lsp.update(Msg::Used { call, command: command.into(), input, caller: 1 }, 0)
+    }
+
+    #[test]
+    fn its_commands_are_for_plugins_and_not_agents() {
+        assert!(Lsp::manifest().provides.iter().all(|command| command.hidden));
+    }
+
+    #[test]
+    fn a_file_with_no_server_is_refused() {
+        let (mut lsp, _) = Lsp::init(Flags::default());
+        let said = used(&mut lsp, 1, "edit", json!({ "path": "/d/notes.txt", "text": "hi" }));
+        assert!(matches!(&said[..], [Cmd::Reply { call: 1, part: tau_protocol::Part::Done(Err(_)) }]), "{said:?}");
+    }
+
+    #[test]
+    fn what_is_wrong_is_waited_for_and_told_once_a_server_says() {
+        let sent = Arc::new(Mutex::new(vec![]));
+        let outbox = {
+            let sent = sent.clone();
+            Outbox::new(move |cmds| sent.lock().unwrap().extend(cmds))
+        };
+        let (mut lsp, _) = Lsp::init(Flags::default());
+        let path = PathBuf::from("/tau-test/waits.rs");
+        let waiting = tau_sdk::outbox::with(&outbox, || used(&mut lsp, 2, "problems", json!({ "path": path, "after": 0 })));
+        assert!(waiting.is_empty(), "it waits");
+        let found = servers::Diagnostic { from: (0, 4), to: (0, 5), error: true, message: "no".into() };
+        heard(path.clone(), vec![found]);
+        let sent = sent.lock().unwrap().clone();
+        let [Cmd::Reply { call: 2, part: tau_protocol::Part::Done(Ok(said)) }] = &sent[..] else { panic!("{sent:?}") };
+        assert_eq!((said["changed"].clone(), said["problems"][0]["message"].clone()), (json!(1), json!("no")));
+        let at_once = used(&mut lsp, 3, "problems", json!({ "path": path, "after": 0 }));
+        assert!(matches!(&at_once[..], [Cmd::Reply { call: 3, part: tau_protocol::Part::Done(Ok(_)) }]), "already changed since: at once");
+    }
+
+    #[test]
+    fn a_link_round_code_says_where_it_is() {
+        assert_eq!(peek("https://x", "w", 0, &[], &HashSet::new()), Ok(None));
+        assert!(peek("tau-code:x:/a.rs", "w", 0, &[], &HashSet::new()).is_err());
+    }
+}

@@ -52,14 +52,14 @@ What you want every session's model told (where your papers live, say) goes in `
 crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md)
 crates/sdk       writing a plugin the Elm way: an App, and app! to build it; tasks, what waits written as async; Typst helpers (text put in as it is, a thread's turns)
 crates/config    ~/.tau's files, and the settings in it, typed
-crates/services  what tau offers of its own: language servers
 crates/process   the processes tau starts: killed when it ends, run under the login PATH
 crates/host      the tree of plugin instances and the manager at its root, the commands they use,
                  the plugin runtime, saved sessions
 crates/typeset   Typst: replies and math typeset, code coloured, packages fetched; no UI
 crates/app       the gpui app: the tree drawn in one window, fields, the editor, the transcript
 plugins/native   tau's own plugins, in Rust, built in: agent (a conversation's turns: providers, the Claude
-                 SDK's sidecar, the tunnel to a model machine), files, shell (and its jobs), web, typst, ghost
+                 SDK's sidecar, the tunnel to a model machine), files, shell (and its jobs), web, typst, ghost,
+                 lsp (language servers)
 plugins/wasm     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor, the reader and cards
 plugins/shared   what shipped plugins share: deck-log, the flashcard deck's log (cards, reader)
 plugins/extended optional plugins, built and installed yourself

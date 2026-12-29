@@ -32,11 +32,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use tau_protocol::{
-    Agent, Cmd, Entry, Flags, Heard, JobShown, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Part, Presence, Scroll, Setup, Shown, TAU_PROMPT, To,
+    Agent, Cmd, Entry, Flags, Heard, JobShown, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To,
     View, When,
 };
 
-use tau_sdk::{App, Calls};
+use tau_sdk::App;
+use tau_sdk::tasks::{self, Stream, Task, uses};
 
 use items::{Item, Tool};
 
@@ -82,23 +83,6 @@ enum Command {
     Refuse { call: String, why: String },
 }
 
-/// What a command it uses is for.
-enum Call {
-    /// The user's prompt, read to edit; and written first, if it's not there.
-    Prompt,
-    PromptWritten,
-    /// A command the user ran themselves, as its tool item.
-    Shell(String),
-    /// What finishes the shell line `line`.
-    Complete(String),
-    /// Its jobs, as they change.
-    Watch,
-    JobOutput(u64),
-    /// Its jobs, listed for the user.
-    Listed,
-    Kill,
-}
-
 /// The commands its agent may use as tools.
 const TOOLS: [&str; 11] =
     ["files.read", "files.write", "files.edit", "shell.bash", "shell.jobs", "web.fetch", "cards.add", "editor.open", "reader.open", "describe", "skill"];
@@ -142,8 +126,15 @@ pub struct Chat {
     job_output: Option<(u64, String)>,
     #[serde(skip)]
     typed: String,
+    /// Its jobs, watched as they change.
     #[serde(skip)]
-    calls: Calls<Call>,
+    watching: Option<Task>,
+    /// The commands the user runs themselves, by their items' ids.
+    #[serde(skip)]
+    shells: std::collections::HashMap<String, Task>,
+    /// What finishes the shell line, asked for.
+    #[serde(skip)]
+    finishing: Option<Task>,
     /// Its jobs, as last told.
     #[serde(skip)]
     jobs_seen: Vec<JobShown>,
@@ -197,7 +188,7 @@ struct Completions {
 impl App for Chat {
     fn manifest() -> Manifest {
         let new = Entry { id: "new".into(), name: "New chat".into(), about: "a new session".into(), ..Entry::default() };
-        let uses = ["agent.*", "files.*", "shell.*", "web.fetch", "cards.add", "editor.open", "reader.open"].map(String::from).to_vec();
+        let uses = ["agent.*", "files.*", "shell.*", "web.fetch", "cards.add", "editor.open", "reader.open", "lsp.peek"].map(String::from).to_vec();
         Manifest { entries: vec![new], uses, ..tau_sdk::manifest("chat") }
     }
 
@@ -208,8 +199,8 @@ impl App for Chat {
             chat.mode = Mode::Manual;
         }
         chat.props(&flags.props);
-        let watch = chat.calls.using("shell.jobs", serde_json::json!({ "action": "watch" }), Call::Watch);
-        (chat, vec![watch])
+        chat.watching = Some(watch(tasks::stream("shell.jobs", serde_json::json!({ "action": "watch" }))));
+        (chat, vec![])
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
@@ -246,6 +237,42 @@ impl App for Chat {
     }
 }
 
+/// What a task comes to, done with the chat.
+fn then<T: Send + 'static>(done: impl FnOnce(&mut Chat, T, &mut Vec<Cmd>) + Send + 'static) -> impl FnOnce(&mut Chat, T) -> Vec<Cmd> + Send + 'static {
+    move |chat: &mut Chat, said: T| {
+        let mut out = vec![];
+        done(chat, said, &mut out);
+        out
+    }
+}
+
+/// Its jobs, watched: each time they change, told the chat.
+fn watch(mut jobs: Stream) -> Task {
+    let next = async move {
+        let changed = jobs.next_part().await;
+        (changed, jobs)
+    };
+    tasks::spawn(
+        next,
+        then(|chat: &mut Chat, (changed, jobs): (Option<Value>, Stream), out: &mut Vec<Cmd>| {
+            if let Some(changed) = changed {
+                chat.jobs_changed(changed, out);
+                chat.watching = Some(watch(jobs));
+            }
+        }),
+    )
+}
+
+/// What a command said, as text.
+fn text(said: &Result<Value, String>) -> String {
+    match said {
+        Ok(Value::String(text)) => text.clone(),
+        Ok(Value::Null) => String::new(),
+        Ok(said) => said["text"].as_str().map_or_else(|| said.to_string(), str::to_string),
+        Err(why) => why.clone(),
+    }
+}
+
 impl Chat {
     fn handle(&mut self, msg: Msg, out: &mut Vec<Cmd>) {
         match msg {
@@ -258,10 +285,9 @@ impl Chat {
             }
             Msg::Key { key, .. } => self.key(key, out),
             Msg::Woke(tag) if tag == JOBS => self.jobs_ticked(out),
-            Msg::Pressed(what) if what.starts_with("job") => self.job_pressed(&what, out),
+            Msg::Pressed(what) if what.starts_with("job") => self.job_pressed(&what),
             Msg::Pressed(what) => self.pressed(&what, out),
-            Msg::Reply { call, part: Part::Data(data) } => self.data(call, data, out),
-            Msg::Reply { call, part: Part::Done(said) } => self.done(call, said, out),
+            Msg::Peek { asked, on: Peek::Link { url, word, column } } => self.peek(asked, url, word, column),
             Msg::Answered { tag, choice } => self.answered(tag, choice, out),
             Msg::Agent(MAIN, heard) => self.heard(heard, out),
             Msg::Owner(Message::Text(said)) => self.say(said, out),
@@ -298,13 +324,9 @@ impl Chat {
         out.push(agent_cmd(command));
     }
 
-    fn using(&mut self, command: &str, input: Value, what: Call, out: &mut Vec<Cmd>) {
-        out.push(self.calls.using(command, input, what));
-    }
-
-    /// What a command it's using says as it goes.
-    fn data(&mut self, call: u64, data: Value, out: &mut Vec<Cmd>) {
-        if let Some(Call::Watch) = self.calls.of(call) {
+    /// Its jobs, as they are now.
+    fn jobs_changed(&mut self, data: Value, out: &mut Vec<Cmd>) {
+        {
             let jobs: Vec<JobShown> = serde_json::from_value(data).unwrap_or_default();
             self.jobs = jobs.iter().filter(|job| job.ended.is_none()).count();
             let ended: Vec<JobShown> =
@@ -319,39 +341,27 @@ impl Chat {
         }
     }
 
-    /// What a command it used said last.
-    fn done(&mut self, call: u64, said: Result<Value, String>, out: &mut Vec<Cmd>) {
-        let Some(what) = self.calls.done(call) else { return };
-        let text = |said: &Result<Value, String>| match said {
-            Ok(Value::String(text)) => text.clone(),
-            Ok(Value::Null) => String::new(),
-            Ok(said) => said["text"].as_str().map_or_else(|| said.to_string(), str::to_string),
-            Err(why) => why.clone(),
-        };
-        match what {
-            Call::Prompt => self.edit_prompt(said.ok().and_then(|text| text.as_str().map(str::to_string)), out),
-            Call::PromptWritten => match said {
-                Ok(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
-                Err(why) => self.say(format!("Couldn't write {PROMPT_FILE}: {why}"), out),
-            },
-            Call::Shell(id) => self.tool_result(id, text(&said), said.is_err()),
-            Call::Complete(line) => {
-                let said = said.unwrap_or_default();
-                let options = said["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
-                self.completed(line, said["from"].as_u64().unwrap_or(0) as usize, options, out);
+    /// What the word `word` in its link `url` is, `column` characters into its line: asked of
+    /// the language servers, looked for near the files it's shown, the latest first.
+    fn peek(&mut self, asked: u64, url: String, word: String, column: usize) {
+        let mut near: Vec<&str> = vec![];
+        for item in self.items.iter().rev() {
+            if let Item::Tool(tool) = item
+                && let Some((path, _)) = tool.file()
+                && !near.contains(&path)
+            {
+                near.push(path);
             }
-            Call::Watch => {}
-            Call::JobOutput(id) => {
-                let said = text(&said);
-                if let Some((shown, shows)) = &mut self.job_output
-                    && *shown == id
-                {
-                    *shows = said.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string());
-                }
-            }
-            Call::Listed => self.say(text(&said), out),
-            Call::Kill => {}
         }
+        let input = serde_json::json!({ "url": url, "word": word, "column": column, "near": near });
+        let said =
+            move |_: &mut Chat, said: Result<Value, String>| vec![Cmd::Peek { asked, typst: said.ok().and_then(|said| said.as_str().map(str::to_string)) }];
+        tasks::spawn(uses("lsp.peek", input), said).detach();
+    }
+
+    /// What `command` says, used with `input`, given `done` with the chat.
+    fn using(&mut self, command: &str, input: Value, done: impl FnOnce(&mut Chat, Result<Value, String>, &mut Vec<Cmd>) + Send + 'static) -> Task {
+        tasks::spawn(uses(command, input), then(done))
     }
 
     /// The user's answer to a call it asked about in tau's strip.
@@ -434,7 +444,14 @@ impl Chat {
     fn edit_prompt(&mut self, had: Option<String>, out: &mut Vec<Cmd>) {
         match had.filter(|text| !text.trim().is_empty()) {
             Some(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
-            None => self.using("files.write", serde_json::json!({ "path": PROMPT_FILE, "content": TAU_PROMPT }), Call::PromptWritten, out),
+            None => {
+                let input = serde_json::json!({ "path": PROMPT_FILE, "content": TAU_PROMPT });
+                let written = |chat: &mut Chat, said: Result<Value, String>, out: &mut Vec<Cmd>| match said {
+                    Ok(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
+                    Err(why) => chat.say(format!("Couldn't write {PROMPT_FILE}: {why}"), out),
+                };
+                self.using("files.write", input, written).detach();
+            }
         }
     }
 
@@ -453,12 +470,12 @@ impl Chat {
             return;
         }
         if let Some((id, _)) = self.job_output {
-            self.using("shell.jobs", serde_json::json!({ "action": "output", "id": id }), Call::JobOutput(id), out);
+            self.job_output(id);
         }
         out.push(Cmd::Wake { after: JOBS_EVERY, tag: JOBS.into() });
     }
 
-    fn job_pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
+    fn job_pressed(&mut self, what: &str) {
         let (what, id) = what.split_once(':').unwrap_or((what, ""));
         let id = id.parse::<u64>().ok();
         match (what, id) {
@@ -468,19 +485,36 @@ impl Chat {
             ("jobs-kill-all", _) => {
                 let running: Vec<u64> = self.jobs_seen.iter().filter(|job| job.ended.is_none()).map(|job| job.id).collect();
                 for id in running {
-                    self.using("shell.jobs", serde_json::json!({ "action": "kill", "id": id }), Call::Kill, out);
+                    self.kill(id);
                 }
             }
-            ("job-kill", Some(id)) => self.using("shell.jobs", serde_json::json!({ "action": "kill", "id": id }), Call::Kill, out),
+            ("job-kill", Some(id)) => self.kill(id),
             ("job-output", Some(id)) => match self.job_output.as_ref().is_some_and(|(shown, _)| *shown == id) {
                 true => self.job_output = None,
                 false => {
                     self.job_output = Some((id, String::new()));
-                    self.using("shell.jobs", serde_json::json!({ "action": "output", "id": id }), Call::JobOutput(id), out);
+                    self.job_output(id);
                 }
             },
             _ => {}
         }
+    }
+
+    fn kill(&mut self, id: u64) {
+        self.using("shell.jobs", serde_json::json!({ "action": "kill", "id": id }), |_, _, _| {}).detach();
+    }
+
+    /// The end of job `id`'s output, for the panel, if it still shows it.
+    fn job_output(&mut self, id: u64) {
+        let said = move |chat: &mut Chat, said: Result<Value, String>, _: &mut Vec<Cmd>| {
+            let said = text(&said);
+            if let Some((shown, shows)) = &mut chat.job_output
+                && *shown == id
+            {
+                *shows = said.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string());
+            }
+        };
+        self.using("shell.jobs", serde_json::json!({ "action": "output", "id": id }), said).detach();
     }
 
     fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {
@@ -559,7 +593,7 @@ impl Chat {
     fn key(&mut self, key: Key, out: &mut Vec<Cmd>) {
         let scroll = match key {
             Key::Escape if !self.working && self.shelling() => {
-                out.extend(self.calls.stop(|call| matches!(call, Call::Shell(_))));
+                self.shells.clear();
                 let now = self.now;
                 for item in &mut self.items {
                     if let Item::Tool(tool) = item
@@ -578,7 +612,13 @@ impl Chat {
             Key::Tab => {
                 if let Some(line) = self.typed.trim_start().strip_prefix('!') {
                     let line = line.to_string();
-                    self.using("shell.complete", serde_json::json!({ "line": line }), Call::Complete(line), out);
+                    let input = serde_json::json!({ "line": line });
+                    let finished = move |chat: &mut Chat, said: Result<Value, String>, out: &mut Vec<Cmd>| {
+                        let said = said.unwrap_or_default();
+                        let options = said["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
+                        chat.completed(line, said["from"].as_u64().unwrap_or(0) as usize, options, out);
+                    };
+                    self.finishing = Some(self.using("shell.complete", input, finished));
                 }
                 return;
             }
@@ -596,7 +636,7 @@ impl Chat {
         match text.trim().strip_prefix('!').map(str::trim) {
             Some("") => {}
             Some(command) => {
-                self.shell(command.to_string(), out);
+                self.shell(command.to_string());
                 out.push(Cmd::Scroll(Scroll::End));
             }
             None if !self.asking.is_empty() && when != When::Later => {
@@ -612,7 +652,7 @@ impl Chat {
     }
 
     /// A command the user runs themselves, shown as a call of its own.
-    fn shell(&mut self, command: String, out: &mut Vec<Cmd>) {
+    fn shell(&mut self, command: String) {
         let id = format!("{SHELL}{}", self.calls_made());
         self.push(Item::Tool(Tool {
             id: id.clone(),
@@ -624,7 +664,15 @@ impl Chat {
             started: self.now,
             took: None,
         }));
-        self.using("shell.bash", serde_json::json!({ "command": command }), Call::Shell(id), out);
+        let ran = {
+            let id = id.clone();
+            move |chat: &mut Chat, said: Result<Value, String>, _: &mut Vec<Cmd>| {
+                chat.shells.remove(&id);
+                chat.tool_result(id, text(&said), said.is_err());
+            }
+        };
+        let task = self.using("shell.bash", serde_json::json!({ "command": command }), ran);
+        self.shells.insert(id, task);
     }
 
     fn calls_made(&self) -> usize {
@@ -845,10 +893,17 @@ impl Chat {
                 }
                 None => self.say("There's no reply to copy yet.".into(), out),
             },
-            "jobs" if arg == "every" => self.using("shell.jobs", serde_json::json!({ "action": "list" }), Call::Listed, out),
+            "jobs" if arg == "every" => {
+                self.using("shell.jobs", serde_json::json!({ "action": "list" }), |chat, said, out| chat.say(text(&said), out)).detach()
+            }
             "jobs" => self.toggle_jobs(out),
             "plugins" => out.push(Cmd::Send { to: To::Owner, body: Message::Do("plugins".into()) }),
-            "prompt" => self.using("files.read", serde_json::json!({ "path": PROMPT_FILE, "whole": true }), Call::Prompt, out),
+            "prompt" => {
+                let read = |chat: &mut Chat, said: Result<Value, String>, out: &mut Vec<Cmd>| {
+                    chat.edit_prompt(said.ok().and_then(|text| text.as_str().map(str::to_string)), out)
+                };
+                self.using("files.read", serde_json::json!({ "path": PROMPT_FILE, "whole": true }), read).detach();
+            }
             "model" => self.agent(Command::SetModel(arg), out),
             "mode" => {
                 let mode = match arg.as_str() {

@@ -88,14 +88,17 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
             // didn't compile, its source and why.
             let (name, id) = place.typeset();
             let blocks = crate::typeset::reply(&name, source, place.growing, width, window.scale_factor(), crate::zoom::get(), theme);
-            let press = presser(place.at, cx);
-            let pieces = blocks.into_iter().enumerate().map(|(i, shown)| render_shown(id + i as u64, shown, theme.foreground, theme, Some(press.clone())));
+            let (press, ask) = (presser(place.at, cx), asker(place.at, cx));
+            let pieces = blocks
+                .into_iter()
+                .enumerate()
+                .map(|(i, shown)| render_shown(id + i as u64, shown, theme.foreground, theme, Some(press.clone()), Some(ask.clone())));
             gpui::div().flex().flex_col().gap(px(5.)).children(pieces).into_any_element()
         }
         Node::Typst { source, whole: true } => {
             let (name, id) = place.typeset();
             let shown = crate::typeset::whole(&name, source, width, window, theme);
-            gpui::div().child(render_shown(id, shown, theme.foreground, theme, Some(presser(place.at, cx)))).into_any_element()
+            gpui::div().child(render_shown(id, shown, theme.foreground, theme, Some(presser(place.at, cx)), Some(asker(place.at, cx)))).into_any_element()
         }
         Node::Pdf { path, page } => {
             let (name, _) = place.typeset();
@@ -475,6 +478,14 @@ fn presser<V: Host>(at: u64, cx: &mut Context<V>) -> crate::pick::Press {
     })
 }
 
+/// What instance `at` is asked, of what's under the mouse in its typeset blocks.
+fn asker<V: Host>(at: u64, cx: &mut Context<V>) -> crate::pick::Ask {
+    let host = cx.entity().downgrade();
+    std::rc::Rc::new(move |msg, window, cx| {
+        host.update(cx, |host, cx| host.tell_at(at, msg, window, cx)).ok();
+    })
+}
+
 /// A typeset block, selectable as block `id`; until it's typeset, its text in `color`.
 /// A PDF's page drawn at the size of the steps of √2 just above `width`, so zooming within
 /// one isn't drawn again, and scaled to fill its box: what was drawn last shows until the new
@@ -515,7 +526,14 @@ fn pdf_width(width: f32, scale: f32) -> f32 {
     2f32.powf((need.log2() * 2.).ceil() / 2.).min(4800.) / scale
 }
 
-pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &Theme, press: Option<crate::pick::Press>) -> AnyElement {
+pub fn render_shown(
+    id: u64,
+    shown: crate::typeset::Shown,
+    color: Hsla,
+    theme: &Theme,
+    press: Option<crate::pick::Press>,
+    ask: Option<crate::pick::Ask>,
+) -> AnyElement {
     match shown {
         crate::typeset::Shown::Page(page) => div()
             .relative()
@@ -528,7 +546,7 @@ pub fn render_shown(id: u64, shown: crate::typeset::Shown, color: Hsla, theme: &
                     .flex_col()
                     .children(page.images.iter().filter_map(|(image, height)| Some(img(crate::typeset::image(image)?).w_full().h(gpui::px(*height))))),
             )
-            .child(crate::pick::overlay(id, page.glyphs, page.links, theme.link.opacity(0.35), press))
+            .child(crate::pick::overlay(id, page.glyphs, page.links, theme.link.opacity(0.35), press, ask))
             .into_any_element(),
         crate::typeset::Shown::Plain(text) => div().whitespace_normal().text_color(color).child(text).into_any_element(),
         crate::typeset::Shown::Waiting(text) => div().whitespace_normal().opacity(0.).child(text).into_any_element(),

@@ -377,7 +377,7 @@ pub struct Editor {
     /// A line's height, in hundredths of its size.
     pub leading: Option<u16>,
     /// Keys its owner takes, as `cmd-k`: told as `Key { field, key: Shortcut }`, in place of
-    /// what they'd do.
+    /// what they'd do. `cmd-click` is a click with ⌘ held: the cursor's put there first.
     #[serde(default)]
     pub keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,6 +417,17 @@ pub enum Look {
     Ghost {
         text: String,
     },
+    /// Styled so, and `text` said of it while the cursor's in it: what's wrong there, say.
+    Note {
+        text: String,
+        style: MarkStyle,
+    },
+    /// What could be put in at its place, a list under it, `picked` marked: its plugin takes the
+    /// keys that move through it and take one (as its editor's `keys`).
+    Choices {
+        choices: Vec<Choice>,
+        picked: usize,
+    },
     /// Typeset by Typst in place of what's there, on its line, in the editor's size and color:
     /// `source` is Typst (`$x^2$`, say). As it is till it's typeset, or if it can't be.
     Typeset {
@@ -424,6 +435,14 @@ pub enum Look {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root: Option<String>,
     },
+}
+
+/// One of [`Look::Choices`]: what it's called, and a word on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// `from..to` of an editor's text (byte offsets), as `look` says.

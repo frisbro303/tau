@@ -54,7 +54,6 @@ pub struct Pixels {
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub picture: fn(Pixels) -> Picture,
-    pub seen: fn(&[Link]),
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -64,7 +63,7 @@ pub fn init(hooks: Hooks) {
 }
 
 fn hooks() -> Hooks {
-    *HOOKS.get_or_init(|| Hooks { picture: |pixels| Arc::new(pixels), seen: |_| {} })
+    *HOOKS.get_or_init(|| Hooks { picture: |pixels| Arc::new(pixels) })
 }
 
 pub const WORD: &str = "tau-word:";

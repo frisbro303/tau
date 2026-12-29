@@ -1,5 +1,6 @@
-//! What's likely typed next, as its plugin marks it (`Look::Ghost`): shown grey at its place
-//! while the cursor's there. Asking for it, and taking it, are the plugin's.
+//! Marks as they're drawn. What's likely typed next, as its plugin marks it (`Look::Ghost`):
+//! shown grey at its place while the cursor's there. Asking for it, and taking it, are the
+//! plugin's. A note's drawn as its style; choices, as a list of their own.
 
 use tau_protocol::{Color, Look, Mark, MarkStyle};
 
@@ -13,6 +14,8 @@ impl Editor {
                 look: Look::Show { text: text.clone(), style: MarkStyle { color: Some(Color::Dim), ..MarkStyle::default() } },
                 ..mark.clone()
             }),
+            Look::Note { style, .. } => Some(Mark { look: Look::Style(style.clone()), ..mark.clone() }),
+            Look::Choices { .. } => None,
             _ => Some(mark.clone()),
         }
     }

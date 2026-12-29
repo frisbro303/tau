@@ -17,6 +17,7 @@ tau-config.workspace = true
 tau-files.workspace = true
 tau-shell.workspace = true
 tau-ghost.workspace = true
+tau-lsp.workspace = true
 tau-typst.workspace = true
 tau-web.workspace = true
 tau-protocol.workspace = true

@@ -8,7 +8,7 @@
 //! else). Each line is laid out as it's shown (unchanged
 //! ones come from the text system's cache); only those in view are painted.
 
-mod complete;
+mod choices;
 mod editing;
 mod element;
 mod ghost;
@@ -31,7 +31,7 @@ use crate::theme::theme;
 use element::EditorElement;
 use layout::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EditorEvent {
     /// `from..to` of the text as it was is now `text`.
     Edited {
@@ -42,13 +42,12 @@ pub enum EditorEvent {
     Selected(Range<usize>),
     /// One of the keys its owner takes.
     Key(String),
-    /// ⌘-click went to where something's defined, in another file: line from 0, UTF-16 units along.
-    Open {
-        path: String,
-        line: usize,
-        character: usize,
-    },
+    /// What's asked of its owner: what a word is, say.
+    Asked(tau_protocol::Msg),
 }
+
+/// A click with ⌘ held, as a key its owner takes.
+const CLICK: &str = "cmd-click";
 
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,26 +193,11 @@ pub struct Editor {
     marks: Vec<Mark>,
     highlighter: crate::syntax::Highlighter,
     told: Range<usize>,
-    served: Option<std::path::PathBuf>,
-    sent: u64,
-    sending: Option<gpui::Task<()>>,
-    problems: Vec<crate::ui::code::Problem>,
-    completing: Option<complete::Completing>,
-    completion_asked: u64,
-    asking_completion: Option<gpui::Task<()>>,
     /// What's likely typed next, at a place, shown grey there.
     _intercepting: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
-
-impl Drop for Editor {
-    fn drop(&mut self) {
-        if let Some(path) = &self.served {
-            tau_services::lsp::release(path);
-        }
-    }
-}
 
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -235,29 +219,6 @@ impl Editor {
                     return;
                 }
                 let os = cx.platform_info().os;
-                let is = |keys: &str| {
-                    Keystroke::parse_with_os(keys, os).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key))
-                };
-                if editor.completing.is_some() {
-                    let done = if is("up") || is("ctrl-p") {
-                        editor.completing.as_mut().map(|c| c.step(-1)).is_some()
-                    } else if is("down") || is("ctrl-n") {
-                        editor.completing.as_mut().map(|c| c.step(1)).is_some()
-                    } else if is("tab") || is("enter") {
-                        editor.accept_completion(cx);
-                        true
-                    } else if is("escape") {
-                        editor.close_completion();
-                        true
-                    } else {
-                        false
-                    };
-                    if done {
-                        cx.notify();
-                        cx.stop_propagation();
-                        return;
-                    }
-                }
                 let owners = editor.look.keys.iter().find(|keys| {
                     Keystroke::parse_with_os(keys, os).is_ok_and(|key| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key))
                 });
@@ -293,13 +254,6 @@ impl Editor {
             marks: vec![],
             highlighter: crate::syntax::Highlighter::default(),
             told: 0..0,
-            served: None,
-            sent: 0,
-            sending: None,
-            problems: vec![],
-            completing: None,
-            completion_asked: 0,
-            asking_completion: None,
             _intercepting: intercepting,
         };
         editor.set_look(look, cx);
@@ -312,7 +266,6 @@ impl Editor {
 
     pub fn set_look(&mut self, look: tau_protocol::Editor, cx: &mut Context<Self>) {
         if self.look != look {
-            self.served = crate::ui::code::served(look.language.as_deref(), look.code);
             self.look = look;
             cx.notify();
         }
@@ -375,9 +328,6 @@ impl Editor {
     }
 
     fn act(&mut self, act: Act, cx: &mut Context<Self>) {
-        if act != Act::Backspace {
-            self.close_completion();
-        }
         let at = self.cursor();
         match act {
             Act::Backspace => match editing::backspace(&self.text, &self.selected).filter(|_| self.look.code) {
@@ -447,9 +397,6 @@ impl Editor {
             }
             Act::Undo => self.travel(true, cx),
             Act::Redo => self.travel(false, cx),
-        }
-        if act == Act::Backspace && self.look.code {
-            self.complete_after(cx);
         }
     }
 
@@ -662,13 +609,13 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_completion();
         window.focus(&self.focus, cx);
         let Some(origin) = self.laid.as_ref().map(|laid| laid.origin) else { return };
         let at = self.index_at(event.position - origin);
         self.goal = None;
-        if event.modifiers.platform && self.served.is_some() {
-            return self.definition(at, cx);
+        if event.modifiers.platform && self.look.keys.iter().any(|keys| keys == CLICK) {
+            self.select(at, at, cx);
+            return cx.emit(EditorEvent::Key(CLICK.into()));
         }
         if event.modifiers.shift {
             self.dragging = Some((Grain::Char, at..at));
@@ -714,11 +661,11 @@ impl Editor {
         u64::MAX / 4 + cx.entity_id().as_u64()
     }
 
-    /// What the word under the mouse is, as its server says.
+    /// What the word under the mouse is, as its owner says.
     fn hover(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.hover_id(cx);
         let found = (|| {
-            let path = self.served.as_ref()?;
+            self.look.code.then_some(())?;
             let laid = self.laid.as_ref()?;
             let at = laid.index_at(position - laid.origin);
             let word = crate::ui::word_at(&self.text, at);
@@ -729,72 +676,24 @@ impl Editor {
             let right = if end.y == start.y { end.x } else { start.x + height };
             let hovered = Bounds::from_corners(laid.origin + start, laid.origin + point(right, start.y + height));
             hovered.contains(&position).then_some(())?;
-            let (line, column, _) = crate::ui::code::place(&self.text, word.start);
-            let target = crate::hover::Target {
-                path: path.to_string_lossy().into_owned(),
-                line: line + 1,
-                column,
-                word: self.text[word].to_string(),
-                lang: None,
-                peek: None,
-            };
-            Some((target, hovered))
+            let on = tau_protocol::Peek::Field { id: self.look.id.clone(), at: word.start, word: self.text[word].to_string() };
+            Some((crate::hover::Target::Asked(on), hovered))
         })();
-        crate::hover::over(id, found, window, cx);
-    }
-
-    /// Where what's at `at` is defined: gone to here, or told, to open, if it's in another file.
-    fn definition(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(path) = self.served.clone() else { return };
-        let (line, _, character) = crate::ui::code::place(&self.text, at);
-        let (send, answer) = futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(tau_services::lsp::definition(&path, line, character));
+        let this = cx.entity().downgrade();
+        let ask: crate::hover::Ask = std::rc::Rc::new(move |msg, _, cx| {
+            this.update(cx, |_, cx| cx.emit(EditorEvent::Asked(msg))).ok();
         });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some((file, line, character)))) = answer.await else { return };
-            this.update(cx, |editor, cx| {
-                if editor.served.as_ref() == Some(&file) {
-                    let at = crate::ui::code::offset(&editor.text, line, character);
-                    editor.select(at, at, cx);
-                } else {
-                    cx.emit(EditorEvent::Open { path: file.to_string_lossy().into_owned(), line, character });
-                }
-            })
-            .ok();
-        })
-        .detach();
+        crate::hover::over(id, found, Some(ask), window, cx);
     }
 
-    /// Its text to its server, once typing pauses; what the server found, as it is now.
-    fn keep_server(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.served.clone() else {
-            self.problems.clear();
-            return;
-        };
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (&path, &self.text).hash(&mut hasher);
-            hasher.finish()
-        };
-        if hash != self.sent {
-            let first = self.sent == 0;
-            self.sent = hash;
-            let wait = if first { std::time::Duration::ZERO } else { std::time::Duration::from_millis(250) };
-            let path = path.clone();
-            self.sending = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                this.update(cx, |editor, _| crate::ui::code::send(&path, editor.text.clone())).ok();
-            }));
-        }
-        self.problems = crate::ui::code::problems(&path, &self.text);
-    }
-
-    /// What's wrong where the cursor is, if the server says something is.
-    fn problem_here(&self) -> Option<&crate::ui::code::Problem> {
+    /// What its owner says of where the cursor is (what's wrong there, say), and how it's marked.
+    fn note_here(&self) -> Option<(&str, &tau_protocol::MarkStyle)> {
         let at = self.cursor();
-        self.problems.iter().filter(|problem| problem.range.start <= at && at <= problem.range.end).min_by_key(|problem| (!problem.error, problem.range.len()))
+        let notes = self.marks.iter().filter_map(|mark| match &mark.look {
+            tau_protocol::Look::Note { text, style } if mark.from <= at && at <= mark.to => Some((mark.to - mark.from, text.as_str(), style)),
+            _ => None,
+        });
+        notes.min_by_key(|(len, _, style)| (style.underline != Some(Color::Danger), *len)).map(|(_, text, style)| (text, style))
     }
 }
 
@@ -814,12 +713,8 @@ fn difference<'a>(was: &str, now: &'a str) -> (usize, usize, &'a str) {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.keep_server(cx);
-        if self.completing.as_ref().is_some_and(|c| c.start > self.cursor() || complete::word_start(&self.text, self.cursor()) != c.start) {
-            self.close_completion();
-        }
         let id = self.hover_id(cx);
-        let said = self.problem_here().map(|problem| (problem.error, problem.message.clone()));
+        let said = self.note_here().map(|(text, style)| (style.underline.unwrap_or(Color::Border), text.to_string()));
         let theme = theme(cx);
         let plain = if self.look.code { theme.mono_font.clone() } else { theme.ui_font.clone() };
         let font = self.look.font.clone().map_or(plain, SharedString::from);
@@ -838,13 +733,13 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_hover(move |hovered, window, cx| {
                 if !hovered {
-                    crate::hover::over(id, None, window, cx);
+                    crate::hover::over(id, None, None, window, cx);
                 }
             })
             .child(div().id("editor").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(EditorElement { editor: cx.entity() }))
             .child(crate::ui::scrollbar::scrollbar(&self.scroll, theme.muted_foreground))
-            .children(self.completion_list(cx))
-            .children(said.map(|(error, message)| {
+            .children(self.choices(cx))
+            .children(said.map(|(color, message)| {
                 let shown: String = message.lines().take(6).collect::<Vec<_>>().join("\n");
                 div()
                     .absolute()
@@ -855,7 +750,7 @@ impl Render for Editor {
                     .py(px(6.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(if error { theme.danger } else { crate::nodes::color(Color::Warning, theme) })
+                    .border_color(crate::nodes::color(color, theme))
                     .bg(theme.surface)
                     .shadow_md()
                     .font_family(theme.ui_font.clone())

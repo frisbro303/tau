@@ -9,11 +9,12 @@ mod train;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tau_protocol::{
-    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Part, Position, Setup, Sides, Skill, View,
-    div, size, text,
+    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div,
+    size, text,
 };
+use tau_sdk::App;
+use tau_sdk::tasks::{self, Task};
 use tau_sdk::typst::escaped;
-use tau_sdk::{App, Calls, files};
 
 use deck::{Card, Deck, Op, Source};
 use fsrs::{Rating, Weights};
@@ -83,18 +84,12 @@ pub struct Cards {
     failed: Option<String>,
     learnt: Option<Learnt>,
     /// Its weights learnt from the reviews, and how far that's come: dropped, it stops.
-    training: Option<(tau_sdk::tasks::Task, Arc<AtomicU32>)>,
+    training: Option<(tasks::Task, Arc<AtomicU32>)>,
     asking: Option<ask::Asking>,
     agents: AgentId,
     ask_failed: Option<String>,
-    calls: Calls<Use>,
-}
-
-/// What a command it uses is for.
-#[derive(Clone, Debug)]
-enum Use {
-    Deck,
-    Saved,
+    /// The deck, being read.
+    reading: Option<Task>,
 }
 
 impl App for Cards {
@@ -146,15 +141,12 @@ impl App for Cards {
         if flags.resident {
             return (cards, vec![]);
         }
-        let mut out = vec![Cmd::Clock, files::read(DECK), Cmd::FocusField(KEYS.into())];
-        cards.number(&mut out);
-        (cards, out)
+        cards.read_deck();
+        (cards, vec![Cmd::Clock, Cmd::FocusField(KEYS.into())])
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
-        let mut out = self.handle(msg, now);
-        self.number(&mut out);
-        out
+        self.handle(msg, now)
     }
 
     fn view(&self) -> View {
@@ -176,7 +168,7 @@ impl App for Cards {
 /// The card `input` proposes, added to the deck, unless one like it's there already: read first.
 async fn add(input: Value, now: u64) -> Result<Value, String> {
     let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else { return Err("give both `front` and `back`".into()) };
-    let ops = tau_sdk::tasks::files::read(DECK).await.map(|text| deck::parse(&text)).unwrap_or_default();
+    let ops = tasks::files::read(DECK).await.map(|text| deck::parse(&text)).unwrap_or_default();
     let deck = Deck::replay(&ops, &Weights::default(), 0.9, 0);
     if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
         return Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim()));
@@ -185,7 +177,7 @@ async fn add(input: Value, now: u64) -> Result<Value, String> {
     let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
     let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
     let line = serde_json::to_string(&op).unwrap_or_default();
-    tau_sdk::tasks::files::append(DECK, &format!("{line}\n")).await?;
+    tasks::files::append(DECK, &format!("{line}\n")).await?;
     Ok(json!("Added to the deck."))
 }
 
@@ -196,7 +188,7 @@ async fn train(histories: Vec<train::History>, step: Arc<AtomicU32>) -> Learnt {
     while !training.done() {
         training.advance(training.slice());
         step.store(training.step, Ordering::Relaxed);
-        tau_sdk::tasks::yield_now().await;
+        tasks::yield_now().await;
     }
     let from = Weights::default();
     let before = train::log_loss(&from, &training.histories);
@@ -210,16 +202,8 @@ impl Cards {
         self.now = now;
         let mut out = vec![];
         match msg {
-            Msg::Used { call, command, input, .. } if command == "add" => tau_sdk::tasks::answer(call, add(input, now)),
-            Msg::Reply { call, part: Part::Done(said) } => match self.calls.done(call) {
-                Some(Use::Deck) => self.deck_read(files::text(said), &mut out),
-                Some(Use::Saved) => {
-                    if let Err(why) = said {
-                        self.failed = Some(format!("Couldn't save: {why}"));
-                    }
-                }
-                None => {}
-            },
+            Msg::Used { call, command, input, .. } if command == "add" => tasks::answer(call, add(input, now)),
+
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc * 1000, i64::from(offset) * 60_000, now));
                 self.pick();
@@ -227,7 +211,7 @@ impl Cards {
             }
             Msg::Woke(tag) if tag == POLL => {
                 self.polling = false;
-                out.push(files::read(DECK));
+                self.read_deck();
             }
             Msg::Typed { field, text } => self.typed(&field, &text, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field.starts_with(pages::SETTING) => self.go(Page::Review, &mut out),
@@ -259,12 +243,13 @@ impl Cards {
         self.learn();
     }
 
-    fn number(&mut self, out: &mut [Cmd]) {
-        self.calls.number(out, |command, _| match command {
-            "files.read" => Some(Use::Deck),
-            "files.write" => Some(Use::Saved),
-            _ => None,
-        });
+    fn read_deck(&mut self) {
+        let read = |cards: &mut Cards, text: Result<String, String>| {
+            let mut out = vec![];
+            cards.deck_read(text, &mut out);
+            out
+        };
+        self.reading = Some(tasks::spawn(tasks::files::read(DECK), read));
     }
 
     fn poll(&mut self, out: &mut Vec<Cmd>) {
@@ -300,7 +285,7 @@ impl Cards {
         let fitted = self.learnt.map_or(0, |learnt| learnt.reviews);
         if reviews >= train::LEAST && (fitted == 0 || reviews >= fitted + train::AGAIN_AFTER) {
             let step = Arc::new(AtomicU32::new(0));
-            let learnt = tau_sdk::tasks::spawn(train(histories, step.clone()), |cards: &mut Cards, learnt| {
+            let learnt = tasks::spawn(train(histories, step.clone()), |cards: &mut Cards, learnt| {
                 (cards.training, cards.learnt) = (None, Some(learnt));
                 vec![Cmd::Save]
             });
@@ -349,7 +334,14 @@ impl Cards {
     fn apply(&mut self, op: Op, out: &mut Vec<Cmd>) {
         let line = serde_json::to_string(&op).unwrap_or_default();
         self.pending.push(op);
-        out.push(files::append(DECK, &format!("{line}\n")));
+        let line = format!("{line}\n");
+        let saved = |cards: &mut Cards, said: Result<(), String>| {
+            if let Err(why) = said {
+                cards.failed = Some(format!("Couldn't save: {why}"));
+            }
+            vec![]
+        };
+        tasks::spawn(async move { tasks::files::append(DECK, &line).await }, saved).detach();
         self.next(out);
     }
 

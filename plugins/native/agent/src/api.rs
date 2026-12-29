@@ -164,6 +164,39 @@ pub(crate) fn tokens_in(usage: &Value) -> u64 {
     ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| usage[k].as_u64()).sum()
 }
 
+/// A model asked once, as `agent.ask` says: its reply's text, or with `line`, its first line.
+pub fn once(input: &Value, stop: &AtomicBool) -> Result<String, String> {
+    static CLIENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Client>>>> = std::sync::OnceLock::new();
+    let model = input["model"].as_str().filter(|model| !model.is_empty()).ok_or("missing `model`")?;
+    let prompt = input["prompt"].as_str().ok_or("missing `prompt`")?;
+    let instructions = input["instructions"].as_str().unwrap_or_default();
+    let line = input["line"] == true;
+    let client = {
+        let mut clients = CLIENTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        match clients.get(model) {
+            Some(client) => client.clone(),
+            None => {
+                let client = std::sync::Arc::new(Client::new(&key().ok_or("no model: there's no Anthropic API key")?, model));
+                clients.insert(model.to_string(), client.clone());
+                client
+            }
+        }
+    };
+    let mut said = String::new();
+    client.ask(instructions, &json!([]), &[json!({ "role": "user", "content": prompt })], stop, &mut |piece, thinking| {
+        if !thinking {
+            said.push_str(piece);
+            if line && said.contains('\n') {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+    })?;
+    Ok(match line {
+        true => said.lines().next().unwrap_or_default().to_string(),
+        false => said,
+    })
+}
+
 /// The key: `ANTHROPIC_API_KEY`, else the one ghostwrite keeps in the Keychain
 /// (an app opened from the Finder doesn't see the shell's environment).
 pub fn key() -> Option<String> {

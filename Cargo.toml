@@ -4,18 +4,17 @@
 #
 #   protocol, sdk  what passes between tau and plugins, and writing plugins
 #   config         ~/.tau's files and settings
-#   plugins/native the plugins built in, in Rust: files, shell, web, typst, agent, ghost
+#   plugins/native the plugins built in, in Rust: files, shell, web, typst, agent, ghost, lsp
 #   process        the processes native plugins start: killed with tau, the login PATH
-#   services       language servers
 #   host           the tree of plugin instances, and the plugins' runtime
 #   typeset        Typst, and code coloured
 #   app            the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
 members = [
-    "crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset", "crates/services", "crates/process",
+    "crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset", "crates/process",
     "plugins/native/agent", "plugins/native/files", "plugins/native/shell", "plugins/native/web", "plugins/native/typst",
-    "plugins/native/ghost",
+    "plugins/native/ghost", "plugins/native/lsp",
 ]
 # The other plugins build for wasm32-unknown-unknown, on their own.
 exclude = ["plugins/wasm", "plugins/extended", "plugins/shared", "crates/host/tests/probe"]
@@ -34,12 +33,12 @@ tau-shell = { path = "plugins/native/shell" }
 tau-web = { path = "plugins/native/web" }
 tau-typst = { path = "plugins/native/typst" }
 tau-ghost = { path = "plugins/native/ghost" }
+tau-lsp = { path = "plugins/native/lsp" }
 tau-config = { path = "crates/config" }
 tau-host = { path = "crates/host" }
 tau-process = { path = "crates/process" }
 tau-protocol = { path = "crates/protocol" }
 tau-sdk = { path = "crates/sdk" }
-tau-services = { path = "crates/services" }
 tau-typeset = { path = "crates/typeset" }
 
 futures = "0.3"

@@ -51,7 +51,9 @@ impl Tree {
                 }
                 screen(self, cmd)
             }
-            Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Reveal { .. } | Cmd::ScrollIn { .. } | Cmd::Edit { .. } | Cmd::Select { .. } => screen(self, cmd),
+            Cmd::Peek { .. } | Cmd::FocusField(_) | Cmd::Scroll(_) | Cmd::Reveal { .. } | Cmd::ScrollIn { .. } | Cmd::Edit { .. } | Cmd::Select { .. } => {
+                screen(self, cmd)
+            }
             Cmd::Mark { id, mut marks } => {
                 for mark in &mut marks {
                     if let tau_protocol::Look::Typeset { root: Some(root), .. } = &mut mark.look {
