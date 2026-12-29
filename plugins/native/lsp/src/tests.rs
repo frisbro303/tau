@@ -38,9 +38,10 @@ fn rust_analyzer_says_what_a_function_is() {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/servers.rs");
     let text = std::fs::read_to_string(&file).unwrap();
     let line = text.lines().position(|line| line.contains("let character = utf16_column")).unwrap() + 1;
+    let servers = Servers::new(|_, _, _| {});
     let mut said = None;
     for _ in 0..30 {
-        said = hover(&file, line, 24, "utf16_column", false).unwrap();
+        said = servers.hover(&file, line, 24, "utf16_column", false).unwrap();
         if said.as_deref().is_some_and(|said| said.contains("fn utf16_column")) {
             break;
         }
@@ -49,7 +50,7 @@ fn rust_analyzer_says_what_a_function_is() {
     assert!(said.unwrap().contains("fn utf16_column(line: &str, chars: usize) -> usize"));
     let mut found = None;
     for _ in 0..30 {
-        found = hover_symbol("language_named", Some("rust"), std::slice::from_ref(&file)).unwrap();
+        found = servers.hover_symbol("language_named", Some("rust"), std::slice::from_ref(&file)).unwrap();
         if found.is_some() {
             break;
         }

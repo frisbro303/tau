@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::languages::{Language, found, language_of};
-use crate::servers::{ASKING, NEAR, STARTING, has_word, heard_diagnostics, path_of, uri};
+use crate::servers::{ASKING, Heard, NEAR, STARTING, diagnostics, has_word, path_of, uri};
 
 pub(crate) struct Server {
     pub(crate) stdin: Mutex<ChildStdin>,
@@ -21,9 +21,10 @@ pub(crate) struct Server {
     pub(crate) working: AtomicUsize,
     pub(crate) settings: Value,
     pub(crate) language: &'static str,
+    heard: Heard,
 }
 
-pub(crate) fn start(language: &'static Language, root: &Path) -> Result<Arc<Server>, String> {
+pub(crate) fn start(language: &'static Language, root: &Path, heard: Heard) -> Result<Arc<Server>, String> {
     let (program, args) = language.servers.iter().find_map(|command| Some((found(command[0])?, &command[1..]))).ok_or_else(|| {
         format!("no language server for {} is installed ({})", language.id, language.servers.iter().map(|c| c[0]).collect::<Vec<_>>().join(", "))
     })?;
@@ -51,10 +52,11 @@ pub(crate) fn start(language: &'static Language, root: &Path) -> Result<Arc<Serv
         working: AtomicUsize::new(0),
         settings: settings.clone(),
         language: program.file_name().and_then(|n| n.to_str()).map_or("the language server", |n| Box::leak(n.to_string().into_boxed_str())),
+        heard,
     });
-    let heard = server.clone();
+    let listening = server.clone();
     std::thread::spawn(move || {
-        heard.listen(stdout);
+        listening.listen(stdout);
         let _ = child.wait();
     });
     let folder = json!([{ "uri": uri(root), "name": root.file_name().and_then(|n| n.to_str()).unwrap_or("root") }]);
@@ -193,7 +195,12 @@ impl Server {
                     };
                     self.working.store(working.len(), Ordering::SeqCst);
                 }
-                (Some("textDocument/publishDiagnostics"), None) => heard_diagnostics(&message["params"]),
+                (Some("textDocument/publishDiagnostics"), None) => {
+                    if let Some((path, found)) = diagnostics(&message["params"]) {
+                        let text = self.opened.lock().unwrap_or_else(|e| e.into_inner()).get(&path).map(|(_, text)| text.clone()).unwrap_or_default();
+                        (self.heard)(path, found, text);
+                    }
+                }
                 (Some(_), None) => {}
                 (None, Some(id)) => {
                     let Some(id) = id.as_i64() else { continue };
