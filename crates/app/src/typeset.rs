@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::{Hsla, RenderImage};
-pub use tau_typeset::{Glyph, Link, Page, Shown, check, complete, ready, take_dirty, take_pending};
+pub use tau_typeset::{Glyph, Link, Page, Shown, ready, take_dirty, take_pending};
 use tau_typeset::{Hooks, Picture, Pixels};
 
 use crate::theme::Theme;

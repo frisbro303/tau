@@ -6,6 +6,8 @@ pub mod typst;
 
 use std::collections::HashMap;
 
+use serde_json::Value;
+
 pub use serde_json;
 pub use tau_protocol as protocol;
 use tau_protocol::{BlockId, Cmd, Flags, Manifest, Msg, Node, PROTOCOL, Plugin, Shown, Step, View};
@@ -23,6 +25,63 @@ pub trait App: Sized {
 /// A manifest of `name`'s, of this protocol.
 pub fn manifest(name: &str) -> Manifest {
     Manifest { name: name.into(), protocol: PROTOCOL.into(), ..Manifest::default() }
+}
+
+/// The commands an app's using: what each is for (`T`), by the number its `Use` has. Each
+/// `Use` it makes has a number of its own.
+#[derive(Clone, Debug)]
+pub struct Calls<T> {
+    next: u64,
+    waiting: HashMap<u64, T>,
+}
+
+impl<T> Default for Calls<T> {
+    fn default() -> Self {
+        Self { next: 0, waiting: HashMap::new() }
+    }
+}
+
+impl<T> Calls<T> {
+    /// `command` used with `input`, for `what`.
+    pub fn using(&mut self, command: &str, input: Value, what: T) -> Cmd {
+        self.next += 1;
+        self.waiting.insert(self.next, what);
+        Cmd::Use { call: self.next, command: command.into(), input }
+    }
+
+    /// What `call` is for, while it's going on.
+    pub fn of(&self, call: u64) -> Option<&T> {
+        self.waiting.get(&call)
+    }
+
+    /// What `call` was for, now it's done.
+    pub fn done(&mut self, call: u64) -> Option<T> {
+        self.waiting.remove(&call)
+    }
+
+    /// Those going on for which `pick` holds, given up on: told no more.
+    pub fn stop(&mut self, pick: impl Fn(&T) -> bool) -> Vec<Cmd> {
+        let stopped: Vec<u64> = self.waiting.iter().filter(|(_, what)| pick(what)).map(|(call, _)| *call).collect();
+        stopped.into_iter().map(|call| {
+            self.waiting.remove(&call);
+            Cmd::Stop(call)
+        }).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+}
+
+/// Its agent `agent` asked to `command` (`run`, `cancel`, `steer`, …), with `fields` beside
+/// which agent: what comes of it is told as `Msg::Agent`, so its reply (of call 0) needn't be.
+pub fn to_agent(agent: tau_protocol::AgentId, command: &str, fields: Value) -> Cmd {
+    let mut input = match fields {
+        Value::Object(map) => Value::Object(map),
+        _ => serde_json::json!({}),
+    };
+    input["agent"] = serde_json::json!(agent);
+    Cmd::Use { call: 0, command: format!("agent.{command}"), input }
 }
 
 /// A block, whole.

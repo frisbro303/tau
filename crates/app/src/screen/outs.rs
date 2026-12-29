@@ -73,6 +73,7 @@ impl Tau {
                 self.show(at, window, cx);
             }
             Out::Gone(at) => drop(self.screens.remove(&at)),
+            Out::Asked => cx.notify(),
             Out::Keys(keys) => crate::keymap(cx, &keys),
             Out::Relaunch(open) => self.relaunch(open, window, cx),
         }
@@ -106,19 +107,6 @@ impl Tau {
                     editor.update(cx, |editor, cx| editor.set_marks(marks, cx));
                 }
             }
-            Cmd::Check { tag, source, root } => {
-                let (send, found) = futures::channel::oneshot::channel();
-                crate::typeset::check(screen.slot, source, root.map(Into::into), move |problems| drop(send.send(problems)));
-                self.tell_when(at, window, cx, async move { Some(Msg::Checked { tag, problems: found.await.ok()? }) });
-            }
-            Cmd::Complete { tag, source, at: cursor, root } => {
-                let (send, found) = futures::channel::oneshot::channel();
-                crate::typeset::complete(screen.slot, source, cursor, root.map(Into::into), move |offered| drop(send.send(offered)));
-                self.tell_when(at, window, cx, async move {
-                    let (from, choices) = found.await.ok()?.unwrap_or((cursor, vec![]));
-                    Some(Msg::Completed { tag, from, choices })
-                });
-            }
             Cmd::FocusField(id) => self.focus_field(at, &id, window, cx),
             Cmd::Scroll(scroll) => screen.scroll_to(scroll),
             Cmd::Reveal { block, at } => {
@@ -129,15 +117,6 @@ impl Tau {
             Cmd::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             _ => {}
         }
-    }
-
-    fn tell_when(&self, at: Id, window: &mut Window, cx: &mut Context<Self>, msg: impl std::future::Future<Output = Option<Msg>> + 'static) {
-        cx.spawn_in(window, async move |this, cx| {
-            if let Some(msg) = msg.await {
-                this.update_in(cx, |this, window, cx| this.tell(at, msg, window, cx)).ok();
-            }
-        })
-        .detach();
     }
 
     /// Tau quits and opens again from its app as it is now, the sessions `open` (by name, the

@@ -24,7 +24,6 @@ use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent, ModifiersChangedEvent, ScrollHandle, Window, actions, div, prelude::*,
 };
-use tau_host::plugins::Available;
 use tau_host::tree::{Id, Out, Tree};
 use tau_protocol::{BlockId, Color, Key, Msg, Node, Scroll, div as boxed, text};
 
@@ -358,6 +357,18 @@ impl Tau {
         cx.notify();
     }
 
+    /// Tau's strip at the bottom of the window: what's asked of the user, if anything.
+    fn questions(&self, width: f32, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let asked = self.tree.questions();
+        let root = self.tree.root();
+        let slot = self.screens.get(&root)?.slot;
+        let shown = self.tree.shown();
+        let from = |at: Id| (Some(at) != shown).then(|| self.tree.get(at).map(|instance| instance.description())).flatten();
+        let all = boxed().gap(16).children(asked.iter().map(|asked| question(asked, from(asked.at))));
+        let drawn = draw(self, &all.into(), &mut Place::new(root, slot, false), width - 32., theme, window, cx);
+        (!asked.is_empty()).then(|| div().flex_none().bg(theme.surface).border_t_1().border_color(theme.border).px(px(16.)).py(px(12.)).child(drawn))
+    }
+
     fn overlaid(&self, at: Id) -> bool {
         fn over(node: &Node) -> bool {
             match node {
@@ -466,7 +477,8 @@ impl Tau {
             .on_action(cx.listener(move |this, _: &Stop, window, cx| this.key(at, Key::Escape, window, cx)))
             .on_drop(cx.listener(move |this, dropped: &gpui::ExternalPaths, window, cx| this.attach(at, dropped.paths(), window, cx)));
         if let Some(plugin) = instance.asking() {
-            let card = draw(self, &consent(plugin), &mut Place::new(at, screen.slot, false), 520., theme, window, cx);
+            let said = text(format!("“{}” isn't installed yet: tau asks below whether to install it.", plugin.name)).color(Color::Muted);
+            let card = draw(self, &said.into(), &mut Place::new(at, screen.slot, false), 520., theme, window, cx);
             return base.items_center().justify_center().bg(theme.surface).child(div().w(px(520.)).max_w_full().child(card));
         }
         let width = f32::from(window.viewport_size().width);
@@ -477,14 +489,12 @@ impl Tau {
 
 impl Host for Tau {
     fn press(&mut self, at: Id, what: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree.get(at).is_some_and(|instance| instance.asking().is_some()) {
-            match what.as_str() {
-                "always" | "allow" => self.tree.allow(at, what == "always"),
-                _ => self.tree.refuse(at),
-            }
+        if let Some((asker, tag, choice)) = answered(&what) {
+            let installing = tag.is_none();
+            self.tree.answer(asker, tag, Some(choice));
             self.flush(window, cx);
-            if self.tree.is_shown(at) {
-                self.show(at, window, cx);
+            if installing && self.tree.is_shown(asker) {
+                self.show(asker, window, cx);
             }
             return;
         }
@@ -576,6 +586,7 @@ impl Render for Tau {
                     window.refresh();
                 }
             })
+            .children(self.questions(width, &theme, window, cx))
             .child(settled(self.settling.clone()))
             .children(crate::hover::popover(&theme, window, cx))
     }
@@ -627,32 +638,34 @@ fn mention(path: &std::path::Path, home: &std::path::Path) -> String {
     if shown.contains(char::is_whitespace) || shown.contains('\'') { format!("\"{}\"", shown.replace('"', "\\\"")) } else { shown }
 }
 
-/// Tau's own question, before a plugin it hasn't been allowed to runs: the plugin has no part in it.
-fn consent(plugin: &Available) -> Node {
-    let can = [
-        "show what it likes, and read what you type in it",
-        "run agents on your models, with tau's tools: they can read and change any of your files and run any command",
-        "start other plugins, and give them any of this",
-        "save its sessions",
-    ];
-    let button = |label: &str, press: &str| boxed().child(text(label)).press(press).pad(8, 0).round(3).color(Color::Accent).hover(Color::User);
-    let buttons = boxed().row().gap(8).center().child(boxed().grow()).children([
-        button("Close", "refuse"),
-        button("Always allow this file", "always"),
-        button("Allow this version", "allow"),
-    ]);
+/// A question's choice, pressed: whose question, its tag (none: tau's own, whether to install a
+/// plugin), and which choice.
+fn answered(pressed: &str) -> Option<(Id, Option<u64>, usize)> {
+    let mut parts = pressed.strip_prefix(QUESTION)?.split(':');
+    let at = parts.next()?.parse().ok()?;
+    let tag = match parts.next()? {
+        "-" => None,
+        tag => Some(tag.parse().ok()?),
+    };
+    Some((at, tag, parts.next()?.parse().ok()?))
+}
+
+const QUESTION: &str = "tau-question:";
+
+/// What's asked of the user, as tau's strip at the bottom of the window shows it: whose
+/// question, if it's not the session shown's, and its choices.
+fn question(asked: &tau_host::tree::Question, from: Option<String>) -> Node {
+    let tag = asked.tag.map_or("-".to_string(), |tag| tag.to_string());
+    let button = |n: usize, label: &str| {
+        let color = if n == 0 { Color::Accent } else { Color::Muted };
+        boxed().child(text(label)).press(format!("{QUESTION}{}:{tag}:{n}", asked.at)).pad(8, 3).round(3).color(color).hover(Color::User)
+    };
+    let buttons = boxed().row().gap(8).center().children(asked.choices.iter().enumerate().map(|(n, label)| button(n, label)));
     boxed()
-        .fill(Color::Background)
-        .pad(20, 20)
-        .gap(12)
-        .round(6)
-        .child(text(format!("Run the plugin “{}”?", plugin.name)).bold())
-        .child(text(format!("From {}. Tau hasn't run it before. Allowed, it can:", plugin.file.display())).color(Color::Muted))
-        .children(can.map(|can| text(format!("• {can}"))))
-        .child(
-            text("Allowed this version, you're asked again if the file changes. Always allowed, its rebuilds run without asking: for plugins you're making.")
-                .color(Color::Dim),
-        )
+        .gap(6)
+        .children(from.map(|from| text(format!("From “{from}”")).color(Color::Dim).size(tau_protocol::size::SMALL)))
+        .child(text(&asked.question).bold())
+        .children(asked.detail.iter().map(|line| text(line).color(Color::Muted)))
         .child(buttons)
         .into()
 }
