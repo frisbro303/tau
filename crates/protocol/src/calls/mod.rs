@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod cards;
+pub mod chat;
 pub mod editor;
 pub mod files;
 pub mod ghost;
@@ -43,6 +44,23 @@ pub trait Call: Serialize + DeserializeOwned + JsonSchema {
     /// What a use of it was given, read.
     fn read(input: Value) -> Result<Self, Error> {
         serde_json::from_value(input).map_err(|why| Error::new(ErrorKind::Invalid, format!("`{}` was given what it can't read: {why}", Self::COMMAND)))
+    }
+}
+
+/// What a plugin's sessions are opened with (`Cmd::Start`, `Flags::props`, `Msg::Props`),
+/// typed. Its `at`, if it has one, is where in it: one opened with the same props but for `at`
+/// is the same session, gone there.
+pub trait Props: Serialize + DeserializeOwned + Default {
+    /// The plugin they're for.
+    const PLUGIN: &'static str;
+
+    /// Read: none given, the defaults.
+    fn read(props: &Value) -> Result<Self, Error> {
+        if props.is_null() {
+            return Ok(Self::default());
+        }
+        serde_json::from_value(props.clone())
+            .map_err(|why| Error::new(ErrorKind::Invalid, format!("`{}` was opened with what it can't read: {why}", Self::PLUGIN)))
     }
 }
 
@@ -177,6 +195,14 @@ mod tests {
         assert_eq!(asked, lsp::Problems { path: "/a.rs".into(), after: 0 });
         let wrong = lsp::Complete::read(serde_json::json!({ "path": "/a.rs" })).unwrap_err();
         assert!(wrong.kind == ErrorKind::Invalid && wrong.message.contains("lsp.complete"));
+    }
+
+    #[test]
+    fn props_none_given_are_the_defaults_and_what_cant_be_read_is_said() {
+        assert_eq!(editor::Opened::read(&Value::Null).unwrap(), editor::Opened::default());
+        let at = editor::Opened::read(&serde_json::json!({ "path": "/a.rs", "at": { "line": 2 } })).unwrap();
+        assert_eq!(at.at, Some(editor::At { line: 2, character: 0 }));
+        assert_eq!(reader::Opened::read(&serde_json::json!({ "path": 3 })).unwrap_err().kind, ErrorKind::Invalid);
     }
 
     #[test]

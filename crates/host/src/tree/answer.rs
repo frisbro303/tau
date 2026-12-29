@@ -125,8 +125,8 @@ impl Tree {
             }
             Cmd::Manage(request) if at == self.root => self.manage(request),
             Cmd::Manage(_) => Some(Msg::Failed("Only the manager manages tau.".into())),
-            Cmd::Start { plugin, props } => {
-                self.queue.push_back((self.root, Msg::Start { plugin, props }));
+            Cmd::Start { plugin, props, show } => {
+                self.queue.push_back((self.root, Msg::Start { plugin, props, show }));
                 None
             }
             Cmd::Save => self.save_session(at).err().map(|why| Msg::Failed(format!("Couldn't save the conversation: {why}"))),

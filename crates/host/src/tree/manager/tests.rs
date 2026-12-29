@@ -45,7 +45,7 @@ fn press(m: &mut Manager, key: Key) -> Vec<Cmd> {
 #[test]
 fn a_session_asked_for_opens_beside_the_one_shown() {
     let mut m = with(&["a"]);
-    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.typ" }) }, 0);
+    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.typ" }), show: false }, 0);
     let started = m.view().children.into_iter().find(|child| child.plugin == "editor").unwrap();
     assert_eq!(started.props, json!({ "path": "/a.typ" }));
     assert_eq!((shown(&m), m.order.clone()), (Some("s1".into()), vec!["s1".to_string(), started.id]));
@@ -54,13 +54,13 @@ fn a_session_asked_for_opens_beside_the_one_shown() {
 #[test]
 fn a_session_asked_to_be_shown_is_gone_to_and_one_open_on_the_same_is_not_made_again() {
     let mut m = with(&["a"]);
-    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.rs", "show": true }) }, 0);
+    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.rs" }), show: true }, 0);
     let editor = shown(&m).unwrap();
     assert_ne!(editor, "s1");
     assert_eq!(m.view().children.iter().find(|child| child.id == editor).unwrap().props, json!({ "path": "/a.rs" }));
     m.update(Msg::Child { id: editor.clone(), body: Message::Close }, 0);
-    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/b.rs" }) }, 0);
-    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/b.rs", "show": true }) }, 0);
+    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/b.rs" }), show: false }, 0);
+    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/b.rs" }), show: true }, 0);
     let editors = m.view().children.iter().filter(|child| child.plugin == "editor").count();
     assert_eq!(editors, 1, "the closed one is gone, and /b.rs is opened once");
 }
@@ -68,10 +68,10 @@ fn a_session_asked_to_be_shown_is_gone_to_and_one_open_on_the_same_is_not_made_a
 #[test]
 fn going_to_a_place_in_a_file_already_open_tells_its_session_where() {
     let mut m = with(&["a"]);
-    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.rs", "show": true }) }, 0);
+    m.update(Msg::Start { plugin: "editor".into(), props: json!({ "path": "/a.rs" }), show: true }, 0);
     let editor = shown(&m).unwrap();
-    let at = json!({ "path": "/a.rs", "at": { "line": 3, "character": 4, "n": 1 }, "show": true });
-    m.update(Msg::Start { plugin: "editor".into(), props: at }, 0);
+    let at = json!({ "path": "/a.rs", "at": { "line": 3, "character": 4, "n": 1 } });
+    m.update(Msg::Start { plugin: "editor".into(), props: at, show: true }, 0);
     let editors: Vec<_> = m.view().children.into_iter().filter(|child| child.plugin == "editor").collect();
     assert_eq!(editors.len(), 1);
     assert_eq!((editors[0].id.clone(), editors[0].props["at"]["line"].clone()), (editor, json!(3)));
@@ -186,7 +186,7 @@ fn switching_goes_back_to_the_one_before_and_the_order_follows() {
 #[test]
 fn switching_can_go_to_a_session_still_loading() {
     let mut m = with(&["a", "b"]);
-    m.update(Msg::Start { plugin: "tutor".into(), props: Value::Null }, 0);
+    m.update(Msg::Start { plugin: "tutor".into(), props: Value::Null, show: false }, 0);
     let loading = m.order[1].clone();
     assert_eq!(m.order.len(), 3);
     key(&mut m, "ctrl-tab");
@@ -321,7 +321,7 @@ fn a_session_asked_for_of_a_plugin_with_one_is_given_the_props_where_it_is() {
     let mut m = with(&["a"]);
     m.update(Msg::Entries(vec![Offered { one: true, background: true, ..offered("notes", "notes", "Notes", None) }]), 0);
     let props = json!({ "add": { "title": "Buy milk" } });
-    m.update(Msg::Start { plugin: "notes".into(), props: props.clone() }, 0);
+    m.update(Msg::Start { plugin: "notes".into(), props: props.clone(), show: false }, 0);
     let notes = m.view().children.into_iter().find(|child| child.plugin == "notes").unwrap();
     assert_eq!((notes.props, m.order.clone(), m.sessions.len()), (props, vec!["s1".to_string()], 2), "not another, and not shown");
 }

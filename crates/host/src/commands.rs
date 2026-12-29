@@ -38,8 +38,8 @@ impl Listed {
     }
 
     /// As it's described to one given the commands it may use: by its full name.
-    pub fn described(&self) -> serde_json::Value {
-        serde_json::to_value(Command { name: self.name.clone(), ..self.command.clone() }).unwrap_or_default()
+    pub fn described(&self) -> Command {
+        Command { name: self.name.clone(), ..self.command.clone() }
     }
 }
 

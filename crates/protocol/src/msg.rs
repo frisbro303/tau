@@ -50,8 +50,9 @@ pub enum Msg {
         call: u64,
         command: String,
         input: serde_json::Value,
-        #[serde(default)]
         caller: u64,
+        /// For a command that's given it ([`crate::Command::given`]).
+        given: Option<crate::Given>,
     },
     /// A call to one of its commands, given up on by its caller: it's to stop, and say no more.
     Stopped(u64),
@@ -106,10 +107,12 @@ pub enum Msg {
     Sessions(Vec<Listed>),
     /// The manager's: what the plugins put in ⌘⇧P.
     Entries(Vec<Offered>),
-    /// The manager's: a session of `plugin` to open, given `props`, as an instance asked.
+    /// The manager's: a session of `plugin` to open, given `props`, as an instance asked; with
+    /// `show`, gone to.
     Start {
         plugin: String,
         props: serde_json::Value,
+        show: bool,
     },
     /// The mouse rests on `on`, in what it shows: what's to be said of it is asked, `Cmd::Peek`
     /// of `asked`; nothing, if it isn't answered.

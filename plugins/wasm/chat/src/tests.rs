@@ -254,7 +254,7 @@ fn a_file_a_tool_changed_or_read_opens_in_the_editor_when_pressed() {
     let catted = hear(&mut chat, called("c", self::bash(cat), cat), 0);
     assert!(shown(&catted).contains("tau-press:open:4:2") && !shown(&catted).contains("open a.rs"));
     let opened = chat.update(Msg::Pressed("open:4:1".into()), 0);
-    assert!(opened.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "~/p/b c.md", "show": true }) }));
+    assert!(opened.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "~/p/b c.md" }), show: true }));
     let tool = |summary: &str| items::Tool {
         id: String::new(),
         name: "shell_bash".into(),
@@ -272,7 +272,7 @@ fn a_file_a_tool_changed_or_read_opens_in_the_editor_when_pressed() {
     assert!(tool("cat notes.txt").opens().is_empty(), "where it is isn't known");
     assert_eq!(tool("cd /a && cd b && head -20 c.rs > /tmp/o").opens(), ["/a/b/c.rs"]);
     let pressed = chat.update(Msg::Pressed("open:2:0".into()), 0);
-    assert!(pressed.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.txt", "show": true }) }));
+    assert!(pressed.cmds.contains(&Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.txt" }), show: true }));
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn the_prompt_opens_to_edit_with_taus_own_written_first() {
     let missing = reply(&mut chat, call, Err(tau_protocol::Error::new(tau_protocol::ErrorKind::NotFound, "no such file")));
     let (call, input) = used(&missing, "files.write").unwrap();
     assert_eq!(input["content"], TAU_PROMPT);
-    let open = Cmd::Start { plugin: "editor".into(), props: json!({ "path": PROMPT_FILE, "show": true }) };
+    let open = Cmd::Start { plugin: "editor".into(), props: json!({ "path": PROMPT_FILE }), show: true };
     assert!(reply(&mut chat, call, Ok(json!({ "text": "wrote" }))).cmds.contains(&open));
     let call = used(&chat.update(Msg::Owner(Message::Do("prompt".into())), 0), "files.read").unwrap().0;
     let had = reply(&mut chat, call, Ok(json!({ "text": "You are terse." })));

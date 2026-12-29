@@ -118,8 +118,8 @@ fn an_editor_without_a_file_closes() {
 
 #[test]
 fn a_call_opens_a_session_beside_the_models() {
-    let opened = Editor::default().update(Msg::Used { call: 4, command: "open".into(), input: json!({ "path": "/d/a.typ" }), caller: 1 }, 0);
-    assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.typ" }) });
+    let opened = Editor::default().update(Msg::Used { call: 4, command: "open".into(), input: json!({ "path": "/d/a.typ" }), caller: 1, given: None }, 0);
+    assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.typ" }), show: false });
     assert!(matches!(&opened[1], Cmd::Reply { call: 4, part: Part::Done(Ok(_)) }));
     assert!(matches!(&called(5, json!({ "path": "a.typ" }))[..], [Cmd::Reply { call: 5, part: Part::Done(Err(_)) }]));
 }
@@ -222,7 +222,7 @@ fn files_opened_join_the_editor_as_buffers_each_kept_as_it_is() {
 #[test]
 fn a_call_with_a_line_puts_the_cursor_there() {
     let opened = called(1, json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
-    assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.rs", "at": { "line": 2, "character": 4 } }) });
+    assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.rs", "at": { "line": 2, "character": 4 } }), show: false });
 }
 
 #[test]

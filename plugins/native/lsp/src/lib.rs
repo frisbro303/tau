@@ -106,7 +106,9 @@ impl App for Lsp {
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
-            Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect(),
+            Msg::Used { call, command, input, caller, .. } => {
+                self.used(call, &command, input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect()
+            }
             Msg::Left(caller) => {
                 self.editing.remove(&caller);
                 vec![]
@@ -274,7 +276,7 @@ mod app {
     use super::*;
 
     fn used(lsp: &mut Lsp, call: u64, command: &str, input: Value) -> Vec<Cmd> {
-        lsp.update(Msg::Used { call, command: command.into(), input, caller: 1 }, 0)
+        lsp.update(Msg::Used { call, command: command.into(), input, caller: 1, given: None }, 0)
     }
 
     fn running() -> (tau_sdk::Runtime<Lsp>, std::sync::mpsc::Receiver<Vec<Cmd>>, Outbox) {
@@ -305,7 +307,7 @@ mod app {
         let path = PathBuf::from("/d/waits.rs");
         let asked = |lsp: &mut tau_sdk::Runtime<Lsp>, call| {
             let input = json!({ "path": path, "after": 0 });
-            tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Used { call, command: "problems".into(), input, caller: 1 }, 0).cmds)
+            tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Used { call, command: "problems".into(), input, caller: 1, given: None }, 0).cmds)
         };
         assert!(asked(&mut lsp, 2).is_empty(), "it waits");
         let found = servers::Diagnostic { from: (0, 4), to: (0, 5), error: true, message: "no".into() };
@@ -323,7 +325,7 @@ mod app {
         use tau_protocol::{Part, Plugin};
         let (mut lsp, _, outbox) = running();
         let edit = |lsp: &mut tau_sdk::Runtime<Lsp>, call, input: Value| {
-            tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Used { call, command: "edit".into(), input, caller: 1 }, 0).cmds)
+            tau_sdk::outbox::with(&outbox, || lsp.update(Msg::Used { call, command: "edit".into(), input, caller: 1, given: None }, 0).cmds)
         };
         edit(&mut lsp, 1, json!({ "path": "/d/a.rs", "version": 1, "text": "ab" }));
         edit(&mut lsp, 2, json!({ "path": "/d/a.rs", "version": 2, "base": 1, "changes": [{ "from": 2, "to": 2, "text": "c" }] }));

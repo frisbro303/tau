@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tau_protocol::calls::shell::JobShown;
-use tau_protocol::calls::{self, Call};
+use tau_protocol::calls::{self, Call, Props};
 use tau_protocol::{
     Agent, Cmd, Entry, Flags, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To, View, When,
 };
@@ -284,14 +284,15 @@ impl Chat {
 
     /// What its opener gives it: a title, and what the model's to know (a tutor's chat, say).
     fn props(&mut self, props: &Value) {
-        if let Some(title) = props["title"].as_str() {
+        let opened = calls::chat::Opened::read(props).unwrap_or_default();
+        if let Some(title) = opened.title {
             self.titled = true;
             self.title = Some(title.chars().take(60).collect());
         }
-        if let Some(context) = props["context"].as_str().filter(|context| !context.trim().is_empty()) {
-            self.context = Some(context.to_string());
+        if let Some(context) = opened.context.filter(|context| !context.trim().is_empty()) {
+            self.context = Some(context);
         }
-        if let Some(model) = props["model"].as_str().filter(|model| !model.trim().is_empty()) {
+        if let Some(model) = opened.model.filter(|model| !model.trim().is_empty()) {
             self.wanted = Some(model.to_lowercase());
         }
     }
@@ -322,11 +323,11 @@ impl Chat {
     /// The prompt opened to edit: tau's own written there first, if it's not been yet.
     fn edit_prompt(&mut self, had: Option<String>, out: &mut Vec<Cmd>) {
         match had.filter(|text| !text.trim().is_empty()) {
-            Some(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
+            Some(_) => out.push(tau_sdk::start(&calls::editor::Opened { path: Some(PROMPT_FILE.into()), at: None }, true)),
             None => {
                 let write = calls::files::Write { path: PROMPT_FILE.into(), content: TAU_PROMPT.into(), ..calls::files::Write::default() };
                 let written = |chat: &mut Chat, said: Result<calls::Told, tau_protocol::Error>, out: &mut Vec<Cmd>| match said {
-                    Ok(_) => out.push(Cmd::Start { plugin: "editor".into(), props: serde_json::json!({ "path": PROMPT_FILE, "show": true }) }),
+                    Ok(_) => out.push(tau_sdk::start(&calls::editor::Opened { path: Some(PROMPT_FILE.into()), at: None }, true)),
                     Err(why) => chat.say(format!("Couldn't write {PROMPT_FILE}: {why}"), out),
                 };
                 self.using(write, written).detach();
@@ -441,8 +442,10 @@ impl Chat {
                 _ => None,
             };
             if let Some(path) = path {
-                let plugin = if path.to_ascii_lowercase().ends_with(".pdf") { "reader" } else { "editor" };
-                out.push(Cmd::Start { plugin: plugin.into(), props: serde_json::json!({ "path": path, "show": true }) });
+                out.push(match path.to_ascii_lowercase().ends_with(".pdf") {
+                    true => tau_sdk::start(&calls::reader::Opened { path: Some(path), at: None }, true),
+                    false => tau_sdk::start(&calls::editor::Opened { path: Some(path), at: None }, true),
+                });
             }
             return;
         }

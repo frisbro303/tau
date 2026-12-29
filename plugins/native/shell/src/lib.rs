@@ -43,7 +43,7 @@ impl App for Shell {
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
-            Msg::Used { call, command, input, caller } => {
+            Msg::Used { call, command, input, caller, .. } => {
                 let mut busy = vec![];
                 let said = self.used(call, &command, input, caller, &mut busy).transpose();
                 busy.extend(said.map(|said| tau_sdk::done(call, said)));
@@ -169,7 +169,7 @@ mod tests {
     /// What `asked` tells, used by `caller`, answered at once.
     fn told<C: Call<Said = Told>>(shell: &mut Runtime<Shell>, caller: u64, asked: C) -> Result<String, Error> {
         let command = C::COMMAND.split_once('.').unwrap().1.into();
-        let said = shell.update(Msg::Used { call: 1, command, input: json!(asked), caller }, 0).cmds;
+        let said = shell.update(Msg::Used { call: 1, command, input: json!(asked), caller, given: None }, 0).cmds;
         let said = said.into_iter().find_map(|cmd| if let Cmd::Reply { call: 1, part: Part::Done(said) } = cmd { Some(said) } else { None });
         Ok(serde_json::from_value::<Told>(said.expect("answered at once")?).unwrap().text)
     }

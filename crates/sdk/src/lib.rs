@@ -99,6 +99,11 @@ pub fn reply<C: Call>(call: u64, said: Result<C::Said, tau_protocol::Error>) -> 
     done(call, said.and_then(|said| serde_json::to_value(said).map_err(|why| tau_protocol::Error::new(tau_protocol::ErrorKind::Invalid, why.to_string()))))
 }
 
+/// A session of `P`'s plugin opened with `props`, beside the one shown; with `show`, gone to.
+pub fn start<P: tau_protocol::calls::Props>(props: &P, show: bool) -> Cmd {
+    Cmd::Start { plugin: P::PLUGIN.into(), props: serde_json::to_value(props).unwrap_or_default(), show }
+}
+
 /// `asked` used, its reply (of call 0) not heard: for what's told otherwise, as what comes of
 /// an agent's `agent.run` is, as `Msg::Agent`.
 pub fn send<C: Call>(asked: C) -> Cmd {
@@ -245,7 +250,7 @@ impl<A: App> Runtime<A> {
         let had = std::mem::replace(&mut self.agents, agents);
         let mut cmds = vec![];
         for agent in self.agents.clone().into_iter().filter(|agent| !had.contains(agent)) {
-            cmds.push(self.use_for(agent.id, agent::Setup { agent: agent.id, setup: agent.setup, ..agent::Setup::default() }));
+            cmds.push(self.use_for(agent.id, agent::Setup { agent: agent.id, setup: agent.setup }));
         }
         let gone: Vec<AgentId> = had.iter().filter(|had| !self.agents.iter().any(|agent| agent.id == had.id)).map(|had| had.id).collect();
         for gone in gone {

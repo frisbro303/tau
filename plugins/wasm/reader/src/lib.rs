@@ -15,7 +15,8 @@ mod thread;
 mod view;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::{self, Call, Told};
+use tau_protocol::calls::reader::{Opened, Passage};
+use tau_protocol::calls::{self, Call, Props, Told};
 use tau_protocol::{Agent, AgentId, BlockId, Cmd, Error, ErrorKind, Flags, Key, Manifest, Message, Msg, Pointer, Scroll, Setup, Shown, To, View};
 use tau_sdk::App;
 use tau_sdk::tasks::{self, Task, files, then};
@@ -60,18 +61,11 @@ enum Removed {
     Highlight(usize, (usize, (usize, usize))),
 }
 
-/// Where it's to open: a passage, by its glyphs if they're known, or else by its words.
-struct At {
-    page: usize,
-    quote: String,
-    glyphs: Option<(usize, usize)>,
-}
-
-fn at_of(props: &Value) -> Option<At> {
-    let at = &props["at"];
-    let quote = at["quote"].as_str().unwrap_or_default().to_string();
-    let glyphs = serde_json::from_value(at["glyphs"].clone()).ok();
-    (!quote.is_empty() || glyphs.is_some()).then(|| At { page: at["page"].as_u64().unwrap_or(1) as usize, quote, glyphs })
+/// What it's opened with: where it's to open, a passage, if it's said by its glyphs or its words.
+fn opened(props: &Value) -> Opened {
+    let mut opened = Opened::read(props).unwrap_or_default();
+    opened.at = opened.at.filter(|at| !at.quote.is_empty() || at.glyphs.is_some());
+    opened
 }
 
 struct Proposed {
@@ -121,7 +115,7 @@ pub struct Reader {
     making: Vec<Making>,
     proposed: Vec<Proposed>,
     made: Option<Note>,
-    at: Option<At>,
+    at: Option<Passage>,
     deck: Vec<deck::Made>,
     notes_read: bool,
     seeing: Option<(usize, (usize, usize))>,
@@ -150,12 +144,12 @@ impl App for Reader {
             carded: serde_json::from_value(saved["carded"].clone()).unwrap_or_default(),
             outlining: saved["outline"].as_bool().unwrap_or(false),
             zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
-            at: at_of(&flags.props),
+            at: opened(&flags.props).at,
             ..Reader::default()
         };
         let mut out = vec![];
-        match saved["path"].as_str().or(flags.props["path"].as_str()) {
-            Some(path) => reader.open(path.to_string(), &mut out),
+        match saved["path"].as_str().map(str::to_string).or(opened(&flags.props).path) {
+            Some(path) => reader.open(path, &mut out),
             None => out.push(Cmd::Send { to: To::Owner, body: Message::Close }),
         }
         (reader, out)
@@ -209,7 +203,7 @@ fn called(call: u64, input: Value) -> Vec<Cmd> {
         return vec![tau_sdk::reply::<calls::reader::Open>(call, Err(Error::new(ErrorKind::Invalid, "give the PDF's full path")))];
     }
     let told = Told::from(format!("{path} is open in the reader, beside this session."));
-    vec![Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) }, tau_sdk::reply::<calls::reader::Open>(call, Ok(told))]
+    vec![tau_sdk::start(&Opened { path: Some(path), at: None }, true), tau_sdk::reply::<calls::reader::Open>(call, Ok(told))]
 }
 
 fn scrolled(key: &Key) -> Option<Scroll> {
@@ -252,7 +246,7 @@ impl Reader {
             }
             Msg::Woke(tag) if tag == DOTS => self.ticked(&mut out),
             Msg::Props(props) => {
-                if let Some(at) = at_of(&props) {
+                if let Some(at) = opened(&props).at {
                     match self.pages.is_empty() {
                         true => self.at = Some(at),
                         false => self.go_to_passage(at, &mut out),
@@ -495,7 +489,7 @@ impl Reader {
         out.push(Cmd::FocusField(KEYS.into()));
     }
 
-    fn go_to_passage(&mut self, at: At, out: &mut Vec<Cmd>) {
+    fn go_to_passage(&mut self, at: Passage, out: &mut Vec<Cmd>) {
         let on = at.page.saturating_sub(1);
         match (at.glyphs, self.pages.get(on)) {
             (Some((from, to)), Some(page)) if from < to && to <= page.glyphs.len() => {

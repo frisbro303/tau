@@ -41,7 +41,7 @@ fn load(plugin: &Available) -> Loaded {
 
 /// What its instance asks for, told it's used: its commands are told one instance.
 fn used(plugin: &mut dyn Plugin, call: u64, command: &str, input: serde_json::Value) -> Vec<Cmd> {
-    plugin.update(Msg::Used { call, command: command.into(), input, caller: 1 }, 0).cmds
+    plugin.update(Msg::Used { call, command: command.into(), input, caller: 1, given: None }, 0).cmds
 }
 
 fn done(call: u64, said: Result<serde_json::Value, tau_protocol::Error>) -> Cmd {
@@ -60,7 +60,7 @@ fn commands_and_skills_are_named_for_their_plugin_and_used() {
     instance.init(Flags::default(), 0);
     assert_eq!(used(&mut instance, 1, "echo", json!({ "text": "hello" })), [done(1, Ok(json!("hello")))]);
     let opened = used(&mut instance, 2, "open", json!({ "path": "/a" }));
-    assert_eq!(opened, [Cmd::Start { plugin: "probe".into(), props: json!({ "path": "/a" }) }, done(2, Ok(json!("opened")))]);
+    assert_eq!(opened, [Cmd::Start { plugin: "probe".into(), props: json!({ "path": "/a" }), show: false }, done(2, Ok(json!("opened")))]);
 }
 
 #[test]

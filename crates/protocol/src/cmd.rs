@@ -116,10 +116,12 @@ pub enum Cmd {
     },
     /// It's saved, as `save` has it.
     Save,
-    /// A session of `plugin` opened, given `props`, beside the one shown.
+    /// A session of `plugin` opened, given `props` (typed: `calls::Props`), beside the one
+    /// shown; with `show`, gone to.
     Start {
         plugin: String,
         props: serde_json::Value,
+        show: bool,
     },
 }
 

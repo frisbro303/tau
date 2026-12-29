@@ -40,7 +40,7 @@ impl App for Probe {
                 }
             }
             "fail" => panic!("the probe was asked to fail"),
-            "open" => vec![Cmd::Start { plugin: "probe".into(), props: input }, tau_sdk::done(call, Ok("opened".into()))],
+            "open" => vec![Cmd::Start { plugin: "probe".into(), props: input, show: false }, tau_sdk::done(call, Ok("opened".into()))],
             _ => vec![],
         }
     }

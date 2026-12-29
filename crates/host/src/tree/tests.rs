@@ -351,7 +351,7 @@ fn a_session_asked_for_is_opened_by_the_manager_beside_the_one_shown() {
     let chat = chat(&mut tree);
     let root = tree.open_manager();
     let s1 = tree.child(root, "s1").unwrap();
-    go(&mut tree, s1, &chat, vec![Cmd::Start { plugin: "made".into(), props: serde_json::json!({ "path": "/a" }) }], None);
+    go(&mut tree, s1, &chat, vec![Cmd::Start { plugin: "made".into(), props: serde_json::json!({ "path": "/a" }), show: false }], None);
     let started = tree.get(root).unwrap().children.values().map(|child| child.id).find(|&id| tree.get(id).unwrap().plugin() == "made");
     assert!(started.is_some(), "{:?}", names(&tree, root));
     assert_eq!(made.flags.lock().unwrap().clone().unwrap().props, serde_json::json!({ "path": "/a" }));

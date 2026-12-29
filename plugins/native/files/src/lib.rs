@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     fn call(command: &str, input: Value) -> Result<Value, Error> {
-        let mut said = Files.update(Msg::Used { call: 7, command: command.into(), input, caller: 1 }, 0);
+        let mut said = Files.update(Msg::Used { call: 7, command: command.into(), input, caller: 1, given: None }, 0);
         match said.pop() {
             Some(Cmd::Reply { call: 7, part: tau_protocol::Part::Done(said) }) => said,
             other => panic!("{other:?}"),

@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Call;
-use crate::{AgentId, Command, Skill};
+use crate::AgentId;
 
 /// An agent's own tool, not a command: the model keeps its session's description with it.
 pub const DESCRIBE: &str = "describe";
@@ -12,20 +12,12 @@ pub const DESCRIBE: &str = "describe";
 pub const SKILL: &str = "skill";
 
 /// One of its agents set up as it's declared, anew if it was before: what it may use is what
-/// its instance may.
+/// its instance may (given it by tau).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Setup {
     /// Which of its agents
     pub agent: AgentId,
     pub setup: crate::Setup,
-    /// Given by tau: the commands its instance may use.
-    #[serde(default)]
-    #[schemars(skip)]
-    pub commands: Vec<Command>,
-    /// Given by tau: every skill there is.
-    #[serde(default)]
-    #[schemars(skip)]
-    pub skills: Vec<Skill>,
 }
 
 impl Call for Setup {

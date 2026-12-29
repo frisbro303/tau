@@ -21,7 +21,7 @@ impl App for Typst {
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
-        let Msg::Used { call, command, input, caller } = msg else { return vec![] };
+        let Msg::Used { call, command, input, caller, .. } = msg else { return vec![] };
         match command.as_str() {
             "check" => answer_call_blocking(call, input, move |check: Check, _| {
                 let (send, found) = std::sync::mpsc::channel();

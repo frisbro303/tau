@@ -55,9 +55,8 @@ pub struct Command {
     /// Given `"dry": true`, it changes nothing, and says what it would (`diff`).
     #[serde(default)]
     pub dry: bool,
-    /// It's given, in its input, `commands`: those its caller may use, but its own plugin's,
-    /// described (`name` in full, `description`, `input`, and these flags); and `skills`: every
-    /// skill there is. An agent's tools are so what its instance may use.
+    /// Each use of it is given ([`Given`], with `Msg::Used`) the commands its caller may use,
+    /// and every skill there is. An agent's tools are so what its instance may use.
     #[serde(default)]
     pub given: bool,
     /// For plugins only: no agent has it as a tool.
@@ -81,6 +80,15 @@ pub fn uses(listed: &[String], command: &str) -> bool {
 /// What a model knows the command `full` (`cards.add`) as: `cards_add`.
 pub fn tool_name(full: &str) -> String {
     full.replacen('.', "_", 1)
+}
+
+/// What a command that's given it is given with each use, past its input: the commands its
+/// caller may use, but those of the command's own plugin, by their full names; and every skill
+/// there is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Given {
+    pub commands: Vec<Command>,
+    pub skills: Vec<Skill>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

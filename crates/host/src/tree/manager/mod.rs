@@ -167,7 +167,7 @@ impl Manager {
                 self.offered = offered;
                 self.start_background();
             }
-            Msg::Start { plugin, props } => self.start(plugin, props),
+            Msg::Start { plugin, props, show } => self.start(plugin, props, show),
             Msg::Pressed(what) => self.pressed(&what, out),
             Msg::Child { id, body: Message::Close } => self.close(&id),
             Msg::Child { body: Message::Do(what), .. } if what == "plugins" => out.push(Cmd::Manage(Request::Plugins)),
@@ -176,8 +176,7 @@ impl Manager {
         }
     }
 
-    fn start(&mut self, plugin: String, mut props: Value) {
-        let show = props.as_object_mut().and_then(|props| props.remove("show")) == Some(Value::Bool(true));
+    fn start(&mut self, plugin: String, props: Value, show: bool) {
         let without_at = |props: &Value| {
             let mut props = props.clone();
             props.as_object_mut().map(|props| props.remove("at"));

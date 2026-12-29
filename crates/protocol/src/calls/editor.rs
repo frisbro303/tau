@@ -1,9 +1,9 @@
-//! `editor`'s command: a file opened.
+//! `editor`'s command, a file opened; and what a session of it is opened with.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Told, Tool};
+use super::{Call, Props, Told, Tool};
 
 /// Open a file in tau's editor, a session of its own beside this one that the user goes to
 /// with ⌥Tab: a Typst document or code, say. Files opened join the editor's others, a tab
@@ -28,3 +28,23 @@ impl Call for Open {
 }
 
 impl Tool for Open {}
+
+/// A file opened in the editor, and where, if it's said: a line and a character in it (from 0).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Opened {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<At>,
+}
+
+impl Props for Opened {
+    const PLUGIN: &'static str = "editor";
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct At {
+    pub line: usize,
+    #[serde(default)]
+    pub character: usize,
+}

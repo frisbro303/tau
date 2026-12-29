@@ -18,7 +18,8 @@ mod view;
 mod writing;
 
 use serde_json::{Value, json};
-use tau_protocol::calls::{self, Call, Told};
+use tau_protocol::calls::editor::{At, Opened};
+use tau_protocol::calls::{self, Call, Props, Told};
 use tau_protocol::{Cmd, Entry, Error, ErrorKind, Flags, Key, Manifest, Mark, Message, Msg, Peek, Skill, To, View, When};
 use tau_sdk::App;
 use tau_sdk::tasks::Task;
@@ -65,8 +66,8 @@ impl App for Editor {
         }
         editor.previewing = saved["preview"].as_bool().unwrap_or(false);
         editor.current = saved["current"].as_u64().map_or(0, |ix| ix as usize).min(editor.buffers.len().saturating_sub(1));
-        if let Some(path) = flags.props["path"].as_str() {
-            editor.open(path.to_string(), place_in(&flags.props), &mut out);
+        if let Ok(Opened { path: Some(path), at }) = Opened::read(&flags.props) {
+            editor.open(path, at.map(|at| (at.line, at.character)), &mut out);
         }
         match editor.buffers.is_empty() {
             true => out.push(Cmd::Send { to: To::Owner, body: Message::Close }),
@@ -104,8 +105,8 @@ impl App for Editor {
             }
             Msg::Peek { asked, on: Peek::Field { id, at, word } } => self.peek(asked, &id, at, word),
             Msg::Props(props) => {
-                if let Some(path) = props["path"].as_str() {
-                    self.open(path.to_string(), place_in(&props), &mut out);
+                if let Ok(Opened { path: Some(path), at }) = Opened::read(&props) {
+                    self.open(path, at.map(|at| (at.line, at.character)), &mut out);
                 }
             }
             Msg::FilesChanged => {
@@ -214,11 +215,6 @@ impl App for Editor {
     }
 }
 
-fn place_in(props: &Value) -> Option<(usize, usize)> {
-    let at = &props["at"];
-    Some((at["line"].as_u64()? as usize, at["character"].as_u64().unwrap_or(0) as usize))
-}
-
 fn called(call: u64, input: Value) -> Vec<Cmd> {
     let open = match calls::editor::Open::read(input) {
         Ok(open) => open,
@@ -228,14 +224,9 @@ fn called(call: u64, input: Value) -> Vec<Cmd> {
     if !path.starts_with('/') {
         return vec![tau_sdk::reply::<calls::editor::Open>(call, Err(Error::new(ErrorKind::Invalid, "give the file's full path")))];
     }
-    let mut props = json!({ "path": path });
-    if let Some(line) = open.line {
-        let column = open.column.unwrap_or(1);
-        props["at"] = json!({ "line": line.saturating_sub(1), "character": column.saturating_sub(1) });
-    }
-    let at = open.line.map_or(String::new(), |line| format!(", at line {line}"));
-    let told = Told::from(format!("{path} is open in the editor{at}, beside this session."));
-    vec![Cmd::Start { plugin: "editor".into(), props }, tau_sdk::reply::<calls::editor::Open>(call, Ok(told))]
+    let at = open.line.map(|line| At { line: line.saturating_sub(1) as usize, character: open.column.unwrap_or(1).saturating_sub(1) as usize });
+    let told = Told::from(format!("{path} is open in the editor{}, beside this session.", open.line.map_or(String::new(), |line| format!(", at line {line}"))));
+    vec![tau_sdk::start(&Opened { path: Some(path.clone()), at }, false), tau_sdk::reply::<calls::editor::Open>(call, Ok(told))]
 }
 
 impl Editor {

@@ -9,7 +9,7 @@
 //! and, if it's built into tau, tell them what it likes (`Tell`): how an agent's news comes.
 
 use serde_json::Value;
-use tau_protocol::{Doing, Error, ErrorKind, Msg, Part, Plugin};
+use tau_protocol::{Doing, Error, ErrorKind, Given, Msg, Part, Plugin};
 
 use super::{Id, Opening, Tree};
 
@@ -38,36 +38,30 @@ impl Tree {
     }
 
     /// `command`, told its plugin's instance, for `caller`, if it may.
-    fn call(&mut self, to: (Id, u64), caller: Id, command: &str, mut input: Value) -> Result<(), Error> {
+    fn call(&mut self, to: (Id, u64), caller: Id, command: &str, input: Value) -> Result<(), Error> {
         if !self.may(caller, command) {
             return Err(Error::new(ErrorKind::Refused, format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`")));
         }
         let listed = crate::commands::find(command).ok_or_else(|| Error::new(ErrorKind::NoCommand, format!("there's no command `{command}`")))?;
-        if listed.command.given {
-            self.give(caller, &listed, &mut input);
-        }
+        let given = listed.command.given.then(|| self.given(caller, &listed));
         let provider = self.provider(listed.plugin())?;
         self.next_call += 1;
         let call = self.next_call;
         let changes = listed.command.changes && !(listed.command.dry && input["dry"] == true);
         self.pending.insert(call, Pending { to, caller, provider, changes });
-        self.queue.push_back((provider, Msg::Used { call, command: listed.command.name, input, caller }));
+        self.queue.push_back((provider, Msg::Used { call, command: listed.command.name, input, caller, given }));
         Ok(())
     }
 
     /// What a command that's given it is given: the commands `caller` may use, but those of the
     /// command's own plugin, and every skill there is.
-    fn give(&self, caller: Id, listed: &crate::commands::Listed, input: &mut Value) {
-        let commands: Vec<Value> = crate::commands::listed()
+    fn given(&self, caller: Id, listed: &crate::commands::Listed) -> Given {
+        let commands = crate::commands::listed()
             .iter()
             .filter(|other| other.plugin() != listed.plugin() && !other.command.hidden && self.may(caller, &other.name))
             .map(crate::commands::Listed::described)
             .collect();
-        if !input.is_object() {
-            *input = Value::Object(Default::default());
-        }
-        input["commands"] = Value::Array(commands);
-        input["skills"] = serde_json::to_value(&crate::plugins::loaded().skills).unwrap_or_default();
+        Given { commands, skills: crate::plugins::loaded().skills.clone() }
     }
 
     /// The instance of `plugin` its commands are told: started, if it isn't yet.

@@ -160,7 +160,7 @@ impl App for Waits {
 fn a_command_answered_later_waits_for_what_it_uses_and_the_app_is_told_none_of_it() {
     let mut runtime = Runtime::<Waits>::default();
     runtime.init(Flags::default(), 0);
-    let used = runtime.update(Msg::Used { call: 4, command: "twice".into(), input: serde_json::json!("hi"), caller: 1 }, 0).cmds;
+    let used = runtime.update(Msg::Used { call: 4, command: "twice".into(), input: serde_json::json!("hi"), caller: 1, given: None }, 0).cmds;
     let [Cmd::Use { call, command, input }] = &used[..] else { panic!("{used:?}") };
     assert_eq!((command.as_str(), input), ("other.echo", &serde_json::json!("hi")));
     let answered = runtime.update(Msg::Reply { call: *call, part: tau_protocol::Part::Done(Ok(serde_json::json!("hi"))) }, 0).cmds;

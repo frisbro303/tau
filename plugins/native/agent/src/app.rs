@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock, mpsc};
 
 use serde_json::{Value, json};
 use tau_protocol::calls::{Call, Told, agent};
-use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Heard, Manifest, Msg, Skill, View};
+use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Given, Heard, Manifest, Msg, View};
 use tau_sdk::tasks::{self, Sender, Task};
 use tau_sdk::{command, done};
 
@@ -52,13 +52,6 @@ struct Caller {
     leaving: bool,
 }
 
-/// What the host gave an instance's agents: the commands it may use, and the skills.
-#[derive(Default)]
-struct Given {
-    tools: Vec<Listed>,
-    skills: Vec<Skill>,
-}
-
 impl tau_sdk::App for App {
     fn manifest() -> Manifest {
         let provides = vec![
@@ -93,7 +86,7 @@ impl tau_sdk::App for App {
                 tasks::answer_call(call, input, |ask: agent::Ask| async move { tasks::blocking(move |stop| crate::api::once(&ask, stop)).await? });
                 vec![]
             }
-            Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller),
+            Msg::Used { call, command, input, caller, given } => self.used(call, &command, input, caller, given),
             Msg::Stopped(call) => {
                 let run =
                     self.callers.iter().find_map(|(&caller, theirs)| theirs.runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent)));
@@ -181,7 +174,7 @@ impl Asked {
 }
 
 impl App {
-    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Vec<Cmd> {
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64, given: Option<Given>) -> Vec<Cmd> {
         let asked = match Asked::read(command, input) {
             Ok(asked) => asked,
             Err(why) => return vec![done(call, Err(why))],
@@ -194,7 +187,7 @@ impl App {
         let running = matches!(asked, Asked::Work(_, Command::Run(_)));
         let said = match asked {
             Asked::Setup(setup) => {
-                cmds.extend(self.set_up(caller, setup));
+                cmds.extend(self.set_up(caller, setup, given.unwrap_or_default()));
                 Ok(())
             }
             Asked::Cancel(agent) => {
@@ -227,9 +220,9 @@ impl App {
     }
 
     /// One of its agents set up, with what tau gives it.
-    fn set_up(&mut self, caller: u64, setup: agent::Setup) -> Vec<Cmd> {
+    fn set_up(&mut self, caller: u64, setup: agent::Setup, given: Given) -> Vec<Cmd> {
         let Some(theirs) = self.callers.get_mut(&caller) else { return vec![] };
-        *theirs.given.write().unwrap_or_else(|e| e.into_inner()) = Given { tools: setup.commands, skills: setup.skills };
+        *theirs.given.write().unwrap_or_else(|e| e.into_inner()) = given;
         vec![tell(caller, setup.agent, theirs.agents.create(setup.agent, setup.setup))]
     }
 
@@ -344,7 +337,7 @@ impl Host {
 
     /// The command a model knows as `tool`.
     fn command(&self, tool: &str) -> Option<Listed> {
-        self.given().tools.iter().find(|listed| tau_protocol::tool_name(&listed.name) == tool).cloned()
+        self.given().commands.iter().find(|listed| tau_protocol::tool_name(&listed.name) == tool).cloned()
     }
 
     /// Tool `command` used: what it tells the model.
@@ -367,7 +360,7 @@ impl Host {
 impl Tools for Host {
     fn schema(&self, allowed: Option<&[String]>) -> Vec<Value> {
         self.given()
-            .tools
+            .commands
             .iter()
             .filter(|listed| allowed.is_none_or(|allowed| allowed.contains(&listed.name)))
             .map(|listed| json!({ "name": tau_protocol::tool_name(&listed.name), "description": listed.description, "input_schema": listed.input }))
@@ -428,7 +421,7 @@ mod tests {
     use super::*;
 
     fn used(call: u64, command: &str, input: Value, caller: u64) -> Msg {
-        Msg::Used { call, command: command.into(), input, caller }
+        Msg::Used { call, command: command.into(), input, caller, given: None }
     }
 
     fn started() -> Runtime<App> {
@@ -441,7 +434,12 @@ mod tests {
     fn an_instances_agents_are_its_own_told_it_and_kept_for_it() {
         let mut app = started();
         let setup = json!({ "agent": 0, "setup": tau_protocol::Setup { tools: Some(vec![]), ..tau_protocol::Setup::default() } });
-        let set = app.update(used(1, "setup", setup, 7), 0).cmds;
+        let read = Listed { name: "files.read".into(), ..Listed::default() };
+        let given = Given { commands: vec![read], skills: vec![] };
+        let set = app.update(Msg::Used { call: 1, command: "setup".into(), input: setup, caller: 7, given: Some(given) }, 0).cmds;
+        let tools = app.app().unwrap().callers[&7].given.clone();
+        let host = Host { caller: 7, agent: 0, uses: app.app().unwrap().tools.clone(), given: tools };
+        assert_eq!(Tools::command(&host, "files_read").as_deref(), Some("files.read"), "what it's given are its tools");
         let told = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Tell { caller: 7, msg } if matches!(**msg, Msg::Agent(0, Heard::Created { .. }))));
         assert!(told(&set), "{set:?}");
         assert!(set.iter().any(|cmd| matches!(cmd, Cmd::Keep { caller: 7, .. })));

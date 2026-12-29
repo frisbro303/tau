@@ -8,7 +8,7 @@ mod train;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tau_protocol::calls::{Told, agent, cards};
+use tau_protocol::calls::{Told, agent, cards, reader};
 use tau_protocol::{
     Agent, AgentId, Cmd, Color, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div, size, text,
 };
@@ -448,8 +448,8 @@ impl Cards {
             "delete" => self.apply(Op::Delete { id }, out),
             "source" => {
                 if let Some(source) = self.card().and_then(|card| card.source) {
-                    let at = json!({ "page": source.page, "quote": source.quote, "glyphs": source.glyphs });
-                    out.push(Cmd::Start { plugin: "reader".into(), props: json!({ "path": source.path, "show": true, "at": at }) });
+                    let at = reader::Passage { page: source.page, quote: source.quote, glyphs: source.glyphs };
+                    out.push(tau_sdk::start(&reader::Opened { path: Some(source.path), at: Some(at) }, true));
                 }
             }
             rate => {
@@ -637,7 +637,7 @@ mod tests {
         let mut cards = tau_sdk::Runtime::<super::Cards>::default();
         cards.init(Flags { resident: true, ..Flags::default() }, 0);
         let mut propose = |front: &str, back: &str, deck: &str, now| {
-            let used = Msg::Used { call: 7, command: "add".into(), input: json!({ "front": front, "back": back }), caller: 1 };
+            let used = Msg::Used { call: 7, command: "add".into(), input: json!({ "front": front, "back": back }), caller: 1, given: None };
             let read = cards.update(used, now).cmds;
             let [Cmd::Use { call, command, .. }] = &read[..] else { panic!("{read:?}") };
             assert_eq!(command, "files.read");
