@@ -20,39 +20,49 @@
     crates.pos().map(crate).join(linebreak())
   }
 }
-#let tall = 124pt
+#let header(name, about) = align(center, crate(name) + linebreak() + muted(about))
+#let group(color, ..parts) = node(enclose: parts.pos(), stroke: color.darken(30%) + 1pt, fill: color.lighten(70%), inset: 12pt, corner-radius: 10pt, layer: -1)
+#let w = 165pt
 
-#align(center, text(weight: "bold")[One instance, across the crates])
+#align(center, text(weight: "bold")[tau, across the crates])
 #v(8pt)
 #diagram(
   node-stroke: 0.8pt,
   node-corner-radius: 6pt,
-  spacing: (70pt, 40pt),
+  spacing: (60pt, 42pt),
 
-  node((0, -0.8), align(center, crate("crates/app") + linebreak() + muted[the window, drawn with gpui; \ what's typed and pressed]), stroke: none, name: <app-name>),
-  node((1, -0.8), align(center, crate("crates/host") + linebreak() + muted[the tree: every instance, made to match its View; \ sessions saved and resumed; the questions asked]), stroke: none, name: <host-name>),
-  node((2, -0.8), align(center, crate("plugins/core/chat") + linebreak() + muted[a plugin, written the Elm way; \ built for wasm32]), stroke: none, name: <plug-name>),
+  node((0, -0.75), header("crates/app", [the window, drawn with gpui; \ the tunnel to a model machine]), stroke: none, name: <app-name>),
+  node((1, -0.75), header("crates/host", [no UI: the instances \ and the commands]), stroke: none, name: <host-name>),
+  node((2, -0.75), header("plugins/core/*", [wasm32, written the Elm way \ with crates/sdk]), stroke: none, name: <wasm-name>),
 
-  node((0, 0), box([screen], [a Screen per instance, \ drawn in one window], "crates/typeset", "crates/services"),
-    fill: app, width: 170pt, height: tall, name: <screen>),
-  node((1, 0), box([plugins], [wasm, in wasmtime, on threads; \ tau's own in Rust: agent, \ files, shell, web, typst; \ commands routed between them], "crates/agent", "crates/natives"),
-    fill: host, width: 170pt, height: tall, name: <sandbox>),
-  node((2, 0), box([Chat], [its model, \ update and view], "crates/sdk"),
-    fill: plug, width: 170pt, height: tall, name: <plugin>),
+  node((0, 0), box([screen], [each instance drawn; \ what's typed and pressed], "crates/typeset", "crates/services", "crates/agent"),
+    fill: app, width: w, name: <screen>),
 
-  node((0, 0.72), [], stroke: none, height: 1pt, name: <app-foot>),
-  node((1, 0.72), [], stroke: none, height: 1pt, name: <host-foot>),
-  node((2, 0.72), [], stroke: none, height: 1pt, name: <chat-foot>),
+  node((1, 0), box([tree], [every instance, on a thread of its own, \ made to match its View; \ sessions saved; the questions asked]),
+    fill: host, width: w, name: <tree>),
+  node((1, 1), box([router], [each command to its plugin, \ if the caller's manifest uses it]),
+    fill: host, width: w, name: <router>),
+  node((1, 2), box([tau's own plugins], [in Rust, built in: agent; \ files, shell, web, typst], "crates/agent", "crates/natives", "crates/typeset"),
+    fill: host, width: w, name: <natives>),
 
-  node(enclose: (<app-name>, <screen>, <app-foot>), stroke: app.darken(30%) + 1pt, fill: app.lighten(75%), inset: 12pt, corner-radius: 10pt, layer: -1, name: <app>),
-  node(enclose: (<host-name>, <sandbox>, <host-foot>), stroke: host.darken(30%) + 1pt, fill: host.lighten(65%), inset: 12pt, corner-radius: 10pt, layer: -1, name: <host>),
-  node(enclose: (<plug-name>, <plugin>, <chat-foot>), stroke: plug.darken(30%) + 1pt, fill: plug.lighten(65%), inset: 12pt, corner-radius: 10pt, layer: -1, name: <chat>),
+  node((2, 0), box([a session], [Chat, say: its model, \ update and view]),
+    fill: plug, width: w, name: <session>),
+  node((2, 1), box([a command], [another plugin's (`cards.add`): \ a fresh instance, let go once done]),
+    fill: plug, width: w, name: <provider>),
 
-  edge((0, 0), (1, 0), snap-to: (<app>, <host>), "-|>", shift: 8pt, label: muted[keys, presses, typing, \ answers to questions], label-side: left),
-  edge((1, 0), (0, 0), snap-to: (<host>, <app>), "-|>", shift: 8pt, label: muted[views to draw, questions to ask; \ fields, scrolling, the clipboard], label-side: left),
-  edge((1, 0), (2, 0), snap-to: (<host>, <chat>), "-|>", shift: 8pt, label: muted[Msg], label-side: left),
-  edge((2, 0), (1, 0), snap-to: (<chat>, <host>), "-|>", shift: 8pt, label: muted[View + Cmds], label-side: left),
+  group(app, <app-name>, <screen>),
+  group(host, <host-name>, <tree>, <router>, <natives>),
+  group(plug, <wasm-name>, <session>, <provider>),
 
-  node((1, 1.5), [#crate("crates/protocol") #h(8pt) #muted[the types all three share: Msg, View, Cmd, Node, Flags, Manifest]],
+  edge(<screen>, <tree>, "-|>", shift: 7pt, label: muted[keys, presses, \ answers], label-side: left),
+  edge(<tree>, <screen>, "-|>", shift: 7pt, label: muted[views, questions; \ fields, scrolling], label-side: left),
+  edge(<tree>, <session>, "-|>", shift: 7pt, label: muted[Msg], label-side: left),
+  edge(<session>, <tree>, "-|>", shift: 7pt, label: muted[View + Cmds], label-side: left),
+  edge(<tree>, <router>, "-|>", shift: 7pt, label: muted[Use], label-side: left),
+  edge(<router>, <tree>, "-|>", shift: 7pt, label: muted[Reply], label-side: left),
+  edge(<router>, <natives>, "<|-|>", label: muted[called, on a thread], label-side: left),
+  edge(<router>, <provider>, "<|-|>", label: muted[Used, Reply], label-side: right),
+
+  node((1, 3), [#crate("crates/protocol") #h(8pt) #muted[the types all share: Msg, View, Cmd, Node, Manifest, Command]],
     fill: proto, stroke: proto.darken(35%) + 1pt, width: 560pt, height: 28pt, corner-radius: 10pt),
 )
