@@ -2,6 +2,8 @@
 //! which says what it asks for), and how it is (`view`), whole, which tau makes the world match.
 //! `app!` makes one a plugin tau runs.
 
+pub mod typst;
+
 use std::collections::HashMap;
 
 pub use serde_json;

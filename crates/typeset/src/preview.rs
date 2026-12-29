@@ -59,11 +59,6 @@ pub fn preview(slot: &str, source: &str, root: Option<&str>, width: f32, scale: 
     Preview { waiting: it.done != key, ..it.shown.clone() }
 }
 
-/// Document `slot`'s pages let go.
-pub fn forget(slot: &str) {
-    kept().remove(slot);
-}
-
 fn sender() -> &'static Mutex<Sender<Job>> {
     static SEND: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     SEND.get_or_init(|| {

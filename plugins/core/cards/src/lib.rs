@@ -12,12 +12,13 @@ use tau_protocol::{
     size, text,
 };
 use tau_sdk::App;
+use tau_sdk::typst::escaped;
 
 use deck::{Card, Deck, Op, Source};
 use fsrs::{Rating, Weights};
 use train::Training;
 
-pub const DECK: &str = "~/.tau/cards.jsonl";
+pub const DECK: &str = deck_log::FILE;
 const KEYS: &str = "cards";
 const POLL: &str = "poll";
 const POLL_EVERY: u64 = 3000;
@@ -455,10 +456,6 @@ fn typst(body: &str) -> Node {
         body.trim()
     );
     Node::Typst { source, whole: true }
-}
-
-fn escaped(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
 fn mended(peek: &str) -> String {

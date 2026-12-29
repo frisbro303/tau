@@ -1166,32 +1166,22 @@ impl Reader {
         let last = thread.turns.len().saturating_sub(1);
         let mut turns: Vec<Node> = vec![];
         for (i, turn) in thread.turns.iter().enumerate() {
-            let mut said =
-                div().gap(10).child(div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: thread::plain(&turn.asked), whole: true }));
             let working = working && i == last;
             let (shown, cards) = thread::carded_in(&turn.answer);
+            let mut answer: Vec<Node> = vec![];
             if !shown.is_empty() {
-                let answer = Node::Typst { source: thread::linked(&shown, |page, quote| self.peek(page, quote)), whole: false };
-                said = said.child(div().pad(4, 0).child(answer));
+                answer.push(Node::Typst { source: thread::linked(&shown, |page, quote| self.peek(page, quote)), whole: false });
             }
-            let writing_card = turn.answer.contains("```card");
-            if writing_card && !(working && cards.is_empty()) {
-                let made = match cards.len() {
-                    0 => "No flashcard came of it".to_string(),
-                    1 => "Wrote a flashcard".to_string(),
-                    n => format!("Wrote {n} flashcards"),
+            if turn.answer.contains("```card") {
+                let made = match (cards.len(), working) {
+                    (0, true) => text("Writing a flashcard…").size(size::SMALL).color(Color::Muted),
+                    (0, false) => text("No flashcard came of it").size(size::SMALL).color(Color::Dim),
+                    (1, _) => text("Wrote a flashcard").size(size::SMALL).color(Color::Dim),
+                    (n, _) => text(format!("Wrote {n} flashcards")).size(size::SMALL).color(Color::Dim),
                 };
-                said = said.child(div().pad(4, 0).child(text(made).size(size::SMALL).color(Color::Dim)));
-            } else if writing_card {
-                said = said.child(div().pad(4, 0).child(text("Writing a flashcard…").size(size::SMALL).color(Color::Muted)));
+                answer.push(made.into());
             }
-            if working {
-                let dots = &"..."[..self.dots as usize % 3 + 1];
-                said = said.child(div().pad(4, 0).child(text(dots).bold().color(Color::Dim)));
-            } else if turn.answer.trim().is_empty() && !writing_card {
-                said = said.child(div().pad(4, 0).child(text("No answer.").color(Color::Dim)));
-            }
-            turns.push(said.into());
+            turns.push(tau_sdk::typst::turn(&turn.asked, answer, working).into());
         }
         let placeholder = if thread.turns.is_empty() { "Ask about this…" } else { "Ask more…" };
         let field = div().child(Node::Field { id: ASK.into(), placeholder: placeholder.into() });

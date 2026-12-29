@@ -24,7 +24,7 @@ pub use view::*;
 // - Never rename or remove: add, and deprecate what's replaced.
 // - A field added to a struct or variant gets #[serde(default)], so what's older still reads.
 // - Both sides skip what they can't read: plugins a message, tau a command.
-pub const PROTOCOL: &str = "2.0";
+pub const PROTOCOL: &str = "2.1";
 
 /// Who the chat's agent is told it is, and how it works, till the user writes their own in
 /// [`PROMPT_FILE`].

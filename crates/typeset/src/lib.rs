@@ -39,7 +39,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 pub use check::{check, complete};
 #[cfg(test)]
 use preamble::{preamble, tm_theme};
-pub use preview::{Preview, forget, preview};
+pub use preview::{Preview, preview};
 pub use source::{blocks, headings, repair};
 use source::{imported, numbered};
 

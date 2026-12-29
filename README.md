@@ -50,7 +50,7 @@ What you want every session's model told (where your papers live, say) goes in `
 
 ```
 crates/protocol  the plain-data protocol between tau and plugins (PROTOCOL.md)
-crates/sdk       writing a session plugin the Elm way: an App, and app! to build it
+crates/sdk       writing a session plugin the Elm way: an App, and app! to build it; Typst helpers (text put in as it is, a thread's turns)
 crates/config    ~/.tau's files, and the settings in it, typed
 crates/agent     a conversation's turns: providers (Claude SDK, Anthropic, OpenAI-compatible), tools,
                  jobs, the tunnel to a model machine; plugins' tools and skills come in as extensions
@@ -60,6 +60,7 @@ crates/host      the tree of plugin instances and the manager at its root, the p
 crates/typeset   Typst: replies and math typeset, code coloured, packages fetched; no UI
 crates/app       the gpui app: the tree drawn in one window, fields, the editor, the transcript
 plugins/core     plugins shipped in Tau.app (wasm32-unknown-unknown): chat, the editor, the reader and cards
+plugins/shared   what core plugins share: deck-log, the flashcard deck's log (cards, reader)
 plugins/extended optional plugins, built and installed yourself
 wit/             the plugin interface (app.wit)
 agent/           Node sidecar for the Claude Agent SDK

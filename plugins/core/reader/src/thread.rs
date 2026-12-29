@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::text::Page;
+use tau_sdk::typst::escaped;
 
 macro_rules! card_rules {
     () => {
@@ -191,17 +192,6 @@ pub fn linked(source: &str, peek: impl Fn(usize, &str) -> Option<String>) -> Str
     }
     out.push_str(rest);
     out
-}
-
-pub fn plain(text: &str) -> String {
-    format!(
-        "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#\"{}\"",
-        text.trim_end().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "")
-    )
-}
-
-fn escaped(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
 pub fn peek(path: &str, page: usize, width: f32, height: f32, marks: &[(f32, f32, f32, f32)]) -> String {

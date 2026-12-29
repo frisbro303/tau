@@ -74,6 +74,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "deck-log"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -422,6 +430,7 @@ name = "reader"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "deck-log",
  "hayro-interpret",
  "hayro-syntax",
  "kurbo",

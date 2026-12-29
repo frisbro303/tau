@@ -54,13 +54,6 @@ impl Asking {
     }
 }
 
-pub fn plain(text: &str) -> String {
-    format!(
-        "#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#\"{}\"",
-        text.trim_end().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "")
-    )
-}
-
 pub fn widget(asking: &Asking, failed: Option<&str>) -> Node {
     let last = asking.turns.len().saturating_sub(1);
     let turns: Vec<Node> = asking
@@ -68,16 +61,8 @@ pub fn widget(asking: &Asking, failed: Option<&str>) -> Node {
         .iter()
         .enumerate()
         .map(|(i, (asked, answer))| {
-            let mut said = div().gap(10).child(div().fill(Color::User).pad(12, 8).round(6).child(Node::Typst { source: plain(asked), whole: true }));
-            if !answer.trim().is_empty() {
-                said = said.child(div().pad(4, 0).child(Node::Typst { source: answer.clone(), whole: false }));
-            }
-            if asking.working && i == last {
-                said = said.child(div().pad(4, 0).child(text("…").bold().color(Color::Dim)));
-            } else if answer.trim().is_empty() {
-                said = said.child(div().pad(4, 0).child(text("No answer.").color(Color::Dim)));
-            }
-            said.into()
+            let answer = (!answer.trim().is_empty()).then(|| Node::Typst { source: answer.clone(), whole: false });
+            tau_sdk::typst::turn(asked, answer.into_iter().collect(), asking.working && i == last).into()
         })
         .collect();
     let asked = !turns.is_empty();

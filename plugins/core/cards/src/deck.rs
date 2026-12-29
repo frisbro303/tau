@@ -1,51 +1,8 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+pub use deck_log::{Op, Source, alike, parse};
 
 use crate::fsrs::{Rating, State, Weights, day};
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Source {
-    pub path: String,
-    pub page: usize,
-    #[serde(default)]
-    pub quote: String,
-    #[serde(default)]
-    pub peek: Option<String>,
-    #[serde(default)]
-    pub glyphs: Option<(usize, usize)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Op {
-    Add {
-        id: String,
-        front: String,
-        back: String,
-        #[serde(default)]
-        source: Option<Source>,
-        #[serde(default)]
-        t: i64,
-    },
-    Review {
-        id: String,
-        rating: u8,
-        t: i64,
-    },
-    Reset {
-        id: String,
-        t: i64,
-    },
-    Defer {
-        id: String,
-        days: i64,
-        t: i64,
-    },
-    Delete {
-        id: String,
-    },
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
@@ -62,23 +19,6 @@ pub struct Deck {
     first_review: HashMap<String, i64>,
     pub reviews: Vec<(i64, Rating)>,
     pub weights: Weights,
-}
-
-/// Whether two fronts ask the same: the same words, or nearly all of them shared.
-pub fn alike(a: &str, b: &str) -> bool {
-    let words = |text: &str| -> std::collections::BTreeSet<String> {
-        text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() > 2).map(str::to_lowercase).collect()
-    };
-    let (a, b) = (words(a), words(b));
-    if a.is_empty() || b.is_empty() {
-        return a == b;
-    }
-    let shared = a.intersection(&b).count() as f64;
-    shared / a.union(&b).count() as f64 >= 0.8
-}
-
-pub fn parse(text: &str) -> Vec<Op> {
-    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
 
 impl Deck {

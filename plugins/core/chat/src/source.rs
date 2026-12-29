@@ -1,6 +1,9 @@
 //! Typst for what isn't a reply: a tool's command and output, and a file's diff, each typeset
 //! whole, in the theme's colors (`tau-theme.dim` and so on).
 
+pub use tau_sdk::typst::plain;
+use tau_sdk::typst::string;
+
 /// `text` as code: in `lang`'s colors, or all in `color`.
 pub fn code(text: &str, lang: Option<&str>, color: &str) -> String {
     let quoted = string(text.trim_end());
@@ -24,10 +27,6 @@ const PRESS: &str = "tau-press:";
 
 pub fn headed(name: &str, body: &str) -> String {
     format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau-theme.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
-}
-
-pub fn plain(text: &str) -> String {
-    format!("#set page(margin: 0pt)\n#set text(top-edge: \"ascender\", bottom-edge: \"descender\")\n#{}", string(text.trim_end()))
 }
 
 const ANCHOR: &str = "tau-code:";
@@ -137,23 +136,6 @@ pub fn choices(names: &[&str], picked: Option<usize>, more: usize) -> String {
         parts.push(format!("#text(fill: tau-theme.dim)[… {more} more]"));
     }
     format!("#set par(leading: 0.6em)\n{}", parts.join(" #h(1.2em) "))
-}
-
-fn string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            '\t' => out.push_str("    "),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 #[cfg(test)]

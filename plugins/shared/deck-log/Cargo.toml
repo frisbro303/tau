@@ -1,0 +1,13 @@
+# The flashcard deck's log, `~/.tau/cards.jsonl`, as the plugins that read and write it (cards,
+# reader) know it.
+[package]
+name = "deck-log"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]
