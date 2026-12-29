@@ -1,7 +1,18 @@
 use std::io::{BufRead as _, BufReader};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde::Deserialize;
+
+/// What a server says went wrong, in the body of an answer that isn't a success.
+#[derive(Deserialize)]
+struct Failed {
+    error: Failure,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    message: String,
+}
 
 pub(crate) fn client(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(timeout)).build().into()
@@ -13,7 +24,7 @@ pub(crate) fn data(response: ureq::http::Response<ureq::Body>, who: &str) -> Res
     if !status.is_success() {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut reader, &mut text).ok();
-        let message = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or(text);
+        let message = serde_json::from_str::<Failed>(&text).map_or(text, |failed| failed.error.message);
         return Err(format!("{who} {status}: {message}"));
     }
     Ok(reader.lines().filter_map(|line| match line {

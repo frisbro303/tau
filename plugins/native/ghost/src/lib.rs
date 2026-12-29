@@ -57,8 +57,8 @@ with nothing.";
 
 /// The model: `completion.model` in `~/.tau/settings.json` (`off`, none), else Haiku.
 fn model() -> Option<String> {
-    let model = tau_config::raw_value("completion").and_then(|c| c.get("model").and_then(|m| m.as_str()).map(str::to_string));
-    Some(model.unwrap_or_else(|| DEFAULT_MODEL.to_string())).filter(|model| model != "off")
+    let model = tau_config::settings().completion.model.unwrap_or_else(|| DEFAULT_MODEL.to_string());
+    Some(model).filter(|model| model != "off")
 }
 
 /// What the model's asked, for `complete`, and what's after the cursor on its line; none with

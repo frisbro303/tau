@@ -13,7 +13,9 @@ mod editing;
 mod element;
 mod ghost;
 mod input;
+mod keys;
 mod layout;
+mod mouse;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +31,7 @@ use tau_protocol::{Color, Mark};
 use crate::theme::theme;
 
 use element::EditorElement;
+use keys::{Act, KEYS};
 use layout::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,100 +51,6 @@ pub enum EditorEvent {
 
 /// A click with ⌘ held, as a key its owner takes.
 const CLICK: &str = "cmd-click";
-
-/// What a key does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act {
-    Backspace,
-    Delete,
-    DeleteWord,
-    DeleteToLineStart,
-    Left,
-    Right,
-    Up,
-    Down,
-    WordLeft,
-    WordRight,
-    LineStart,
-    LineEnd,
-    TextStart,
-    TextEnd,
-    PageUp,
-    PageDown,
-    SelectLeft,
-    SelectRight,
-    SelectUp,
-    SelectDown,
-    SelectWordLeft,
-    SelectWordRight,
-    SelectLineStart,
-    SelectLineEnd,
-    SelectTextStart,
-    SelectTextEnd,
-    SelectAll,
-    Deselect,
-    /// A new line, as indented as the one it's on.
-    Newline,
-    Indent,
-    Dedent,
-    Comment,
-    Copy,
-    Cut,
-    Paste,
-    Undo,
-    Redo,
-}
-
-/// Its keys, and what each does: no others do anything but type.
-const KEYS: &[(&str, Act)] = &[
-    ("tab", Act::Indent),
-    ("shift-tab", Act::Dedent),
-    ("cmd-/", Act::Comment),
-    ("escape", Act::Deselect),
-    ("backspace", Act::Backspace),
-    ("delete", Act::Delete),
-    ("alt-backspace", Act::DeleteWord),
-    ("cmd-backspace", Act::DeleteToLineStart),
-    ("left", Act::Left),
-    ("right", Act::Right),
-    ("up", Act::Up),
-    ("down", Act::Down),
-    ("ctrl-k", Act::Up),
-    ("ctrl-j", Act::Down),
-    ("ctrl-u", Act::PageUp),
-    ("ctrl-d", Act::PageDown),
-    ("alt-left", Act::WordLeft),
-    ("alt-right", Act::WordRight),
-    ("cmd-left", Act::LineStart),
-    ("home", Act::LineStart),
-    ("ctrl-a", Act::LineStart),
-    ("cmd-right", Act::LineEnd),
-    ("end", Act::LineEnd),
-    ("ctrl-e", Act::LineEnd),
-    ("cmd-up", Act::TextStart),
-    ("cmd-down", Act::TextEnd),
-    ("pageup", Act::PageUp),
-    ("pagedown", Act::PageDown),
-    ("shift-left", Act::SelectLeft),
-    ("shift-right", Act::SelectRight),
-    ("shift-up", Act::SelectUp),
-    ("shift-down", Act::SelectDown),
-    ("alt-shift-left", Act::SelectWordLeft),
-    ("alt-shift-right", Act::SelectWordRight),
-    ("cmd-shift-left", Act::SelectLineStart),
-    ("shift-home", Act::SelectLineStart),
-    ("cmd-shift-right", Act::SelectLineEnd),
-    ("shift-end", Act::SelectLineEnd),
-    ("cmd-shift-up", Act::SelectTextStart),
-    ("cmd-shift-down", Act::SelectTextEnd),
-    ("cmd-a", Act::SelectAll),
-    ("enter", Act::Newline),
-    ("cmd-c", Act::Copy),
-    ("cmd-x", Act::Cut),
-    ("cmd-v", Act::Paste),
-    ("cmd-z", Act::Undo),
-    ("cmd-shift-z", Act::Redo),
-];
 
 /// How much of the text is left on either side of the edge as it scrolls to the cursor.
 const MARGIN_LINES: f32 = 2.;
@@ -325,79 +234,6 @@ impl Editor {
         (self.selected, self.reversed) = (from.min(to)..to.max(from), to < from);
         (self.goal, self.typing, self.reveal) = (None, false, true);
         self.told(cx);
-    }
-
-    fn act(&mut self, act: Act, cx: &mut Context<Self>) {
-        let at = self.cursor();
-        match act {
-            Act::Backspace => match editing::backspace(&self.text, &self.selected).filter(|_| self.look.code) {
-                Some(change) => self.apply(change, cx),
-                None => self.delete_to(self.prev(at), cx),
-            },
-            Act::Delete => self.delete_to(self.next(at), cx),
-            Act::DeleteWord => self.delete_to(crate::ui::word_start(&self.text, at), cx),
-            Act::DeleteToLineStart => self.delete_to(self.line_start(at), cx),
-            Act::Left => self.go(if self.selected.is_empty() { self.prev(at) } else { self.selected.start }, false, cx),
-            Act::Right => self.go(if self.selected.is_empty() { self.next(at) } else { self.selected.end }, false, cx),
-            Act::Up => self.go_vertically(-1., false, cx),
-            Act::Down => self.go_vertically(1., false, cx),
-            Act::PageUp => self.go_vertically(-self.page(), false, cx),
-            Act::PageDown => self.go_vertically(self.page(), false, cx),
-            Act::WordLeft => self.go(crate::ui::word_start(&self.text, at), false, cx),
-            Act::WordRight => self.go(crate::ui::word_end(&self.text, at), false, cx),
-            Act::LineStart => self.go(self.line_start(at), false, cx),
-            Act::LineEnd => self.go(self.line_end(at), false, cx),
-            Act::TextStart => self.go(0, false, cx),
-            Act::TextEnd => self.go(self.text.len(), false, cx),
-            Act::SelectLeft => self.go(self.prev(at), true, cx),
-            Act::SelectRight => self.go(self.next(at), true, cx),
-            Act::SelectUp => self.go_vertically(-1., true, cx),
-            Act::SelectDown => self.go_vertically(1., true, cx),
-            Act::SelectWordLeft => self.go(crate::ui::word_start(&self.text, at), true, cx),
-            Act::SelectWordRight => self.go(crate::ui::word_end(&self.text, at), true, cx),
-            Act::SelectLineStart => self.go(self.line_start(at), true, cx),
-            Act::SelectLineEnd => self.go(self.line_end(at), true, cx),
-            Act::SelectTextStart => self.go(0, true, cx),
-            Act::SelectTextEnd => self.go(self.text.len(), true, cx),
-            Act::SelectAll => {
-                (self.selected, self.reversed) = (0..self.text.len(), false);
-                self.told(cx);
-            }
-            Act::Deselect => self.select(at, at, cx),
-            Act::Newline if self.look.code => self.apply(editing::newline(&self.text, &self.selected, &self.unit()), cx),
-            Act::Newline => {
-                let start = self.line_start(at);
-                let indent: String = self.text[start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-                self.type_in(&format!("\n{indent}"), cx);
-            }
-            Act::Indent => match editing::indent(&self.text, &self.selected, &self.unit()) {
-                Some(change) => self.apply(change, cx),
-                None => self.type_in(&self.unit(), cx),
-            },
-            Act::Dedent => {
-                if let Some(change) = editing::dedent(&self.text, &self.selected, &self.unit()) {
-                    self.apply(change, cx);
-                }
-            }
-            Act::Comment if self.look.code => {
-                let prefix = editing::comment_prefix(self.look.language.as_deref().unwrap_or_default());
-                self.apply(editing::comment(&self.text, &self.selected, prefix), cx);
-            }
-            Act::Comment => {}
-            Act::Copy => self.copy(cx),
-            Act::Cut => {
-                self.copy(cx);
-                self.delete_to(at, cx);
-            }
-            Act::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let range = self.selected.clone();
-                    self.replace(range, &text, false, cx);
-                }
-            }
-            Act::Undo => self.travel(true, cx),
-            Act::Redo => self.travel(false, cx),
-        }
     }
 
     fn boundary(&self, mut at: usize) -> usize {
@@ -606,94 +442,6 @@ impl Editor {
         if !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
         }
-    }
-
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let Some(origin) = self.laid.as_ref().map(|laid| laid.origin) else { return };
-        let at = self.index_at(event.position - origin);
-        self.goal = None;
-        if event.modifiers.platform && self.look.keys.iter().any(|keys| keys == CLICK) {
-            self.select(at, at, cx);
-            return cx.emit(EditorEvent::Key(CLICK.into()));
-        }
-        if event.modifiers.shift {
-            self.dragging = Some((Grain::Char, at..at));
-            return self.select_to(at, cx);
-        }
-        let grain = match event.click_count {
-            1 => Grain::Char,
-            2 => Grain::Word,
-            _ => Grain::Line,
-        };
-        let picked = self.grain(grain, at);
-        self.dragging = Some((grain, picked.clone()));
-        (self.selected, self.reversed, self.typing) = (picked, false, false);
-        self.told(cx);
-    }
-
-    /// What a click at `at` takes.
-    fn grain(&self, grain: Grain, at: usize) -> Range<usize> {
-        match grain {
-            Grain::Char => at..at,
-            Grain::Word => crate::ui::word_at(&self.text, at),
-            Grain::Line => self.line_start(at)..self.next(self.line_end(at)),
-        }
-    }
-
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dragging.is_none() {
-            return self.hover(event.position, window, cx);
-        }
-        let (Some((grain, first)), Some(origin)) = (self.dragging.clone(), self.laid.as_ref().map(|laid| laid.origin)) else { return };
-        let here = self.grain(grain, self.index_at(event.position - origin));
-        self.reversed = here.start < first.start;
-        self.selected = first.start.min(here.start)..first.end.max(here.end);
-        self.reveal = true;
-        self.told(cx);
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.dragging = None;
-    }
-
-    fn hover_id(&self, cx: &Context<Self>) -> u64 {
-        u64::MAX / 4 + cx.entity_id().as_u64()
-    }
-
-    /// What the word under the mouse is, as its owner says.
-    fn hover(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.hover_id(cx);
-        let found = (|| {
-            self.look.code.then_some(())?;
-            let laid = self.laid.as_ref()?;
-            let at = laid.index_at(position - laid.origin);
-            let word = crate::ui::word_at(&self.text, at);
-            let ident = |c: char| c.is_alphanumeric() || c == '_';
-            (!word.is_empty() && self.text[word.clone()].chars().all(ident)).then_some(())?;
-            let (start, height) = laid.position(word.start)?;
-            let (end, _) = laid.position(word.end)?;
-            let right = if end.y == start.y { end.x } else { start.x + height };
-            let hovered = Bounds::from_corners(laid.origin + start, laid.origin + point(right, start.y + height));
-            hovered.contains(&position).then_some(())?;
-            let on = tau_protocol::Peek::Field { id: self.look.id.clone(), at: word.start, word: self.text[word].to_string() };
-            Some((crate::hover::Target::Asked(on), hovered))
-        })();
-        let this = cx.entity().downgrade();
-        let ask: crate::hover::Ask = std::rc::Rc::new(move |msg, _, cx| {
-            this.update(cx, |_, cx| cx.emit(EditorEvent::Asked(msg))).ok();
-        });
-        crate::hover::over(id, found, Some(ask), window, cx);
-    }
-
-    /// What its owner says of where the cursor is (what's wrong there, say), and how it's marked.
-    fn note_here(&self) -> Option<(&str, &tau_protocol::MarkStyle)> {
-        let at = self.cursor();
-        let notes = self.marks.iter().filter_map(|mark| match &mark.look {
-            tau_protocol::Look::Note { text, style } if mark.from <= at && at <= mark.to => Some((mark.to - mark.from, text.as_str(), style)),
-            _ => None,
-        });
-        notes.min_by_key(|(len, _, style)| (style.underline != Some(Color::Danger), *len)).map(|(_, text, style)| (text, style))
     }
 }
 

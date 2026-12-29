@@ -44,18 +44,11 @@ pub fn load() {
     }
 }
 
-fn save(z: f32) {
-    tau_config::change(|all| {
-        all.remove("zooms");
-        all.insert("zoom".into(), serde_json::json!((z as f64 * 100.).round() / 100.));
-    });
-}
-
 fn set(z: f32, cx: &mut App) {
     // Rounded to the step, so in and out come back to where they were.
     let z = ((z / STEP).round() * STEP).clamp(RANGE.0, RANGE.1);
     ZOOM.store(z.to_bits(), Ordering::Relaxed);
-    save(z);
+    tau_config::set_zoom(z);
     cx.refresh_windows();
 }
 

@@ -29,11 +29,21 @@ pub fn keep(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, path)).inspect_err(|_| drop(std::fs::remove_file(&partial)))
 }
 
+/// What `~/.tau/settings.json` says. Each part is read on its own: one that can't be read
+/// leaves the others.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub zoom: Option<f32>,
     pub providers: Vec<Provider>,
     pub remote: Option<Remote>,
+    pub completion: Completion,
+}
+
+/// The editor's suggestions as code is typed: `model`, the model that writes them (`off`, none).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Completion {
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,7 +59,15 @@ pub struct Remote {
     #[serde(default)]
     pub ssh: String,
     #[serde(default)]
-    pub forward: Vec<Value>,
+    pub forward: Vec<Forward>,
+}
+
+/// A port forwarded: the same port there, or `local:remote`, or `local:host:remote`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Forward {
+    Port(u16),
+    Spec(String),
 }
 
 pub fn settings() -> Settings {
@@ -58,15 +76,16 @@ pub fn settings() -> Settings {
         zoom: raw.get("zoom").and_then(Value::as_f64).map(|zoom| zoom as f32),
         providers: raw.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(read).collect(),
         remote: raw.get("remote").and_then(read::<Remote>).filter(|remote| !remote.ssh.trim().is_empty()),
+        completion: raw.get("completion").and_then(read).unwrap_or_default(),
     }
 }
 
-/// What `~/.tau/settings.json` has under `key`, as it's written.
-pub fn raw_value(key: &str) -> Option<Value> {
-    raw().get(key).cloned()
+/// Keep `zoom` as the zoom, to two places; what else is there stays as it's written.
+pub fn set_zoom(zoom: f32) {
+    change(|all| drop(all.insert("zoom".into(), serde_json::json!((zoom as f64 * 100.).round() / 100.))));
 }
 
-pub fn change(edit: impl FnOnce(&mut Map<String, Value>)) {
+fn change(edit: impl FnOnce(&mut Map<String, Value>)) {
     let Some(path) = file("settings.json") else { return };
     let mut raw = raw();
     edit(&mut raw);
@@ -91,7 +110,8 @@ mod tests {
         let raw: Value = serde_json::json!({ "providers": [{ "name": "box", "url": "http://x" }, { "url": 3 }] });
         let providers: Vec<Provider> = raw["providers"].as_array().unwrap().iter().filter_map(read).collect();
         assert_eq!(providers.len(), 1);
-        assert!(read::<Remote>(&serde_json::json!({ "forward": [8080, "8178"] })).is_some_and(|remote| remote.ssh.is_empty()));
+        let remote = read::<Remote>(&serde_json::json!({ "forward": [8080, "8178"] })).unwrap();
+        assert_eq!((remote.ssh.as_str(), remote.forward), ("", vec![Forward::Port(8080), Forward::Spec("8178".into())]));
     }
 
     #[test]

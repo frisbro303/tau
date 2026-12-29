@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use tau_config::Forward;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Remote {
@@ -12,12 +12,12 @@ pub struct Remote {
     pub forward: Vec<(u16, String, u16)>,
 }
 
-fn forward(entry: &Value) -> Option<(u16, String, u16)> {
-    if let Some(port) = entry.as_u64() {
-        let port = u16::try_from(port).ok()?;
-        return Some((port, "localhost".into(), port));
-    }
-    let parts: Vec<&str> = entry.as_str()?.split(':').collect();
+fn forward(entry: &Forward) -> Option<(u16, String, u16)> {
+    let spec = match entry {
+        Forward::Port(port) => return Some((*port, "localhost".into(), *port)),
+        Forward::Spec(spec) => spec,
+    };
+    let parts: Vec<&str> = spec.split(':').collect();
     match parts[..] {
         [port] => Some((port.parse().ok()?, "localhost".into(), port.parse().ok()?)),
         [local, remote] => Some((local.parse().ok()?, "localhost".into(), remote.parse().ok()?)),

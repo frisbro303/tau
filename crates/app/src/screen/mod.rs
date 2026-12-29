@@ -11,8 +11,8 @@
 //! Files dropped on an instance go into its first field, as paths. Shift held, what's selected
 //! goes there too.
 //!
-//! Its parts: what the tree hands out, done (`outs`), the fields (`fields`), and the blocks
-//! (`blocks`).
+//! Its parts: what the tree hands out, done (`outs`), the fields (`fields`), the blocks
+//! (`blocks`), the keys (`keys`), and what's asked of the user (`questions`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -29,12 +29,16 @@ use tau_protocol::{BlockId, Color, Key, Msg, Node, Scroll, div as boxed, text};
 
 mod blocks;
 mod fields;
+mod keys;
 mod outs;
+mod questions;
 use outs::Changed;
 #[cfg(test)]
 mod tests;
 
 use fields::Field;
+pub use keys::{Shortcut, bind_keys, intercept, taken};
+use questions::answered;
 
 use crate::nodes::{Host, Place, draw};
 use crate::theme::{Theme, theme};
@@ -42,62 +46,6 @@ use crate::ui::text_field::{Cancel, Down, FastDown, FastUp, Submit, Up};
 use crate::zoom::px;
 
 actions!(surface, [Stop, CopySelected]);
-
-#[derive(Clone, Debug, PartialEq, gpui::Action)]
-#[action(namespace = surface, no_json)]
-pub struct Shortcut {
-    pub keys: String,
-}
-
-static TAKEN: std::sync::Mutex<Vec<(String, gpui::Keystroke)>> = std::sync::Mutex::new(vec![]);
-
-pub fn bind_keys(cx: &mut App, shortcuts: &[String]) {
-    let ctx = Some("Surface");
-    cx.bind_keys([KeyBinding::new("escape", Stop, ctx), KeyBinding::new("cmd-c", CopySelected, ctx)]);
-    let own = tau_host::tree::manager::keys().map(str::to_string);
-    let mut all: Vec<String> = own.chain(shortcuts.iter().cloned()).collect();
-    all.sort();
-    all.dedup();
-    let os = cx.platform_info().os;
-    let taken: Vec<(String, gpui::Keystroke)> = all.iter().filter_map(|keys| Some((keys.clone(), gpui::Keystroke::parse_with_os(keys, os).ok()?))).collect();
-    let bindings: Vec<KeyBinding> = taken.iter().filter_map(|(keys, _)| binding(keys, Shortcut { keys: keys.clone() }, None, cx)).collect();
-    cx.bind_keys(bindings);
-    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = taken;
-}
-
-/// `keys` bound to `action` where `context` is, if they're keys.
-pub fn binding<A: gpui::Action>(keys: &str, action: A, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
-    let context = context.map(|context| gpui::KeyBindingContextPredicate::parse(context).map(Rc::new)).transpose().ok()?;
-    KeyBinding::load(keys, Box::new(action), context, false, None, cx).ok()
-}
-
-pub fn taken(pressed: &gpui::Keystroke) -> Option<String> {
-    let taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
-    taken.iter().find(|(_, key)| key.modifiers == pressed.modifiers && key.key.eq_ignore_ascii_case(&pressed.key)).map(|(keys, _)| keys.clone())
-}
-
-pub fn intercept(cx: &mut App) {
-    cx.intercept_keystrokes(|event, window, cx| {
-        let Some(keys) = taken(&event.keystroke) else { return };
-        let Some(Some(root)) = window.root::<Tau>() else { return };
-        root.update(cx, |root, cx| root.shortcut(keys, window, cx));
-        cx.stop_propagation();
-    })
-    .detach();
-    cx.on_action(|shortcut: &Shortcut, cx| {
-        let keys = shortcut.keys.clone();
-        cx.defer(move |cx| {
-            let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
-            handle
-                .update(cx, |_, window, cx| {
-                    if let Some(Some(root)) = window.root::<Tau>() {
-                        root.update(cx, |root, cx| root.shortcut(keys, window, cx));
-                    }
-                })
-                .ok();
-        });
-    });
-}
 
 /// What's on screen of an instance.
 pub(crate) struct Screen {
@@ -357,18 +305,6 @@ impl Tau {
         cx.notify();
     }
 
-    /// Tau's strip, where the manager has it: what's asked of the user, if anything.
-    fn strip(&self, width: f32, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let asked = self.tree.questions();
-        let root = self.tree.root();
-        let slot = self.screens.get(&root)?.slot;
-        let shown = self.tree.shown();
-        let from = |at: Id| (Some(at) != shown).then(|| self.tree.get(at).map(|instance| instance.description())).flatten();
-        let all = boxed().gap(16).children(asked.iter().map(|asked| question(asked, from(asked.at))));
-        let drawn = draw(self, &all.into(), &mut Place::new(root, slot, false), width - 32., theme, window, cx);
-        (!asked.is_empty()).then(|| div().flex_none().bg(theme.surface).border_t_1().border_color(theme.border).px(px(16.)).py(px(12.)).child(drawn))
-    }
-
     fn overlaid(&self, at: Id) -> bool {
         fn over(node: &Node) -> bool {
             match node {
@@ -377,65 +313,6 @@ impl Tau {
             }
         }
         self.tree.get(at).and_then(|instance| instance.ui()).is_some_and(over)
-    }
-
-    fn key_down(&mut self, at: Id, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.screens.get(&at).is_some_and(|screen| screen.keys.is_focused(window)) {
-            return;
-        }
-        let Some(key) = crate::events::key(&event.keystroke) else { return };
-        cx.stop_propagation();
-        if let Key::Char(typed) = key
-            && self.type_in(at, typed, window, cx)
-        {
-            return;
-        }
-        self.key(at, key, window, cx);
-    }
-
-    /// A key the manager declared; with nothing held to let go of (from the menu, say, or not
-    /// ⌃Tab), let go of at once.
-    fn shortcut(&mut self, keys: String, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.tree.root();
-        self.key(root, Key::Shortcut(keys), window, cx);
-        let held = window.modifiers();
-        self.switching = held.control || held.alt;
-        if !self.switching {
-            self.key(root, Key::LetGo, window, cx);
-        } else if !self.watching {
-            self.watching = true;
-            cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_millis(40)).await;
-                    let went = this.update_in(cx, |this: &mut Self, window, cx| {
-                        if !this.switching {
-                            this.watching = false;
-                            return true;
-                        }
-                        if held_down(window) {
-                            return false;
-                        }
-                        (this.switching, this.watching) = (false, false);
-                        let root = this.tree.root();
-                        this.key(root, Key::LetGo, window, cx);
-                        true
-                    });
-                    if went.unwrap_or(true) {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
-    }
-
-    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
-        crate::pick::modifiers(event.modifiers, window, cx);
-        let root = self.tree.root();
-        if (self.switching || self.overlaid(root)) && !event.modifiers.control && !event.modifiers.alt {
-            self.switching = false;
-            self.key(root, Key::LetGo, window, cx);
-        }
     }
 
     /// Before it's drawn: a screen for each instance on it, and their blocks drawn (as they scroll, they're its to keep).
@@ -597,22 +474,6 @@ impl Render for Tau {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn held_down(_: &Window) -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventSourceFlagsState(state: i32) -> u64;
-    }
-    let flags = unsafe { CGEventSourceFlagsState(0) };
-    flags & (0x40000 | 0x80000) != 0
-}
-
-#[cfg(not(target_os = "macos"))]
-fn held_down(window: &Window) -> bool {
-    let held = window.modifiers();
-    held.control || held.alt
-}
-
 /// What drops the scrolling a session was shown in the middle of: till a new scroll starts,
 /// or there's a pause.
 fn settled(settling: Rc<Cell<Option<Instant>>>) -> impl IntoElement {
@@ -641,36 +502,4 @@ fn mention(path: &std::path::Path, home: &std::path::Path) -> String {
     let shown = path.strip_prefix(home).ok().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path).to_string_lossy().to_string();
     let shown = if path.is_dir() && !shown.ends_with('/') { format!("{shown}/") } else { shown };
     if shown.contains(char::is_whitespace) || shown.contains('\'') { format!("\"{}\"", shown.replace('"', "\\\"")) } else { shown }
-}
-
-/// A question's choice, pressed: whose question, its tag (none: tau's own, whether to install a
-/// plugin), and which choice.
-fn answered(pressed: &str) -> Option<(Id, Option<u64>, usize)> {
-    let mut parts = pressed.strip_prefix(QUESTION)?.split(':');
-    let at = parts.next()?.parse().ok()?;
-    let tag = match parts.next()? {
-        "-" => None,
-        tag => Some(tag.parse().ok()?),
-    };
-    Some((at, tag, parts.next()?.parse().ok()?))
-}
-
-const QUESTION: &str = "tau-question:";
-
-/// What's asked of the user, as tau's strip at the bottom of the window shows it: whose
-/// question, if it's not the session shown's, and its choices.
-fn question(asked: &tau_host::tree::Question, from: Option<String>) -> Node {
-    let tag = asked.tag.map_or("-".to_string(), |tag| tag.to_string());
-    let button = |n: usize, label: &str| {
-        let color = if n == 0 { Color::Accent } else { Color::Muted };
-        boxed().child(text(label)).press(format!("{QUESTION}{}:{tag}:{n}", asked.at)).pad(8, 3).round(3).color(color).hover(Color::User)
-    };
-    let buttons = boxed().row().gap(8).center().children(asked.choices.iter().enumerate().map(|(n, label)| button(n, label)));
-    boxed()
-        .gap(6)
-        .children(from.map(|from| text(format!("From “{from}”")).color(Color::Dim).size(tau_protocol::size::SMALL)))
-        .child(text(&asked.question).bold())
-        .children(asked.detail.clone())
-        .child(buttons)
-        .into()
 }

@@ -295,6 +295,28 @@ impl<'a> Scene<'a> {
         f32::from([tau_protocol::size::HEADING, tau_protocol::size::BODY, tau_protocol::size::SMALL][usize::from(level).min(2)]) * self.zoom
     }
 
+    /// A line from `a` to `b`, in `c`, `width` wide: from their edges, with a head if it's an arrow.
+    fn line(&self, window: &mut Window, a: &Dot, b: &Dot, line: &Line, c: Hsla, width: f32) {
+        let (fit, view, s) = (self.fit, &self.view, self.scale);
+        let (from, to) = (fit.at(view, a.x, a.y), fit.at(view, b.x, b.y));
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = (dx * dx + dy * dy).sqrt();
+        if length < 1. {
+            return;
+        }
+        let (ux, uy) = (dx / length, dy / length);
+        let start = (from.0 + ux * a.r * s, from.1 + uy * a.r * s);
+        let end = (to.0 - ux * (b.r * s).max(2.5), to.1 - uy * (b.r * s).max(2.5));
+        segment(window, start, end, width, c);
+        if line.arrow {
+            let head = 6.;
+            for side in [-1., 1.] {
+                let back = (end.0 - ux * head - side * uy * head * 0.5, end.1 - uy * head + side * ux * head * 0.5);
+                segment(window, end, back, width, c);
+            }
+        }
+    }
+
     /// Areas, then lines, then dots over them.
     fn shapes(&self, window: &mut Window) {
         let (graph, colors, s) = (self.graph, self.colors, self.scale);
@@ -314,7 +336,7 @@ impl<'a> Scene<'a> {
                 (Some(_), true) => (colors.accent, 1.6),
                 (Some(_), false) => (faint(*c, 0.12), 1.),
             };
-            draw_line(window, self.fit, &self.view, a, b, line, s, c, width);
+            self.line(window, a, b, line, c, width);
         }
         for (i, (dot, c)) in graph.dots.iter().zip(&colors.dots).enumerate() {
             let (x, y) = self.fit.at(&self.view, dot.x, dot.y);
@@ -451,27 +473,6 @@ fn glide(fit: &Fit, v: &mut View) -> bool {
     v.zoom = z;
     v.pan = (-(c.0 - fit.mid.0) * s, -(c.1 - fit.mid.1) * s);
     true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_line(window: &mut Window, fit: &Fit, view: &View, a: &Dot, b: &Dot, line: &Line, s: f32, c: Hsla, width: f32) {
-    let (from, to) = (fit.at(view, a.x, a.y), fit.at(view, b.x, b.y));
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let length = (dx * dx + dy * dy).sqrt();
-    if length < 1. {
-        return;
-    }
-    let (ux, uy) = (dx / length, dy / length);
-    let start = (from.0 + ux * a.r * s, from.1 + uy * a.r * s);
-    let end = (to.0 - ux * (b.r * s).max(2.5), to.1 - uy * (b.r * s).max(2.5));
-    segment(window, start, end, width, c);
-    if line.arrow {
-        let head = 6.;
-        for side in [-1., 1.] {
-            let back = (end.0 - ux * head - side * uy * head * 0.5, end.1 - uy * head + side * ux * head * 0.5);
-            segment(window, end, back, width, c);
-        }
-    }
 }
 
 fn listen(graph: &Graph, key: &(u64, String), fit: Fit, hitbox: gpui::Hitbox, window: &mut Window) {

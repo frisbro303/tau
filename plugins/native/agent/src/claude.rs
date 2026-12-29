@@ -276,7 +276,7 @@ impl Provider for Claude {
     }
 
     fn restore(&mut self, saved: &Value) {
-        self.session = saved.as_str().map(str::to_string);
+        self.session = serde_json::from_value(saved.clone()).unwrap_or_default();
     }
 }
 
