@@ -40,14 +40,14 @@
 
   node((1, 0), box([tree], [every instance, on a thread of its own, \ made to match its View; \ sessions saved; the questions asked]),
     fill: host, width: w, name: <tree>),
-  node((1, 1), box([router], [each command to its plugin, \ if the caller's manifest uses it]),
+  node((1, 1), box([router], [the commands registered: tau's own, \ and those plugins' manifests provide; \ each sent on, if the caller may use it]),
     fill: host, width: w, name: <router>),
   node((1, 2), box([tau's own plugins], [in Rust, built in: agent; \ files, shell, web, typst], "crates/agent", "crates/natives", "crates/typeset"),
     fill: host, width: w, name: <natives>),
 
   node((2, 0), box([a session], [Chat, say: its model, \ update and view]),
     fill: plug, width: w, name: <session>),
-  node((2, 1), box([a command], [another plugin's (`cards.add`): \ a fresh instance, let go once done]),
+  node((2, 1), box([a command's code], [another plugin's (`cards.add`), \ run by the router: a fresh instance, \ out of the tree, let go once done]),
     fill: plug, width: w, name: <provider>),
 
   group(app, <app-name>, <screen>),
