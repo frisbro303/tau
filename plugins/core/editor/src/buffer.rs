@@ -1,4 +1,5 @@
 use tau_protocol::Cmd;
+use tau_sdk::files;
 
 pub const SAVE_AFTER: u64 = 500;
 pub const LOOK_EVERY: u64 = 1000;
@@ -21,7 +22,7 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn new(key: u64, path: String, at: Option<(usize, usize)>, out: &mut Vec<Cmd>) -> Buffer {
-        out.push(Cmd::Read(path.clone()));
+        out.push(files::read(&path));
         Buffer { key, path, loading: true, at, ..Buffer::default() }
     }
 
@@ -93,7 +94,7 @@ impl Buffer {
 
     pub fn write(&mut self, out: &mut Vec<Cmd>) {
         self.writing = Some(self.text.clone());
-        out.push(Cmd::Write { path: self.path.clone(), text: self.text.clone() });
+        out.push(files::write(&self.path, &self.text));
     }
 
     pub fn wrote(&mut self, done: Result<(), String>) {
@@ -111,7 +112,7 @@ impl Buffer {
         match self.writing.is_none() {
             true => {
                 self.looking = true;
-                out.push(Cmd::Read(self.path.clone()));
+                out.push(files::read(&self.path));
             }
             false => out.push(Cmd::Wake { after: LOOK_EVERY, tag: format!("look:{}", self.key) }),
         }

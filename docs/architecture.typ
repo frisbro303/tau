@@ -33,7 +33,7 @@
   edge(<plugin>, <sandbox>, "-|>", shift: 6pt, label: muted[JSON], label-side: left),
 
   node((0, 1.4), [*the window* \ #muted[ui, blocks, fields, scrolling; \ typeset by] #crate("crates/typeset")], fill: app.lighten(40%), width: 115pt, name: <window>),
-  node((1.75, 1.4), [#crate("crates/agent"), #crate("crates/services") \ #muted[models, tools, jobs; language servers, dictation]], fill: host, width: 190pt, name: <services>),
+  node((1.75, 1.4), [#crate("crates/agent"), #crate("crates/natives"), #crate("crates/services") \ #muted[models; files, shell, web; language servers]], fill: host, width: 270pt, name: <services>),
   node((3.5, 1.4), [#crate("crates/sdk") \ #muted[App, Runtime, app!]], fill: plug.lighten(30%), width: 115pt, name: <sdk>),
 
   edge(<screen>, <window>, "-|>", label: muted[drawn], label-side: right),

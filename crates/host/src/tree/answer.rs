@@ -81,7 +81,7 @@ impl Tree {
             }
             Cmd::Reply { .. } => None,
             Cmd::Ask { tag, question, detail, choices } => {
-                self.questions.push(Question { at, tag: Some(tag), question, detail, choices });
+                self.questions.push(Question { at, tag: Some(tag), question, detail: detail.map(|detail| *detail), choices });
                 self.out.push(Out::Asked);
                 None
             }

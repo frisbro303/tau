@@ -70,10 +70,10 @@ fn tree() -> Tree {
     Tree::new(Some(store()), false, || {})
 }
 
-/// A tree with `script` at its root, given `given`.
-fn rooted(script: &Script, given: Vec<Grant>) -> (Tree, Id) {
+/// A tree with `script` at its root.
+fn rooted(script: &Script) -> (Tree, Id) {
     let mut tree = tree();
-    let root = tree.open_root(Opening { given, ..Opening::of(script.plugin()) });
+    let root = tree.open_root(Opening::of(script.plugin()));
     (tree, root)
 }
 
@@ -90,8 +90,8 @@ fn owning(children: Vec<Declared>) -> Shape {
     Shape { children, ..Shape::default() }
 }
 
-fn declared(id: &str, plugin: &str, grants: Vec<Grant>) -> Declared {
-    Declared { id: id.into(), plugin: plugin.into(), grants, ..Declared::default() }
+fn declared(id: &str, plugin: &str) -> Declared {
+    Declared { id: id.into(), plugin: plugin.into(), ..Declared::default() }
 }
 
 fn names(tree: &Tree, at: Id) -> Vec<String> {
@@ -100,7 +100,7 @@ fn names(tree: &Tree, at: Id) -> Vec<String> {
 
 /// The sessions in sight: not those of the plugins installed that work in the background.
 fn sessions(tree: &Tree, root: Id) -> Vec<String> {
-    let background: Vec<String> = crate::plugins::commands().into_iter().filter(|offered| offered.background).map(|offered| offered.plugin).collect();
+    let background: Vec<String> = crate::plugins::entries().into_iter().filter(|offered| offered.background).map(|offered| offered.plugin).collect();
     let instance = |name: &String| tree.child(root, name).and_then(|id| tree.get(id));
     names(tree, root).into_iter().filter(|name| instance(name).is_none_or(|instance| !background.iter().any(|plugin| plugin == instance.plugin()))).collect()
 }
@@ -115,7 +115,7 @@ fn what_a_plugin_shows_is_kept_and_what_the_screen_does_handed_out() {
         .into();
     let blocks = vec![tau_sdk::block(7, text("a").into(), true), tau_sdk::block(8, typst("bc"), true)];
     *script.shape.lock().unwrap() = Shape { ui: Some(ui.clone()), blocks, ..Shape::default() };
-    let (mut tree, root) = rooted(&script, vec![]);
+    let (mut tree, root) = rooted(&script);
     let instance = tree.get(root).unwrap();
     assert_eq!(instance.ui(), Some(&ui));
     assert!(matches!(&instance.blocks()[1].node, Node::Typst { source, .. } if source == "bc"));
@@ -133,7 +133,7 @@ fn what_a_plugin_shows_is_kept_and_what_the_screen_does_handed_out() {
 fn a_block_told_as_it_was_stays_as_it_was() {
     let script = Script::default();
     *script.shape.lock().unwrap() = Shape { blocks: vec![tau_sdk::block(1, Node::Typst { source: "a".into(), whole: false }, false)], ..Shape::default() };
-    let (mut tree, root) = rooted(&script, vec![]);
+    let (mut tree, root) = rooted(&script);
     tree.take_out();
     let kept = Shown { id: 1, growing: false, node: None };
     go(
@@ -166,18 +166,18 @@ fn a_plugin_not_yet_allowed_is_told_nothing() {
 }
 
 #[test]
-fn those_declared_are_owned_and_messages_and_grants_go_only_along_the_tree() {
+fn those_declared_are_owned_and_messages_go_only_along_the_tree() {
     let (owner, kid, grandkid) = (Script::default(), Script::default(), Script::default());
-    let (mut tree, root) = rooted(&owner, vec![Grant::Models]);
+    let (mut tree, root) = rooted(&owner);
     kid.as_plugin(&mut tree, "kid");
     grandkid.as_plugin(&mut tree, "grandkid");
-    *kid.shape.lock().unwrap() = owning(vec![declared("g", "grandkid", vec![Grant::Models])]);
+    *kid.shape.lock().unwrap() = owning(vec![declared("g", "grandkid")]);
     let props = serde_json::json!({ "title": "x" });
-    let wanted = Declared { props: props.clone(), ..declared("k", "kid", vec![Grant::Models, Grant::Tools]) };
+    let wanted = Declared { props: props.clone(), ..declared("k", "kid") };
     go(&mut tree, root, &owner, vec![], Some(owning(vec![wanted.clone()])));
     let flags = kid.flags.lock().unwrap().clone().unwrap();
-    assert_eq!((flags.props, flags.grants), (props, vec![Grant::Models]), "what the owner hasn't, it can't give");
-    assert_eq!(grandkid.flags.lock().unwrap().as_ref().unwrap().grants, [Grant::Models]);
+    assert_eq!(flags.props, props);
+    assert!(grandkid.flags.lock().unwrap().is_some());
 
     go(&mut tree, root, &owner, vec![Cmd::Send { to: To::Child("k".into()), body: Message::Text("hi".into()) }], None);
     assert!(kid.was_told(&Msg::Owner(Message::Text("hi".into()))));
@@ -185,16 +185,11 @@ fn those_declared_are_owned_and_messages_and_grants_go_only_along_the_tree() {
     go(&mut tree, child, &kid, vec![Cmd::Send { to: To::Owner, body: Message::Text("back".into()) }], None);
     assert!(owner.was_told(&Msg::Child { id: "k".into(), body: Message::Text("back".into()) }));
     assert!(!grandkid.told().iter().any(|msg| matches!(msg, Msg::Owner(_) | Msg::Child { .. })), "not past its owner");
-    go(&mut tree, child, &kid, vec![Cmd::Copy("x".into())], None);
-    assert!(kid.told().iter().any(|msg| matches!(msg, Msg::Failed(why) if why.contains("clipboard"))));
 
     let props = serde_json::json!({ "title": "y" });
-    go(&mut tree, root, &owner, vec![], Some(owning(vec![Declared { props: props.clone(), grants: vec![], ..wanted }])));
+    go(&mut tree, root, &owner, vec![], Some(owning(vec![Declared { props: props.clone(), ..wanted }])));
     assert!(kid.was_told(&Msg::Props(props)));
-    assert!(kid.was_told(&Msg::Grants(vec![])));
     let grandchild = tree.child(child, "g").unwrap();
-    assert!(!tree.has(grandchild, &Grant::Models), "taken from all it owns");
-    assert!(grandkid.was_told(&Msg::Grants(vec![])));
 
     go(&mut tree, root, &owner, vec![], Some(Shape::default()));
     assert!(kid.was_told(&Msg::Closing));
@@ -207,9 +202,9 @@ fn those_declared_are_owned_and_messages_and_grants_go_only_along_the_tree() {
 #[test]
 fn one_that_cant_be_started_is_told_gone_unless_its_optional() {
     let owner = Script::default();
-    let (mut tree, root) = rooted(&owner, vec![]);
-    let maybe = Declared { optional: true, ..declared("m", "nowhere-optional", vec![]) };
-    go(&mut tree, root, &owner, vec![], Some(owning(vec![declared("n", "nowhere", vec![]), maybe])));
+    let (mut tree, root) = rooted(&owner);
+    let maybe = Declared { optional: true, ..declared("m", "nowhere-optional") };
+    go(&mut tree, root, &owner, vec![], Some(owning(vec![declared("n", "nowhere"), maybe])));
     assert!(owner.was_told(&Msg::Ended("n".into())));
     assert!(!owner.was_told(&Msg::Ended("m".into())));
     let told = owner.told().len();
@@ -237,7 +232,6 @@ fn the_window_is_the_managers() {
     let s1 = tree.child(root, "s1").expect("a chat to start with");
     assert_eq!(tree.shown(), Some(s1));
     assert!(tree.take_out().contains(&Out::Shown(s1)));
-    assert!(tree.has(s1, &Grant::Tools), "the manager's have all");
     key(&mut tree, "cmd-w");
     let new = sessions(&tree, root);
     assert!(tree.get(s1).is_none() && new.len() == 1 && new[0] != "s1", "the last closed, a new one's started");
@@ -265,9 +259,9 @@ fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     let (owner, kid) = (Script::default(), Script::default());
     *owner.saves.lock().unwrap() = Some(r#"{"mine":1}"#.into());
     *kid.saves.lock().unwrap() = Some("kid's own".into());
-    let (mut tree, root) = rooted(&owner, vec![]);
+    let (mut tree, root) = rooted(&owner);
     kid.as_plugin(&mut tree, "kid");
-    go(&mut tree, root, &owner, vec![], Some(owning(vec![declared("k", "kid", vec![])])));
+    go(&mut tree, root, &owner, vec![], Some(owning(vec![declared("k", "kid")])));
     let child = tree.child(root, "k").unwrap();
     go(&mut tree, child, &kid, vec![Cmd::Save], None);
     go(&mut tree, root, &owner, vec![Cmd::Save], None);
@@ -281,7 +275,7 @@ fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     let (again, again_kid) = (Script::default(), Script::default());
     let mut tree = self::tree();
     again_kid.as_plugin(&mut tree, "kid");
-    *again.shape.lock().unwrap() = owning(vec![declared("k", "kid", vec![])]);
+    *again.shape.lock().unwrap() = owning(vec![declared("k", "kid")]);
     tree.open_root(Opening { saved: Some((id, saved)), ..Opening::of(again.plugin()) });
     assert_eq!(again.flags.lock().unwrap().as_ref().unwrap().saved.as_deref(), Some(r#"{"mine":1}"#));
     assert_eq!(again_kid.flags.lock().unwrap().as_ref().unwrap().saved.as_deref(), Some("kid's own"), "what it owned, resumed");
@@ -302,25 +296,43 @@ fn a_plugin_on_its_thread_answers_through_the_inbox() {
     }
 }
 
+/// What `script` was told last of `call`, waited for.
+fn replied(tree: &mut Tree, script: &Script, call: u64) -> Result<serde_json::Value, String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let done = script.told().into_iter().find_map(|msg| match msg {
+            Msg::Reply { call: replied, part: tau_protocol::Part::Done(said) } if replied == call => Some(said),
+            _ => None,
+        });
+        if let Some(said) = done {
+            return said;
+        }
+        assert!(std::time::Instant::now() < until, "call {call} never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tree.pump();
+    }
+}
+
+fn using(call: u64, command: &str, input: serde_json::Value) -> Cmd {
+    Cmd::Use { call, command: command.into(), input }
+}
+
 #[test]
-fn files_are_read_and_written_only_with_the_grant_and_a_wake_comes() {
+fn commands_are_used_only_as_listed_and_a_wake_comes() {
     let path = std::env::temp_dir().join(format!("tau-test-file-{}.typ", std::process::id()));
     let file = path.display().to_string();
     let script = Script::default();
-    let (mut tree, root) = rooted(&script, vec![]);
-    go(&mut tree, root, &script, vec![Cmd::Read(file.clone())], None);
-    assert!(script.told().iter().any(|msg| matches!(msg, Msg::Failed(why) if why.contains("files"))));
-    let (mut tree, root) = rooted(&script, vec![Grant::Files]);
-    go(&mut tree, root, &script, vec![Cmd::Write { path: file.clone(), text: "= Hi".into() }, Cmd::Read(file.clone())], None);
-    assert!(script.was_told(&Msg::Wrote { path: file.clone(), done: Ok(()) }));
-    assert!(script.was_told(&Msg::Read { path: file.clone(), text: Ok("= Hi".into()) }));
-    go(&mut tree, root, &script, vec![Cmd::Append { path: file.clone(), text: "!".into() }, Cmd::Read(file.clone())], None);
-    assert!(script.was_told(&Msg::Read { path: file.clone(), text: Ok("= Hi!".into()) }));
-    let folder = std::env::temp_dir().display().to_string();
-    go(&mut tree, root, &script, vec![Cmd::List(folder.clone())], None);
-    let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    let listed = script.told().into_iter().any(|msg| matches!(msg, Msg::Listed { files: Ok(files), .. } if files.iter().any(|f| f.name == name && !f.folder)));
-    assert!(listed, "the folder's files, by name");
+    let (mut tree, root) = rooted(&script);
+    tree.router.admit(root, crate::commands::Uses::Listed(vec!["files.read".into()]));
+    go(&mut tree, root, &script, vec![using(1, "files.write", serde_json::json!({ "path": file, "content": "= Hi" }))], None);
+    assert!(replied(&mut tree, &script, 1).unwrap_err().contains("uses"));
+    let (mut tree, root) = rooted(&script);
+    go(&mut tree, root, &script, vec![using(2, "files.write", serde_json::json!({ "path": file, "content": "= Hi" }))], None);
+    replied(&mut tree, &script, 2).unwrap();
+    go(&mut tree, root, &script, vec![using(3, "files.write", serde_json::json!({ "path": file, "content": "!", "append": true }))], None);
+    replied(&mut tree, &script, 3).unwrap();
+    go(&mut tree, root, &script, vec![using(4, "files.read", serde_json::json!({ "path": file, "whole": true }))], None);
+    assert_eq!(replied(&mut tree, &script, 4), Ok(serde_json::json!("= Hi!")));
     go(&mut tree, root, &script, vec![Cmd::Wake { after: 10, tag: "later".into() }], None);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !script.was_told(&Msg::Woke("later".into())) && std::time::Instant::now() < until {

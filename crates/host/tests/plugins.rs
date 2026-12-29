@@ -35,25 +35,29 @@ fn setup(name: &str) -> (PathBuf, Available) {
 }
 
 fn load(plugin: &Available) -> Loaded {
-    let loaded = plugins::load(std::slice::from_ref(plugin));
+    let loaded = plugins::load(std::slice::from_ref(plugin), plugins::NATIVE);
     assert_eq!(loaded.problems, Vec::<String>::new());
     loaded
 }
 
-fn call(loaded: &Loaded, tool: &str, input: serde_json::Value) -> (Result<String, String>, Vec<plugins::Start>) {
-    loaded.tools.iter().find(|t| t.own == tool).unwrap().call(&input, &AtomicBool::new(false))
+fn nothing(_: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("not used".into())
+}
+
+fn call(loaded: &Loaded, command: &str, input: serde_json::Value) -> (Result<serde_json::Value, String>, Vec<plugins::Start>) {
+    loaded.commands.iter().find(|c| c.own == command).unwrap().call(&input, &AtomicBool::new(false), &nothing, &|_| {})
 }
 
 #[test]
-fn tools_and_skills_are_named_for_their_plugin_and_called() {
+fn commands_and_skills_are_named_for_their_plugin_and_used() {
     let (_, plugin) = setup("call");
     let loaded = load(&plugin);
-    let names: Vec<&str> = loaded.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["chat_echo", "chat_spin", "chat_fail", "chat_open"]);
-    assert_eq!(loaded.tools[0].schema["required"], json!(["text"]));
+    let names: Vec<&str> = loaded.commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["chat.echo", "chat.spin", "chat.fail", "chat.open"]);
+    assert_eq!(loaded.commands[0].schema["required"], json!(["text"]));
     assert_eq!(loaded.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["probing"]);
-    assert_eq!(call(&loaded, "echo", json!({ "text": "hello" })), (Ok("hello".into()), vec![]));
-    assert_eq!(call(&loaded, "open", json!({ "path": "/a" })), (Ok("opened".into()), vec![("probe".into(), json!({ "path": "/a" }))]));
+    assert_eq!(call(&loaded, "echo", json!({ "text": "hello" })), (Ok(json!("hello")), vec![]));
+    assert_eq!(call(&loaded, "open", json!({ "path": "/a" })), (Ok(json!("opened")), vec![("probe".into(), json!({ "path": "/a" }))]));
 }
 
 #[test]
@@ -67,7 +71,7 @@ fn a_spinning_call_is_stopped_when_the_user_stops() {
             std::thread::sleep(Duration::from_millis(300));
             cancel.store(true, Ordering::SeqCst);
         });
-        loaded.tools.iter().find(|t| t.own == "spin").unwrap().call(&json!({}), &cancel)
+        loaded.commands.iter().find(|c| c.own == "spin").unwrap().call(&json!({}), &cancel, &nothing, &|_| {})
     });
     assert_eq!(said, Err("stopped by the user".into()));
     assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());

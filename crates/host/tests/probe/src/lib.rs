@@ -1,20 +1,20 @@
-//! The tests' plugin: a session that shows nothing, and tools: `echo` says back its input,
+//! The tests' plugin: a session that shows nothing, and commands: `echo` says back its input,
 //! `spin` never ends, `fail` panics, `open` opens a session of it.
 
 use serde_json::json;
-use tau_protocol::{Cmd, Flags, Manifest, Msg, Skill, Tool, View};
+use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, Skill, View};
 use tau_sdk::App;
 
 struct Probe;
 
-fn tool(name: &str, description: &str, input: serde_json::Value) -> Tool {
-    Tool { name: name.into(), description: description.into(), input, asks: false }
+fn tool(name: &str, description: &str, input: serde_json::Value) -> Command {
+    Command { name: name.into(), description: description.into(), input, asks: false }
 }
 
 impl App for Probe {
     fn manifest() -> Manifest {
         Manifest {
-            tools: vec![
+            provides: vec![
                 tool("echo", "Say the input back.", json!({ "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] })),
                 tool("spin", "Never end.", json!({ "type": "object" })),
                 tool("fail", "Panic.", json!({ "type": "object" })),
@@ -30,9 +30,9 @@ impl App for Probe {
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
-        let Msg::Call { tool, input } = msg else { return vec![] };
-        match tool.as_str() {
-            "echo" => vec![Cmd::Answer(Ok(input["text"].as_str().unwrap_or_default().into()))],
+        let Msg::Used { call, command, input } = msg else { return vec![] };
+        match command.as_str() {
+            "echo" => vec![tau_sdk::reply(call, Ok(input["text"].as_str().unwrap_or_default().into()))],
             "spin" => {
                 let mut n: u64 = 0;
                 loop {
@@ -40,7 +40,7 @@ impl App for Probe {
                 }
             }
             "fail" => panic!("the probe was asked to fail"),
-            "open" => vec![Cmd::Start { plugin: "probe".into(), props: input }, Cmd::Answer(Ok("opened".into()))],
+            "open" => vec![Cmd::Start { plugin: "probe".into(), props: input }, tau_sdk::reply(call, Ok("opened".into()))],
             _ => vec![],
         }
     }

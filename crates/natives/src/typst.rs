@@ -40,7 +40,7 @@ impl Native for Typst {
 
     fn call(&self, call: Call) -> Result<Value, String> {
         let source = string(&call.input, "source")?.to_string();
-        let root = call.input["root"].as_str().map(|root| tau_config::home(root));
+        let root = call.input["root"].as_str().map(tau_config::home);
         let (send, found) = std::sync::mpsc::channel();
         match call.command {
             "check" => tau_typeset::check(call.caller, source, root, move |problems| drop(send.send(json!(problems)))),

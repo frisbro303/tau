@@ -100,7 +100,8 @@ enum Call {
 }
 
 /// The commands its agent may use as tools.
-const TOOLS: [&str; 9] = ["files.read", "files.write", "files.edit", "shell.bash", "shell.jobs", "web.fetch", "cards.add", "describe", "skill"];
+const TOOLS: [&str; 11] =
+    ["files.read", "files.write", "files.edit", "shell.bash", "shell.jobs", "web.fetch", "cards.add", "editor.open", "reader.open", "describe", "skill"];
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {
@@ -196,7 +197,7 @@ struct Completions {
 impl App for Chat {
     fn manifest() -> Manifest {
         let new = Entry { id: "new".into(), name: "New chat".into(), about: "a new session".into(), ..Entry::default() };
-        let uses = ["agent.*", "files.*", "shell.*", "web.fetch", "cards.add"].map(String::from).to_vec();
+        let uses = ["agent.*", "files.*", "shell.*", "web.fetch", "cards.add", "editor.open", "reader.open"].map(String::from).to_vec();
         Manifest { entries: vec![new], uses, ..tau_sdk::manifest("chat") }
     }
 
@@ -370,7 +371,7 @@ impl Chat {
             _ => None,
         });
         let (question, detail, choices) = view::asked(&name, &input, summary.unwrap_or_default());
-        out.push(Cmd::Ask { tag: self.asked, question, detail, choices });
+        out.push(Cmd::Ask { tag: self.asked, question, detail: detail.map(Box::new), choices });
         self.asking.push_back(Asking { tag: self.asked, call, always });
     }
 

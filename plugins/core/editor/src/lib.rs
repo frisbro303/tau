@@ -4,8 +4,8 @@ mod writing;
 
 use serde_json::{Value, json};
 use tau_protocol::size;
-use tau_protocol::{Cmd, Color, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Skill, To, Tool, View, When, div, text};
-use tau_sdk::App;
+use tau_protocol::{Cmd, Color, Command, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Part, Skill, To, View, When, div, text};
+use tau_sdk::{App, Calls, files};
 
 use buffer::Buffer;
 #[cfg(test)]
@@ -23,11 +23,19 @@ pub struct Editor {
     marked: Vec<Mark>,
     /// A Typst file's shown typeset beside it, as it's written.
     previewing: bool,
+    /// The files read and written, by the path each is of.
+    disk: Calls<Disk>,
+}
+
+#[derive(Clone, Debug)]
+enum Disk {
+    Read(String),
+    Wrote(String),
 }
 
 impl App for Editor {
     fn manifest() -> Manifest {
-        let open = Tool {
+        let open = Command {
             name: "open".into(),
             description: "Open a file in tau's editor, a session of its own beside this one that the user goes to with ⌥Tab: a Typst \
                           document or code, say. Files opened join the editor's others, a tab each. Give `line` (from 1) to put the cursor \
@@ -47,7 +55,8 @@ impl App for Editor {
         };
         let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
-        Manifest { commands: vec![entry], tools: vec![open], skills: vec![writing], ..tau_sdk::manifest("editor") }
+        let uses = vec!["files.read".into(), "files.write".into()];
+        Manifest { entries: vec![entry], provides: vec![open], uses, skills: vec![writing], ..tau_sdk::manifest("editor") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -68,13 +77,14 @@ impl App for Editor {
             true => out.push(Cmd::Send { to: To::Owner, body: Message::Close }),
             false => out.push(Cmd::FocusField(editor.buffers[editor.current].field())),
         }
+        editor.number(&mut out);
         (editor, out)
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
-            Msg::Call { tool, input } if tool == "open" => return called(&input),
+            Msg::Used { call, command, input } if command == "open" => return called(call, &input),
             Msg::Edited { field, from, to, text } => {
                 if let Some(buffer) = self.by_field(&field) {
                     let to = to.min(buffer.text.len());
@@ -93,7 +103,7 @@ impl App for Editor {
             }
             Msg::FilesChanged => {
                 for buffer in self.buffers.iter().filter(|buffer| buffer.writing.is_none() && !buffer.loading) {
-                    out.push(Cmd::Read(buffer.path.clone()));
+                    out.push(files::read(&buffer.path));
                 }
             }
             Msg::Key { field: Some(field), key: Key::Shortcut(keys) } if self.is_buffer(&field) => match keys.as_str() {
@@ -157,27 +167,25 @@ impl App for Editor {
                 Key::Up => self.next(false, &mut out),
                 _ => {}
             },
-            Msg::Read { path, text } => {
-                let current = self.buffers.get(self.current).map(|buffer| buffer.key);
-                if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
-                    let focused = Some(buffer.key) == current;
-                    buffer.read(text, focused, &mut out);
-                }
-            }
-            Msg::Wrote { path, done } => {
-                if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
-                    buffer.wrote(done);
-                }
-            }
             Msg::Woke(tag) => self.woke(&tag, &mut out),
             Msg::Closing => {
                 for buffer in self.buffers.iter_mut().filter(|buffer| buffer.edited()) {
                     buffer.write(&mut out);
                 }
             }
+            Msg::Reply { call, part: Part::Done(said) } => match self.disk.done(call) {
+                Some(Disk::Read(path)) => self.read(&path, files::text(said), &mut out),
+                Some(Disk::Wrote(path)) => {
+                    if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
+                        buffer.wrote(said.map(|_| ()));
+                    }
+                }
+                None => {}
+            },
             _ => {}
         }
         self.mark(&mut out);
+        self.number(&mut out);
         out
     }
 
@@ -199,7 +207,7 @@ fn place_in(props: &Value) -> Option<(usize, usize)> {
     Some((at["line"].as_u64()? as usize, at["character"].as_u64().unwrap_or(0) as usize))
 }
 
-fn called(input: &Value) -> Vec<Cmd> {
+fn called(call: u64, input: &Value) -> Vec<Cmd> {
     match input["path"].as_str() {
         Some(path) if path.starts_with('/') => {
             let mut props = json!({ "path": path });
@@ -208,14 +216,30 @@ fn called(input: &Value) -> Vec<Cmd> {
                 props["at"] = json!({ "line": line.saturating_sub(1), "character": column.saturating_sub(1) });
             }
             let at = input["line"].as_u64().map_or(String::new(), |line| format!(", at line {line}"));
-            vec![Cmd::Start { plugin: "editor".into(), props }, Cmd::Answer(Ok(format!("{path} is open in the editor{at}, beside this session.")))]
+            vec![Cmd::Start { plugin: "editor".into(), props }, tau_sdk::reply(call, Ok(format!("{path} is open in the editor{at}, beside this session.")))]
         }
-        Some(_) => vec![Cmd::Answer(Err("give the file's full path".into()))],
-        None => vec![Cmd::Answer(Err("missing `path`".into()))],
+        Some(_) => vec![tau_sdk::reply(call, Err("give the file's full path".into()))],
+        None => vec![tau_sdk::reply(call, Err("missing `path`".into()))],
     }
 }
 
 impl Editor {
+    fn read(&mut self, path: &str, text: Result<String, String>, out: &mut Vec<Cmd>) {
+        let current = self.buffers.get(self.current).map(|buffer| buffer.key);
+        if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
+            let focused = Some(buffer.key) == current;
+            buffer.read(text, focused, out);
+        }
+    }
+
+    fn number(&mut self, out: &mut [Cmd]) {
+        self.disk.number(out, |command, input| match command {
+            "files.read" => Some(Disk::Read(files::path(input))),
+            "files.write" => Some(Disk::Wrote(files::path(input))),
+            _ => None,
+        });
+    }
+
     fn buffer(&self) -> &Buffer {
         &self.buffers[self.current]
     }
@@ -502,8 +526,8 @@ mod tests {
 
     #[test]
     fn a_place_it_is_given_is_where_the_cursor_goes_once_the_text_is_read() {
-        let (mut editor, _) = Editor::init(Flags { props: json!({ "path": "/d/a.rs", "at": { "line": 1, "character": 2 } }), ..Flags::default() });
-        let read = editor.update(Msg::Read { path: "/d/a.rs".into(), text: Ok("aé\nbéc\n".into()) }, 0);
+        let (mut editor, out) = Editor::init(Flags { props: json!({ "path": "/d/a.rs", "at": { "line": 1, "character": 2 } }), ..Flags::default() });
+        let read = read_as(&mut editor, &out, "/d/a.rs", Ok("aé\nbéc\n"));
         assert!(read.contains(&Cmd::Select { id: TEXT.into(), from: 7, to: 7 }), "{read:?}");
         let moved = editor.update(Msg::Props(json!({ "path": "/d/a.rs", "at": { "line": 0, "character": 1 } })), 0);
         assert!(moved.contains(&Cmd::Select { id: TEXT.into(), from: 1, to: 1 }), "{moved:?}");
@@ -519,8 +543,29 @@ mod tests {
 
     fn given(path: &str, text: &str) -> (Editor, Vec<Cmd>) {
         let (mut editor, mut out) = Editor::init(Flags { props: json!({ "path": path }), ..Flags::default() });
-        out.extend(editor.update(Msg::Read { path: path.into(), text: Ok(text.into()) }, 0));
+        let read = read_as(&mut editor, &out, path, Ok(text));
+        out.extend(read);
         (editor, out)
+    }
+
+    fn used<'a>(out: &'a [Cmd], command: &str, path: &str) -> Option<(u64, &'a Value)> {
+        out.iter().find_map(|cmd| match cmd {
+            Cmd::Use { call, command: used, input } if used == command && input["path"] == path => Some((*call, input)),
+            _ => None,
+        })
+    }
+
+    fn reads(out: &[Cmd], path: &str) -> bool {
+        used(out, "files.read", path).is_some()
+    }
+
+    fn writes(out: &[Cmd], path: &str, text: &str) -> bool {
+        used(out, "files.write", path).is_some_and(|(_, input)| input["content"] == text)
+    }
+
+    fn read_as(editor: &mut Editor, out: &[Cmd], path: &str, text: Result<&str, &str>) -> Vec<Cmd> {
+        let (call, _) = used(out, "files.read", path).expect("a read");
+        editor.update(Msg::Reply { call, part: Part::Done(text.map(|text| json!(text)).map_err(String::from)) }, 0)
     }
 
     fn typed(editor: &mut Editor, from: usize, to: usize, text: &str) -> Vec<Cmd> {
@@ -532,10 +577,10 @@ mod tests {
 
     #[test]
     fn a_call_opens_a_session_beside_the_models() {
-        let opened = Editor::default().update(Msg::Call { tool: "open".into(), input: json!({ "path": "/d/a.typ" }) }, 0);
+        let opened = Editor::default().update(Msg::Used { call: 4, command: "open".into(), input: json!({ "path": "/d/a.typ" }) }, 0);
         assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.typ" }) });
-        assert!(matches!(&opened[1], Cmd::Answer(Ok(_))));
-        assert!(matches!(&called(&json!({ "path": "a.typ" }))[..], [Cmd::Answer(Err(_))]));
+        assert!(matches!(&opened[1], Cmd::Reply { call: 4, part: Part::Done(Ok(_)) }));
+        assert!(matches!(&called(5, &json!({ "path": "a.typ" }))[..], [Cmd::Reply { call: 5, part: Part::Done(Err(_)) }]));
     }
 
     #[test]
@@ -545,10 +590,11 @@ mod tests {
         assert!(format!("{:?}", editor.view().ui).contains("language: Some(\"/d/main.rs\")"));
         let after = typed(&mut editor, 13, 13, "x");
         assert!(after.contains(&Cmd::Wake { after: SAVE_AFTER, tag: format!("save:1:{}", editor.buffer().version) }));
-        assert!(editor.update(Msg::Woke("save:1:1".into()), 0).iter().all(|cmd| !matches!(cmd, Cmd::Write { .. })), "an older change's wait");
+        assert!(editor.update(Msg::Woke("save:1:1".into()), 0).iter().all(|cmd| !matches!(cmd, Cmd::Use { .. })), "an older change's wait");
         let saved = editor.update(Msg::Woke(format!("save:1:{}", editor.buffer().version)), 0);
-        assert!(saved.contains(&Cmd::Write { path: "/d/main.rs".into(), text: "fn main() {}\nx".into() }));
-        editor.update(Msg::Wrote { path: "/d/main.rs".into(), done: Ok(()) }, 0);
+        assert!(writes(&saved, "/d/main.rs", "fn main() {}\nx"));
+        let (call, _) = used(&saved, "files.write", "/d/main.rs").unwrap();
+        editor.update(Msg::Reply { call, part: Part::Done(Ok(json!("Wrote it"))) }, 0);
         assert!(!editor.buffer().edited());
         assert_eq!(editor.buffer().place(), (2, 2));
     }
@@ -577,7 +623,8 @@ mod tests {
     fn what_changes_on_disk_comes_in() {
         let (mut editor, _) = given("/d/a.typ", "one\ntwo\n");
         typed(&mut editor, 0, 0, "1 ");
-        let read = editor.update(Msg::Read { path: "/d/a.typ".into(), text: Ok("one\ntwo\nthree\n".into()) }, 0);
+        let looked = editor.update(Msg::Woke("look:1".into()), 0);
+        let read = read_as(&mut editor, &looked, "/d/a.typ", Ok("one\ntwo\nthree\n"));
         assert!(read.contains(&Cmd::Edit { id: TEXT.into(), from: 10, to: 10, text: "three\n".into() }));
         assert_eq!(editor.buffer().text, "1 one\ntwo\nthree\n");
         assert!(editor.buffer().edited(), "what was typed is still to be saved");
@@ -587,23 +634,22 @@ mod tests {
     fn it_opens_what_it_had_again_and_makes_what_is_not_there() {
         let (editor, _) = given("/d/a.typ", "x");
         let (_, again) = Editor::init(Flags { saved: editor.save(), ..Flags::default() });
-        assert!(again.contains(&Cmd::Read("/d/a.typ".into())));
-        let (mut new, _) = Editor::init(Flags { props: json!({ "path": "/d/new.typ" }), ..Flags::default() });
-        let read = new.update(Msg::Read { path: "/d/new.typ".into(), text: Err("No such file or directory (os error 2)".into()) }, 0);
-        assert!(read.contains(&Cmd::Write { path: "/d/new.typ".into(), text: String::new() }));
+        assert!(reads(&again, "/d/a.typ"));
+        let (mut new, out) = Editor::init(Flags { props: json!({ "path": "/d/new.typ" }), ..Flags::default() });
+        let read = read_as(&mut new, &out, "/d/new.typ", Err("No such file or directory (os error 2)"));
+        assert!(writes(&read, "/d/new.typ", ""));
     }
 
     #[test]
     fn a_file_an_agent_may_have_changed_is_read_at_once_without_a_second_look_set() {
         let (mut editor, _) = given("/tmp/a.typ", "Wings");
         let out = editor.update(Msg::FilesChanged, 0);
-        assert_eq!(out.iter().filter(|cmd| matches!(cmd, Cmd::Read(path) if path == "/tmp/a.typ")).count(), 1);
-        let read = editor.update(Msg::Read { path: "/tmp/a.typ".into(), text: Ok("Wings, changed".into()) }, 0);
+        assert_eq!(out.iter().filter(|cmd| matches!(cmd, Cmd::Use { input, .. } if input["path"] == "/tmp/a.typ")).count(), 1);
+        let read = read_as(&mut editor, &out, "/tmp/a.typ", Ok("Wings, changed"));
         assert_eq!(editor.buffer().text, "Wings, changed");
         assert!(!read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look:1")), "the look it already has goes on");
         let looked = editor.update(Msg::Woke("look:1".into()), 0);
-        assert!(looked.contains(&Cmd::Read("/tmp/a.typ".into())));
-        let read = editor.update(Msg::Read { path: "/tmp/a.typ".into(), text: Ok("Wings, changed".into()) }, 0);
+        let read = read_as(&mut editor, &looked, "/tmp/a.typ", Ok("Wings, changed"));
         assert!(read.iter().any(|cmd| matches!(cmd, Cmd::Wake { tag, .. } if tag == "look:1")), "and the next set");
     }
 
@@ -618,28 +664,28 @@ mod tests {
     fn files_opened_join_the_editor_as_buffers_each_kept_as_it_is() {
         let (mut editor, _) = given("/d/a.rs", "a\n");
         let opened = editor.update(Msg::Props(json!({ "path": "/d/b.rs", "at": { "line": 0, "character": 0 } })), 0);
-        assert!(opened.contains(&Cmd::Read("/d/b.rs".into())) && opened.contains(&Cmd::FocusField("text:2".into())));
-        editor.update(Msg::Read { path: "/d/b.rs".into(), text: Ok("b\n".into()) }, 0);
+        assert!(reads(&opened, "/d/b.rs") && opened.contains(&Cmd::FocusField("text:2".into())));
+        read_as(&mut editor, &opened, "/d/b.rs", Ok("b\n"));
         assert_eq!((editor.buffers.len(), editor.buffer().path.as_str()), (2, "/d/b.rs"));
         editor.update(Msg::Edited { field: "text:1".into(), from: 0, to: 0, text: "x".into() }, 0);
         assert_eq!(editor.buffers[0].text, "xa\n", "what's typed goes to its own buffer");
         let back = editor.update(Msg::Props(json!({ "path": "/d/a.rs" })), 0);
-        assert!(back.contains(&Cmd::FocusField("text:1".into())) && !back.contains(&Cmd::Read("/d/a.rs".into())), "not opened twice");
+        assert!(back.contains(&Cmd::FocusField("text:1".into())) && !reads(&back, "/d/a.rs"), "not opened twice");
         let stepped = editor.update(Msg::Key { field: Some("text:1".into()), key: Key::Shortcut("cmd-shift-]".into()) }, 0);
         assert!(stepped.contains(&Cmd::FocusField("text:2".into())));
         let (again, out) = Editor::init(Flags { saved: editor.save(), ..Flags::default() });
-        assert!(out.contains(&Cmd::Read("/d/a.rs".into())) && out.contains(&Cmd::Read("/d/b.rs".into())));
+        assert!(reads(&out, "/d/a.rs") && reads(&out, "/d/b.rs"));
         assert_eq!(again.current, 1);
         let closed = editor.update(Msg::Pressed("close:2".into()), 0);
         assert!(closed.contains(&Cmd::FocusField("text:1".into())));
         let last = editor.update(Msg::Pressed("close:1".into()), 0);
-        assert!(last.contains(&Cmd::Write { path: "/d/a.rs".into(), text: "xa\n".into() }), "saved as it closes");
+        assert!(writes(&last, "/d/a.rs", "xa\n"), "saved as it closes");
         assert!(last.contains(&Cmd::Send { to: To::Owner, body: Message::Close }));
     }
 
     #[test]
     fn a_call_with_a_line_puts_the_cursor_there() {
-        let opened = called(&json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
+        let opened = called(1, &json!({ "path": "/d/a.rs", "line": 3, "column": 5 }));
         assert_eq!(opened[0], Cmd::Start { plugin: "editor".into(), props: json!({ "path": "/d/a.rs", "at": { "line": 2, "character": 4 } }) });
     }
 

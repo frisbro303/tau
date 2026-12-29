@@ -90,7 +90,10 @@ impl Jobs {
             }
             jobs.all.1.notify_all();
         });
-        Ok((id, format!("Started background job {id}. Its output goes to {}; read it with shell_jobs (output {id}). You're told when it finishes.", log.display())))
+        Ok((
+            id,
+            format!("Started background job {id}. Its output goes to {}; read it with shell_jobs (output {id}). You're told when it finishes.", log.display()),
+        ))
     }
 
     /// Once job `id` has ended: what's said of it.

@@ -9,11 +9,11 @@ mod train;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tau_protocol::{
-    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, Tool, View,
+    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Part, Position, Setup, Sides, Skill, View,
     div, size, text,
 };
-use tau_sdk::App;
 use tau_sdk::typst::escaped;
+use tau_sdk::{App, Calls, files};
 
 use deck::{Card, Deck, Op, Source};
 use fsrs::{Rating, Weights};
@@ -82,10 +82,19 @@ pub struct Cards {
     failed: Option<String>,
     learnt: Option<Learnt>,
     training: Option<Training>,
-    adding: Option<Value>,
+    /// A card proposed by the command `add`, its call: the deck's read first, to see it isn't there.
+    adding: Option<(u64, Value)>,
     asking: Option<ask::Asking>,
     agents: AgentId,
     ask_failed: Option<String>,
+    calls: Calls<Use>,
+}
+
+/// What a command it uses is for.
+#[derive(Clone, Debug)]
+enum Use {
+    Deck,
+    Saved,
 }
 
 impl App for Cards {
@@ -99,7 +108,7 @@ impl App for Cards {
             passing: true,
             ..Entry::default()
         };
-        let add = Tool {
+        let add = Command {
             name: "add".into(),
             description: format!(
                 "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, and added \
@@ -123,7 +132,8 @@ impl App for Cards {
             asks: true,
         };
         let rules = Skill { name: skill::NAME.into(), description: skill::DESCRIPTION.into(), text: skill::RULES.into() };
-        Manifest { commands: vec![review], tools: vec![add], skills: vec![rules], ..tau_sdk::manifest("cards") }
+        let uses = ["agent.*", "files.read", "files.write"].map(String::from).to_vec();
+        Manifest { entries: vec![review], provides: vec![add], uses, skills: vec![rules], ..tau_sdk::manifest("cards") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -131,44 +141,79 @@ impl App for Cards {
         let settings = serde_json::from_value(saved["settings"].clone()).ok();
         let learnt = serde_json::from_value(saved["learnt"].clone()).ok();
         let kept = flags.saved.is_some();
-        let cards = Cards { settings: settings.unwrap_or_default(), learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
-        (cards, vec![Cmd::Clock, Cmd::Read(DECK.into()), Cmd::FocusField(KEYS.into())])
+        let mut cards = Cards { settings: settings.unwrap_or_default(), learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
+        let mut out = vec![Cmd::Clock, files::read(DECK), Cmd::FocusField(KEYS.into())];
+        cards.number(&mut out);
+        (cards, out)
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
+        let mut out = self.handle(msg, now);
+        self.number(&mut out);
+        out
+    }
+
+    fn view(&self) -> View {
+        let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
+        let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
+        let setup = Setup { instructions: ask::INSTRUCTIONS.into(), tools: Some(vec![]), ..Setup::default() };
+        let agents = self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect();
+        View { title, listed: false, ui: Some(self.layout()), agents, ..View::default() }
+    }
+
+    fn save(&self) -> Option<String> {
+        Some(json!({ "settings": self.settings, "learnt": self.learnt }).to_string())
+    }
+}
+
+fn added(call: u64, input: &Value, ops: &[Op], now: u64) -> Vec<Cmd> {
+    let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else {
+        return vec![tau_sdk::reply(call, Err("give both `front` and `back`".into()))];
+    };
+    let deck = Deck::replay(ops, &Weights::default(), 0.9, 0);
+    if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
+        return vec![tau_sdk::reply(call, Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim())))];
+    }
+    let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
+    let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
+    let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
+    let line = serde_json::to_string(&op).unwrap_or_default();
+    vec![files::append(DECK, &format!("{line}\n")), tau_sdk::reply(call, Ok("Added to the deck.".into()))]
+}
+
+impl Cards {
+    fn handle(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
         self.now = now;
         let mut out = vec![];
         match msg {
-            Msg::Call { tool, input } if tool == "add" => {
-                self.adding = Some(input);
-                return vec![Cmd::Read(DECK.into())];
+            Msg::Used { call, command, input } if command == "add" => {
+                self.adding = Some((call, input));
+                return vec![files::read(DECK)];
             }
-            Msg::Read { path, text } if path == DECK && self.adding.is_some() => {
-                let ops = text.map(|text| deck::parse(&text)).unwrap_or_default();
-                return added(&self.adding.take().unwrap_or_default(), &ops, now);
-            }
+            Msg::Reply { call, part: Part::Done(said) } => match self.calls.done(call) {
+                Some(Use::Deck) => match self.adding.take() {
+                    Some((call, input)) => {
+                        let ops = files::text(said).map(|text| deck::parse(&text)).unwrap_or_default();
+                        return added(call, &input, &ops, now);
+                    }
+                    None => self.deck_read(files::text(said), &mut out),
+                },
+                Some(Use::Saved) => {
+                    if let Err(why) = said {
+                        self.failed = Some(format!("Couldn't save: {why}"));
+                    }
+                }
+                None => {}
+            },
             Msg::Clock { utc, offset } => {
                 self.clock = Some((utc * 1000, i64::from(offset) * 60_000, now));
                 self.pick();
                 self.learn(&mut out);
             }
-            Msg::Read { path, text } if path == DECK => {
-                self.read = true;
-                self.ops = text.map(|text| deck::parse(&text)).unwrap_or_default();
-                self.pending.retain(|op| !self.ops.contains(op));
-                if !self.kept && !self.ops.is_empty() {
-                    self.kept = true;
-                    out.push(Cmd::Save);
-                }
-                self.pick();
-                self.poll(&mut out);
-                self.learn(&mut out);
-            }
             Msg::Woke(tag) if tag == TRAIN => self.trained(&mut out),
-            Msg::Wrote { path, done: Err(why) } if path == DECK => self.failed = Some(format!("Couldn't save: {why}")),
             Msg::Woke(tag) if tag == POLL => {
                 self.polling = false;
-                out.push(Cmd::Read(DECK.into()));
+                out.push(files::read(DECK));
             }
             Msg::Typed { field, text } => self.typed(&field, &text, &mut out),
             Msg::Key { field: Some(field), key: Key::Escape } if field.starts_with(pages::SETTING) => self.go(Page::Review, &mut out),
@@ -187,35 +232,27 @@ impl App for Cards {
         out
     }
 
-    fn view(&self) -> View {
-        let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
-        let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
-        let setup = Setup { instructions: ask::INSTRUCTIONS.into(), tools: Some(vec![]), ..Setup::default() };
-        let agents = self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect();
-        View { title, listed: false, ui: Some(self.layout()), agents, ..View::default() }
+    fn deck_read(&mut self, text: Result<String, String>, out: &mut Vec<Cmd>) {
+        self.read = true;
+        self.ops = text.map(|text| deck::parse(&text)).unwrap_or_default();
+        self.pending.retain(|op| !self.ops.contains(op));
+        if !self.kept && !self.ops.is_empty() {
+            self.kept = true;
+            out.push(Cmd::Save);
+        }
+        self.pick();
+        self.poll(out);
+        self.learn(out);
     }
 
-    fn save(&self) -> Option<String> {
-        Some(json!({ "settings": self.settings, "learnt": self.learnt }).to_string())
+    fn number(&mut self, out: &mut [Cmd]) {
+        self.calls.number(out, |command, _| match command {
+            "files.read" => Some(Use::Deck),
+            "files.write" => Some(Use::Saved),
+            _ => None,
+        });
     }
-}
 
-fn added(input: &Value, ops: &[Op], now: u64) -> Vec<Cmd> {
-    let (Some(front), Some(back)) = (input["front"].as_str(), input["back"].as_str()) else {
-        return vec![Cmd::Answer(Err("give both `front` and `back`".into()))];
-    };
-    let deck = Deck::replay(ops, &Weights::default(), 0.9, 0);
-    if let Some(card) = deck.cards.iter().find(|card| deck::alike(&card.front, front)) {
-        return vec![Cmd::Answer(Err(format!("a card like it is in the deck already, not added: “{}”", card.front.trim())))];
-    }
-    let source = serde_json::from_value::<Source>(input["source"].clone()).ok().filter(|source| source.path.starts_with('/') || source.path.starts_with("~/"));
-    let id = format!("{}-{now}-{}", source.as_ref().map_or("tool", |source| source.path.as_str()), front.len() + back.len());
-    let op = Op::Add { id, front: front.into(), back: back.into(), source, t: 0 };
-    let line = serde_json::to_string(&op).unwrap_or_default();
-    vec![Cmd::Append { path: DECK.into(), text: format!("{line}\n") }, Cmd::Answer(Ok("Added to the deck.".into()))]
-}
-
-impl Cards {
     fn poll(&mut self, out: &mut Vec<Cmd>) {
         if self.current.is_none() && !self.polling {
             self.polling = true;
@@ -310,7 +347,7 @@ impl Cards {
     fn apply(&mut self, op: Op, out: &mut Vec<Cmd>) {
         let line = serde_json::to_string(&op).unwrap_or_default();
         self.pending.push(op);
-        out.push(Cmd::Append { path: DECK.into(), text: format!("{line}\n") });
+        out.push(files::append(DECK, &format!("{line}\n")));
         self.next(out);
     }
 
@@ -342,7 +379,7 @@ impl Cards {
         asking.working = true;
         self.ask_failed = None;
         out.push(Cmd::SetField { id: ask::ASK.into(), text: String::new() });
-        out.push(Cmd::Agent(asking.agent, Command::Run(prompt)));
+        out.push(tau_sdk::to_agent(asking.agent, "run", json!({ "prompt": prompt })));
     }
 
     fn heard(&mut self, agent: AgentId, heard: Heard, _: &mut Vec<Cmd>) {
@@ -607,13 +644,34 @@ tau_sdk::app!(Cards);
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use tau_protocol::{Cmd, Flags, Msg, Part};
     use tau_sdk::App;
 
     #[test]
     fn it_gives_the_rules_cards_are_written_by_as_a_skill_its_tool_points_to() {
         let manifest = super::Cards::manifest();
         assert!(manifest.skills.iter().any(|skill| skill.name == "flashcards" && skill.text.contains("One card, one thing to recall")));
-        assert!(manifest.tools[0].description.contains("`flashcards` skill"));
+        assert!(manifest.provides[0].description.contains("`flashcards` skill"));
+    }
+
+    #[test]
+    fn a_card_proposed_is_added_after_the_deck_is_read_unless_it_is_there() {
+        let (mut cards, _) = super::Cards::init(Flags::default());
+        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "4" }) }, 5);
+        let Some(Cmd::Use { call, command, .. }) = read.first() else { panic!("{read:?}") };
+        assert_eq!(command, "files.read");
+        let added = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(""))) }, 5);
+        assert!(matches!(&added[0], Cmd::Use { command, input, .. } if command == "files.write" && input["append"] == true), "{added:?}");
+        assert!(matches!(&added[1], Cmd::Reply { call: 0, part: Part::Done(Ok(_)) }));
+        let line = match &added[0] {
+            Cmd::Use { input, .. } => input["content"].as_str().unwrap().to_string(),
+            _ => unreachable!(),
+        };
+        let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "four" }) }, 6);
+        let Some(Cmd::Use { call, .. }) = read.first() else { panic!() };
+        let refused = cards.update(Msg::Reply { call: *call, part: Part::Done(Ok(json!(line))) }, 6);
+        assert!(matches!(&refused[..], [Cmd::Reply { part: Part::Done(Err(_)), .. }]), "{refused:?}");
     }
 
     #[test]

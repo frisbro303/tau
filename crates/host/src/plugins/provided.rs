@@ -177,7 +177,8 @@ pub fn report(loaded: &Loaded) -> String {
     let mut out: Vec<String> = available()
         .iter()
         .map(|plugin| {
-            let commands: Vec<&str> = loaded.commands.iter().filter(|command| command.plugin.name == plugin.name).map(|command| command.name.as_str()).collect();
+            let commands: Vec<&str> =
+                loaded.commands.iter().filter(|command| command.plugin.name == plugin.name).map(|command| command.name.as_str()).collect();
             let gives = if commands.is_empty() { String::new() } else { format!(", commands {}", commands.join(", ")) };
             let allowed = if plugin.allowed() { "" } else { ", not installed" };
             format!("{}{gives}{allowed} ({})", plugin.name, plugin.file.display())
@@ -201,7 +202,9 @@ pub fn load(plugins: &[Available], taken: &[&str]) -> Loaded {
         for command in manifest.provides.iter() {
             let name = format!("{}.{}", plugin.name, command.name);
             if !valid(&command.name) || name.len() > 64 {
-                loaded.problems.push(format!("{file}: command `{}`: a command's name is letters, digits, `_` and `-`, and (with the plugin's) 64 at most", command.name));
+                loaded
+                    .problems
+                    .push(format!("{file}: command `{}`: a command's name is letters, digits, `_` and `-`, and (with the plugin's) 64 at most", command.name));
             } else if loaded.commands.iter().any(|had| had.name == name) {
                 loaded.problems.push(format!("{file}: there's a command `{name}` already"));
             } else if command.input["type"] != "object" {

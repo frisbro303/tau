@@ -69,7 +69,7 @@ pub enum Cmd {
         tag: u64,
         question: String,
         #[serde(default)]
-        detail: Option<Node>,
+        detail: Option<Box<Node>>,
         choices: Vec<String>,
     },
     /// An `Ask` of its own taken back, answered some other way: it's told nothing of it.

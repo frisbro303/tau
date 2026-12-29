@@ -102,7 +102,8 @@ impl Router {
             })
             .collect();
         for provided in &crate::plugins::loaded().commands {
-            let command = Command { name: provided.own.clone(), description: provided.description.clone(), input: provided.schema.clone(), asks: provided.asks };
+            let command =
+                Command { name: provided.own.clone(), description: provided.description.clone(), input: provided.schema.clone(), asks: provided.asks };
             let can = match provided.uses.as_slice() {
                 [] => "nothing but what it is".to_string(),
                 uses => format!("use {}", uses.join(", ")),
@@ -137,7 +138,8 @@ impl Router {
         if !self.may(at, &command) {
             return reply(Part::Done(Err(format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`"))));
         }
-        let quick = command.split_once('.').and_then(|(plugin, own)| self.natives.iter().find(|native| native.name() == plugin).map(|native| native.quick(own)));
+        let quick =
+            command.split_once('.').and_then(|(plugin, own)| self.natives.iter().find(|native| native.name() == plugin).map(|native| native.quick(own)));
         if quick == Some(true) {
             let said = self.run(at, &command, input, &stop, &|data| reply(Part::Data(data)));
             return reply(Part::Done(said));

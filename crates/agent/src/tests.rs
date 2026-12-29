@@ -224,7 +224,7 @@ fn a_resumed_conversation_is_told_the_inbox_id_once() {
     let (url, served) = stand_in(vec![answer(), answer(), answer()]);
     let agent = || {
         let mut agent = Agent::with(vec![Box::new(openai::OpenAi::new("one", &url, None))], std::env::temp_dir());
-    agent.commands = std::sync::Arc::new(Echo);
+        agent.commands = std::sync::Arc::new(Echo);
         agent.current.1 = "m".into();
         agent
     };

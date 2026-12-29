@@ -172,7 +172,7 @@ mod tests {
     fn a_plugin_says_what_it_is_in_its_manifest() {
         let manifest = crate::plugins::manifest(&chat_file()).unwrap();
         assert_eq!((manifest.name.as_str(), manifest.protocol.as_str()), ("chat", tau_protocol::PROTOCOL));
-        assert_eq!(manifest.commands.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["New chat"]);
+        assert_eq!(manifest.entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["New chat"]);
     }
 
     fn chat_file() -> PathBuf {
@@ -210,12 +210,12 @@ mod tests {
         let (dir, plugin) = scratch("chat", &chat());
         let mut inside = plugin.open();
         let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
-        let grants = vec![tau_protocol::Grant::Models, tau_protocol::Grant::Tools];
-        let first = inside.init(Flags { saved: Some(saved.to_string()), grants, ..Flags::default() }, 7);
+        let first = inside.init(Flags { saved: Some(saved.to_string()), ..Flags::default() }, 7);
         let view = first.view.unwrap();
         assert_eq!((view.blocks.len(), view.agents.len()), (2, 1));
         let sent = inside.update(Msg::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
-        assert!(sent.cmds.contains(&Cmd::Agent(tau_protocol::MAIN, tau_protocol::Command::Run("go".into()))), "{sent:?}");
+        let run = sent.cmds.iter().any(|cmd| matches!(cmd, Cmd::Use { command, input, .. } if command == "agent.run" && input["prompt"] == "go"));
+        assert!(run, "{sent:?}");
         let blocks = sent.view.unwrap().blocks;
         assert_eq!(blocks.iter().map(|b| b.node.is_some()).collect::<Vec<_>>(), [false, false, true], "only what's new");
         let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();

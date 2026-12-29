@@ -62,15 +62,76 @@ impl<T> Calls<T> {
     /// Those going on for which `pick` holds, given up on: told no more.
     pub fn stop(&mut self, pick: impl Fn(&T) -> bool) -> Vec<Cmd> {
         let stopped: Vec<u64> = self.waiting.iter().filter(|(_, what)| pick(what)).map(|(call, _)| *call).collect();
-        stopped.into_iter().map(|call| {
-            self.waiting.remove(&call);
-            Cmd::Stop(call)
-        }).collect()
+        stopped
+            .into_iter()
+            .map(|call| {
+                self.waiting.remove(&call);
+                Cmd::Stop(call)
+            })
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
         self.waiting.is_empty()
     }
+
+    /// Each use in `cmds` not yet numbered (its call 0) numbered, for what `what` makes of its
+    /// command and input; one it makes nothing of stays 0, its reply not heard.
+    pub fn number(&mut self, cmds: &mut [Cmd], what: impl Fn(&str, &Value) -> Option<T>) {
+        for cmd in cmds {
+            if let Cmd::Use { call: call @ 0, command, input } = cmd
+                && let Some(what) = what(command, input)
+            {
+                self.next += 1;
+                self.waiting.insert(self.next, what);
+                *call = self.next;
+            }
+        }
+    }
+}
+
+/// Files, through tau's `files` plugin: each use unnumbered, for [`Calls::number`].
+pub mod files {
+    use serde_json::json;
+    use tau_protocol::Cmd;
+
+    fn using(command: &str, input: serde_json::Value) -> Cmd {
+        Cmd::Use { call: 0, command: format!("files.{command}"), input }
+    }
+
+    /// The text at `path`, whole.
+    pub fn read(path: &str) -> Cmd {
+        using("read", json!({ "path": path, "whole": true }))
+    }
+
+    /// The bytes at `path`, in base64.
+    pub fn read_bytes(path: &str) -> Cmd {
+        using("read", json!({ "path": path, "bytes": true }))
+    }
+
+    pub fn write(path: &str, text: &str) -> Cmd {
+        using("write", json!({ "path": path, "content": text }))
+    }
+
+    /// `text` put at the end of `path`, made if it isn't there.
+    pub fn append(path: &str, text: &str) -> Cmd {
+        using("write", json!({ "path": path, "content": text, "append": true }))
+    }
+
+    /// The path a use of `files.*` is of.
+    pub fn path(input: &serde_json::Value) -> String {
+        input["path"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// What a read said: its text.
+    pub fn text(said: Result<serde_json::Value, String>) -> Result<String, String> {
+        said.and_then(|said| said.as_str().map(str::to_string).ok_or("not text".into()))
+    }
+}
+
+/// An app's answer to a `Used` of one of its commands, `call`: what it says, last.
+pub fn reply(call: u64, said: Result<String, String>) -> Cmd {
+    Cmd::Reply { call, part: tau_protocol::Part::Done(said.map(Value::String)) }
 }
 
 /// Its agent `agent` asked to `command` (`run`, `cancel`, `steer`, …), with `fields` beside

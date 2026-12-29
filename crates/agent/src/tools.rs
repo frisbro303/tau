@@ -118,7 +118,8 @@ pub fn skills_listed(allowed: Option<&[String]>, skills: &[(String, String)]) ->
     if skills.is_empty() || allowed.is_some_and(|allowed| !allowed.iter().any(|tool| tool == SKILL)) {
         return String::new();
     }
-    let mut said = String::from("\n\nSkills: instructions for kinds of task. When a task is one of these, read its skill with the skill tool first, and follow it.");
+    let mut said =
+        String::from("\n\nSkills: instructions for kinds of task. When a task is one of these, read its skill with the skill tool first, and follow it.");
     for (name, description) in skills {
         said.push_str(&format!("\n- {name}: {}", description.trim()));
     }

@@ -5,10 +5,10 @@ mod thread;
 use serde_json::{Value, json};
 use tau_protocol::size;
 use tau_protocol::{
-    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Pointer, Position, Scroll,
-    Setup, Shape, Shown, Sides, Stroke, To, Tool, View, ViewBox, div, text,
+    Agent, AgentId, BlockId, Canvas, Cmd, Color, Command, Flags, Heard, Key, Length, Manifest, Message, Msg, Node, Overflow, Paint, Part, Pointer, Position,
+    Scroll, Setup, Shape, Shown, Sides, Stroke, To, View, ViewBox, div, text,
 };
-use tau_sdk::App;
+use tau_sdk::{App, Calls, files};
 
 use text::{Entry, Page};
 use thread::{Thread, Turn};
@@ -21,7 +21,7 @@ const THREAD: &str = "thread:";
 const AT: &str = "at:";
 const HIGHLIGHT: &str = "highlight";
 const FLASHCARD: &str = "flashcard";
-const ADD_CARD: &str = "cards_add";
+const ADD_CARD: &str = "cards.add";
 const PROPOSED: &str = "proposed:";
 const MADE: &str = "made";
 const MADE_FOR: u64 = 2500;
@@ -62,6 +62,17 @@ fn at_of(props: &Value) -> Option<At> {
     let quote = at["quote"].as_str().unwrap_or_default().to_string();
     let glyphs = serde_json::from_value(at["glyphs"].clone()).ok();
     (!quote.is_empty() || glyphs.is_some()).then(|| At { page: at["page"].as_u64().unwrap_or(1) as usize, quote, glyphs })
+}
+
+/// What a command it uses is for.
+#[derive(Clone, Debug)]
+enum Use {
+    /// What it made of a PDF before, at that path.
+    Notes(String),
+    /// The PDF's bytes.
+    Pdf(String),
+    Deck,
+    Card,
 }
 
 struct Proposed {
@@ -116,11 +127,12 @@ pub struct Reader {
     notes_read: bool,
     seeing: Option<(usize, (usize, usize))>,
     peeks: std::cell::RefCell<std::collections::HashMap<(usize, String), Option<String>>>,
+    calls: Calls<Use>,
 }
 
 impl App for Reader {
     fn manifest() -> Manifest {
-        let open = Tool {
+        let open = Command {
             name: "open".into(),
             description: "Open a PDF in tau's reader, a session of its own beside this one that the user goes to with ⌥Tab. There they \
                           start threads at passages and ask about them; the answers link to the text, and the threads stay as notes."
@@ -132,7 +144,8 @@ impl App for Reader {
             }),
             asks: false,
         };
-        Manifest { tools: vec![open], ..tau_sdk::manifest("reader") }
+        let uses = ["agent.*", "files.read", "files.write", ADD_CARD].map(String::from).to_vec();
+        Manifest { provides: vec![open], uses, ..tau_sdk::manifest("reader") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -153,14 +166,16 @@ impl App for Reader {
             Some(path) => reader.open(path.to_string(), &mut out),
             None => out.push(Cmd::Send { to: To::Owner, body: Message::Close }),
         }
+        reader.number(&mut out);
         (reader, out)
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd> {
         let mut out = self.handle(msg, now);
         if let Some(path) = self.path.as_deref().filter(|_| self.notes_read && out.contains(&Cmd::Save)) {
-            out.push(Cmd::Write { path: notes_file(path), text: self.kept().to_string() });
+            out.push(files::write(&notes_file(path), &self.kept().to_string()));
         }
+        self.number(&mut out);
         out
     }
 
@@ -192,14 +207,14 @@ fn notes_file(path: &str) -> String {
     format!("~/.tau/reader/{}.json", name.trim_start_matches('_'))
 }
 
-fn called(input: &Value) -> Vec<Cmd> {
+fn called(call: u64, input: &Value) -> Vec<Cmd> {
     match input["path"].as_str() {
         Some(path) if path.starts_with('/') || path.starts_with("~/") => vec![
             Cmd::Start { plugin: "reader".into(), props: json!({ "path": path, "show": true }) },
-            Cmd::Answer(Ok(format!("{path} is open in the reader, beside this session."))),
+            tau_sdk::reply(call, Ok(format!("{path} is open in the reader, beside this session."))),
         ],
-        Some(_) => vec![Cmd::Answer(Err("give the PDF's full path".into()))],
-        None => vec![Cmd::Answer(Err("missing `path`".into()))],
+        Some(_) => vec![tau_sdk::reply(call, Err("give the PDF's full path".into()))],
+        None => vec![tau_sdk::reply(call, Err("missing `path`".into()))],
     }
 }
 
@@ -234,10 +249,14 @@ impl Reader {
     fn handle(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         let mut out = vec![];
         match msg {
-            Msg::Call { tool, input } if tool == "open" => return called(&input),
-            Msg::Read { path, text } if self.path.as_deref().is_some_and(|had| notes_file(had) == path) => self.noted(text, &mut out),
-            Msg::Bytes { path, base64 } if Some(&path) == self.path.as_ref() => self.loaded(base64, &mut out),
-            Msg::Read { path, text } if path == deck::FILE => self.deck = text.map(|text| deck::cards(&text)).unwrap_or_default(),
+            Msg::Used { call, command, input } if command == "open" => return called(call, &input),
+            Msg::Reply { call, part: Part::Done(said) } => match self.calls.done(call) {
+                Some(Use::Notes(path)) if self.path.as_deref() == Some(&path) => self.noted(files::text(said), &mut out),
+                Some(Use::Pdf(path)) if self.path.as_deref() == Some(&path) => self.loaded(files::text(said), &mut out),
+                Some(Use::Deck) => self.deck = files::text(said).map(|text| deck::cards(&text)).unwrap_or_default(),
+                Some(Use::Card) => self.card_added(said.map(|_| ()), &mut out),
+                _ => {}
+            },
             Msg::Pointer { what: Pointer::Pan { dx }, .. } => self.pan_by(-dx * 100.),
             Msg::Pointer { tag, what: Pointer::Secondary, .. } if tag.starts_with(THREAD) => {
                 if let Some(k) = tag.strip_prefix(THREAD).and_then(|k| k.parse().ok()).filter(|k| *k < self.threads.len()) {
@@ -254,23 +273,6 @@ impl Reader {
                 }
             }
             Msg::Woke(tag) if tag == MADE => self.made = self.made.take().filter(|note| matches!(note.said, Said::Adding { .. })),
-            Msg::Called { tool, said } if tool == ADD_CARD => {
-                if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
-                    if said.is_ok() && !self.carded.contains(&(page, glyphs)) {
-                        self.carded.push((page, glyphs));
-                        out.push(Cmd::Save);
-                    }
-                    if said.is_ok() {
-                        out.push(Cmd::Read(deck::FILE.into()));
-                    }
-                    let said = match said {
-                        Err(why) => Said::Failed(format!("Couldn't add it: {why}")),
-                        Ok(_) if left > 1 => Said::Adding { left: left - 1, added: added + 1 },
-                        Ok(_) => Said::Added(added + 1),
-                    };
-                    self.note(page, glyphs, said, &mut out);
-                }
-            }
             Msg::Scrolled { block, at } => {
                 self.place = Some((block, at));
                 out.push(Cmd::Save);
@@ -293,9 +295,38 @@ impl Reader {
         out
     }
 
+    fn card_added(&mut self, said: Result<(), String>, out: &mut Vec<Cmd>) {
+        if let Some(Note { page, glyphs, said: Said::Adding { left, added } }) = self.made.take() {
+            if said.is_ok() && !self.carded.contains(&(page, glyphs)) {
+                self.carded.push((page, glyphs));
+                out.push(Cmd::Save);
+            }
+            if said.is_ok() {
+                out.push(files::read(deck::FILE));
+            }
+            let said = match said {
+                Err(why) => Said::Failed(format!("Couldn't add it: {why}")),
+                Ok(_) if left > 1 => Said::Adding { left: left - 1, added: added + 1 },
+                Ok(_) => Said::Added(added + 1),
+            };
+            self.note(page, glyphs, said, out);
+        }
+    }
+
     fn open(&mut self, path: String, out: &mut Vec<Cmd>) {
         (self.path, self.loading, self.failed) = (Some(path.clone()), true, None);
-        out.extend([Cmd::Read(notes_file(&path)), Cmd::ReadBytes(path), Cmd::FocusField(KEYS.into()), Cmd::Save]);
+        out.extend([files::read(&notes_file(&path)), files::read_bytes(&path), Cmd::FocusField(KEYS.into()), Cmd::Save]);
+    }
+
+    fn number(&mut self, out: &mut [Cmd]) {
+        let path = self.path.clone().unwrap_or_default();
+        self.calls.number(out, |command, input| match command {
+            "files.read" if input["bytes"] == true => Some(Use::Pdf(files::path(input))),
+            "files.read" if files::path(input) == deck::FILE => Some(Use::Deck),
+            "files.read" if files::path(input) == notes_file(&path) => Some(Use::Notes(path.clone())),
+            ADD_CARD => Some(Use::Card),
+            _ => None,
+        });
     }
 
     fn kept(&self) -> Value {
@@ -334,7 +365,7 @@ impl Reader {
         match bytes.and_then(text::pages) {
             Ok(doc) => {
                 (self.pages, self.outline) = (doc.pages, doc.outline);
-                out.push(Cmd::Read(deck::FILE.into()));
+                out.push(files::read(deck::FILE));
                 if let Some(at) = self.at.take() {
                     return self.go_to_passage(at, out);
                 }
@@ -376,7 +407,7 @@ impl Reader {
                         self.close();
                         self.seeing = self.carded.iter().find(|(page, glyphs)| *page == on && overlaps(*glyphs, (at, at + 1))).copied();
                         if self.seeing.is_some() {
-                            out.push(Cmd::Read(deck::FILE.into()));
+                            out.push(files::read(deck::FILE));
                         }
                     }
                 },
@@ -489,13 +520,13 @@ impl Reader {
         self.making.push(Making { agent, page, glyphs: (from, to), reply: String::new() });
         self.working.push(agent);
         self.tick(out);
-        out.push(Cmd::Agent(agent, Command::Run(prompt)));
+        out.push(tau_sdk::to_agent(agent, "run", json!({ "prompt": prompt })));
         out.push(Cmd::Save);
     }
 
     fn made(&mut self, making: Making, out: &mut Vec<Cmd>) {
         let cards = thread::cards(&making.reply);
-        out.push(Cmd::Read(deck::FILE.into()));
+        out.push(files::read(deck::FILE));
         match cards.is_empty() {
             false => self.proposed.push(Proposed { page: making.page, glyphs: making.glyphs, cards }),
             true => self.note(making.page, making.glyphs, Said::Failed("The model didn't write a card".into()), out),
@@ -545,7 +576,7 @@ impl Reader {
             _ => (0, 0),
         };
         for (front, back) in &taken {
-            out.push(Cmd::Call { tool: ADD_CARD.into(), input: json!({ "front": front, "back": back, "source": source }) });
+            out.push(Cmd::Use { call: 0, command: ADD_CARD.into(), input: json!({ "front": front, "back": back, "source": source }) });
         }
         self.note(page, glyphs, Said::Adding { left: left + taken.len(), added }, out);
     }
@@ -598,7 +629,7 @@ impl Reader {
     fn delete(&mut self, k: usize, out: &mut Vec<Cmd>) {
         let agent = self.threads[k].agent;
         if self.working.contains(&agent) {
-            out.push(Cmd::Agent(agent, Command::Cancel));
+            out.push(tau_sdk::to_agent(agent, "cancel", json!({})));
             self.working.retain(|a| *a != agent);
         }
         let thread = self.threads.remove(k);
@@ -706,7 +737,7 @@ impl Reader {
         self.working.push(agent);
         self.tick(out);
         self.failed = None;
-        out.push(Cmd::Agent(agent, Command::Run(prompt)));
+        out.push(tau_sdk::to_agent(agent, "run", json!({ "prompt": prompt })));
     }
 
     fn tick(&mut self, out: &mut Vec<Cmd>) {
@@ -766,7 +797,7 @@ impl Reader {
             return;
         }
         self.proposed.push(Proposed { page: thread.page, glyphs: thread.glyphs, cards });
-        out.push(Cmd::Read(deck::FILE.into()));
+        out.push(files::read(deck::FILE));
         if self.open == Some(k) {
             self.close();
             out.push(Cmd::FocusField(KEYS.into()));

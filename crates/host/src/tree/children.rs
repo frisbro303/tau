@@ -76,14 +76,7 @@ impl Tree {
             true => self.shown.map(|shown| self.model(shown)),
             false => Some(self.model(at)),
         };
-        let opening = Opening {
-            plugin,
-            from,
-            props: wanted.props.clone(),
-            model: model.filter(|m| !m.is_empty()),
-            saved,
-            thread: self.threads,
-        };
+        let opening = Opening { plugin, from, props: wanted.props.clone(), model: model.filter(|m| !m.is_empty()), saved, thread: self.threads };
         let (id, saved) = self.make(opening, Some((at, wanted.id.clone())));
         self.adopt(at, id, wanted);
         self.opened(id, saved);

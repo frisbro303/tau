@@ -109,14 +109,16 @@ impl Native for Agents {
 
     fn provides(&self) -> Vec<tau_protocol::Command> {
         let agent = json!({ "type": "integer", "description": "Which of its agents" });
-        let only = |what: &str, about: &str| {
-            command(what, about, json!({ "type": "object", "properties": { "agent": agent }, "required": ["agent"] }))
-        };
+        let only = |what: &str, about: &str| command(what, about, json!({ "type": "object", "properties": { "agent": agent }, "required": ["agent"] }));
         let with = |what: &str, about: &str, key: &str| {
             command(what, about, json!({ "type": "object", "properties": { "agent": agent, key: { "type": "string" } }, "required": ["agent", key] }))
         };
         vec![
-            with("run", "A turn of one of its agents: `prompt`, then as many rounds of tools as the model wants. What it says comes as `Msg::Agent`.", "prompt"),
+            with(
+                "run",
+                "A turn of one of its agents: `prompt`, then as many rounds of tools as the model wants. What it says comes as `Msg::Agent`.",
+                "prompt",
+            ),
             only("cancel", "Its turn stopped."),
             with("steer", "Words for it while it works, handed over at its next step.", "text"),
             with("withdraw", "Words given with `steer`, taken back if they're not yet handed over.", "text"),
@@ -211,7 +213,9 @@ impl Tools for Commands {
                         }
                     });
                 }
-                let picture = said["image"]["data"].as_str().map(|data| Picture { mime: mime(said["image"]["mime"].as_str().unwrap_or_default()), data: data.to_string() });
+                let picture = said["image"]["data"]
+                    .as_str()
+                    .map(|data| Picture { mime: mime(said["image"]["mime"].as_str().unwrap_or_default()), data: data.to_string() });
                 let text = said["text"].as_str().map_or_else(|| said.to_string(), str::to_string);
                 Said { text: tau_agent::tools::head(&text), picture, diff: said["diff"].as_str().map(str::to_string), error: false }
             }

@@ -3,8 +3,9 @@
 `crates/protocol`, `wit/app.wit`. There's one kind of plugin. It's written the Elm way: it
 keeps a model, updates it with what happens, and says how it is, whole, as a `View`. Tau makes
 the world match the view, and does the one-off `Cmd`s it asks for. A plugin is refused only when
-its major version differs from tau's. What it shows, if anything, is up to it: its manifest can
-give every agent tools and skills as well, or only those.
+its major version differs from tau's. What it shows, if anything, is up to it. Plugins give
+commands (`cards.add`) and use one another's, tau's own among them; an agent's tools are
+commands. Its manifest can give commands and skills as well as sessions, or only those.
 
 ![One instance, across the crates](docs/architecture.png)
 
@@ -64,13 +65,13 @@ Tau compares each view with the last:
   left out is gone.
 - **Children** are named by their owner. Tau starts those new (`plugin`, or the saved
   `session`), closes those gone, and tells a child its `props` (`Flags.props`, then
-  `Msg::Props`) and its grants (`Flags.grants`, then `Msg::Grants`) as they change. It's drawn
-  where the owner's `ui` has `Node::Child { id }`. An owner gives only what it has. A child
-  `optional` is started only if its plugin is there; one that can't be started is told
+  `Msg::Props`) as they change. It's drawn where the owner's `ui` has `Node::Child { id }`. A
+  child `optional` is started only if its plugin is there; one that can't be started is told
   `Msg::Ended`.
 - **Agents** are set up when declared, and anew when their setup changes, before the commands
-  of the update that changed it; one no longer declared is stopped. Agents need
-  `Grant::Models`, and tau's tools `Grant::Tools`.
+  of the update that changed it; one no longer declared is stopped. A plugin with agents must
+  use `agent.run`. Their tools are those of the commands it uses that `Setup.tools` names (by
+  full name, with `describe` and `skill`); what they hear comes as `Msg::Agent(id, Heard)`.
 - **Presence** and **title** are read by the manager. What's pressed in its status as `do:<action>` is done by it, as its actions are (`Message::Do`).
 
 When it's the user's move is tau's to see: a turn's end (`Heard::Done`) answered without
@@ -175,14 +176,17 @@ or `Canvas` says what else it's told in `on`, each a tag:
 
 ## Cmd: what it asks for
 
-What isn't a part of how it is: `Agent(id, Command)`, `Send { to, body }` (to its owner, or a
-child by name), the fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`),
-`Scroll` (the transcript), `Reveal { block, at }` (the point `at` of the way down a block, 0 its top and 1 its bottom, brought into view: if it's near an edge of the view or out of it, the transcript's scrolled to put it a third of the way down) and `ScrollIn { id, to }` (a box that scrolls), `Copy` (`Grant::Clipboard`), files (`Read`, `ReadBytes` for a file that isn't text, told as `Bytes` in base64, `Write`, `Append`, and `List` for what's in a folder:
-`Grant::Files`; `~/` is the user's home, and a file's folders are made), `Clock` (the time, and the local zone), `Check` (what
-Typst finds wrong in a source, its packages fetched, and with `Grant::Files` the files in its
-`root` folder readable), `Wake { after, tag }`, `Start` (a session), `Answer` (a call's), `Call { tool, input }` (a plugin's tool called as an agent would, `Grant::Files`, its answer told as `Called`),
-`ListPlugins` and `Save`; and the manager's `Ask(Request)`. What answers, answers as a `Msg`. A
-line set as it was before what's been typed in it since keeps what's typed.
+What isn't a part of how it is: `Send { to, body }` (to its owner, or a child by name), the
+fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`), `Scroll` (the
+transcript), `Reveal { block, at }` (the point `at` of the way down a block, 0 its top and 1 its bottom, brought into view: if it's near an edge of the view or out of it, the transcript's scrolled to put it a third of the way down) and `ScrollIn { id, to }` (a box that scrolls), `Copy`, `Clock` (the time, and the local zone),
+`Wake { after, tag }`, `Start` (a session), commands (`Use`, `Stop`, `Reply`: see below), the
+user asked (`Ask`, `Unask`), and `Save`; and the manager's `Manage(Request)`. What answers,
+answers as a `Msg`. A line set as it was before what's been typed in it since keeps what's typed.
+
+`Ask { tag, question, detail, choices }` puts a question in tau's strip at the bottom of the
+window, where it stays, whichever session is shown, till it's answered (`Msg::Answered { tag,
+choice }`, `None` if it went away unanswered) or taken back (`Unask(tag)`). It's how a plugin
+asks the user to approve what its agent wants to do.
 
 `Save` saves it: tau calls `save`, and keeps that as `"model"`, beside what's tau's (its title,
 its agents' conversations, and its children's sessions by name). A plugin that saves nothing
@@ -191,49 +195,78 @@ after it saved something starts a new session; the old one stays.
 ## Msg: what happens
 
 Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`, `Pointer`, `Dropped`), its agents
-(`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`,
-`Grants`), a tool's `Call`, answers to commands (`Read`, `Bytes`, `Wrote`, `Listed`, `Checked`, `Woke`, `Clock`, `Plugins`,
-`Failed`), and `Closing`. The manager's own: `Open`, `Sessions`, `Commands`, `Start`.
+(`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`),
+commands (`Reply` to one it used, `Used` for one of its own), `Answered`, `FilesChanged` (an
+agent or a command changed files), `Woke`, `Clock`, `Failed`, and `Closing`. The manager's own:
+`Open`, `Sessions`, `Entries`, `Plugins`, `Start`.
 
 ## Flags: what it starts with
 
-What it saved, and its `props` and `grants` from its owner.
+What it saved, and its `props` from its owner.
+
+## Commands
+
+A command is a plugin's, known as `<plugin>.<name>`, and to models as the tool
+`<plugin>_<name>`. A plugin uses one with `Cmd::Use { call, command, input }`, numbering its
+calls itself (`tau_sdk::Calls`): it's told `Msg::Reply { call, part }`, as many
+`Part::Data(value)` as the command says before it's done, then `Part::Done(Ok(value))` or
+`Err(why)`. `Stop(call)` gives up on one. A plugin may use only the commands its manifest lists
+in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once.
+
+A plugin's own commands are in its manifest's `provides`. Used, a fresh instance is started,
+given nothing, told `Msg::Used { call, command: <name>, input }`, and answers with `Reply`s, the
+last `Done`; then it's let go of. It may use the commands it lists itself, and ask for a session
+(`Start`), of itself, say, to show what was asked for. One that `asks` waits for the user when
+an agent calls it, even where others' calls run without asking (`Heard::Asks` says `always`).
+
+Tau's own plugins are written in Rust, built in, and trusted:
+
+- `files`: `read` (by lines; `whole`, or `bytes` in base64; a picture, seen), `write` (`append`,
+  folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
+- `shell`: `bash` (a command, or one left `background` as a job), `jobs` (`list`, `output`,
+  `kill`, `wait`, `watch`: the jobs as they change), `complete` (what finishes a line).
+- `web`: `fetch` (a page, as text).
+- `typst`: `check` (what Typst finds wrong in a source) and `complete`.
+- `agent`: `run`, `cancel`, `steer`, `withdraw`, `model`, `clear`, `allow`, `refuse`, each for
+  one of the plugin's agents (`agent` in the input).
+
+What's written with `files.write` or `files.edit`, or run with `shell.bash`, tells the other
+instances `FilesChanged`.
+
+## Installing
+
+A plugin the user adds is asked about in tau's strip, with what it uses: once it's installed,
+it uses those freely. The user can allow its rebuilds too, or each rebuild is asked about
+again. The plugins tau ships are installed with it.
 
 ## The manifest
 
-Read once from each build, once it's allowed: `name`, `protocol`, `commands` (in ⌘⇧P, on their
+Read once from each build, once it's allowed: `name`, `protocol`, `entries` (in ⌘⇧P, on their
 `keys`: run, a new instance with `{"command": id}` as its props, or with `one`, the session of it
 open or saved last; with `background`, that one session runs from when tau starts, out of sight
 till it's gone to, and closing it only hides it again; with `passing`, its session is a view
 that isn't kept: ⌥Tab goes to it while it's open, but ⌘P doesn't find it and a relaunch doesn't
-reopen it), `tools` and `skills`.
+reopen it), `provides` and `uses` (its commands, and those it uses: see Commands), and `skills`.
 
-- **Tools** are every agent's, known as `<plugin>_<name>` (or the plugin's name, if the two are
-  the same). A call starts a fresh instance, given nothing, and tells it `Msg::Call { tool, input }`;
-  it answers in that step, `Cmd::Answer(Ok(said))` or `Err(why)`, and is let go of. A tool that
-  `asks` waits for the user even where other calls run without asking (`Heard::Asks` says `always`). A call of one of
-  tau's own plugins' tools may `Write` and `Append` files too, as their sessions may, and `Read`
-  them: what it reads is told it (`Msg::Read`), up to four times, till it answers. It may ask
-  for a session too (`Cmd::Start`), of itself, say, to show what was called for.
 - **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool. An agent's setup can name skills it always follows (`skills`): their text is put in its
   instructions instead (the reader's models follow Cards' `flashcards`, how cards are written).
 
 Any instance may ask for a session of a plugin with `Cmd::Start { plugin, props }`: the manager
 opens it beside the one shown. Of a plugin with one session, while it has it, that one is given
-the props instead (told as `Props`), where it is: a tool hands its session what was asked so.
+the props instead (told as `Props`), where it is: a command hands its session what was asked so.
 
 ## The manager
 
 The window is tau's manager, an `App` like any other (`crates/host/src/tree/manager.rs`), at the
 root of the tree. Its children are the sessions, its `ui` shows the one in front, and it's told
-of every session (`Msg::Open`). It asks tau (`Cmd::Ask`) for what only it may: `Sessions`,
-`Commands`, `ReloadPlugins`, `Restart` and `Reload`.
+of every session (`Msg::Open`). It asks tau (`Cmd::Manage`) for what only it may: `Sessions`,
+`Entries`, `Plugins`, `ReloadPlugins`, `Restart` and `Reload`.
 
 ## Open to what the user builds
 
-tau ships two plugins, chat and the editor, but the protocol isn't cut to what they use: it's
+tau ships chat, the editor, the reader and cards, but the protocol isn't cut to what they use: it's
 for the plugins the user writes too. What a plugin may want (sessions that run in the background,
-tools and skills for every agent, children, its own UI) stays, used by a shipped plugin or not.
+commands and skills, children, its own UI) stays, used by a shipped plugin or not.
 
 ## No migrations
 
