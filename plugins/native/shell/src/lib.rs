@@ -175,7 +175,7 @@ impl Shell {
                 let (from, options) = tools::complete_shell(line, &home());
                 json!({ "from": from, "options": options })
             }),
-            other => Err(format!("there's no command `shell.{other}`")),
+            other => Err(tau_protocol::calls::no_command("shell", other)),
         })
     }
 }

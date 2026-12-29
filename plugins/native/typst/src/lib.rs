@@ -66,7 +66,7 @@ fn made(caller: u64, command: &str, input: &Value) -> Result<Value, String> {
                 drop(send.send(offered.unwrap_or(Value::Null)));
             });
         }
-        other => return Err(format!("there's no command `typst.{other}`")),
+        other => return Err(tau_protocol::calls::no_command("typst", other)),
     }
     found.recv().map_err(|_| "a newer one took its place".to_string())
 }

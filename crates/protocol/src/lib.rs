@@ -1,3 +1,4 @@
+pub mod calls;
 mod cmd;
 mod draw;
 mod manager;
@@ -7,6 +8,7 @@ mod style;
 mod ui;
 mod view;
 
+pub use calls::{Call, Failure};
 pub use cmd::*;
 pub use draw::*;
 pub use manager::*;

@@ -5,10 +5,12 @@ mod ghost;
 mod writing;
 
 use serde_json::{Value, json};
+use tau_protocol::Failure;
+use tau_protocol::calls::{ghost as ghostly, lsp};
 use tau_protocol::size;
 use tau_protocol::{Cmd, Color, Command, Entry, Flags, Key, Length, Manifest, Mark, Message, Msg, Node, Overflow, Peek, Skill, To, View, When, div, text};
 use tau_sdk::App;
-use tau_sdk::tasks::{self, Task, sleep, then, uses};
+use tau_sdk::tasks::{self, Task, call, sleep, then};
 
 use buffer::Buffer;
 #[cfg(test)]
@@ -467,17 +469,17 @@ impl Editor {
         if self.ghost.off || at != to || !ghost::room_after(&buffer.text, at) {
             return;
         }
-        let input = json!({ "path": buffer.path, "text": buffer.text, "at": at });
+        let asked = ghostly::Complete { path: buffer.path.clone(), text: buffer.text.clone(), at };
         let said = then(move |editor: &mut Editor, said, _: &mut Vec<Cmd>| editor.ghost_said(key, at, said));
-        self.ghost.asking = Some(tasks::spawn(uses("ghost.complete", input), said));
+        self.ghost.asking = Some(tasks::spawn(call(asked), said));
     }
 
-    fn ghost_said(&mut self, key: u64, at: usize, said: Result<Value, String>) {
+    fn ghost_said(&mut self, key: u64, at: usize, said: Result<String, String>) {
         self.ghost.asking = None;
         let still = self.buffers.get(self.current).is_some_and(|buffer| buffer.key == key && buffer.selected == (at, at));
         match said {
-            Ok(Value::String(text)) if still && !text.trim().is_empty() => self.ghost.shown = Some((at, text)),
-            Err(why) if why.contains("no model") || why.contains("may not use") || why.contains("there's no command") => self.ghost.off = true,
+            Ok(text) if still && !text.trim().is_empty() => self.ghost.shown = Some((at, text)),
+            Err(why) if Failure::of(&why).is_some() => self.ghost.off = true,
             _ => {}
         }
     }
@@ -507,25 +509,27 @@ impl Editor {
         if !complete::worth_asking(&buffer.text, at) {
             return self.close_completion();
         }
-        let input = json!({ "path": buffer.path, "text": buffer.text, "at": at });
+        let asked = lsp::Complete { path: buffer.path.clone(), text: buffer.text.clone(), at };
         let work = async move {
             sleep(complete::PAUSE).await;
-            uses("lsp.complete", input).await
+            call(asked).await
         };
-        self.asking =
-            Some(tasks::spawn(work, then(move |editor: &mut Editor, said: Result<Value, String>, _: &mut Vec<Cmd>| editor.choices(key, start, said))));
+        self.asking = Some(tasks::spawn(
+            work,
+            then(move |editor: &mut Editor, said: Result<Vec<complete::Item>, String>, _: &mut Vec<Cmd>| editor.choices(key, start, said)),
+        ));
     }
 
     /// What could be typed at the word starting at `start` in buffer `key`, said: shown, narrowed
     /// to what's typed of it, if the cursor's still in it.
-    fn choices(&mut self, key: u64, start: usize, said: Result<Value, String>) {
+    fn choices(&mut self, key: u64, start: usize, said: Result<Vec<complete::Item>, String>) {
         self.asking = None;
         let Some(buffer) = self.buffers.get(self.current).filter(|buffer| buffer.key == key) else { return };
         let (here, to) = buffer.selected;
         if here != to || here < start || complete::word_start(&buffer.text, here) != start {
             return;
         }
-        let mut completing = Completing::new(key, start, complete::items(&said.unwrap_or_default()));
+        let mut completing = Completing::new(key, start, said.unwrap_or_default());
         if completing.narrow(&buffer.text[start..here]) {
             self.completing = Some(completing);
         }
@@ -558,25 +562,22 @@ impl Editor {
         if buffer.served != Some(true) {
             return;
         }
-        let input = json!({ "path": buffer.path, "text": buffer.text, "at": buffer.selected.1 });
-        let found = |editor: &mut Editor, said: Result<Value, String>, out: &mut Vec<Cmd>| {
-            let found = said.ok().filter(Value::is_object).unwrap_or_default();
-            if let Some(path) = found["path"].as_str() {
-                let at = (found["line"].as_u64().unwrap_or(0) as usize, found["character"].as_u64().unwrap_or(0) as usize);
-                editor.open(path.to_string(), Some(at), out);
+        let asked = lsp::Definition { path: buffer.path.clone(), text: buffer.text.clone(), at: buffer.selected.1 };
+        let found = |editor: &mut Editor, said: Result<Option<lsp::Place>, String>, out: &mut Vec<Cmd>| {
+            if let Ok(Some(place)) = said {
+                editor.open(place.path, Some((place.line, place.character)), out);
             }
         };
-        self.finding = Some(tasks::spawn(uses("lsp.definition", input), then(found)));
+        self.finding = Some(tasks::spawn(call(asked), then(found)));
     }
 
     /// What the word at `at` in editor `field` is, as its server says.
     fn peek(&mut self, asked: u64, field: &str, at: usize, word: String) {
         let Some(buffer) = self.buffers.iter().find(|buffer| buffer.field() == field && buffer.served == Some(true)) else { return };
         let (line, column) = buffer::place(&buffer.text, at);
-        let input = json!({ "path": buffer.path, "line": line + 1, "column": column, "word": word });
-        let said =
-            move |_: &mut Editor, said: Result<Value, String>| vec![Cmd::Peek { asked, typst: said.ok().and_then(|said| said.as_str().map(str::to_string)) }];
-        tasks::spawn(uses("lsp.hover", input), said).detach();
+        let hover = lsp::Hover { path: buffer.path.clone(), line: line + 1, column, word };
+        let said = move |_: &mut Editor, said: Result<Option<String>, String>| vec![Cmd::Peek { asked, typst: said.ok().flatten() }];
+        tasks::spawn(call(hover), said).detach();
     }
 
     /// What's shown grey, taken: typed in, the cursor after it.

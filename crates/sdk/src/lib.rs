@@ -130,6 +130,8 @@ const OWN_CALLS: u64 = 1 << 62;
 pub struct Runtime<A: App> {
     app: Option<A>,
     name: String,
+    /// The commands its manifest lists in `uses`: in a debug build, using another is a bug.
+    uses: Vec<String>,
     sent: HashMap<BlockId, (bool, Node)>,
     agents: Vec<Agent>,
     marked: HashMap<String, Vec<Mark>>,
@@ -142,9 +144,11 @@ pub struct Runtime<A: App> {
 
 impl<A: App> Default for Runtime<A> {
     fn default() -> Self {
+        let manifest = A::manifest();
         Self {
             app: None,
-            name: A::manifest().name,
+            name: manifest.name,
+            uses: manifest.uses,
             sent: HashMap::new(),
             agents: vec![],
             marked: HashMap::new(),
@@ -175,6 +179,11 @@ impl<A: App> Runtime<A> {
         let mut cmds = cmds;
         self.mark(&mut cmds);
         self.write(&mut cmds);
+        for cmd in &cmds {
+            if let Cmd::Use { command, .. } = cmd {
+                debug_assert!(tau_protocol::uses(&self.uses, command), "`{}` uses `{command}`, which its manifest doesn't list in `uses`", self.name);
+            }
+        }
         let Some(app) = &self.app else { return Step { cmds, view: None } };
         let mut view = app.view();
         let mut sent = HashMap::with_capacity(view.blocks.len());

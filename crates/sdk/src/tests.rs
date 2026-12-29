@@ -68,7 +68,7 @@ struct Agents(u32);
 
 impl App for Agents {
     fn manifest() -> Manifest {
-        crate::manifest("agents")
+        Manifest { uses: vec!["agent.*".into()], ..crate::manifest("agents") }
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
@@ -116,7 +116,7 @@ struct Waits {
 
 impl App for Waits {
     fn manifest() -> Manifest {
-        crate::manifest("waits")
+        Manifest { uses: vec!["other.*".into()], ..crate::manifest("waits") }
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
@@ -209,7 +209,7 @@ fn watch(mut stream: crate::tasks::Stream) -> crate::tasks::Task {
 
 impl App for Streams {
     fn manifest() -> Manifest {
-        crate::manifest("streams")
+        Manifest { uses: vec!["other.*".into()], ..crate::manifest("streams") }
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {
@@ -271,7 +271,7 @@ struct Marks {
 
 impl App for Marks {
     fn manifest() -> Manifest {
-        crate::manifest("marks")
+        Manifest { uses: vec!["files.write".into()], ..crate::manifest("marks") }
     }
 
     fn init(_: Flags) -> (Self, Vec<Cmd>) {

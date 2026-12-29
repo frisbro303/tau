@@ -2,7 +2,6 @@
 //! as a word is typed (or after `.` and `::`), once typing pauses; narrowed as more of it is,
 //! shown under the word (`Look::Choices`). Its keys move through it, take one, or let it go.
 
-use serde_json::Value;
 use tau_protocol::{Choice, Look, Mark};
 
 /// How long typing pauses before the server's asked.
@@ -12,16 +11,8 @@ const MOST: usize = 60;
 /// The keys it takes while it's shown: up, down, take, let go.
 pub const KEYS: [&str; 7] = ["up", "ctrl-p", "down", "ctrl-n", "tab", "enter", "escape"];
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Item {
-    pub label: String,
-    /// What taking it puts in, from `from` (if the server says where it starts) to the cursor.
-    pub insert: String,
-    pub from: Option<usize>,
-    pub detail: String,
-    /// What's typed is matched against.
-    pub filter: String,
-}
+/// What could be typed, as the server says.
+pub type Item = tau_protocol::calls::lsp::Completion;
 
 /// What's shown: of the buffer `key`, for the word starting at `start`.
 pub struct Completing {
@@ -46,15 +37,6 @@ pub fn worth_asking(text: &str, at: usize) -> bool {
     let start = word_start(text, at);
     let before = &text[..start];
     at > start || before.ends_with('.') || before.ends_with("::")
-}
-
-/// What the server said, as items.
-pub fn items(said: &Value) -> Vec<Item> {
-    let item = |item: &Value| {
-        let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
-        Item { label: text("label"), insert: text("insert"), from: item["from"].as_u64().map(|at| at as usize), detail: text("detail"), filter: text("filter") }
-    };
-    said.as_array().into_iter().flatten().map(item).collect()
 }
 
 /// Which of `items` fit what's `typed`, best first: those it begins, then those with its

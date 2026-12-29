@@ -1,6 +1,6 @@
-use serde_json::{Value, json};
+use tau_protocol::calls::lsp;
 use tau_protocol::{Cmd, Color, Look, Mark, MarkStyle};
-use tau_sdk::tasks::{self, Task, files, sleep, uses};
+use tau_sdk::tasks::{self, Task, call, files, sleep};
 
 use crate::Editor;
 
@@ -35,13 +35,7 @@ pub struct Buffer {
 }
 
 /// What's wrong in a buffer, as its server says: `from..to` of its text.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Problem {
-    pub from: usize,
-    pub to: usize,
-    pub error: bool,
-    pub message: String,
-}
+pub type Problem = lsp::Problem;
 
 /// What a task comes to, done with the editor's buffer `key`, if it still has it.
 fn then<T: Send + 'static>(
@@ -158,17 +152,17 @@ impl Buffer {
         }
         if self.served != Some(false) {
             let after = if self.served.is_none() { 0 } else { SEND_AFTER };
-            let input = json!({ "path": self.path, "text": self.text });
+            let edit = lsp::Edit { path: self.path.clone(), text: self.text.clone() };
             let send = async move {
                 sleep(after).await;
-                uses("lsp.edit", input).await
+                call(edit).await
             };
             self.sending = Some(tasks::spawn(send, then(self.key, |buffer: &mut Buffer, said, _| buffer.sent(said))));
         }
     }
 
     /// Its server has its text: what it finds wrong is watched for, from the first time.
-    fn sent(&mut self, said: Result<Value, String>) {
+    fn sent(&mut self, said: Result<(), String>) {
         let first = self.served.is_none();
         self.served = Some(said.is_ok());
         if first && said.is_ok() {
@@ -178,11 +172,11 @@ impl Buffer {
 
     /// What its server finds wrong, once it's changed `after` times.
     fn watch(&mut self, after: u64) {
-        let work = uses("lsp.problems", json!({ "path": self.path, "after": after }));
-        let heard = |buffer: &mut Buffer, said: Result<Value, String>, _: &mut Vec<Cmd>| {
-            let Ok(said) = said else { return };
-            buffer.problems = said["problems"].as_array().into_iter().flatten().filter_map(problem).collect();
-            buffer.watch(said["changed"].as_u64().unwrap_or(0));
+        let work = call(lsp::Problems { path: self.path.clone(), after });
+        let heard = |buffer: &mut Buffer, said: Result<lsp::Found, String>, _: &mut Vec<Cmd>| {
+            let Ok(found) = said else { return };
+            buffer.problems = found.problems;
+            buffer.watch(found.changed);
         };
         self.watching = Some(tasks::spawn(work, then(self.key, heard)));
     }
@@ -219,7 +213,7 @@ impl Buffer {
             writes.detach();
         }
         if self.served == Some(true) {
-            tasks::spawn(uses("lsp.close", json!({ "path": self.path })), |_: &mut Editor, _| vec![]).detach();
+            tasks::spawn(call(lsp::Close { path: self.path.clone() }), |_: &mut Editor, _| vec![]).detach();
         }
     }
 
@@ -241,11 +235,6 @@ impl Buffer {
         let (line, column) = place(&self.text, self.selected.1);
         (line + 1, column + 1)
     }
-}
-
-fn problem(said: &Value) -> Option<Problem> {
-    let at = |key: &str| said[key].as_u64().map(|at| at as usize);
-    Some(Problem { from: at("from")?, to: at("to")?, error: said["error"] == true, message: said["message"].as_str().unwrap_or_default().to_string() })
 }
 
 /// Where `line` (from 0) and `character` (UTF-16 units along it) are in `text`.

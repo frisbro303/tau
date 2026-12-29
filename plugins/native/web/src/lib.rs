@@ -38,7 +38,7 @@ impl App for Web {
                 answer_blocking(call, move |_| fetched(&input));
                 vec![]
             }
-            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(format!("there's no command `web.{command}`")))],
+            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(tau_protocol::calls::no_command("web", &command)))],
             _ => vec![],
         }
     }

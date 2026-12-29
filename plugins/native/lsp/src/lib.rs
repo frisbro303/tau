@@ -23,8 +23,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tau_protocol::Failure;
+use tau_protocol::calls::{Call, lsp, no_command};
 use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, View};
-use tau_sdk::tasks::answer_blocking;
+use tau_sdk::tasks::{answer_blocking, answer_call_blocking};
 use tau_sdk::{App, command};
 
 /// The link round a line of a file's code: `tau-code:<line>:<path>`.
@@ -68,7 +70,7 @@ impl Problems {
     }
 
     /// What's wrong in `path` once it's changed more than `after` times: none if it's stopped first.
-    fn after(&self, path: &Path, after: u64, stop: &AtomicBool) -> Option<Value> {
+    fn after(&self, path: &Path, after: u64, stop: &AtomicBool) -> Option<lsp::Found> {
         let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
         while !stop.load(Ordering::SeqCst) {
             if let Some(now) = found.get(path).filter(|now| now.changed > after) {
@@ -81,16 +83,12 @@ impl Problems {
 }
 
 /// What's wrong in a file, as `problems` answers: byte offsets into the text it was found in.
-fn said(found: &Found) -> Value {
-    let problems: Vec<Value> = found
-        .problems
-        .iter()
-        .map(|problem| {
-            let (from, to) = places::range(&found.text, problem.from, problem.to);
-            json!({ "from": from, "to": to, "error": problem.error, "message": problem.message })
-        })
-        .collect();
-    json!({ "changed": found.changed, "problems": problems })
+fn said(found: &Found) -> lsp::Found {
+    let problem = |problem: &servers::Diagnostic| {
+        let (from, to) = places::range(&found.text, problem.from, problem.to);
+        lsp::Problem { from, to, error: problem.error, message: problem.message.clone() }
+    };
+    lsp::Found { changed: found.changed, problems: found.problems.iter().map(problem).collect() }
 }
 
 fn hidden(name: &str, description: &str, input: Value) -> Command {
@@ -151,7 +149,7 @@ impl App for Lsp {
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
         match msg {
-            Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect(),
+            Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller).map(|said| tau_sdk::done(call, said)).into_iter().collect(),
             Msg::Left(caller) => {
                 self.editing.remove(&caller);
                 vec![]
@@ -165,20 +163,12 @@ impl App for Lsp {
     }
 }
 
-fn path(input: &Value) -> Result<PathBuf, String> {
-    input["path"].as_str().filter(|path| !path.is_empty()).map(|path| languages::resolve(Path::new(path))).ok_or("missing `path`".into())
+fn path(path: &str) -> PathBuf {
+    languages::resolve(Path::new(path))
 }
 
-fn text(input: &Value) -> Result<String, String> {
-    input["text"].as_str().map(str::to_string).ok_or("missing `text`".into())
-}
-
-fn at(input: &Value) -> usize {
-    input["at"].as_u64().unwrap_or(0) as usize
-}
-
-fn typst(said: Result<Option<String>, String>) -> Result<Value, String> {
-    said.map(|said| said.map_or(Value::Null, |markdown| json!(typst::typst(&markdown))))
+fn typst(said: Result<Option<String>, String>) -> Result<Option<String>, String> {
+    said.map(|said| said.map(|markdown| typst::typst(&markdown)))
 }
 
 impl Lsp {
@@ -189,92 +179,71 @@ impl Lsp {
         Lsp { servers, problems, editing: HashMap::new(), edits: Arc::default(), sending: Arc::default(), edited: 0 }
     }
 
-    /// A use of `command`: what it says now, or none if it's answered later.
-    fn used(&mut self, call: u64, command: &str, input: &Value, caller: u64) -> Option<Result<Value, String>> {
-        let path = match path(input) {
-            Ok(path) => path,
-            Err(_) if command == "peek" => PathBuf::new(),
-            Err(why) => return Some(Err(why)),
-        };
-        Some(match command {
+    /// A use of `command`, answered now or later.
+    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Option<Result<Value, String>> {
+        let servers = self.servers.clone();
+        match command {
             "edit" => {
-                let text = match text(input) {
-                    Ok(text) => text,
+                let edit = match lsp::Edit::read(input) {
+                    Ok(edit) => edit,
                     Err(why) => return Some(Err(why)),
                 };
+                let path = path(&edit.path);
                 if !servers::has_server(&path) {
-                    return Some(Err("no language server for this kind of file".into()));
+                    return Some(Err(Failure::Unavailable.say("no language server for this kind of file")));
                 }
                 self.editing.entry(caller).or_default().insert(path.clone());
-                self.edit(call, path, text);
-                return None;
+                self.edit(call, path, edit.text);
             }
             "close" => {
-                if let Some(editing) = self.editing.get_mut(&caller) {
-                    editing.remove(&path);
+                let close = lsp::Close::read(input).map(|close| path(&close.path));
+                if let (Ok(path), Some(editing)) = (&close, self.editing.get_mut(&caller)) {
+                    editing.remove(path);
                 }
-                Ok(Value::Null)
+                return Some(close.map(|_| Value::Null));
             }
             "problems" => {
-                let after = input["after"].as_u64().unwrap_or(0);
                 let problems = self.problems.clone();
-                answer_blocking(call, move |stop| problems.after(&path, after, stop).ok_or("stopped".into()));
-                return None;
-            }
-            "complete" => {
-                let (text, at) = match text(input) {
-                    Ok(text) => (text, at(input)),
-                    Err(why) => return Some(Err(why)),
-                };
-                let servers = self.servers.clone();
-                answer_blocking(call, move |_| {
-                    let (line, _, character) = places::place(&text, at);
-                    let found = servers.complete(&path, &text, line, character)?;
-                    let found: Vec<Value> = found
-                        .into_iter()
-                        .map(|item| {
-                            let from = item.from.map(|(line, character)| places::offset(&text, line, character));
-                            json!({ "label": item.label, "insert": item.insert, "from": from, "detail": item.detail, "filter": item.filter })
-                        })
-                        .collect();
-                    Ok(json!(found))
+                answer_call_blocking(call, input, move |asked: lsp::Problems, stop| {
+                    problems.after(&path(&asked.path), asked.after, stop).ok_or("stopped".into())
                 });
-                return None;
             }
-            "definition" => {
-                let (text, at) = match text(input) {
-                    Ok(text) => (text, at(input)),
-                    Err(why) => return Some(Err(why)),
+            "complete" => answer_call_blocking(call, input, move |asked: lsp::Complete, _| {
+                let (line, _, character) = places::place(&asked.text, asked.at);
+                let found = servers.complete(&path(&asked.path), &asked.text, line, character)?;
+                let completion = |item: servers::Completion| lsp::Completion {
+                    from: item.from.map(|(line, character)| places::offset(&asked.text, line, character)),
+                    label: item.label,
+                    insert: item.insert,
+                    detail: item.detail,
+                    filter: item.filter,
                 };
-                let servers = self.servers.clone();
-                answer_blocking(call, move |_| {
-                    servers.edit(&path, &text)?;
-                    let (line, _, character) = places::place(&text, at);
-                    let found = servers.definition(&path, line, character)?;
-                    Ok(found.map_or(Value::Null, |(path, line, character)| json!({ "path": path, "line": line, "character": character })))
-                });
-                return None;
-            }
+                Ok(found.into_iter().map(completion).collect())
+            }),
+            "definition" => answer_call_blocking(call, input, move |asked: lsp::Definition, _| {
+                let file = path(&asked.path);
+                servers.edit(&file, &asked.text)?;
+                let (line, _, character) = places::place(&asked.text, asked.at);
+                let found = servers.definition(&file, line, character)?;
+                Ok(found.map(|(path, line, character)| lsp::Place { path: path.to_string_lossy().into_owned(), line, character }))
+            }),
             "hover" => {
-                let editing = self.editing.values().any(|editing| editing.contains(&path));
-                let (line, column) = (input["line"].as_u64().unwrap_or(1) as usize, input["column"].as_u64().unwrap_or(0) as usize);
-                let word = input["word"].as_str().unwrap_or_default().to_string();
-                let servers = self.servers.clone();
-                answer_blocking(call, move |_| typst(servers.hover(&path, line, column, &word, editing)));
-                return None;
+                let editing: HashSet<PathBuf> = self.editing.values().flatten().cloned().collect();
+                answer_call_blocking(call, input, move |asked: lsp::Hover, _| {
+                    let file = path(&asked.path);
+                    typst(servers.hover(&file, asked.line, asked.column, &asked.word, editing.contains(&file)))
+                });
             }
             "peek" => {
-                let url = input["url"].as_str().unwrap_or_default().to_string();
-                let word = input["word"].as_str().unwrap_or_default().to_string();
-                let column = input["column"].as_u64().unwrap_or(0) as usize;
-                let near: Vec<PathBuf> = input["near"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
                 let editing: HashSet<PathBuf> = self.editing.values().flatten().cloned().collect();
-                let servers = self.servers.clone();
-                answer_blocking(call, move |_| typst(peek(&servers, &url, &word, column, &near, &editing)));
-                return None;
+                answer_call_blocking(call, input, move |asked: lsp::Peek, _| {
+                    let near: Vec<PathBuf> = asked.near.iter().map(PathBuf::from).collect();
+                    typst(peek(&servers, &asked.url, &asked.word, asked.column, &near, &editing))
+                });
             }
-            other => Err(format!("there's no command `lsp.{other}`")),
-        })
+            other => return Some(Err(no_command("lsp", other))),
+        }
+        None
     }
 
     /// `text`, `path` as it is now, to its server, in turn: unless a newer edit of it's come first.

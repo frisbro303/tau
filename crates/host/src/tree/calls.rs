@@ -39,9 +39,9 @@ impl Tree {
     /// `command`, told its plugin's instance, for `caller`, if it may.
     fn call(&mut self, to: (Id, u64), caller: Id, command: &str, mut input: Value) -> Result<(), String> {
         if !self.may(caller, command) {
-            return Err(format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`"));
+            return Err(tau_protocol::Failure::Refused.say(format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`")));
         }
-        let listed = crate::commands::find(command).ok_or(format!("there's no command `{command}`"))?;
+        let listed = crate::commands::find(command).ok_or(tau_protocol::Failure::NoCommand.say(format!("there's no command `{command}`")))?;
         if listed.command.given {
             self.give(caller, &listed, &mut input);
         }

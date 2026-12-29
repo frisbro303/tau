@@ -335,19 +335,18 @@ impl Chat {
     /// What the word `word` in its link `url` is, `column` characters into its line: asked of
     /// the language servers, looked for near the files it's shown, the latest first.
     fn peek(&mut self, asked: u64, url: String, word: String, column: usize) {
-        let mut near: Vec<&str> = vec![];
+        let mut near: Vec<String> = vec![];
         for item in self.items.iter().rev() {
             if let Item::Tool(tool) = item
                 && let Some((path, _)) = tool.file()
-                && !near.contains(&path)
+                && !near.iter().any(|had| had == path)
             {
-                near.push(path);
+                near.push(path.to_string());
             }
         }
-        let input = serde_json::json!({ "url": url, "word": word, "column": column, "near": near });
-        let said =
-            move |_: &mut Chat, said: Result<Value, String>| vec![Cmd::Peek { asked, typst: said.ok().and_then(|said| said.as_str().map(str::to_string)) }];
-        tasks::spawn(uses("lsp.peek", input), said).detach();
+        let peek = tau_protocol::calls::lsp::Peek { url, word, column, near };
+        let said = move |_: &mut Chat, said: Result<Option<String>, String>| vec![Cmd::Peek { asked, typst: said.ok().flatten() }];
+        tasks::spawn(tasks::call(peek), said).detach();
     }
 
     /// What `command` says, used with `input`, given `done` with the chat.

@@ -153,6 +153,28 @@ pub fn data(value: Value) {
     }
 }
 
+/// What `call` says: a command of tau's, typed ([`tau_protocol::calls`]).
+pub fn call<C: tau_protocol::Call>(call: C) -> impl Future<Output = Result<C::Said, String>> + Send + 'static {
+    let input = serde_json::to_value(&call);
+    async move {
+        let said = uses(C::COMMAND, input.map_err(|why| why.to_string())?).await?;
+        serde_json::from_value(said).map_err(|why| format!("`{}` said what can't be read: {why}", C::COMMAND))
+    }
+}
+
+/// `call`, a use of the app's command `C`, answered by `work`, given what it was given, read:
+/// what it says, written.
+pub fn answer_call<C: tau_protocol::Call, F>(call: u64, input: Value, work: impl FnOnce(C) -> F)
+where
+    F: Future<Output = Result<C::Said, String>> + Send + 'static,
+{
+    let work = C::read(input).map(work);
+    answer(call, async move {
+        let said = work?.await?;
+        serde_json::to_value(said).map_err(|why| why.to_string())
+    });
+}
+
 /// What `command` says, used with `input`.
 pub fn uses(command: &str, input: Value) -> impl Future<Output = Result<Value, String>> + Send + 'static {
     Using { call: None, command: command.to_string(), input: Some(input) }
@@ -289,6 +311,17 @@ pub fn blocking<T: Send + 'static>(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn answer_blocking(call: u64, work: impl FnOnce(&std::sync::atomic::AtomicBool) -> Result<Value, String> + Send + 'static) {
     answer(call, async move { blocking(work).await? });
+}
+
+/// `call`, a use of the app's command `C`, answered by `work` on a thread of its own, given
+/// what it was given, read ([`answer_call`], [`blocking`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn answer_call_blocking<C>(call: u64, input: Value, work: impl FnOnce(C, &std::sync::atomic::AtomicBool) -> Result<C::Said, String> + Send + 'static)
+where
+    C: tau_protocol::Call + Send + 'static,
+    C::Said: Send + 'static,
+{
+    answer_call(call, input, move |asked: C| async move { blocking(move |stop| work(asked, stop)).await? });
 }
 
 #[cfg(not(target_arch = "wasm32"))]

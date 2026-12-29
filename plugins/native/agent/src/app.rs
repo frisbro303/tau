@@ -124,7 +124,8 @@ impl tau_sdk::App for App {
         }
         match msg {
             Msg::Used { call, command, input, .. } if command == "ask" => {
-                tau_sdk::tasks::answer_blocking(call, move |stop| crate::api::once(&input, stop).map(Value::String));
+                let asked = |ask: tau_protocol::calls::agent::Ask| async move { tau_sdk::tasks::blocking(move |stop| crate::api::once(&ask, stop)).await? };
+                tau_sdk::tasks::answer_call(call, input, asked);
                 vec![]
             }
             Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller),
@@ -249,7 +250,7 @@ impl App {
             "clear" => Command::Clear,
             "allow" => Command::Allow { call: text("call")? },
             "refuse" => Command::Refuse { call: text("call")?, why: input["why"].as_str().unwrap_or("refused").to_string() },
-            other => return Err(format!("there's no command `agent.{other}`")),
+            other => return Err(tau_protocol::calls::no_command("agent", other)),
         };
         let run = matches!(command, Command::Run(_));
         if run {

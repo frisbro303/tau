@@ -134,7 +134,7 @@ fn used(command: &str, input: &Value) -> Result<Value, String> {
             Ok(json!({ "text": said, "diff": before.and_then(|before| tools::diff(&path, &before)) }))
         }
         "list" => listed(&path).map(|files| json!(files)).map_err(|e| format!("{}: {e}", path.display())),
-        other => Err(format!("there's no command `files.{other}`")),
+        other => Err(tau_protocol::calls::no_command("files", other)),
     }
 }
 
