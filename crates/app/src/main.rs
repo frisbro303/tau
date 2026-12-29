@@ -101,11 +101,20 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+/// The window's title: `tau`, and with `TAU_LABEL`, that beside it, to tell a build being tried
+/// from the one in use.
+fn title() -> String {
+    match std::env::var("TAU_LABEL") {
+        Ok(label) if !label.trim().is_empty() => format!("tau — {}", label.trim()),
+        _ => "tau".into(),
+    }
+}
+
 fn open_window(cx: &mut gpui::App) {
     let bounds = Bounds::centered(None, size(px(860.), px(780.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("tau".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(title().into()), ..Default::default() }),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
