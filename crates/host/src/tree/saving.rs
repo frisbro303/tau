@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use super::*;
 
 impl Tree {
-    /// It's saved as its plugin last gave it, with what's tau's of it: what it's called, its
-    /// agents, and the sessions of those it owns. Saved for the
-    /// first time, its owner's saved with it in.
+    /// It's saved as its plugin last gave it, with what's tau's of it: what it's called, what the
+    /// plugins it uses keep for it, and the sessions of those it owns. Saved for the first time,
+    /// its owner's saved with it in.
     pub(super) fn save_session(&mut self, at: Id) -> Result<(), String> {
         let Some(instance) = self.instances.get(&at).filter(|instance| !instance.resident) else { return Ok(()) };
         let (Some(model), Some(store)) = (instance.saved.clone(), &self.store) else { return Ok(()) };
@@ -21,7 +21,7 @@ impl Tree {
         let mut session = serde_json::json!({
             "plugin": instance.plugin(),
             "description": instance.description(),
-            "agent": instance.agent_saved,
+            "kept": instance.kept,
             "model": model,
             "children": children,
         });
@@ -47,8 +47,8 @@ impl Tree {
     }
 
     /// Its plugin, anew, from its file as it is now: what it saved is handed to the new one
-    /// (its agents, and what it owns, stay as they are, unless the new one says otherwise).
-    /// Not while a turn runs.
+    /// (what the plugins it uses have of it, and what it owns, stay as they are, unless the new
+    /// one says otherwise). Not while it's working.
     pub(super) fn reload(&mut self, at: Id) {
         let Some(name) = self.instances.get(&at).and_then(|instance| instance.from.as_ref()).map(|from| from.name.clone()) else { return };
         if self.working_in(at) {
@@ -67,7 +67,7 @@ impl Tree {
         (instance.loaded, instance.from) = (changed(&plugin), Some(plugin.clone()));
         (instance.ui, instance.blocks) = (None, vec![]);
         self.out.push(Out::Reloaded(at));
-        self.forget_calls(at, false);
+        self.forget_calls(at);
         match plugin.allowed() {
             true => self.opened(at, saved),
             false => {

@@ -17,7 +17,6 @@ pub struct View {
     pub blocks: Vec<Shown>,
     pub presence: Option<Presence>,
     pub children: Vec<Child>,
-    pub agents: Vec<Agent>,
 }
 
 /// A block, in order: its node, unless it's as it was last told.
@@ -40,8 +39,9 @@ pub struct Child {
     pub optional: bool,
 }
 
-/// An agent: set up when it's declared, and anew when its setup changes, before what the
-/// update that changed it asks for.
+/// An agent, the `agent` plugin's: set up (`agent.setup`) when it's declared (the SDK's
+/// `App::agents`), and anew when its setup changes, before what the update that changed it asks
+/// for; one no longer declared is cancelled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: AgentId,

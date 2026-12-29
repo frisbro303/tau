@@ -359,16 +359,30 @@ fn a_session_asked_for_is_opened_by_the_manager_beside_the_one_shown() {
 }
 
 #[test]
-fn an_instances_agents_are_the_agent_plugins_and_what_they_say_comes_to_it() {
+fn an_instances_agents_are_the_agent_plugins_which_tells_it_what_they_say_and_keeps_them() {
     let script = Script::default();
-    let agent = Agent { id: 0, setup: tau_protocol::Setup { tools: Some(vec![]), ..Default::default() } };
-    *script.shape.lock().unwrap() = Shape { agents: vec![agent], ..Shape::default() };
     let (mut tree, root) = rooted(&script);
-    let created = script.told().into_iter().any(|msg| matches!(msg, Msg::Agent(0, Heard::Created { .. })));
+    let setup = serde_json::json!({ "agent": 0, "setup": tau_protocol::Setup { tools: Some(vec![]), ..Default::default() } });
+    go(&mut tree, root, &script, vec![using(1, "agent.setup", setup)], None);
+    assert_eq!(replied(&mut tree, &script, 1), Ok(serde_json::Value::Null));
+    let created = script.told().into_iter().any(|msg| matches!(msg, Msg::Agent(0, tau_protocol::Heard::Created { .. })));
     assert!(created, "{:?}", script.told());
-    assert!(tree.get(root).unwrap().agents.is_some());
     let resident = tree.providers["agent"];
     assert!(tree.get(resident).unwrap().resident && tree.get(root).unwrap().children.values().all(|child| child.id != resident), "not a session");
-    go(&mut tree, root, &script, vec![using(1, "agent.withdraw", serde_json::json!({ "agent": 0, "text": "never sent" }))], None);
-    assert_eq!(replied(&mut tree, &script, 1), Ok(serde_json::Value::Null));
+    assert!(tree.get(root).unwrap().kept.contains_key("agent"), "what it keeps for it is saved with it");
+}
+
+#[test]
+fn what_a_plugin_does_for_one_shows_on_it_and_only_tau_s_own_tell_it() {
+    let script = Script::default();
+    let (mut tree, root) = rooted(&script);
+    go(&mut tree, root, &script, vec![using(1, "files.list", serde_json::json!({ "path": "/" }))], None);
+    replied(&mut tree, &script, 1).unwrap();
+    let files = tree.providers["files"];
+    tree.perform(files, 0, Cmd::Doing { caller: root, doing: Doing::Busy });
+    assert_eq!(tree.doing_in(root), Doing::Busy);
+    tree.perform(files, 0, Cmd::Doing { caller: root, doing: Doing::Nothing });
+    assert_eq!(tree.doing_in(root), Doing::Nothing);
+    tree.perform(root, 0, Cmd::Doing { caller: files, doing: Doing::Working });
+    assert_eq!(tree.doing_in(files), Doing::Nothing, "only for those that use it");
 }

@@ -65,6 +65,24 @@ pub enum Cmd {
     },
     /// A `Use` of its own given up on: what it was doing is stopped, and it's answered no more.
     Stop(u64),
+    /// `msg`, told `caller`, an instance that's used one of its commands: only a plugin built into
+    /// tau may (the agent tells its caller what its agents say so).
+    Tell {
+        caller: u64,
+        msg: Box<Msg>,
+    },
+    /// What it's doing for `caller`, which shows on the caller's session: from now on, till it
+    /// says otherwise.
+    Doing {
+        caller: u64,
+        doing: Doing,
+    },
+    /// `value`, what it keeps for `caller`, saved with the caller's session (in place of what it
+    /// kept before), and given back (`Msg::Kept`) when that's resumed.
+    Keep {
+        caller: u64,
+        value: serde_json::Value,
+    },
     /// What a plugin says to a `Used` of one of its commands: as many `Part::Data` as it likes,
     /// then `Part::Done`.
     Reply {
@@ -143,4 +161,15 @@ pub struct Setup {
     /// so it needn't read them.
     #[serde(default)]
     pub skills: Vec<String>,
+}
+
+/// What a plugin's doing for one that uses it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Doing {
+    #[default]
+    Nothing,
+    /// Something goes on that closing would stop (a background job): it's asked again.
+    Busy,
+    /// It's working (an agent's turn): shown so, and it's busy.
+    Working,
 }

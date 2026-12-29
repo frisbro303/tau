@@ -43,7 +43,6 @@ impl Jobs {
         self.all.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    #[cfg(test)]
     pub fn running(&self) -> usize {
         self.all().iter().filter(|job| job.ended.is_none()).count()
     }

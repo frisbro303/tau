@@ -1,5 +1,5 @@
 //! `shell`, a plugin built into tau: run any command, in bash, from home; and the background
-//! jobs commands start, each caller's its own, killed when it's gone. What's long (a command
+//! jobs commands start, each caller's its own (busy while they run), killed when it closes. What's long (a command
 //! run, a job waited for, the jobs watched) is answered from a thread of its own.
 
 mod jobs;
@@ -8,11 +8,11 @@ mod tools;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Doing, Flags, Manifest, Msg, View};
 use tau_sdk::outbox::Working;
 use tau_sdk::{App, command};
 
@@ -36,7 +36,7 @@ fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
 
 impl App for Shell {
     fn manifest() -> Manifest {
-        let provides = vec![
+        let mut provides = vec![
             command(
                 "bash",
                 &format!(
@@ -64,6 +64,9 @@ impl App for Shell {
                 json!({ "type": "object", "properties": { "line": { "type": "string" } }, "required": ["line"] }),
             ),
         ];
+        for bash in provides.iter_mut().filter(|command| command.name == "bash") {
+            bash.changes = true;
+        }
         Manifest { about: "run any command: which can do anything you can".into(), provides, ..tau_sdk::manifest("shell") }
     }
 
@@ -99,6 +102,17 @@ impl App for Shell {
     }
 }
 
+/// `caller`'s busy while its job `id` runs, or any other of its: tau's told so.
+fn busy_till_done(caller: u64, id: u64, jobs: Jobs) {
+    let Some(outbox) = tau_sdk::outbox::current() else { return };
+    outbox.send(vec![Cmd::Doing { caller, doing: Doing::Busy }]);
+    std::thread::spawn(move || {
+        if jobs.wait(id, &AtomicBool::new(false)).is_ok() && jobs.running() == 0 {
+            outbox.send(vec![Cmd::Doing { caller, doing: Doing::Nothing }]);
+        }
+    });
+}
+
 impl Shell {
     /// A use of `command`: what it says now, or none if it's answered later, from a thread.
     fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Option<Result<Value, String>> {
@@ -106,7 +120,11 @@ impl Shell {
         Some(match command {
             "bash" if input["background"] == true => {
                 let command = string(&input, "command").map(str::to_string);
-                command.and_then(|command| jobs.start(&command, &home())).map(|(id, said)| json!({ "text": said, "job": id }))
+                let started = command.and_then(|command| jobs.start(&command, &home()));
+                if let Ok((id, _)) = &started {
+                    busy_till_done(caller, *id, jobs.clone());
+                }
+                started.map(|(id, said)| json!({ "text": said, "job": id }))
             }
             "bash" => {
                 let command = match string(&input, "command") {

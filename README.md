@@ -23,7 +23,7 @@ ollama pull qwen3:8b                 # a local model: tau finds a running Ollama
 TAU_MODEL=ollama/qwen3:8b cargo run
 ```
 
-To use Claude instead, install the Agent SDK sidecar once with `(cd agent && npm install)`, then sign in with `claude auth login` or set `ANTHROPIC_API_KEY`.
+To use Claude instead, install the Agent SDK sidecar once with `(cd plugins/native/agent/sidecar && npm install)`, then sign in with `claude auth login` or set `ANTHROPIC_API_KEY`.
 
 | Variable | Effect |
 | --- | --- |
@@ -67,7 +67,7 @@ wit/             the plugin interface (app.wit)
 
 Only `app` knows gpui.
 
-A plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, its agents, the instances it owns. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, sets up their agents, saves them, and hands what's for the screen (fields, scrolling, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can use only the commands its manifest lists. A plugin's commands are told one instance of it, kept for them and not a session, which answers whenever it's ready: tau's own plugins (`plugins/native`) are apps like any other, written in Rust and built in, and an instance's agents are the `agent` plugin's. The root is the built-in manager, written the same way, which owns the window.
+A plugin is written the Elm way: it keeps a model, updates it with what happens, and says how it is, whole, as a plain-data view: its UI, its blocks, the instances it owns. Tau makes the world match the view, and does the one-off commands it asks for. Plugins run on their own threads, as a tree of instances. The tree (`crates/host/src/tree`) has no UI: it starts and closes the instances each view declares, routes the commands they use, saves them, and hands what's for the screen (fields, scrolling, the clipboard) to the app, which draws every instance in one window (`crates/app/src/screen`). The diagram's source is `docs/architecture.typ`. An instance can message only its owner and its children, and can use only the commands its manifest lists. A plugin's commands are told one instance of it, kept for them and not a session, which answers whenever it's ready: tau's own plugins (`plugins/native`) are apps like any other, written in Rust and built in, and an instance's agents are the `agent` plugin's: the SDK sets up those an app declares, and the plugin tells it what they say, shows whether a turn runs and keeps their conversation with its session, as any plugin built in may for those that use it. The root is the built-in manager, written the same way, which owns the window.
 
 | Core | |
 | --- | --- |

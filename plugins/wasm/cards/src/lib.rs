@@ -131,6 +131,7 @@ impl App for Cards {
                 "required": ["front", "back"],
             }),
             asks: true,
+            ..Command::default()
         };
         let rules = Skill { name: skill::NAME.into(), description: skill::DESCRIPTION.into(), text: skill::RULES.into() };
         let uses = ["agent.*", "files.read", "files.write"].map(String::from).to_vec();
@@ -143,7 +144,7 @@ impl App for Cards {
         let learnt = serde_json::from_value(saved["learnt"].clone()).ok();
         let kept = flags.saved.is_some();
         let mut cards = Cards { settings: settings.unwrap_or_default(), learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
-        if flags.props["resident"] == true {
+        if flags.resident {
             return (cards, vec![]);
         }
         let mut out = vec![Cmd::Clock, files::read(DECK), Cmd::FocusField(KEYS.into())];
@@ -160,9 +161,12 @@ impl App for Cards {
     fn view(&self) -> View {
         let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
         let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
+        View { title, listed: false, ui: Some(self.layout()), ..View::default() }
+    }
+
+    fn agents(&self) -> Vec<Agent> {
         let setup = Setup { instructions: ask::INSTRUCTIONS.into(), tools: Some(vec![]), ..Setup::default() };
-        let agents = self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect();
-        View { title, listed: false, ui: Some(self.layout()), agents, ..View::default() }
+        self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect()
     }
 
     fn save(&self) -> Option<String> {
@@ -658,7 +662,7 @@ mod tests {
 
     #[test]
     fn a_card_proposed_is_added_after_the_deck_is_read_unless_it_is_there() {
-        let (mut cards, _) = super::Cards::init(Flags { props: json!({ "resident": true }), ..Flags::default() });
+        let (mut cards, _) = super::Cards::init(Flags { resident: true, ..Flags::default() });
         let read = cards.update(Msg::Used { call: 0, command: "add".into(), input: json!({ "front": "What is 2+2?", "back": "4" }), caller: 1 }, 5);
         let Some(Cmd::Use { call, command, .. }) = read.first() else { panic!("{read:?}") };
         assert_eq!(command, "files.read");

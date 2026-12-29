@@ -54,7 +54,7 @@ fn commands_and_skills_are_named_for_their_plugin_and_used() {
     let loaded = load(&plugin);
     let names: Vec<&str> = loaded.commands.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["chat.echo", "chat.spin", "chat.fail", "chat.open"]);
-    assert_eq!(loaded.commands[0].schema["required"], json!(["text"]));
+    assert_eq!(loaded.commands[0].command.input["required"], json!(["text"]));
     assert_eq!(loaded.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["probing"]);
     let mut instance = plugin.open();
     instance.init(Flags::default(), 0);

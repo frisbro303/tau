@@ -8,6 +8,9 @@ pub struct Flags {
     pub saved: Option<String>,
     #[serde(default)]
     pub props: serde_json::Value,
+    /// It's the one instance of its plugin that its commands are told: not a session.
+    #[serde(default)]
+    pub resident: bool,
 }
 
 /// What's a plugin's, not an instance's: read from its build.
@@ -46,6 +49,17 @@ pub struct Command {
     /// it does is for them to accept (a flashcard proposed, say).
     #[serde(default)]
     pub asks: bool,
+    /// What it does changes files: once it's done, every other instance is told `FilesChanged`.
+    #[serde(default)]
+    pub changes: bool,
+    /// Given `"dry": true`, it changes nothing, and says what it would (`diff`).
+    #[serde(default)]
+    pub dry: bool,
+    /// It's given, in its input, `commands`: those its caller may use, but its own plugin's,
+    /// described (`name` in full, `description`, `input`, and these flags); and `skills`: every
+    /// skill there is. An agent's tools are so what its instance may use.
+    #[serde(default)]
+    pub given: bool,
 }
 
 impl Manifest {

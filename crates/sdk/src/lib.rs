@@ -10,13 +10,18 @@ use serde_json::Value;
 
 pub use serde_json;
 pub use tau_protocol as protocol;
-use tau_protocol::{BlockId, Cmd, Flags, Manifest, Msg, Node, PROTOCOL, Plugin, Shown, Step, View};
+use tau_protocol::{Agent, AgentId, BlockId, Cmd, Flags, Heard, Manifest, Msg, Node, PROTOCOL, Part, Plugin, Shown, Step, View};
 
 pub trait App: Sized {
     fn manifest() -> Manifest;
     fn init(flags: Flags) -> (Self, Vec<Cmd>);
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd>;
     fn view(&self) -> View;
+    /// The agents it has, the `agent` plugin's: each set up as it's declared, and anew when that
+    /// changes; one it no longer has is cancelled. What they say comes as `Msg::Agent`.
+    fn agents(&self) -> Vec<Agent> {
+        vec![]
+    }
     fn save(&self) -> Option<String> {
         None
     }
@@ -100,7 +105,7 @@ pub mod outbox {
 
 /// A command, described, for a manifest's `provides`.
 pub fn command(name: &str, description: &str, input: Value) -> tau_protocol::Command {
-    tau_protocol::Command { name: name.into(), description: description.into(), input, asks: false }
+    tau_protocol::Command { name: name.into(), description: description.into(), input, ..tau_protocol::Command::default() }
 }
 
 /// The answer to a `Used` of `call`, at once.
@@ -241,17 +246,25 @@ pub fn child(id: &str) -> Node {
     Node::Child { id: id.into() }
 }
 
+/// The calls the runtime makes itself are numbered from here: an app's own are below.
+const OWN_CALLS: u64 = 1 << 62;
+
 /// An `App`, run as a plugin: what it shows is told whole but for blocks as they were last told.
-/// A block the app gives without its node (it knows it's unchanged) stays as it was.
+/// A block the app gives without its node (it knows it's unchanged) stays as it was. Its agents
+/// are set up as it declares them: why one couldn't be is told it as the agent's error.
 pub struct Runtime<A: App> {
     app: Option<A>,
     name: String,
     sent: HashMap<BlockId, (bool, Node)>,
+    agents: Vec<Agent>,
+    /// Its agents' setups and cancels going on, by their numbers.
+    setting: HashMap<u64, AgentId>,
+    next: u64,
 }
 
 impl<A: App> Default for Runtime<A> {
     fn default() -> Self {
-        Self { app: None, name: A::manifest().name, sent: HashMap::new() }
+        Self { app: None, name: A::manifest().name, sent: HashMap::new(), agents: vec![], setting: HashMap::new(), next: OWN_CALLS }
     }
 }
 
@@ -261,6 +274,16 @@ impl<A: App> Runtime<A> {
     }
 
     pub fn step(&mut self, cmds: Vec<Cmd>) -> Step {
+        let Some(app) = &self.app else { return Step { cmds, view: None } };
+        let agents = app.agents();
+        let cmds = match agents == self.agents {
+            true => cmds,
+            false => {
+                let mut set = self.set_up(agents);
+                set.extend(cmds);
+                set
+            }
+        };
         let Some(app) = &self.app else { return Step { cmds, view: None } };
         let mut view = app.view();
         let mut sent = HashMap::with_capacity(view.blocks.len());
@@ -280,6 +303,41 @@ impl<A: App> Runtime<A> {
         self.sent = sent;
         Step { cmds, view: Some(view) }
     }
+
+    /// Its agents, from now on: each new or changed one set up, each gone cancelled.
+    fn set_up(&mut self, agents: Vec<Agent>) -> Vec<Cmd> {
+        let had = std::mem::replace(&mut self.agents, agents);
+        let mut cmds = vec![];
+        for agent in self.agents.clone().into_iter().filter(|agent| !had.contains(agent)) {
+            cmds.push(self.use_for(agent.id, "agent.setup", serde_json::json!({ "agent": agent.id, "setup": agent.setup })));
+        }
+        let gone: Vec<AgentId> = had.iter().filter(|had| !self.agents.iter().any(|agent| agent.id == had.id)).map(|had| had.id).collect();
+        for gone in gone {
+            cmds.push(self.use_for(gone, "agent.cancel", serde_json::json!({ "agent": gone })));
+        }
+        cmds
+    }
+
+    fn use_for(&mut self, agent: AgentId, command: &str, input: Value) -> Cmd {
+        self.next += 1;
+        self.setting.insert(self.next, agent);
+        Cmd::Use { call: self.next, command: command.into(), input }
+    }
+
+    /// What's told the app of `msg`: a reply to one of the runtime's own calls isn't, but why it
+    /// failed is, as the agent's.
+    fn for_app(&mut self, msg: Msg) -> Option<Msg> {
+        match msg {
+            Msg::Reply { call, part } if call > OWN_CALLS => match part {
+                Part::Done(said) => {
+                    let agent = self.setting.remove(&call)?;
+                    said.err().map(|why| Msg::Agent(agent, Heard::Error(format!("It couldn't be set up: {why}"))))
+                }
+                Part::Data(_) => None,
+            },
+            msg => Some(msg),
+        }
+    }
 }
 
 impl<A: App> Plugin for Runtime<A> {
@@ -291,13 +349,14 @@ impl<A: App> Plugin for Runtime<A> {
         let (app, cmds) = A::init(flags);
         self.app = Some(app);
         self.sent.clear();
+        self.agents.clear();
         self.step(cmds)
     }
 
     fn update(&mut self, msg: Msg, now: u64) -> Step {
-        let cmds = match &mut self.app {
-            Some(app) => app.update(msg, now),
-            None => vec![],
+        let cmds = match (self.for_app(msg), &mut self.app) {
+            (Some(msg), Some(app)) => app.update(msg, now),
+            _ => vec![],
         };
         self.step(cmds)
     }

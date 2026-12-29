@@ -32,15 +32,7 @@ impl Tree {
             }
         }
         self.out.push(Out::Answered { at, told: answer.told });
-        let shown = self.is_shown(at);
         let Some(instance) = self.instances.get_mut(&at) else { return };
-        let working = instance.working;
-        if instance.turn_end.is_some_and(|end| answer.told >= end) {
-            instance.turn_end = None;
-            if !working {
-                instance.unseen = !shown;
-            }
-        }
         if instance.closed.is_some_and(|closed| answer.told >= closed) {
             (instance.closed, instance.ended) = (None, true);
         }
@@ -82,6 +74,18 @@ impl Tree {
             }
             Cmd::Reply { call, part } => {
                 self.replied(at, call, part);
+                None
+            }
+            Cmd::Tell { caller, msg } => {
+                self.tell_caller(at, caller, *msg);
+                None
+            }
+            Cmd::Doing { caller, doing } => {
+                self.doing(at, caller, doing);
+                None
+            }
+            Cmd::Keep { caller, value } => {
+                self.keep(at, caller, value);
                 None
             }
             Cmd::Ask { tag, question, detail, choices } => {

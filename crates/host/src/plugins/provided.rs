@@ -3,23 +3,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use serde_json::Value;
-use tau_protocol::Skill;
+use tau_protocol::{Command, Skill};
 
 use super::found::{Available, available, found, valid};
 
 /// One of a plugin's commands.
 pub struct Provided {
-    /// What it's known as: `<plugin>.<own>`.
+    /// What it's known as: `<plugin>.<name>`.
     pub name: String,
-    /// What the plugin knows it as.
-    pub own: String,
     pub plugin: Available,
-    pub description: String,
-    /// Its input's JSON Schema.
-    pub schema: Value,
-    /// An agent's call waits for the user, always.
-    pub asks: bool,
+    /// As its manifest gives it, by the name its plugin knows it as.
+    pub command: Command,
     /// What its plugin may use.
     pub uses: Vec<String>,
 }
@@ -132,15 +126,7 @@ pub fn load(plugins: &[Available], taken: &[&str]) -> Loaded {
             } else if command.input["type"] != "object" {
                 loaded.problems.push(format!("{file}: command `{}`: its input schema is of an object", command.name));
             } else {
-                loaded.commands.push(Provided {
-                    name,
-                    own: command.name.clone(),
-                    plugin: plugin.clone(),
-                    description: command.description.clone(),
-                    schema: command.input.clone(),
-                    asks: command.asks,
-                    uses: manifest.uses.clone(),
-                });
+                loaded.commands.push(Provided { name, plugin: plugin.clone(), command: command.clone(), uses: manifest.uses.clone() });
             }
         }
         for skill in manifest.skills {

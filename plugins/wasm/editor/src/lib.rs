@@ -56,6 +56,7 @@ impl App for Editor {
                 "required": ["path"],
             }),
             asks: false,
+            ..Command::default()
         };
         let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };

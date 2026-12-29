@@ -61,3 +61,48 @@ fn blocks_are_told_whole_only_when_they_change() {
     let again = runtime.init(Flags { saved: runtime.save(), ..Flags::default() }, 0);
     assert_eq!(told(&again), [(0, true), (1, true), (2, true)], "started anew, all of it");
 }
+
+/// An app with as many agents as it's been told to have.
+#[derive(Default)]
+struct Agents(u32);
+
+impl App for Agents {
+    fn manifest() -> Manifest {
+        crate::manifest("agents")
+    }
+
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        (Agents(1), vec![Cmd::Clock])
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        match msg {
+            Msg::Pressed(n) => self.0 = n.parse().unwrap(),
+            Msg::Agent(..) => self.0 = 9,
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn view(&self) -> View {
+        View::default()
+    }
+
+    fn agents(&self) -> Vec<tau_protocol::Agent> {
+        (0..self.0).map(|id| tau_protocol::Agent { id, setup: tau_protocol::Setup::default() }).collect()
+    }
+}
+
+#[test]
+fn its_agents_are_set_up_first_and_cancelled_when_gone_and_why_one_failed_is_its_error() {
+    let mut runtime = Runtime::<Agents>::default();
+    let first = runtime.init(Flags::default(), 0).cmds;
+    let Cmd::Use { call, command, .. } = &first[0] else { panic!("{first:?}") };
+    assert_eq!((command.as_str(), &first[1]), ("agent.setup", &Cmd::Clock), "before what the update asks for");
+    let setting = *call;
+    let fewer = runtime.update(Msg::Pressed("0".into()), 0).cmds;
+    assert!(matches!(&fewer[..], [Cmd::Use { command, input, .. }] if command == "agent.cancel" && input["agent"] == 0), "{fewer:?}");
+    assert!(runtime.update(Msg::Pressed("0".into()), 0).cmds.is_empty(), "as they were: nothing");
+    runtime.update(Msg::Reply { call: setting, part: tau_protocol::Part::Done(Err("no".into())) }, 0);
+    assert_eq!(runtime.app().unwrap().0, 9, "told why, as its agent's error");
+}

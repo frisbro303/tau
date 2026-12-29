@@ -55,7 +55,6 @@ struct View {
     blocks: Vec<Shown>,         // the transcript, in order
     presence: Option<Presence>, // its actions in ⌘⇧P, its status, what waits in it
     children: Vec<Child>,       // the instances it owns
-    agents: Vec<Agent>,         // its agents, as they're set up
 }
 ```
 
@@ -68,14 +67,15 @@ Tau compares each view with the last:
   `Msg::Props`) as they change. It's drawn where the owner's `ui` has `Node::Child { id }`. A
   child `optional` is started only if its plugin is there; one that can't be started is told
   `Msg::Ended`.
-- **Agents** are set up when declared, and anew when their setup changes, before the commands
-  of the update that changed it; one no longer declared is stopped. A plugin with agents must
-  use `agent.run`. Their tools are those of the commands it uses that `Setup.tools` names (by
-  full name, with `describe` and `skill`); what they hear comes as `Msg::Agent(id, Heard)`.
 - **Presence** and **title** are read by the manager. What's pressed in its status as `do:<action>` is done by it, as its actions are (`Message::Do`).
 
-When it's the user's move is tau's to see: a turn's end (`Heard::Done`) answered without
-another turn started. Closed, an instance is told `Closing`, and its agents are stopped.
+Agents aren't the view's, or tau's: they're the `agent` plugin's (see Commands). An app of the
+SDK's says which it has (`App::agents`), and the SDK sets each up (`agent.setup`) when it's
+declared, and anew when its setup changes, before the commands of the update that changed it;
+one no longer declared is cancelled. Why one couldn't be set up comes as its error.
+
+Closed, an instance is told `Closing`, and every plugin it may have used is told `Left`: what
+they do for it stops. It's let go of once it's answered, and they're doing nothing for it.
 
 ## Node: what's drawn
 
@@ -179,7 +179,8 @@ or `Canvas` says what else it's told in `on`, each a tag:
 What isn't a part of how it is: `Send { to, body }` (to its owner, or a child by name), the
 fields' (`SetField`, `FocusField`, and an editor's `Edit`, `Select` and `Mark`), `Scroll` (the
 transcript), `Reveal { block, at }` (the point `at` of the way down a block, 0 its top and 1 its bottom, brought into view: if it's near an edge of the view or out of it, the transcript's scrolled to put it a third of the way down) and `ScrollIn { id, to }` (a box that scrolls), `Copy`, `Clock` (the time, and the local zone),
-`Wake { after, tag }`, `Start` (a session), commands (`Use`, `UseWithin`, `Stop`, `Reply`: see below), the
+`Wake { after, tag }`, `Start` (a session), commands (`Use`, `UseWithin`, `Stop`, `Reply`, and for
+those that use its own, `Tell`, `Doing`, `Keep`: see below), the
 user asked (`Ask`, `Unask`), and `Save`; and the manager's `Manage(Request)`. What answers,
 answers as a `Msg`. A line set as it was before what's been typed in it since keeps what's typed.
 
@@ -189,7 +190,7 @@ choice }`, `None` if it went away unanswered) or taken back (`Unask(tag)`). It's
 asks the user to approve what its agent wants to do.
 
 `Save` saves it: tau calls `save`, and keeps that as `"model"`, beside what's tau's (its title,
-its agents' conversations, and its children's sessions by name). A plugin that saves nothing
+what the plugins it uses keep for it, `"kept"`, and its children's sessions by name). A plugin that saves nothing
 after it saved something starts a new session; the old one stays.
 
 ## Msg: what happens
@@ -197,13 +198,13 @@ after it saved something starts a new session; the old one stays.
 Input (`Key`, `Typed`, `Entered`, `Edited`, `Selected`, `Pressed`, `Pointer`, `Dropped`), its agents
 (`Agent(id, Heard)`), the tree (`Owner(Message)`, `Child { id, body }`, `Ended`, `Props`),
 commands (`Reply` to one it used; `Used` for one of its own, `Stopped` when that's given up on,
-`Left` when one that used it is gone), `Answered`, `FilesChanged` (an agent or a command changed
+`Left` when one that used it closes, `Kept` what it kept for one, given back), `Answered`, `FilesChanged` (an agent or a command changed
 files), `Woke`, `Clock`, `Failed`, and `Closing`. The manager's own:
 `Open`, `Sessions`, `Entries`, `Plugins`, `Start`.
 
 ## Flags: what it starts with
 
-What it saved, and its `props` from its owner: `{"resident": true}` for the instance a plugin's
+What it saved, its `props` from its owner, and whether it's `resident`: the instance a plugin's
 commands are told (see Commands).
 
 ## Commands
@@ -216,15 +217,25 @@ calls itself (`tau_sdk::Calls`): it's told `Msg::Reply { call, part }`, as many
 in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once.
 
 A plugin's own commands are in its manifest's `provides`. They're told one instance of it,
-started the first time one is used (its props `{"resident": true}`; it's not a session), and kept:
+started the first time one is used (`resident`; it's not a session), and kept:
 `Msg::Used { call, command: <name>, input, caller }`, `caller` the instance that used it (what a
 plugin keeps for each, jobs or agents, is theirs). It answers with `Reply`s of `call` whenever
 it's ready, the last `Done`, and is told `Stopped(call)` if that's given up on and `Left(caller)`
-when the caller's gone. It may use the commands it lists itself, and, while it answers a call,
+when the caller closes. A wasm plugin restarted (a call took too long) or failed answers each
+call it hadn't with why. Its calls are answered one after another: what takes long is best
+answered later (when what it used meanwhile has answered it, say). It may use the commands it lists itself, and, while it answers a call,
 those its caller may, as the caller (`UseWithin { within, call, command, input }`: how an
 agent's tools are used). It may ask for a session (`Start`), of itself, say, to show what was
-asked for. One that `asks` waits for the user when an agent calls it, even where others' calls
-run without asking (`Heard::Asks` says `always`).
+asked for. For a caller, it can say what it's doing (`Doing { caller, doing }`: `Busy`, closing
+asks again; `Working`, shown so; or `Nothing`), and keep what's saved with the caller's session
+(`Keep { caller, value }`, given back as `Msg::Kept` when that's resumed); one built into tau can
+tell its caller anything (`Tell { caller, msg }`).
+
+A command's flags, in the manifest: `asks` (an agent's call of it waits for the user, even
+where others run without asking: `Heard::Asks` says `always`), `changes` (once it's done, the
+other instances are told `FilesChanged`), `dry` (given `"dry": true`, it changes nothing, and
+says what it would: a `diff`), and `given` (its input is given `commands`, those its caller may
+use but its own plugin's, described, and `skills`, every skill there is).
 
 Tau's own plugins are written in Rust, built in, and trusted, and run as any other does
 (`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own and
@@ -232,20 +243,19 @@ send from there (`tau_sdk::outbox`). Only a wasm plugin can be installed.
 
 - `files`: `read` (by lines; `whole`, or `bytes` in base64; a picture, seen), `write` (`append`,
   folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
-- `shell`: `bash` (a command, or one left `background` as a job), `jobs` (`list`, `output`,
+- `shell`: `bash` (a command, or one left `background` as a job: the caller's `Busy` while its
+  jobs run), `jobs` (`list`, `output`,
   `kill`, `wait`, `watch`: the jobs as they change), `complete` (what finishes a line).
 - `web`: `fetch` (a page, as text).
 - `typst`: `check` (what Typst finds wrong in a source) and `complete`.
-- `agent`: `run`, `cancel`, `steer`, `withdraw`, `model`, `clear`, `allow`, `refuse`, each for
-  one of the plugin's agents (`agent` in the input). Tau opens an instance's agents itself
-  (`open`, a call that goes on as long as they do, what they say said on it) and sets each up as
-  its view declares it (`setup`), with the commands it may use as its tools and the skills there
-  are.
+- `agent`: `setup` (`given`: the commands its caller may use are its tools), `run` (done when
+  the turn is: its tools are used within it, as the caller), `cancel`, `steer`, `withdraw`,
+  `model`, `clear`, `allow`, `refuse`, each for one of the caller's agents (`agent` in the input).
+  What they say is told the caller (`Msg::Agent(id, Heard)`); a turn is `Working`; the main
+  agent's conversation is kept.
 - `ghost`: `complete` (the rest of the line at the cursor in code, as a small model would go on;
   the editor shows it grey, as a `Look::Ghost` mark).
 
-What's written with `files.write` or `files.edit`, or run with `shell.bash`, tells the other
-instances `FilesChanged`.
 
 ## Installing
 

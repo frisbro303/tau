@@ -59,10 +59,10 @@
   node((1, 4.75), named([shell], [bash, jobs, complete]), fill: native, width: w, name: <shell>),
   node((2, 4.75), named([web], [fetch]), fill: native, width: w, name: <web>),
   node((3, 4.75), named([typst], [check, complete]), fill: native, width: w, name: <typst>),
-  node((4, 4.75), named([agent], [run, steer, cancel, …]), fill: native, width: w, name: <agent>),
+  node((4, 4.75), named([agent], [setup, run, cancel, …]), fill: native, width: w, name: <agent>),
   node((5, 4.75), named([ghost], [complete]), fill: native, width: w, name: <ghost>),
   tall((2, 5.45), 12pt),
-  over((2.5, 5.45), [#crate("plugins/native/*") #h(6pt) #muted[Rust, built in and trusted, the same apps; the agent's turns are #crate("agent")'s]]),
+  over((2.5, 5.45), [#crate("plugins/native/*") #h(6pt) #muted[Rust, built in and trusted, the same apps; agents are #crate("agent")'s, the SDK sets up those an app declares]]),
 
   tall((0, 6.0), 12pt),
   over((2.5, 6.0), [*plugins* #h(6pt) #muted[each gives commands, and may open sessions]]),
@@ -70,7 +70,7 @@
   node(enclose: (<chat>, <wasm-note>, <files>, <ghost>, <plugins-note>), stroke: luma(150) + 0.8pt, fill: white, corner-radius: 10pt, inset: 12pt, layer: -1, name: <plugins>),
 
   edge((1, 1.5), (1, 3.7), snap-to: (<tree>, <plugins>), "<|-|>", label: muted[Msg, \ View + Cmds], label-side: right),
-  edge((4, 1.5), (4, 3.7), snap-to: (<commands>, <plugins>), "<|-|>", label: muted[Used, Reply, \ UseWithin], label-side: right),
+  edge((4, 1.5), (4, 3.7), snap-to: (<commands>, <plugins>), "<|-|>", label: muted[Used, Reply, UseWithin; \ Tell, Doing, Keep], label-side: right),
 
   tall((0, 7.0), 16pt),
   node(enclose: ((0, 7.0), (5, 7.0)), [], fill: proto, stroke: proto.darken(35%) + 1pt, corner-radius: 10pt, inset: 8pt),

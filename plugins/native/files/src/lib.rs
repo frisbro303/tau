@@ -18,7 +18,7 @@ impl App for Files {
     fn manifest() -> Manifest {
         let path = json!({ "type": "string", "description": "Path to the file (from home, or absolute)" });
         let dry = json!({ "type": "boolean", "description": "Only say what it would change, as a diff: nothing's written" });
-        let provides = vec![
+        let mut provides = vec![
             command(
                 "read",
                 &format!(
@@ -62,6 +62,9 @@ impl App for Files {
                 json!({ "type": "object", "properties": { "path": path }, "required": ["path"] }),
             ),
         ];
+        for changing in provides.iter_mut().filter(|command| matches!(command.name.as_str(), "write" | "edit")) {
+            (changing.changes, changing.dry) = (true, true);
+        }
         Manifest { about: "read, write and change any of your files".into(), provides, ..tau_sdk::manifest("files") }
     }
 

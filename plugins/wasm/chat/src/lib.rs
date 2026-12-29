@@ -220,8 +220,6 @@ impl App for Chat {
     }
 
     fn view(&self) -> View {
-        let tools = Some(TOOLS.map(String::from).to_vec());
-        let agent = Agent { id: MAIN, setup: Setup { instructions: instructions(), tools, approve: true, ..Setup::default() } };
         View {
             title: self.title.clone().unwrap_or_default(),
             listed: true,
@@ -233,9 +231,13 @@ impl App for Chat {
                 unsent: !self.typed.trim().is_empty(),
                 ..Presence::default()
             }),
-            agents: vec![agent],
             ..View::default()
         }
+    }
+
+    fn agents(&self) -> Vec<Agent> {
+        let tools = Some(TOOLS.map(String::from).to_vec());
+        vec![Agent { id: MAIN, setup: Setup { instructions: instructions(), tools, approve: true, ..Setup::default() } }]
     }
 
     fn save(&self) -> Option<String> {

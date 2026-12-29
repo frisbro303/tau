@@ -28,7 +28,19 @@ impl Uses {
 pub struct Listed {
     /// `<plugin>.<name>`.
     pub name: String,
+    /// As its plugin gives it, by its own name for it.
     pub command: Command,
+}
+
+impl Listed {
+    pub fn plugin(&self) -> &str {
+        self.name.split_once('.').map_or(&self.name, |(plugin, _)| plugin)
+    }
+
+    /// As it's described to one given the commands it may use: by its full name.
+    pub fn described(&self) -> serde_json::Value {
+        serde_json::to_value(Command { name: self.name.clone(), ..self.command.clone() }).unwrap_or_default()
+    }
 }
 
 /// Every command there is: tau's own, then the plugins'.
@@ -40,16 +52,13 @@ pub fn listed() -> Vec<Listed> {
             manifest.provides.into_iter().map(move |command| Listed { name: format!("{plugin}.{}", command.name), command })
         })
         .collect();
-    for provided in &crate::plugins::loaded().commands {
-        let command = Command { name: provided.own.clone(), description: provided.description.clone(), input: provided.schema.clone(), asks: provided.asks };
-        all.push(Listed { name: provided.name.clone(), command });
-    }
+    all.extend(crate::plugins::loaded().commands.iter().map(|provided| Listed { name: provided.name.clone(), command: provided.command.clone() }));
     all
 }
 
-/// Whether there's a command `name`.
-pub fn exists(name: &str) -> bool {
-    listed().iter().any(|listed| listed.name == name)
+/// Command `name`, if there is one.
+pub fn find(name: &str) -> Option<Listed> {
+    listed().into_iter().find(|listed| listed.name == name)
 }
 
 /// What using `command` can do at most, for the user deciding to install what uses it.

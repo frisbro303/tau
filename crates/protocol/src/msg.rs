@@ -43,9 +43,9 @@ pub enum Msg {
         part: Part,
     },
     /// One of its plugin's commands, used: told the plugin's one instance for its commands
-    /// (opened with props `{"resident": true}`, and not a session), which answers with `Reply`s
-    /// of `call`, whenever it's ready. `caller` is who used it: what a plugin keeps for each (its
-    /// jobs, its agents) is theirs.
+    /// (started `resident`, and not a session), which answers with `Reply`s of `call`, whenever
+    /// it's ready. `caller` is who used it: what a plugin keeps for each (its jobs, its agents)
+    /// is theirs.
     Used {
         call: u64,
         command: String,
@@ -55,8 +55,14 @@ pub enum Msg {
     },
     /// A call to one of its commands, given up on by its caller: it's to stop, and say no more.
     Stopped(u64),
-    /// A caller of its commands is gone: what it kept for it goes.
+    /// A caller of its commands is closing: what it's doing for it is to stop, and what it has
+    /// of it goes.
     Left(u64),
+    /// What it kept for `caller` (`Cmd::Keep`), given back: the caller's session is resumed.
+    Kept {
+        caller: u64,
+        value: serde_json::Value,
+    },
     /// What the user picked of an `Ask`'s choices: none, if it went unanswered (the session
     /// closed).
     Answered {

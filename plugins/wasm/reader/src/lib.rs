@@ -143,6 +143,7 @@ impl App for Reader {
                 "required": ["path"],
             }),
             asks: false,
+            ..Command::default()
         };
         let uses = ["agent.*", "files.read", "files.write", ADD_CARD].map(String::from).to_vec();
         Manifest { provides: vec![open], uses, ..tau_sdk::manifest("reader") }
@@ -179,20 +180,22 @@ impl App for Reader {
         out
     }
 
+    fn agents(&self) -> Vec<Agent> {
+        let rules = vec![thread::FLASHCARDS.to_string()];
+        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), skills: rules.clone(), ..Setup::default() };
+        let card = Setup { instructions: thread::CARD.into(), tools: Some(vec![]), skills: rules, ..Setup::default() };
+        self.threads
+            .iter()
+            .map(|thread| Agent { id: thread.agent, setup: setup.clone() })
+            .chain(self.making.iter().map(|making| Agent { id: making.agent, setup: card.clone() }))
+            .collect()
+    }
+
     fn view(&self) -> View {
         let title = self.path.as_deref().map_or("Reader", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
         let growing = self.open.and_then(|k| self.threads.get(k)).filter(|thread| self.working.contains(&thread.agent)).map(|thread| thread.page);
         let blocks = (0..self.pages.len()).map(|ix| Shown { id: block(ix), growing: growing == Some(ix), node: Some(self.page(ix)) }).collect();
-        let rules = vec![thread::FLASHCARDS.to_string()];
-        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), skills: rules.clone(), ..Setup::default() };
-        let card = Setup { instructions: thread::CARD.into(), tools: Some(vec![]), skills: rules, ..Setup::default() };
-        let agents = self
-            .threads
-            .iter()
-            .map(|thread| Agent { id: thread.agent, setup: setup.clone() })
-            .chain(self.making.iter().map(|making| Agent { id: making.agent, setup: card.clone() }))
-            .collect();
-        View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, agents, ..View::default() }
+        View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, ..View::default() }
     }
 
     fn save(&self) -> Option<String> {

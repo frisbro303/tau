@@ -1,29 +1,27 @@
 //! Commands used: each is told the one instance of the plugin that gives it, started the first
-//! time one of its commands is used (with props `{"resident": true}`), and not a session. That instance answers whenever it's
-//! ready, with `Reply`s, which go back to whoever used it; it's told when the call is given up
-//! on (`Stopped`), and when one that used it is gone (`Left`). While it answers, it may use
-//! commands as the one that called it (`UseWithin`): no more than that one may.
+//! time one of its commands is used (`resident`, and not a session). That instance answers
+//! whenever it's ready, with `Reply`s, which go back to whoever used it; it's told when the call
+//! is given up on (`Stopped`), and when one that used it closes (`Left`). While it answers, it may
+//! use commands as the one that called it (`UseWithin`): no more than that one may.
 //!
-//! An instance's agents are the `agent` plugin's: the tree opens them for it with a call that
-//! goes on as long as they do, and what's said on it is the agents' news (`Msg::Agent`s, the
-//! model they're on, whether a turn runs, and what's to be saved of them).
+//! For those that use it, it may say what it's doing (`Doing`: shown on their sessions), keep
+//! what's to be saved with their sessions (`Keep`, given back as `Kept` when they're resumed),
+//! and, if it's built into tau, tell them what it likes (`Tell`): how an agent's news comes.
 
-use serde_json::json;
-use tau_protocol::Part;
+use tau_protocol::{Doing, Part};
 
 use super::*;
 
 /// A command in use.
 #[derive(Clone)]
 pub(super) struct Pending {
-    /// Who's told what it says, and by its own number for the call; none, and it's the tree's.
-    to: Option<(Id, u64)>,
+    /// Who's told what it says, and by its own number for the call.
+    to: (Id, u64),
     /// Whom it's used as.
     caller: Id,
     provider: Id,
     /// It changes files, if it's done.
     changes: bool,
-    agents: bool,
 }
 
 impl Tree {
@@ -33,55 +31,64 @@ impl Tree {
 
     /// `command` used by `to` (its number for the call with it) as `caller`, if `caller` may.
     pub(super) fn use_as(&mut self, to: (Id, u64), caller: Id, command: String, input: Value) {
-        if !self.may(caller, &command) {
-            let why = format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`");
-            return self.queue.push_back((to.0, Msg::Reply { call: to.1, part: Part::Done(Err(why)) }));
-        }
-        if command.starts_with("agent.") {
-            self.open_agents(caller);
-        }
-        if let Err(why) = self.call(Some(to), caller, &command, input, false) {
+        if let Err(why) = self.call(to, caller, &command, input) {
             self.queue.push_back((to.0, Msg::Reply { call: to.1, part: Part::Done(Err(why)) }));
         }
     }
 
-    /// `command`, told its plugin's instance, for `caller`: whoever may use it's been checked.
-    fn call(&mut self, to: Option<(Id, u64)>, caller: Id, command: &str, input: Value, agents: bool) -> Result<u64, String> {
-        let provider = self.provider(command)?;
+    /// `command`, told its plugin's instance, for `caller`, if it may.
+    fn call(&mut self, to: (Id, u64), caller: Id, command: &str, mut input: Value) -> Result<(), String> {
+        if !self.may(caller, command) {
+            return Err(format!("it may not use `{command}`: its plugin's manifest doesn't list it in `uses`"));
+        }
+        let listed = crate::commands::find(command).ok_or(format!("there's no command `{command}`"))?;
+        if listed.command.given {
+            self.give(caller, &listed, &mut input);
+        }
+        let provider = self.provider(listed.plugin())?;
         self.next_call += 1;
         let call = self.next_call;
-        let changes = matches!(command, "files.write" | "files.edit" | "shell.bash") && input["dry"] != true;
-        self.pending.insert(call, Pending { to, caller, provider, changes, agents });
-        let own = command.split_once('.').map_or(command, |(_, own)| own).to_string();
-        self.queue.push_back((provider, Msg::Used { call, command: own, input, caller }));
-        Ok(call)
+        let changes = listed.command.changes && !(listed.command.dry && input["dry"] == true);
+        self.pending.insert(call, Pending { to, caller, provider, changes });
+        self.queue.push_back((provider, Msg::Used { call, command: listed.command.name, input, caller }));
+        Ok(())
     }
 
-    /// The instance of the plugin that gives `command`: started, if it isn't yet.
-    fn provider(&mut self, command: &str) -> Result<Id, String> {
-        if !crate::commands::exists(command) {
-            return Err(format!("there's no command `{command}`"));
+    /// What a command that's given it is given: the commands `caller` may use, but those of the
+    /// command's own plugin, and every skill there is.
+    fn give(&self, caller: Id, listed: &crate::commands::Listed, input: &mut Value) {
+        let commands: Vec<Value> = crate::commands::listed()
+            .iter()
+            .filter(|other| other.plugin() != listed.plugin() && self.may(caller, &other.name))
+            .map(crate::commands::Listed::described)
+            .collect();
+        if !input.is_object() {
+            *input = Value::Object(Default::default());
         }
-        let plugin = command.split_once('.').map_or(command, |(plugin, _)| plugin).to_string();
-        if let Some(&id) = self.providers.get(&plugin).filter(|id| self.instances.get(id).is_some_and(|instance| !instance.closing)) {
+        input["commands"] = Value::Array(commands);
+        input["skills"] = serde_json::to_value(&crate::plugins::loaded().skills).unwrap_or_default();
+    }
+
+    /// The instance of `plugin` its commands are told: started, if it isn't yet.
+    fn provider(&mut self, plugin: &str) -> Result<Id, String> {
+        if let Some(&id) = self.providers.get(plugin).filter(|id| self.instances.get(id).is_some_and(|instance| !instance.closing)) {
             return Ok(id);
         }
-        let (opened, from) = match crate::bundled::open(&plugin) {
+        let (opened, from) = match crate::bundled::open(plugin) {
             Some(opened) => (opened, None),
             None => {
-                let available = crate::plugins::named(&plugin).ok_or(format!("there's no plugin `{plugin}`"))?;
+                let available = crate::plugins::named(plugin).ok_or(format!("there's no plugin `{plugin}`"))?;
                 if !available.allowed() {
                     return Err(format!("the plugin `{plugin}` isn't installed"));
                 }
                 (Box::new(available.open()) as Box<dyn Plugin + Send>, Some(available))
             }
         };
-        let props = json!({ "resident": true });
-        let (id, saved) = self.make(Opening { from, props, thread: self.threads, ..Opening::of(opened) }, None);
+        let (id, saved) = self.make(Opening { from, thread: self.threads, ..Opening::of(opened) }, None);
         if let Some(instance) = self.instances.get_mut(&id) {
             instance.resident = true;
         }
-        self.providers.insert(plugin, id);
+        self.providers.insert(plugin.to_string(), id);
         self.opened(id, saved);
         Ok(id)
     }
@@ -89,27 +96,14 @@ impl Tree {
     /// What `at` says of one of its commands' `call`: told whoever used it.
     pub(super) fn replied(&mut self, at: Id, call: u64, part: Part) {
         let Some(pending) = self.pending.get(&call).filter(|pending| pending.provider == at).cloned() else { return };
-        let done = matches!(part, Part::Done(_));
-        if done {
+        if matches!(part, Part::Done(_)) {
             self.pending.remove(&call);
             if pending.changes && matches!(part, Part::Done(Ok(_))) {
                 let others: Vec<Id> = self.instances.keys().copied().filter(|id| *id != pending.caller).collect();
                 self.queue.extend(others.into_iter().map(|id| (id, Msg::FilesChanged)));
             }
         }
-        match (pending.agents, part) {
-            (true, Part::Data(news)) => self.agents_said(pending.caller, news),
-            (true, Part::Done(_)) => {
-                if let Some(instance) = self.instances.get_mut(&pending.caller) {
-                    (instance.agents, instance.working) = (None, false);
-                }
-            }
-            (false, part) => {
-                if let Some((to, theirs)) = pending.to {
-                    self.queue.push_back((to, Msg::Reply { call: theirs, part }));
-                }
-            }
-        }
+        self.queue.push_back((pending.to.0, Msg::Reply { call: pending.to.1, part }));
     }
 
     /// `at`, answering a `call`, uses `command` as the one that called it.
@@ -125,17 +119,15 @@ impl Tree {
 
     /// `at` gives up on its `call`: what answers it is told.
     pub(super) fn stop_call(&mut self, at: Id, call: u64) {
-        let found = self.pending.iter().find(|(_, pending)| pending.to == Some((at, call))).map(|(&g, pending)| (g, pending.provider));
+        let found = self.pending.iter().find(|(_, pending)| pending.to == (at, call)).map(|(&g, pending)| (g, pending.provider));
         if let Some((g, provider)) = found {
             self.queue.push_back((provider, Msg::Stopped(g)));
         }
     }
 
-    /// The calls `at` made, given up on: it's gone, or its plugin's another. Calls to it, if it's
-    /// gone, fail.
-    pub(super) fn forget_calls(&mut self, at: Id, gone: bool) {
-        let made: Vec<(u64, Id)> =
-            self.pending.iter().filter(|(_, pending)| pending.to.is_some_and(|(to, _)| to == at)).map(|(&g, p)| (g, p.provider)).collect();
+    /// The calls `at` made, given up on: it's gone, or its plugin's another. Calls to it fail.
+    pub(super) fn forget_calls(&mut self, at: Id) {
+        let made: Vec<(u64, Id)> = self.pending.iter().filter(|(_, pending)| pending.to.0 == at).map(|(&g, p)| (g, p.provider)).collect();
         for (g, provider) in made {
             self.pending.remove(&g);
             self.queue.push_back((provider, Msg::Stopped(g)));
@@ -144,48 +136,76 @@ impl Tree {
         for g in to_it {
             self.replied(at, g, Part::Done(Err("its plugin stopped".into())));
         }
-        if gone {
-            self.providers.retain(|_, provider| *provider != at);
-            let providers: Vec<Id> = self.providers.values().copied().collect();
-            self.queue.extend(providers.into_iter().map(|provider| (provider, Msg::Left(at))));
+        for instance in self.instances.values_mut() {
+            instance.doing.remove(&at);
         }
     }
 
-    /// Its agents, opened if they aren't: on the model it was opened with, or as they were saved.
-    pub(super) fn open_agents(&mut self, at: Id) {
-        let Some(instance) = self.instances.get(&at).filter(|instance| instance.agents.is_none()) else { return };
-        let input = json!({ "wanted": instance.wanted, "restoring": instance.agent_saved });
-        match self.call(None, at, "agent.open", input, true) {
-            Ok(call) => {
-                if let Some(instance) = self.instances.get_mut(&at) {
-                    instance.agents = Some(call);
-                }
+    /// `at` is gone: it's no plugin's caller.
+    pub(super) fn gone(&mut self, at: Id) {
+        self.forget_calls(at);
+        self.providers.retain(|_, provider| *provider != at);
+    }
+
+    /// `at` is closing: every plugin it may have used is told so.
+    pub(super) fn leaving(&mut self, at: Id) {
+        let providers: Vec<Id> = self.providers.values().copied().filter(|provider| *provider != at).collect();
+        self.queue.extend(providers.into_iter().map(|provider| (provider, Msg::Left(at))));
+    }
+
+    /// What it kept for those that used it, given back to it: started, if it isn't.
+    pub(super) fn give_back(&mut self, caller: Id) {
+        let kept: Vec<(String, Value)> = self.instances.get(&caller).map(|instance| instance.kept.clone().into_iter().collect()).unwrap_or_default();
+        for (plugin, value) in kept {
+            match self.provider(&plugin) {
+                Ok(provider) => self.queue.push_back((provider, Msg::Kept { caller, value })),
+                Err(why) => eprintln!("tau: what {plugin} kept for a session couldn't be given back: {why}"),
             }
-            Err(why) => self.queue.push_back((at, Msg::Failed(format!("Its agents couldn't be opened: {why}")))),
         }
     }
 
-    /// One of its agents' commands, the tree's own: what it says comes with their news.
-    pub(super) fn tell_agents(&mut self, at: Id, command: &str, input: Value) {
-        if self.instances.get(&at).is_some_and(|instance| instance.agents.is_some()) {
-            self.call(None, at, command, input, false).ok();
+    /// Whether `at` is the one instance of a plugin its commands are told, and `caller` there.
+    fn serves(&self, at: Id, caller: Id) -> bool {
+        self.instances.get(&at).is_some_and(|instance| instance.resident) && self.instances.contains_key(&caller)
+    }
+
+    /// `at` tells `caller` `msg`: if it's built into tau.
+    pub(super) fn tell_caller(&mut self, at: Id, caller: Id, msg: Msg) {
+        if self.serves(at, caller) && self.instances.get(&at).is_some_and(|instance| instance.from.is_none()) {
+            self.queue.push_back((caller, msg));
         }
     }
 
-    /// What its agents' plugin says of them.
-    fn agents_said(&mut self, at: Id, news: Value) {
-        if let (Some(agent), Ok(heard)) = (news["agent"].as_u64(), serde_json::from_value(news["heard"].clone())) {
-            self.queue.push_back((at, Msg::Agent(agent as tau_protocol::AgentId, heard)));
+    /// What `at` is doing for `caller`: its turn's end, if the caller's not shown, is for the user
+    /// to see.
+    pub(super) fn doing(&mut self, at: Id, caller: Id, doing: Doing) {
+        if !self.serves(at, caller) {
+            return;
         }
-        let Some(instance) = self.instances.get_mut(&at) else { return };
-        if let Some(working) = news["working"].as_bool() {
-            instance.working = working;
+        let was = self.working_in(caller);
+        let shown = self.is_shown(caller);
+        let Some(instance) = self.instances.get_mut(&caller) else { return };
+        match doing {
+            Doing::Nothing => drop(instance.doing.remove(&at)),
+            doing => drop(instance.doing.insert(at, doing)),
         }
-        if let Some(model) = news["model"].as_str().filter(|model| !model.is_empty()) {
-            instance.model = model.to_string();
+        if was
+            && !self.working_in(caller)
+            && !shown
+            && let Some(instance) = self.instances.get_mut(&caller)
+        {
+            instance.unseen = true;
         }
-        if let Some(saved) = news.get("saved") {
-            instance.agent_saved = saved.clone();
+    }
+
+    /// What `at` keeps for `caller`, to be saved with its session.
+    pub(super) fn keep(&mut self, at: Id, caller: Id, value: Value) {
+        if !self.serves(at, caller) {
+            return;
+        }
+        let plugin = self.instances[&at].plugin().to_string();
+        if let Some(instance) = self.instances.get_mut(&caller) {
+            instance.kept.insert(plugin, value);
         }
     }
 }

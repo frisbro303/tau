@@ -16,11 +16,13 @@ pub struct Sandboxed {
     /// What it was started with, what it saved last in place of what it was given: to start it
     /// again from, if a call takes too long.
     flags: RefCell<Option<Flags>>,
+    /// The calls to its commands it hasn't answered yet: started again, or failed, it can't.
+    open: Vec<u64>,
 }
 
 impl Sandboxed {
     pub(super) fn new(name: String, file: PathBuf, check: Option<String>) -> Self {
-        Self { name, file, check, instance: RefCell::default(), told: false, skipped: vec![], flags: RefCell::default() }
+        Self { name, file, check, instance: RefCell::default(), told: false, skipped: vec![], flags: RefCell::default(), open: vec![] }
     }
 
     fn start(&self) -> Result<Resident, String> {
@@ -109,6 +111,14 @@ impl Sandboxed {
     }
 }
 
+/// The call `cmd` answers last, if it does.
+fn done_of(cmd: &Cmd) -> Option<u64> {
+    match cmd {
+        Cmd::Reply { call, part: tau_protocol::Part::Done(_) } => Some(*call),
+        _ => None,
+    }
+}
+
 fn cut(what: &str) -> String {
     match what.char_indices().nth(160) {
         Some((at, _)) => format!("{}…", &what[..at]),
@@ -130,9 +140,12 @@ impl Plugin for Sandboxed {
         }
     }
 
-    /// A command used that it couldn't answer, timed out or failed, is answered with why.
+    /// Started again (a call took too long) or failed, the calls to its commands it hadn't
+    /// answered are answered with why.
     fn update(&mut self, msg: Msg, now: u64) -> Step {
-        let used = if let Msg::Used { call, .. } = msg { Some(call) } else { None };
+        if let Msg::Used { call, .. } = msg {
+            self.open.push(call);
+        }
         let msg = serde_json::to_string(&msg).unwrap_or_default();
         let (answered, why) = match self.try_call(|instance| instance.update(&msg, now)) {
             Ok(answered) => (Some(answered), None),
@@ -143,8 +156,11 @@ impl Plugin for Sandboxed {
             Some(answered) => self.read(&answered),
             None => self.broken(),
         };
-        if let (Some(call), Some(why)) = (used, why) {
-            step.cmds.push(Cmd::Reply { call, part: tau_protocol::Part::Done(Err(why)) });
+        let answered: Vec<u64> = step.cmds.iter().filter_map(done_of).collect();
+        self.open.retain(|call| !answered.contains(call));
+        if let Some(why) = why {
+            let unanswered = std::mem::take(&mut self.open);
+            step.cmds.extend(unanswered.into_iter().map(|call| Cmd::Reply { call, part: tau_protocol::Part::Done(Err(why.clone())) }));
         }
         step
     }
@@ -222,8 +238,9 @@ mod tests {
         let mut inside = plugin.open();
         let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
         let first = inside.init(Flags { saved: Some(saved.to_string()), ..Flags::default() }, 7);
+        let set_up = first.cmds.iter().filter(|cmd| matches!(cmd, Cmd::Use { command, .. } if command == "agent.setup")).count();
         let view = first.view.unwrap();
-        assert_eq!((view.blocks.len(), view.agents.len()), (2, 1));
+        assert_eq!((view.blocks.len(), set_up), (2, 1));
         let sent = inside.update(Msg::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 7);
         let run = sent.cmds.iter().any(|cmd| matches!(cmd, Cmd::Use { command, input, .. } if command == "agent.run" && input["prompt"] == "go"));
         assert!(run, "{sent:?}");

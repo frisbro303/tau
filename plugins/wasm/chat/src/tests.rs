@@ -80,8 +80,12 @@ fn shown(step: &Step) -> String {
     format!("{:?}", view(step).blocks.iter().filter(|b| b.node.is_some()).collect::<Vec<_>>())
 }
 
-fn setup(step: &Step) -> Option<&Setup> {
-    view(step).agents.first().map(|agent| &agent.setup)
+/// How its agent was set up, if it was.
+fn setup(step: &Step) -> Option<Setup> {
+    step.cmds.iter().find_map(|cmd| match cmd {
+        Cmd::Use { command, input, .. } if command == "agent.setup" => serde_json::from_value(input["setup"].clone()).ok(),
+        _ => None,
+    })
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The tree of instances: every plugin instance tau runs, each owned by the one that declared
 //! it, the manager at the root. How each is, its plugin says whole (its `View`): the tree makes
-//! the world match that, starting and closing the children it declares and setting up its
-//! agents, and does what it asks for that isn't the screen's. What's the screen's (its fields,
+//! the world match that, starting and closing the children it declares, and does what it asks
+//! for that isn't the screen's, the commands it uses among it. What's the screen's (its fields,
 //! scrolling, the clipboard) is handed out as [`Out`]s, for whatever draws it.
 //!
 //! It has no UI, and no thread of its own: what happens elsewhere (a plugin answering on its
@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use serde_json::Value;
-use tau_protocol::{Agent, BlockId, Child as Declared, Cmd, Heard, Msg, Node, Open, Plugin, Presence, Target};
+use tau_protocol::{BlockId, Child as Declared, Cmd, Doing, Msg, Node, Open, Plugin, Presence, Target};
 
 use crate::commands::Uses;
 use crate::plugins::Available;
@@ -101,13 +101,12 @@ pub struct Block {
     pub growing: bool,
 }
 
-/// What an instance is opened with: its plugin, where it's from, what its owner gives it, the
-/// model for its agents, and what was saved of it.
+/// What an instance is opened with: its plugin, where it's from, what its owner gives it, and
+/// what was saved of it.
 pub struct Opening {
     pub plugin: Box<dyn Plugin + Send>,
     pub from: Option<Available>,
     pub props: Value,
-    pub model: Option<String>,
     pub saved: Option<(u64, Value)>,
     /// On a thread of its own, or answering at once.
     pub thread: bool,
@@ -115,7 +114,7 @@ pub struct Opening {
 
 impl Opening {
     pub fn of(plugin: Box<dyn Plugin + Send>) -> Self {
-        Self { plugin, from: None, props: Value::Null, model: None, saved: None, thread: false }
+        Self { plugin, from: None, props: Value::Null, saved: None, thread: false }
     }
 }
 
@@ -129,21 +128,14 @@ pub struct Instance {
     /// Closed, and let go of by its owner: dropped once it's done.
     closing: bool,
     /// A turn's end, told its plugin: answered, and no other turn started, it's the user's move.
-    turn_end: Option<u64>,
     from: Option<Available>,
     loaded: Option<SystemTime>,
     /// Its plugin isn't allowed yet: what it's to be opened with once it is.
     asking: Option<(Available, Option<String>)>,
-    /// The agents its plugin has, as they were set up.
-    set_up: Vec<Agent>,
-    /// The call its agents were opened with, while they're open.
-    agents: Option<u64>,
-    /// The model its agents are to start on, and what's saved of them.
-    wanted: Option<String>,
-    agent_saved: Value,
-    /// Its main agent's model, and whether a turn of its agents runs.
-    model: String,
-    working: bool,
+    /// What the plugins it's used are doing for it, by their instances, if anything.
+    doing: HashMap<Id, Doing>,
+    /// What they keep for it, by plugin: saved with its session.
+    kept: BTreeMap<String, Value>,
     /// What it may use.
     uses: Uses,
     /// It's the one instance of a plugin its commands are told: not a session.
@@ -181,16 +173,11 @@ impl Instance {
             closed: None,
             ended: false,
             closing: false,
-            turn_end: None,
             loaded: from.as_ref().and_then(changed),
             from,
             asking: None,
-            set_up: vec![],
-            agents: None,
-            wanted: None,
-            agent_saved: Value::Null,
-            model: String::new(),
-            working: false,
+            doing: HashMap::new(),
+            kept: BTreeMap::new(),
             uses,
             resident: false,
             ui: None,
@@ -215,6 +202,7 @@ impl Instance {
         self.session = Some(session);
         self.title = saved["description"].as_str().unwrap_or_default().to_string();
         self.listed = saved["listed"].as_bool().unwrap_or(false);
+        self.kept = serde_json::from_value(saved["kept"].clone()).unwrap_or_default();
         for child in saved["children"].as_array().into_iter().flatten() {
             if let (Some(name), Some(session)) = (child["id"].as_str(), child["session"].as_u64()) {
                 self.restorable.insert(name.to_string(), session);
@@ -395,7 +383,7 @@ impl Tree {
 
     /// Whether a turn runs anywhere.
     pub fn working(&self) -> bool {
-        self.instances.values().any(|instance| instance.working)
+        self.instances.values().any(|instance| instance.doing.values().any(|doing| *doing == Doing::Working))
     }
 
     /// What's asked of the user, oldest first: whether to install a plugin a session's to
@@ -503,13 +491,9 @@ impl Tree {
             instance.typed.insert(field.clone(), !text.is_empty());
         }
         let closing = matches!(input, Input::Update(Msg::Closing));
-        let done = matches!(input, Input::Update(Msg::Agent(_, Heard::Done { .. })));
         let (sent, answer) = instance.runner.tell(input);
         if closing {
             instance.closed = Some(sent);
-        }
-        if done {
-            instance.turn_end = Some(sent);
         }
         if let Some(answer) = answer {
             self.answered(at, answer);
@@ -519,11 +503,9 @@ impl Tree {
 
     /// A new instance, not yet started: and what it saved, to be started with.
     fn make(&mut self, opening: Opening, owner: Option<(Id, String)>) -> (Id, Option<String>) {
-        let Opening { plugin, from, props, model, saved, thread } = opening;
+        let Opening { plugin, from, props, saved, thread } = opening;
         self.next += 1;
         let id = self.next;
-        let restoring = saved.as_ref().map(|(_, session)| session["agent"].clone()).unwrap_or_default();
-        let wanted = if saved.is_some() { None } else { model.or_else(|| std::env::var("TAU_MODEL").ok()) };
         let uses = match &from {
             Some(plugin) => Uses::Listed(plugin.read_manifest().map(|manifest| manifest.uses).unwrap_or_default()),
             None => Uses::All,
@@ -538,7 +520,6 @@ impl Tree {
         };
         let owned = owner.as_ref().is_some_and(|(owner, _)| *owner != self.root);
         let mut instance = Instance::new(runner, from.clone(), props, owner, owned, uses);
-        (instance.wanted, instance.agent_saved) = (wanted, restoring);
         let saved = saved.and_then(|(session, saved)| instance.restore(session, &saved));
         let saved = match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => {
@@ -558,7 +539,8 @@ impl Tree {
         if instance.asking.is_some() {
             return;
         }
-        let flags = tau_protocol::Flags { saved, props: instance.props.clone() };
+        let flags = tau_protocol::Flags { saved, props: instance.props.clone(), resident: instance.resident };
+        self.give_back(at);
         self.input(at, Input::Init(flags));
     }
 
@@ -579,17 +561,6 @@ impl Tree {
         Some((Box::new(available.open()), Some(available)))
     }
 
-    /// Its agent's model, or that of the first it owns that has one.
-    fn model(&self, at: Id) -> String {
-        if !self.instances.contains_key(&at) {
-            return String::new();
-        }
-        match self.instances[&at].model.as_str() {
-            "" => self.owned(at).into_iter().map(|child| self.model(child)).find(|model| !model.is_empty()).unwrap_or_default(),
-            model => model.into(),
-        }
-    }
-
     /// Those it owns: the root's are sessions of their own.
     fn owned(&self, at: Id) -> Vec<Id> {
         let Some(instance) = self.instances.get(&at).filter(|_| at != self.root) else { return vec![] };
@@ -598,7 +569,14 @@ impl Tree {
 
     /// A turn of its own runs, or of one it owns.
     fn working_in(&self, at: Id) -> bool {
-        self.instances.get(&at).is_some_and(|instance| instance.working) || self.owned(at).into_iter().any(|child| self.working_in(child))
+        self.doing_in(at) == Doing::Working
+    }
+
+    /// The most that's being done for it, or for one it owns.
+    fn doing_in(&self, at: Id) -> Doing {
+        let Some(instance) = self.instances.get(&at) else { return Doing::Nothing };
+        let own = instance.doing.values().copied().max().unwrap_or_default();
+        self.owned(at).into_iter().map(|child| self.doing_in(child)).fold(own, Ord::max)
     }
 
     /// Nothing said, typed or going on: it can give way without a trace.

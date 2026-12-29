@@ -44,16 +44,18 @@ struct Hosted {
     asking: HashMap<String, mpsc::Sender<Verdict>>,
     saved: Mutex<Value>,
     held: Arc<Mutex<Option<Setup>>>,
+    tools: Arc<dyn Tools>,
 }
 
 type Out = Arc<dyn Fn(Incoming) + Send + Sync>;
+type MakeTools = Arc<dyn Fn(AgentId) -> Arc<dyn Tools> + Send + Sync>;
 
 /// An instance's agents.
 pub struct Agents {
     agents: BTreeMap<AgentId, Hosted>,
     wanted: Option<String>,
     restoring: Option<Value>,
-    commands: Arc<dyn Tools>,
+    tools: MakeTools,
     send: Out,
 }
 
@@ -62,10 +64,15 @@ fn lock(agent: &Mutex<Agent>) -> std::sync::MutexGuard<'_, Agent> {
 }
 
 impl Agents {
-    /// Agents whose news goes to `send`, with `commands` for their tools; the main one on
-    /// `wanted`, or restored from `restoring`.
-    pub fn new(wanted: Option<String>, restoring: Option<Value>, commands: Arc<dyn Tools>, send: impl Fn(Incoming) + Send + Sync + 'static) -> Self {
-        Self { agents: BTreeMap::new(), wanted, restoring, commands, send: Arc::new(send) }
+    /// Agents whose news goes to `send`, each with the tools `tools` makes for it; the main one
+    /// on `wanted`, or restored from `restoring`.
+    pub fn new(
+        wanted: Option<String>,
+        restoring: Option<Value>,
+        tools: impl Fn(AgentId) -> Arc<dyn Tools> + Send + Sync + 'static,
+        send: impl Fn(Incoming) + Send + Sync + 'static,
+    ) -> Self {
+        Self { agents: BTreeMap::new(), wanted, restoring, tools: Arc::new(tools), send: Arc::new(send) }
     }
 
     pub fn model(&self) -> &str {
@@ -148,7 +155,8 @@ impl Agents {
             self.list_models(id, agent, None);
             return Heard::Created { model };
         }
-        let mut agent = Agent::new(self.commands.clone());
+        let tools = (self.tools)(id);
+        let mut agent = Agent::new(tools.clone());
         let restoring = (id == MAIN).then(|| self.restoring.take()).flatten();
         if let Some(saved) = &restoring {
             agent.restore(saved);
@@ -164,7 +172,7 @@ impl Agents {
         let model = wanted.clone().unwrap_or_else(|| agent.model());
         let (inbox, saved) = (agent.inbox(), Mutex::new(agent.save()));
         let agent = Arc::new(Mutex::new(agent));
-        let hosted = Hosted { agent: agent.clone(), model: model.clone(), inbox, cancel: None, asking: HashMap::new(), saved, held: Arc::default() };
+        let hosted = Hosted { agent: agent.clone(), model: model.clone(), inbox, cancel: None, asking: HashMap::new(), saved, held: Arc::default(), tools };
         self.agents.insert(id, hosted);
         self.list_models(id, agent, wanted);
         Heard::Created { model }
@@ -221,7 +229,7 @@ impl Agents {
         match from {
             From::Asks { call, name, input, answer } => {
                 hosted.asking.insert(call.clone(), answer);
-                let always = self.commands.asks(&name);
+                let always = hosted.tools.asks(&name);
                 heard.push(Heard::Asks { call, name, input, always });
             }
             From::Models { models, current, wanted } => {
@@ -260,7 +268,7 @@ mod tests {
 
     #[test]
     fn an_agent_asked_for_again_is_the_same_one() {
-        let mut agents = Agents::new(None, None, Arc::new(crate::tools::NoTools), |_| {});
+        let mut agents = Agents::new(None, None, |_| Arc::new(crate::tools::NoTools), |_| {});
         let setup = Setup { tools: Some(vec![]), ..Default::default() };
         agents.create(MAIN, setup.clone());
         let first = agents.agents[&MAIN].agent.clone();
@@ -271,7 +279,7 @@ mod tests {
 
     #[test]
     fn set_up_again_while_a_turn_holds_it_waits_for_the_next_turn_not_the_window() {
-        let mut agents = Agents::new(None, None, Arc::new(crate::tools::NoTools), |_| {});
+        let mut agents = Agents::new(None, None, |_| Arc::new(crate::tools::NoTools), |_| {});
         agents.create(MAIN, Setup { tools: Some(vec![]), ..Default::default() });
         let agent = agents.agents[&MAIN].agent.clone();
         let turn = lock(&agent);

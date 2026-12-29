@@ -1,16 +1,18 @@
-//! `agent`, the plugin built into tau that runs agents on the user's models. The host opens an
-//! instance's agents (`open`), once, and hears on that call what they say; it sets each up as
-//! the instance declares it (`setup`), with the commands it may use and the skills there are.
-//! The instance works them with the rest. An agent's tools are those commands, used as the
-//! instance that runs it (`Cmd::UseWithin`): it can do no more than its instance can.
+//! `agent`, the plugin built into tau that runs agents on the user's models: each instance that
+//! uses it has its own. They're set up as it declares them (`setup`, given the commands it may
+//! use and the skills there are), and worked with the rest; what they say is told it
+//! (`Cmd::Tell`, as `Msg::Agent`). A turn goes on within its `run` call, done when the turn
+//! is: its tools are the commands its instance may use, used as the instance within that call
+//! (`Cmd::UseWithin`), so it can do no more than its instance can. Whether a turn runs shows on
+//! the instance's session (`Cmd::Doing`), and the main agent's conversation is saved with it
+//! (`Cmd::Keep`, given back as `Msg::Kept`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tau_protocol::{AgentId, Cmd, Command as Listed, Flags, Manifest, Msg, Part, Setup, Skill, View};
+use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Flags, Heard, Manifest, Msg, Part, Setup, Skill, View};
 use tau_sdk::outbox::{self, Outbox};
 use tau_sdk::{command, done};
 
@@ -20,10 +22,17 @@ use crate::tools::{Picture, Said, Tools, head};
 
 /// The tag of the wake that hands over what the agents said.
 const HEARD: &str = "heard";
-/// How long a tool's call is waited for once it's been stopped.
-const STOPPING: Duration = Duration::from_secs(5);
+/// How long a tool's call is waited for once it's been stopped, in milliseconds.
+const STOPPING: u64 = 5000;
 
-type Replies = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
+type Waiting = Arc<Mutex<HashMap<u64, ToolCall>>>;
+
+/// A tool's call, waiting for its answer.
+struct ToolCall {
+    caller: u64,
+    agent: AgentId,
+    answer: mpsc::Sender<Result<Value, String>>,
+}
 
 #[derive(Default)]
 pub struct App {
@@ -31,16 +40,19 @@ pub struct App {
     callers: HashMap<u64, Caller>,
     /// What they said, from their threads, till it's handed over.
     heard: Arc<Mutex<Vec<(u64, Incoming)>>>,
-    /// The tools' calls waiting for their answers, by their numbers.
-    replies: Replies,
+    waiting: Waiting,
     next: Arc<AtomicU64>,
+    outbox: Option<Outbox>,
 }
 
 struct Caller {
-    /// The call that opened them: what they say is said on it.
-    open: u64,
     agents: agents::Agents,
     given: Arc<RwLock<Given>>,
+    /// The call each agent's turn goes on within, while it does.
+    runs: Arc<Mutex<HashMap<AgentId, u64>>>,
+    doing: Doing,
+    /// It's closing: its agents go once their turns have stopped.
+    leaving: bool,
 }
 
 /// What the host gave an instance's agents: the commands it may use, and the skills.
@@ -57,23 +69,20 @@ impl tau_sdk::App for App {
         let with = |what: &str, about: &str, key: &str| {
             command(what, about, json!({ "type": "object", "properties": { "agent": agent, key: { "type": "string" } }, "required": ["agent", key] }))
         };
-        let provides = vec![
-            command(
-                "open",
-                "The host's: its agents, to be, the main one on `wanted` or restored from `restoring`. What they say is said on this call.",
-                json!({ "type": "object", "properties": { "wanted": { "type": "string" }, "restoring": {} } }),
-            ),
-            command(
+        let setup = Listed {
+            given: true,
+            ..command(
                 "setup",
-                "The host's: one of its agents set up, with the commands it may use and the skills there are.",
-                json!({ "type": "object", "properties": {
-                    "agent": agent, "setup": {}, "tools": { "type": "array" }, "skills": { "type": "array" }
-                }, "required": ["agent", "setup"] }),
-            ),
-            command("stop", "Every turn of its agents stopped.", json!({ "type": "object", "properties": {} })),
+                "One of its agents set up as it's declared, anew if it was before: what it may use is what its instance may.",
+                json!({ "type": "object", "properties": { "agent": agent, "setup": {} }, "required": ["agent", "setup"] }),
+            )
+        };
+        let provides = vec![
+            setup,
             with(
                 "run",
-                "A turn of one of its agents: `prompt`, then as many rounds of tools as the model wants. What it says comes as `Msg::Agent`.",
+                "A turn of one of its agents: `prompt`, then as many rounds of tools as the model wants. What it says comes as `Msg::Agent`; \
+                 the call's done when the turn is.",
                 "prompt",
             ),
             only("cancel", "Its turn stopped."),
@@ -96,26 +105,49 @@ impl tau_sdk::App for App {
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        if let Some(outbox) = outbox::current() {
+            self.outbox = Some(outbox);
+        }
         match msg {
-            Msg::Used { call, command, input, caller } => self.used(call, &command, input, caller),
+            Msg::Used { call, command, input, caller } => self.used(call, &command, &input, caller),
             Msg::Woke(tag) if tag == HEARD => self.hand_over(),
+            Msg::Woke(tag) => {
+                if let Some(call) = tag.strip_prefix("give up:").and_then(|call| call.parse().ok()) {
+                    self.answer(call, Err("stopped by the user".into()));
+                }
+                vec![]
+            }
             Msg::Reply { call, part: Part::Done(said) } => {
-                if let Some(waiting) = self.replies.lock().unwrap_or_else(|e| e.into_inner()).remove(&call) {
-                    drop(waiting.send(said));
+                self.answer(call, said);
+                vec![]
+            }
+            Msg::Stopped(call) => {
+                let run = self.callers.iter().find_map(|(&caller, theirs)| {
+                    let runs = theirs.runs.lock().unwrap_or_else(|e| e.into_inner());
+                    runs.iter().find(|(_, run)| **run == call).map(|(&agent, _)| (caller, agent))
+                });
+                match run {
+                    Some((caller, agent)) => self.cancel(caller, Some(agent)),
+                    None => vec![],
+                }
+            }
+            Msg::Kept { caller, value } => {
+                match self.callers.get_mut(&caller) {
+                    Some(theirs) => theirs.leaving = false,
+                    None => self.open(caller, Some(value)),
                 }
                 vec![]
             }
             Msg::Left(caller) => {
-                if let Some(mut gone) = self.callers.remove(&caller) {
-                    gone.agents.stop();
-                }
-                vec![]
+                let Some(theirs) = self.callers.get_mut(&caller) else { return vec![] };
+                theirs.leaving = true;
+                let mut cmds = self.cancel(caller, None);
+                cmds.extend(self.news(caller));
+                cmds
             }
             Msg::Closing => {
-                for caller in self.callers.values_mut() {
-                    caller.agents.stop();
-                }
-                vec![]
+                let callers: Vec<u64> = self.callers.keys().copied().collect();
+                callers.into_iter().flat_map(|caller| self.cancel(caller, None)).collect()
             }
             _ => vec![],
         }
@@ -127,36 +159,39 @@ impl tau_sdk::App for App {
 }
 
 impl App {
-    fn used(&mut self, call: u64, command: &str, input: Value, caller: u64) -> Vec<Cmd> {
-        if command == "open" {
-            return self.open(call, &input, caller);
+    fn used(&mut self, call: u64, command: &str, input: &Value, caller: u64) -> Vec<Cmd> {
+        let Some(agent) = input["agent"].as_u64().map(|agent| agent as AgentId) else { return vec![done(call, Err("missing `agent`".into()))] };
+        if !self.callers.contains_key(&caller) {
+            self.open(caller, None);
         }
-        let Some(theirs) = self.callers.get_mut(&caller) else { return vec![done(call, Err("it has no agents".into()))] };
-        let mut cmds = vec![];
-        let said = match command {
-            "setup" => set_up(theirs, &input, &mut cmds),
-            "stop" => {
-                theirs.agents.stop();
-                Ok(())
-            }
-            _ => worked(theirs, command, &input, &mut cmds),
+        let mut cmds = match command {
+            "setup" => self.set_up(caller, agent, input),
+            "cancel" => self.cancel(caller, Some(agent)),
+            _ => vec![],
         };
-        cmds.extend(news(theirs));
-        cmds.push(done(call, said.map(|()| Value::Null)));
+        let said = match command {
+            "setup" | "cancel" => Ok(()),
+            _ => self.worked(caller, agent, call, command, input, &mut cmds),
+        };
+        let running = command == "run" && said.is_ok();
+        cmds.extend(self.news(caller));
+        if !running {
+            cmds.push(done(call, said.map(|()| Value::Null)));
+        }
         cmds
     }
 
-    /// The instance's agents, to be: any it had before are stopped.
-    fn open(&mut self, call: u64, input: &Value, caller: u64) -> Vec<Cmd> {
-        let mut cmds = vec![];
-        if let Some(mut had) = self.callers.remove(&caller) {
-            had.agents.stop();
-            cmds.push(done(had.open, Ok(Value::Null)));
-        }
-        let outbox = outbox::current();
+    /// `caller`'s agents, to be: the main one restored from `restoring`.
+    fn open(&mut self, caller: u64, restoring: Option<Value>) {
         let given = Arc::new(RwLock::new(Given::default()));
-        let host = Host { within: call, outbox: outbox.clone(), replies: self.replies.clone(), next: self.next.clone(), given: given.clone() };
-        let heard = self.heard.clone();
+        let runs = Arc::new(Mutex::new(HashMap::new()));
+        let (outbox, waiting, next) = (self.outbox.clone(), self.waiting.clone(), self.next.clone());
+        let (theirs, running) = (given.clone(), runs.clone());
+        let tools = move |agent| -> Arc<dyn Tools> {
+            let (outbox, waiting, next, given, runs) = (outbox.clone(), waiting.clone(), next.clone(), theirs.clone(), running.clone());
+            Arc::new(Host { caller, agent, outbox, waiting, next, given, runs })
+        };
+        let (heard, outbox) = (self.heard.clone(), self.outbox.clone());
         let send = move |incoming| {
             let mut waiting = heard.lock().unwrap_or_else(|e| e.into_inner());
             let first = waiting.is_empty();
@@ -166,14 +201,76 @@ impl App {
                 outbox.send(vec![Cmd::Wake { after: 0, tag: HEARD.into() }]);
             }
         };
-        let wanted = input["wanted"].as_str().map(str::to_string);
-        let restoring = Some(input["restoring"].clone()).filter(|saved| !saved.is_null());
-        let agents = agents::Agents::new(wanted, restoring, Arc::new(host), send);
-        self.callers.insert(caller, Caller { open: call, agents, given });
-        cmds
+        let wanted = std::env::var("TAU_MODEL").ok();
+        let agents = agents::Agents::new(wanted, restoring, tools, send);
+        self.callers.insert(caller, Caller { agents, given, runs, doing: Doing::Nothing, leaving: false });
     }
 
-    /// What the agents said since, each on its instance's call.
+    /// One of its agents set up, with what tau gives it.
+    fn set_up(&mut self, caller: u64, agent: AgentId, input: &Value) -> Vec<Cmd> {
+        let Some(theirs) = self.callers.get_mut(&caller) else { return vec![] };
+        let setup: Setup = match serde_json::from_value(input["setup"].clone()) {
+            Ok(setup) => setup,
+            Err(why) => return vec![tell(caller, agent, Heard::Error(format!("Its setup couldn't be read: {why}")))],
+        };
+        let tools = serde_json::from_value(input["commands"].clone()).unwrap_or_default();
+        let skills = serde_json::from_value(input["skills"].clone()).unwrap_or_default();
+        *theirs.given.write().unwrap_or_else(|e| e.into_inner()) = Given { tools, skills };
+        vec![tell(caller, agent, theirs.agents.create(agent, setup))]
+    }
+
+    /// One of its agents worked: what it says of it is told it. A turn goes on within `call`.
+    fn worked(&mut self, caller: u64, agent: AgentId, call: u64, command: &str, input: &Value, cmds: &mut Vec<Cmd>) -> Result<(), String> {
+        let theirs = self.callers.get_mut(&caller).ok_or("it has no agents")?;
+        let text = |key: &str| input[key].as_str().map(str::to_string).ok_or(format!("missing `{key}`"));
+        let command = match command {
+            "run" => Command::Run(text("prompt")?),
+            "steer" => Command::Steer(text("text")?),
+            "withdraw" => Command::Withdraw(text("text")?),
+            "model" => Command::SetModel(text("model")?),
+            "clear" => Command::Clear,
+            "allow" => Command::Allow { call: text("call")? },
+            "refuse" => Command::Refuse { call: text("call")?, why: input["why"].as_str().unwrap_or("refused").to_string() },
+            other => return Err(format!("there's no command `agent.{other}`")),
+        };
+        let run = matches!(command, Command::Run(_));
+        if run {
+            theirs.runs.lock().unwrap_or_else(|e| e.into_inner()).insert(agent, call);
+        }
+        match theirs.agents.command(agent, command) {
+            Some(Heard::Error(why)) if run => {
+                theirs.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent);
+                cmds.push(tell(caller, agent, Heard::Error(why.clone())));
+                Err(why)
+            }
+            Some(heard) => {
+                cmds.push(tell(caller, agent, heard));
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The turns of `caller`'s agent (or all its agents) stopped, and the commands they're
+    /// using: given up on a while after, if they're not answered.
+    fn cancel(&mut self, caller: u64, agent: Option<AgentId>) -> Vec<Cmd> {
+        let Some(theirs) = self.callers.get_mut(&caller) else { return vec![] };
+        match agent {
+            Some(agent) => drop(theirs.agents.command(agent, Command::Cancel)),
+            None => theirs.agents.stop(),
+        }
+        let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let using = waiting.iter().filter(|(_, call)| call.caller == caller && agent.is_none_or(|agent| call.agent == agent)).map(|(&call, _)| call);
+        using.flat_map(|call| [Cmd::Stop(call), Cmd::Wake { after: STOPPING, tag: format!("give up:{call}") }]).collect()
+    }
+
+    fn answer(&mut self, call: u64, said: Result<Value, String>) {
+        if let Some(waiting) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&call) {
+            drop(waiting.answer.send(said));
+        }
+    }
+
+    /// What the agents said since, told their instances: a turn's end ends the call it was within.
     fn hand_over(&mut self) -> Vec<Cmd> {
         let heard = std::mem::take(&mut *self.heard.lock().unwrap_or_else(|e| e.into_inner()));
         let mut cmds = vec![];
@@ -181,78 +278,58 @@ impl App {
         for (caller, incoming) in heard {
             let Some(theirs) = self.callers.get_mut(&caller) else { continue };
             for (agent, heard) in theirs.agents.receive(incoming) {
-                cmds.push(said(theirs.open, agent, heard));
+                if matches!(heard, Heard::Done { .. })
+                    && let Some(run) = theirs.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent)
+                {
+                    cmds.push(done(run, Ok(Value::Null)));
+                }
+                cmds.push(tell(caller, agent, heard));
             }
             if !touched.contains(&caller) {
                 touched.push(caller);
             }
         }
         for caller in touched {
-            if let Some(theirs) = self.callers.get(&caller) {
-                cmds.extend(news(theirs));
+            cmds.extend(self.news(caller));
+        }
+        cmds
+    }
+
+    /// How `caller`'s agents are, if that's changed: whether a turn runs, and, idle, the main
+    /// one's conversation to keep. Closing, and idle, they go.
+    fn news(&mut self, caller: u64) -> Vec<Cmd> {
+        let Some(theirs) = self.callers.get_mut(&caller) else { return vec![] };
+        let doing = if theirs.agents.working() { Doing::Working } else { Doing::Nothing };
+        let mut cmds = vec![];
+        if doing != theirs.doing {
+            theirs.doing = doing;
+            cmds.push(Cmd::Doing { caller, doing });
+        }
+        if doing == Doing::Nothing {
+            match theirs.leaving {
+                true => drop(self.callers.remove(&caller)),
+                false => cmds.push(Cmd::Keep { caller, value: theirs.agents.save() }),
             }
         }
         cmds
     }
 }
 
-/// One of its agents set up, with what the host gives it.
-fn set_up(theirs: &mut Caller, input: &Value, cmds: &mut Vec<Cmd>) -> Result<(), String> {
-    let agent = input["agent"].as_u64().ok_or("missing `agent`")? as AgentId;
-    let setup: Setup = serde_json::from_value(input["setup"].clone()).map_err(|e| format!("its setup: {e}"))?;
-    let tools = serde_json::from_value(input["tools"].clone()).unwrap_or_default();
-    let skills = serde_json::from_value(input["skills"].clone()).unwrap_or_default();
-    *theirs.given.write().unwrap_or_else(|e| e.into_inner()) = Given { tools, skills };
-    let heard = theirs.agents.create(agent, setup);
-    cmds.push(said(theirs.open, agent, heard));
-    Ok(())
+/// What one of `caller`'s agents said, told it.
+fn tell(caller: u64, agent: AgentId, heard: Heard) -> Cmd {
+    Cmd::Tell { caller, msg: Box::new(Msg::Agent(agent, heard)) }
 }
 
-/// One of its agents worked: what it says of it comes on its instance's call.
-fn worked(theirs: &mut Caller, command: &str, input: &Value, cmds: &mut Vec<Cmd>) -> Result<(), String> {
-    let agent = input["agent"].as_u64().ok_or("missing `agent`")? as AgentId;
-    let text = |key: &str| input[key].as_str().map(str::to_string).ok_or(format!("missing `{key}`"));
-    let command = match command {
-        "run" => Command::Run(text("prompt")?),
-        "cancel" => Command::Cancel,
-        "steer" => Command::Steer(text("text")?),
-        "withdraw" => Command::Withdraw(text("text")?),
-        "model" => Command::SetModel(text("model")?),
-        "clear" => Command::Clear,
-        "allow" => Command::Allow { call: text("call")? },
-        "refuse" => Command::Refuse { call: text("call")?, why: input["why"].as_str().unwrap_or("refused").to_string() },
-        other => return Err(format!("there's no command `agent.{other}`")),
-    };
-    if let Some(heard) = theirs.agents.command(agent, command) {
-        cmds.push(said(theirs.open, agent, heard));
-    }
-    Ok(())
-}
-
-/// What one of its agents said, on its instance's call.
-fn said(open: u64, agent: AgentId, heard: tau_protocol::Heard) -> Cmd {
-    Cmd::Reply { call: open, part: Part::Data(json!({ "agent": agent, "heard": heard })) }
-}
-
-/// How its agents are, for the host: whether a turn runs, the main one's model, and, idle, its
-/// conversation to save.
-fn news(theirs: &Caller) -> Vec<Cmd> {
-    let working = theirs.agents.working();
-    let mut news = json!({ "working": working, "model": theirs.agents.model() });
-    if !working {
-        news["saved"] = theirs.agents.save();
-    }
-    vec![Cmd::Reply { call: theirs.open, part: Part::Data(news) }]
-}
-
-/// The commands an instance may use, as its agents' tools: each used as the instance, within the
-/// call that opened its agents.
+/// The commands an instance may use, as one of its agents' tools: each used as the instance,
+/// within the call its turn goes on within.
 struct Host {
-    within: u64,
+    caller: u64,
+    agent: AgentId,
     outbox: Option<Outbox>,
-    replies: Replies,
+    waiting: Waiting,
     next: Arc<AtomicU64>,
     given: Arc<RwLock<Given>>,
+    runs: Arc<Mutex<HashMap<AgentId, u64>>>,
 }
 
 impl Host {
@@ -265,32 +342,15 @@ impl Host {
         self.given().tools.iter().find(|listed| tau_protocol::tool_name(&listed.name) == tool).cloned()
     }
 
-    /// `command` used, waited for: given up on a while after it's stopped.
-    fn used(&self, command: &str, input: Value, cancel: &AtomicBool) -> Result<Value, String> {
+    /// `command` used, its answer waited for: stopped, it's given up on a while after.
+    fn used(&self, command: &str, input: Value) -> Result<Value, String> {
         let outbox = self.outbox.as_ref().ok_or("there's no tau to use it in")?;
+        let within = *self.runs.lock().unwrap_or_else(|e| e.into_inner()).get(&self.agent).ok_or("its turn is over")?;
         let call = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let (send, said) = mpsc::channel();
-        self.replies.lock().unwrap_or_else(|e| e.into_inner()).insert(call, send);
-        outbox.send(vec![Cmd::UseWithin { within: self.within, call, command: command.into(), input }]);
-        let mut stopped: Option<Instant> = None;
-        loop {
-            match said.recv_timeout(Duration::from_millis(50)) {
-                Ok(said) => return said,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("tau is quitting".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) if cancel.load(Ordering::SeqCst) => match stopped {
-                    None => {
-                        outbox.send(vec![Cmd::Stop(call)]);
-                        stopped = Some(Instant::now());
-                    }
-                    Some(at) if at.elapsed() > STOPPING => {
-                        self.replies.lock().unwrap_or_else(|e| e.into_inner()).remove(&call);
-                        return Err("stopped by the user".into());
-                    }
-                    Some(_) => {}
-                },
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
+        let (answer, said) = mpsc::channel();
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(call, ToolCall { caller: self.caller, agent: self.agent, answer });
+        outbox.send(vec![Cmd::UseWithin { within, call, command: command.into(), input }]);
+        said.recv().unwrap_or_else(|_| Err("tau is quitting".into()))
     }
 }
 
@@ -304,9 +364,9 @@ impl Tools for Host {
             .collect()
     }
 
-    fn call(&self, tool: &str, input: &Value, cancel: &AtomicBool, _: &Inbox) -> Said {
+    fn call(&self, tool: &str, input: &Value, _: &AtomicBool, _: &Inbox) -> Said {
         let Some(listed) = self.command(tool) else { return Said::error(format!("there's no tool `{tool}`")) };
-        match self.used(&listed.name, input.clone(), cancel) {
+        match self.used(&listed.name, input.clone()) {
             Err(why) => Said::error(head(&why)),
             Ok(Value::String(text)) => Said { text: head(&text), ..Said::default() },
             Ok(said @ Value::Object(_)) => {
@@ -322,13 +382,10 @@ impl Tools for Host {
     }
 
     fn proposed(&self, tool: &str, input: &Value) -> Option<String> {
-        let listed = self.command(tool)?;
-        if !matches!(listed.name.as_str(), "files.write" | "files.edit") {
-            return None;
-        }
+        let listed = self.command(tool).filter(|listed| listed.dry)?;
         let mut dry = input.clone();
         dry["dry"] = json!(true);
-        let said = self.used(&listed.name, dry, &AtomicBool::new(false)).ok()?;
+        let said = self.used(&listed.name, dry).ok()?;
         said["diff"].as_str().map(str::to_string)
     }
 
@@ -374,17 +431,29 @@ mod tests {
     use super::*;
     use tau_sdk::App as _;
 
+    fn used(call: u64, command: &str, input: Value, caller: u64) -> Msg {
+        Msg::Used { call, command: command.into(), input, caller }
+    }
+
     #[test]
-    fn an_instances_agents_are_its_own_and_go_when_it_does() {
+    fn an_instances_agents_are_its_own_told_it_and_kept_for_it() {
         let mut app = App::default();
-        let used = |call, command: &str, input, caller| Msg::Used { call, command: command.into(), input, caller };
-        assert!(app.update(used(1, "open", json!({}), 7), 0).is_empty(), "it answers as its agents say");
-        let set = app.update(used(2, "setup", json!({ "agent": 0, "setup": Setup { tools: Some(vec![]), ..Setup::default() } }), 7), 0);
-        assert!(set.iter().any(|cmd| matches!(cmd, Cmd::Reply { call: 1, part: Part::Data(said) } if said["heard"]["Created"].is_object())), "{set:?}");
-        assert!(set.contains(&done(2, Ok(Value::Null))));
-        let other = app.update(used(3, "run", json!({ "agent": 0, "prompt": "hi" }), 8), 0);
-        assert_eq!(other, vec![done(3, Err("it has no agents".into()))]);
+        let setup = json!({ "agent": 0, "setup": Setup { tools: Some(vec![]), ..Setup::default() } });
+        let set = app.update(used(1, "setup", setup, 7), 0);
+        let told = |cmds: &[Cmd]| cmds.iter().any(|cmd| matches!(cmd, Cmd::Tell { caller: 7, msg } if matches!(**msg, Msg::Agent(0, Heard::Created { .. }))));
+        assert!(told(&set), "{set:?}");
+        assert!(set.iter().any(|cmd| matches!(cmd, Cmd::Keep { caller: 7, .. })));
+        assert!(set.contains(&done(1, Ok(Value::Null))));
+        let other = app.update(used(2, "clear", json!({ "agent": 0 }), 8), 0);
+        assert!(other.contains(&done(2, Ok(Value::Null))), "another's are its own: {other:?}");
         app.update(Msg::Left(7), 0);
-        assert!(app.callers.is_empty());
+        assert!(!app.callers.contains_key(&7), "idle, they go when it does");
+    }
+
+    #[test]
+    fn what_was_kept_is_where_they_start_from() {
+        let mut app = App::default();
+        app.update(Msg::Kept { caller: 3, value: json!({ "transcript": [] }) }, 0);
+        assert!(app.callers.contains_key(&3));
     }
 }

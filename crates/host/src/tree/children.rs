@@ -59,6 +59,7 @@ impl Tree {
             let instance = self.instances.get_mut(&id).expect("it's there");
             (instance.closing, instance.owner) = (false, Some((at, wanted.id.clone())));
             self.adopt(at, id, wanted);
+            self.give_back(id);
             return Ok(());
         }
         let saved = match session {
@@ -72,11 +73,7 @@ impl Tree {
             Some(_) => format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."),
             None => format!("There's no plugin “{name}”."),
         })?;
-        let model = match at == self.root {
-            true => self.shown.map(|shown| self.model(shown)),
-            false => Some(self.model(at)),
-        };
-        let opening = Opening { plugin, from, props: wanted.props.clone(), model: model.filter(|m| !m.is_empty()), saved, thread: self.threads };
+        let opening = Opening { plugin, from, props: wanted.props.clone(), saved, thread: self.threads };
         let (id, saved) = self.make(opening, Some((at, wanted.id.clone())));
         self.adopt(at, id, wanted);
         self.opened(id, saved);
@@ -94,7 +91,8 @@ impl Tree {
         self.close(child.id);
     }
 
-    /// It's closed, and all it owns: its agents stop, and it's let go of once it's done.
+    /// It's closed, and all it owns: what the plugins it's used do for it stops, and it's let go
+    /// of once that's done.
     fn close(&mut self, at: Id) {
         if self.shown == Some(at) {
             self.shown = None;
@@ -106,7 +104,7 @@ impl Tree {
             self.close_child(at, &name);
         }
         self.input(at, Input::Update(Msg::Closing));
-        self.tell_agents(at, "agent.stop", serde_json::json!({}));
+        self.leaving(at);
         self.questions.retain(|question| question.at != at);
         self.out.push(Out::Asked);
         let Some(instance) = self.instances.get_mut(&at) else { return };
@@ -117,10 +115,11 @@ impl Tree {
 
     /// Those closed, done: their plugins answered that, and their turns ended.
     pub(super) fn sweep(&mut self) {
-        let done: Vec<Id> = self.instances.iter().filter(|(_, instance)| instance.closing && instance.ended && !instance.working).map(|(id, _)| *id).collect();
+        let done: Vec<Id> =
+            self.instances.iter().filter(|(_, instance)| instance.closing && instance.ended && instance.doing.is_empty()).map(|(id, _)| *id).collect();
         for id in done {
             self.instances.remove(&id);
-            self.forget_calls(id, true);
+            self.gone(id);
             self.out.push(Out::Gone(id));
         }
     }
@@ -135,7 +134,7 @@ impl Tree {
                 plugin: instance.plugin().to_string(),
                 working: self.working_in(child.id),
                 waiting: instance.unseen && !self.working_in(child.id),
-                busy: self.working_in(child.id),
+                busy: self.doing_in(child.id) != Doing::Nothing,
                 blank: self.blank(child.id),
                 presence: instance.presence.clone(),
                 session: instance.session,
