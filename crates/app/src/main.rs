@@ -41,7 +41,6 @@ pub fn keymap(cx: &mut gpui::App, shortcuts: &[String]) {
 }
 
 fn main() {
-    tau_agent::remote::start();
     std::thread::spawn(compile_plugins);
     gpui_platform::application().run(move |cx| {
         dock_icon();

@@ -34,14 +34,14 @@ pub(super) fn start(language: &'static Language, root: &Path) -> Result<Arc<Serv
     let mut child = Command::new(&program)
         .args(args)
         .current_dir(root)
-        .env("PATH", crate::claude::login_path())
+        .env("PATH", tau_process::login_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("couldn't start {}: {e}", program.display()))?;
-    crate::reaper::watch(child.id() as i32);
+    tau_process::reaper::watch(child.id() as i32);
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let server = Arc::new(Server {
         stdin: Mutex::new(child.stdin.take().ok_or("no stdin")?),

@@ -3,5 +3,3 @@
 //! - [`lsp`]: language servers, for what a word in code is
 
 pub mod lsp;
-
-use tau_agent::{claude, reaper};

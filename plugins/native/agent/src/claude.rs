@@ -68,7 +68,7 @@ impl Drop for Sidecar {
         let pgid = self.child.id() as i32;
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
         let _ = self.child.wait();
-        crate::reaper::forget(pgid);
+        tau_process::reaper::forget(pgid);
     }
 }
 
@@ -88,14 +88,14 @@ impl Claude {
             let mut child = Command::new(node().ok_or("couldn't find node: install Node.js")?)
                 .arg(&script)
                 .current_dir(&self.cwd)
-                .env("PATH", login_path())
+                .env("PATH", tau_process::login_path())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
                 .process_group(0)
                 .spawn()
                 .map_err(|e| format!("couldn't start node: {e}"))?;
-            crate::reaper::watch(child.id() as i32);
+            tau_process::reaper::watch(child.id() as i32);
             let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or("no stdin")?));
             let lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
             self.process = Some(Sidecar { child, stdin, lines });
@@ -309,7 +309,7 @@ pub fn prepare() -> Result<PathBuf, String> {
         let out = Command::new("npm")
             .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"])
             .current_dir(&dir)
-            .env("PATH", login_path())
+            .env("PATH", tau_process::login_path())
             .output()
             .map_err(|e| format!("couldn't run npm to install the agent ({e}): install Node.js"))?;
         if !out.status.success() {
@@ -321,20 +321,8 @@ pub fn prepare() -> Result<PathBuf, String> {
 
 /// The login shell's PATH, as a terminal would have it: an app opened from the Finder
 /// has a short one, without node or claude.
-pub fn login_path() -> String {
-    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let asked = Command::new(shell).args(["-l", "-c", "printf %s \"$PATH\""]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        let path = asked.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        let ours = std::env::var("PATH").unwrap_or_default();
-        [path, ours].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(":")
-    })
-    .clone()
-}
-
 fn node() -> Option<PathBuf> {
-    std::env::split_paths(&login_path()).map(|dir| dir.join("node")).find(|path| path.is_file())
+    std::env::split_paths(&tau_process::login_path()).map(|dir| dir.join("node")).find(|path| path.is_file())
 }
 
 #[cfg(test)]

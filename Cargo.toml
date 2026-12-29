@@ -5,14 +5,15 @@
 #   protocol, sdk  what passes between tau and plugins, and writing plugins
 #   config         ~/.tau's files and settings
 #   plugins/native the plugins built in, in Rust: files, shell, web, typst, agent, ghost
-#   services       language servers, completion
+#   process        the processes native plugins start: killed with tau, the login PATH
+#   services       language servers
 #   host           the tree of plugin instances, and the plugins' runtime
 #   typeset        Typst, and code coloured
 #   app            the gpui application (binary `tau`)
 [workspace]
 resolver = "3"
 members = [
-    "crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset", "crates/services",
+    "crates/host", "crates/app", "crates/protocol", "crates/sdk", "crates/config", "crates/typeset", "crates/services", "crates/process",
     "plugins/native/agent", "plugins/native/files", "plugins/native/shell", "plugins/native/web", "plugins/native/typst",
     "plugins/native/ghost",
 ]
@@ -35,6 +36,7 @@ tau-typst = { path = "plugins/native/typst" }
 tau-ghost = { path = "plugins/native/ghost" }
 tau-config = { path = "crates/config" }
 tau-host = { path = "crates/host" }
+tau-process = { path = "crates/process" }
 tau-protocol = { path = "crates/protocol" }
 tau-sdk = { path = "crates/sdk" }
 tau-services = { path = "crates/services" }

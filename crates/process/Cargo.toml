@@ -1,0 +1,7 @@
+[package]
+name = "tau-process"
+description = "What tau's native plugins share about the processes they start: killed when tau ends, and the user's login PATH."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true

@@ -46,8 +46,8 @@ pub fn compatible(theirs: &str) -> bool {
 mod tests {
     #[test]
     fn a_plugin_is_refused_only_for_another_major() {
-        assert!(super::compatible("3.0") && super::compatible("3.7") && super::compatible("3"));
-        assert!(!super::compatible("2.1") && !super::compatible("4.0") && !super::compatible("0f1e2d3c4b5a6978"));
+        assert!(super::compatible("4.0") && super::compatible("4.7") && super::compatible("4"));
+        assert!(!super::compatible("3.1") && !super::compatible("5.0") && !super::compatible("0f1e2d3c4b5a6978"));
     }
 
     #[test]

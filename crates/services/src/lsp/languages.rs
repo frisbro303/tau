@@ -89,7 +89,7 @@ pub(super) fn root(language: &Language, path: &Path) -> PathBuf {
 }
 
 pub(super) fn found(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&crate::claude::login_path()).map(|dir| dir.join(program)).find(|path| path.is_file())
+    std::env::split_paths(&tau_process::login_path()).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
 pub(super) fn installed(language: &Language) -> bool {

@@ -7,7 +7,5 @@ license.workspace = true
 
 [dependencies]
 serde_json.workspace = true
-tau-agent.workspace = true
-tau-config.workspace = true
-ureq.workspace = true
+tau-process.workspace = true
 

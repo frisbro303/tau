@@ -3,7 +3,6 @@
 //! run, a job waited for, the jobs watched) is answered from a thread of its own.
 
 mod jobs;
-mod reaper;
 mod tools;
 
 use std::collections::HashMap;

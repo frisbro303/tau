@@ -59,9 +59,9 @@ fn tunnel(remote: &Remote) {
         match command.spawn() {
             Ok(child) => {
                 let pgid = child.id() as i32;
-                crate::reaper::watch(pgid);
+                tau_process::reaper::watch(pgid);
                 let output = child.wait_with_output();
-                crate::reaper::forget(pgid);
+                tau_process::reaper::forget(pgid);
                 if let Ok(output) = output {
                     let said = String::from_utf8_lossy(&output.stderr);
                     let said = said.trim();

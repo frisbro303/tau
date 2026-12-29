@@ -6126,7 +6126,6 @@ dependencies = [
  "image",
  "objc",
  "serde_json",
- "tau-agent",
  "tau-config",
  "tau-host",
  "tau-protocol",
@@ -6143,6 +6142,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tau-config",
+ "tau-process",
  "tau-protocol",
  "tau-sdk",
  "ureq",
@@ -6200,6 +6200,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-process"
+version = "0.1.0"
+
+[[package]]
 name = "tau-protocol"
 version = "0.1.0"
 dependencies = [
@@ -6221,9 +6225,7 @@ name = "tau-services"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "tau-agent",
- "tau-config",
- "ureq",
+ "tau-process",
 ]
 
 [[package]]
@@ -6232,6 +6234,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "tau-process",
  "tau-protocol",
  "tau-sdk",
 ]

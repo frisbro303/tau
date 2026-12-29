@@ -67,7 +67,7 @@ impl Jobs {
             .spawn()
             .map_err(|e| format!("couldn't start bash: {e}"))?;
         let job = Job { id, command: command.to_string(), log: log.clone(), started: Instant::now(), pgid: child.id() as i32, ended: None, left: false };
-        crate::reaper::watch(job.pgid);
+        tau_process::reaper::watch(job.pgid);
         self.all.0.lock().unwrap_or_else(|e| e.into_inner()).push(job);
         let jobs = self.clone();
         std::thread::spawn(move || {
@@ -85,7 +85,7 @@ impl Jobs {
                 // What it left running in the background stays watched.
                 job.left = unsafe { libc::kill(-job.pgid, 0) } == 0;
                 if !job.left {
-                    crate::reaper::forget(job.pgid);
+                    tau_process::reaper::forget(job.pgid);
                 }
             }
             jobs.all.1.notify_all();
@@ -135,7 +135,7 @@ impl Jobs {
                     return Ok(format!("Job {} had already finished.", job.id));
                 }
                 unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
-                crate::reaper::forget(job.pgid);
+                tau_process::reaper::forget(job.pgid);
                 Ok(format!("Killed job {}.", job.id))
             }
             other => Err(format!("no action `{other}`: list, output or kill")),
@@ -165,7 +165,7 @@ impl Jobs {
         let mut all = self.all.0.lock().unwrap_or_else(|e| e.into_inner());
         for job in all.iter_mut().filter(|job| job.ended.is_none() || job.left) {
             unsafe { libc::kill(-job.pgid, libc::SIGKILL) };
-            crate::reaper::forget(job.pgid);
+            tau_process::reaper::forget(job.pgid);
             job.left = false;
         }
     }

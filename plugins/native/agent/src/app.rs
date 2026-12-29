@@ -100,7 +100,10 @@ impl tau_sdk::App for App {
         Manifest { about: "run agents on your models, which can use the commands its plugin uses".into(), provides, ..tau_sdk::manifest("agent") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
+        if flags.resident {
+            crate::remote::start();
+        }
         (App::default(), vec![])
     }
 

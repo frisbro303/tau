@@ -15,4 +15,8 @@ pub mod plugins;
 pub mod session;
 pub mod tree;
 
-pub use tau_agent::now;
+/// Milliseconds since tau started: the time plugins are told, and what they show times against.
+pub fn now() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}

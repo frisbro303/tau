@@ -9,6 +9,7 @@ license.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 tau-config.workspace = true
+tau-process.workspace = true
 tau-protocol.workspace = true
 tau-sdk.workspace = true
 ureq.workspace = true
