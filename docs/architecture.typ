@@ -71,8 +71,8 @@
   node((0, 6.0), [], stroke: none, width: 1pt, height: 1pt, name: <plugins-note>),
   node(enclose: (<chat>, <wasm-note>, <files>, <ghost>, <plugins-note>), stroke: luma(150) + 0.8pt, fill: white, corner-radius: 10pt, inset: 12pt, layer: -1, name: <plugins>),
 
-  edge((1, 1.5), (1, 3.7), snap-to: (<tree>, <plugins>), "<|-|>", label: muted[Msg, \ View + Cmds], label-side: right),
-  edge((4, 1.5), (4, 3.7), snap-to: (<commands>, <plugins>), "<|-|>", label: muted[Used, Reply, UseWithin; \ Tell, Doing, Keep], label-side: right),
+  edge((1, 1.5), (1, 3.7), snap-to: (<tree>, <plugins>), "<|-|>", label: muted[Msg, \ View + Cmds], label-side: right, label-pos: 0.62),
+  edge((4, 1.5), (4, 3.7), snap-to: (<commands>, <plugins>), "<|-|>", label: muted[Used, Reply, UseWithin; \ Tell, Doing, Keep], label-side: right, label-pos: 0.62),
 
   tall((0, 7.0), 16pt),
   node(enclose: ((0, 7.0), (5, 7.0)), [], fill: proto, stroke: proto.darken(35%) + 1pt, corner-radius: 10pt, inset: 8pt),
