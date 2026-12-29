@@ -222,7 +222,15 @@ A command is a plugin's, known as `<plugin>.<name>`, and to models as the tool
 calls itself (with the SDK, `tau_sdk::tasks` does): it's told `Msg::Reply { call, part }`, as many
 `Part::Data(value)` as the command says before it's done, then `Part::Done(Ok(value))` or
 `Err(why)`. `Stop(call)` gives up on one. A plugin may use only the commands its manifest lists
-in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once.
+in `uses` (`files.read`, or `files.*` for all a plugin's); others are refused at once (with the
+SDK, a debug build panics first, so a plugin's tests find it).
+
+Why a call failed is said for people and models; where its caller can act on it, the error
+starts with what it is (`tau_protocol::Failure`): `[refused]` (its manifest doesn't list it),
+`[no command]`, or `[unavailable]` (what it needs isn't there: a model, a key, a server), each
+saying that asking again won't help. The commands tau's own plugins give other plugins are typed
+in `tau_protocol::calls`: what each is given, and what it says (`tasks::call(lsp::Complete {
+… }).await`, and on its side `answer_call`).
 
 A plugin's own commands are in its manifest's `provides`. They're told one instance of it,
 started the first time one is used (`resident`; it's not a session), and kept:
@@ -235,7 +243,11 @@ answered later. With the SDK, a task does so (`tau_sdk::tasks`): `answer(call, a
 where `uses(…).await` waits for a command without holding the plugin up, `stream(…)` hears
 one's parts as they come, `sleep(ms).await` waits a while, and `yield_now().await` lets other
 calls through a long computation; `spawn(work, then)` gives the app what a task comes to, and
-dropping its handle stops it, and what it was using. It may use the commands it lists itself, and, while it answers a call,
+dropping its handle stops it, and what it was using. In a plugin built into tau,
+`blocking(…).await` does work on a thread of its own, told to stop with its task
+(`answer_blocking`, a call answered so). An app says how its editors' text looks (`marks`) and
+the files it keeps beside its save (`save_files`) as it says its view: the SDK tells what
+changed, whatever changed it. It may use the commands it lists itself, and, while it answers a call,
 those its caller may, as the caller (`UseWithin { within, call, command, input }`: how an
 agent's tools are used). It may ask for a session (`Start`), of itself, say, to show what was
 asked for. For a caller, it can say what it's doing (`Doing { caller, doing }`: `Busy`, closing
@@ -252,7 +264,8 @@ plugins only: no agent has it as a tool).
 
 Tau's own plugins are written in Rust, built in, and trusted, and run as any other does
 (`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own and
-send from there (`tau_sdk::outbox`). Only a wasm plugin can be installed.
+send from there (`tau_sdk::outbox`, what tasks' threads and the agents' use). Only a wasm plugin
+can be installed.
 
 - `files`: `read` (by lines; `whole`, or `bytes` in base64; a picture, seen), `write` (`append`,
   folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
@@ -269,10 +282,12 @@ send from there (`tau_sdk::outbox`). Only a wasm plugin can be installed.
   agent's conversation is kept.
 - `ghost`: `complete` (hidden: the rest of the line at the cursor in code, as a small model would
   go on, asked with `agent.ask`; the editor shows it grey, as a `Look::Ghost` mark).
-- `lsp`: language servers, each command hidden. An editor sends its text as it's typed (`edit`,
-  `close`), and asks what's wrong in it (`problems`, answered once that's changed since `after`),
-  what could be typed (`complete`) and where something's made (`definition`); what a word is,
-  as Typst, in a file (`hover`) or in a link round code (`peek`).
+- `lsp`: language servers, each command hidden, the servers its own. An editor sends its text
+  as it's typed (`edit`: the whole, or what changed since the version it has, else it's out of
+  step; `close`), and asks what's wrong in it (`problems`, answered once that's changed since
+  `after`), what could be typed (`complete`) and where something's made (`definition`); what a
+  word is, as Typst, in a file (`hover`) or in a link round code (`peek`), `settled` unless the
+  server's still reading the project.
 
 
 ## Installing
