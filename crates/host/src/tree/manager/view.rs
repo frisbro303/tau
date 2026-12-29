@@ -4,10 +4,11 @@ use super::Manager;
 use super::lists::ROWS;
 
 impl Manager {
-    /// The one shown, its bar under it; over them, a list, if one's open.
+    /// The one shown, what's asked of the user and the bar under it; over them, a list, if one's
+    /// open.
     pub(super) fn layout(&self) -> Node {
         let Some(id) = self.order.first() else { return text("").into() };
-        let session = div().grow().child(tau_sdk::child(id)).child(self.bar(id));
+        let session = div().grow().child(tau_sdk::child(id)).child(Node::Questions).child(self.bar(id));
         let Some(list) = &self.list else { return session.into() };
         let rows = self.rows();
         let from = list.picked.saturating_sub(ROWS - 1);

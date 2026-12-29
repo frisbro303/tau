@@ -79,6 +79,9 @@ pub enum Node {
     Child {
         id: String,
     },
+    /// Where the window's owner, the manager, has what's asked of the user drawn (`Cmd::Ask`,
+    /// and tau's own questions): nothing, while nothing's asked. Only the root's is drawn.
+    Questions,
     /// The blocks shown, scrolled; while there are none, `empty`, in the middle.
     Blocks {
         empty: Option<Box<Node>>,
@@ -359,7 +362,7 @@ impl Node {
             Node::Image(image) => image.style.grows(),
             Node::Canvas(canvas) => canvas.style.grows(),
             Node::Field { .. } | Node::Editor(_) | Node::Blocks { .. } | Node::Child { .. } | Node::Typst { .. } | Node::Graph(_) => true,
-            Node::Clock { .. } | Node::Pdf { .. } | Node::Preview { .. } => false,
+            Node::Clock { .. } | Node::Pdf { .. } | Node::Preview { .. } | Node::Questions => false,
         }
     }
 }

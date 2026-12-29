@@ -192,8 +192,8 @@ those that use its own, `Tell`, `Doing`, `Keep`: see below), the
 user asked (`Ask`, `Unask`), and `Save`; and the manager's `Manage(Request)`. What answers,
 answers as a `Msg`. A line set as it was before what's been typed in it since keeps what's typed.
 
-`Ask { tag, question, detail, choices }` puts a question in tau's strip at the bottom of the
-window, where it stays, whichever session is shown, till it's answered (`Msg::Answered { tag,
+`Ask { tag, question, detail, choices }` puts a question in tau's strip, at the bottom of the
+window above the status bar (where the manager's `Node::Questions` is), where it stays, whichever session is shown, till it's answered (`Msg::Answered { tag,
 choice }`, `None` if it went away unanswered) or taken back (`Unask(tag)`). It's how a plugin
 asks the user to approve what its agent wants to do.
 

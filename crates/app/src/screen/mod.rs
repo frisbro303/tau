@@ -357,8 +357,8 @@ impl Tau {
         cx.notify();
     }
 
-    /// Tau's strip at the bottom of the window: what's asked of the user, if anything.
-    fn questions(&self, width: f32, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// Tau's strip, where the manager has it: what's asked of the user, if anything.
+    fn strip(&self, width: f32, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let asked = self.tree.questions();
         let root = self.tree.root();
         let slot = self.screens.get(&root)?.slot;
@@ -548,6 +548,12 @@ impl Host for Tau {
         let drawn = self.screens.get(&at).and_then(|screen| screen.drawn_blocks.borrow_mut().take());
         drawn.unwrap_or_else(|| div().flex_1().into_any_element())
     }
+
+    fn questions(&self, at: Id, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let width = f32::from(window.viewport_size().width);
+        let strip = (at == self.tree.root()).then(|| self.strip(width, theme, window, cx)).flatten();
+        strip.map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+    }
 }
 
 impl Render for Tau {
@@ -586,7 +592,6 @@ impl Render for Tau {
                     window.refresh();
                 }
             })
-            .children(self.questions(width, &theme, window, cx))
             .child(settled(self.settling.clone()))
             .children(crate::hover::popover(&theme, window, cx))
     }

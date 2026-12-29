@@ -30,6 +30,9 @@ pub trait Host: Sized + 'static {
     fn field_text(&self, at: u64, id: &str, cx: &Context<Self>) -> Option<String>;
 
     fn blocks(&self, at: u64) -> AnyElement;
+
+    /// What's asked of the user, drawn where the root's `Node::Questions` is.
+    fn questions(&self, at: u64, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement;
 }
 
 /// Slots given out so far. What's typeset and selected is known by slot, so no two
@@ -113,6 +116,7 @@ pub fn draw<V: Host>(host: &V, node: &Node, place: &mut Place, width: f32, theme
         Node::Editor(look) => host.field(place.at, &look.id),
         Node::Child { id } => host.child(place.at, id, theme, window, cx),
         Node::Blocks { .. } => host.blocks(place.at),
+        Node::Questions => host.questions(place.at, theme, window, cx),
         Node::Graph(graph) => crate::graph::sized(graph, place.at, theme, cx),
     }
 }

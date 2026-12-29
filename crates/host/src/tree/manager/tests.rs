@@ -415,3 +415,10 @@ fn a_relaunch_waits_for_what_is_written_and_not_sent() {
     assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Send { body: Message::Text(said), .. } if said.contains("b: not sent"))));
     assert!(restarts(&m.update(Msg::Open(vec![open("s1", "a"), open("s2", "b")]), 0)), "sent: relaunched");
 }
+
+#[test]
+fn what_is_asked_of_the_user_is_between_the_session_and_its_bar() {
+    let m = with(&["a"]);
+    let Some(Node::Div(session)) = m.view().ui else { panic!("a session shown") };
+    assert!(matches!(&session.children[..], [Node::Child { .. }, Node::Questions, Node::Div(_)]), "{:?}", session.children);
+}
