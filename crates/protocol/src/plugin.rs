@@ -5,11 +5,10 @@ use crate::*;
 /// What an instance starts with: what it saved, and what its owner gives it (`props`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flags {
-    pub saved: Option<String>,
-    #[serde(default)]
+    /// What it saved last, as it saved it.
+    pub saved: Option<serde_json::Value>,
     pub props: serde_json::Value,
     /// It's the one instance of its plugin that its commands are told: not a session.
-    #[serde(default)]
     pub resident: bool,
 }
 
@@ -122,7 +121,8 @@ pub trait Plugin {
     fn name(&self) -> &str;
     fn init(&mut self, flags: Flags, now: u64) -> Step;
     fn update(&mut self, msg: Msg, now: u64) -> Step;
-    fn save(&self) -> Option<String>;
+    /// What it saves, if anything: given back as `Flags::saved` when it's resumed.
+    fn save(&self) -> Option<serde_json::Value>;
     /// What it asked for that tau couldn't read.
     fn skipped(&mut self) -> Vec<String> {
         Vec::new()

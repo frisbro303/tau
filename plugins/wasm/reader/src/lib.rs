@@ -14,12 +14,13 @@ mod text;
 mod thread;
 mod view;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tau_protocol::calls::reader::{Opened, Passage};
 use tau_protocol::calls::{self, Call, Props, Told};
-use tau_protocol::{Agent, AgentId, BlockId, Cmd, Error, ErrorKind, Flags, Key, Manifest, Message, Msg, Pointer, Scroll, Setup, Shown, To, View};
-use tau_sdk::App;
+use tau_protocol::{Agent, AgentId, BlockId, Cmd, Error, ErrorKind, Key, Manifest, Message, Msg, Pointer, Scroll, Setup, Shown, To, View};
 use tau_sdk::tasks::{self, Task, files, then};
+use tau_sdk::{App, Started};
 
 use text::{Entry, Page};
 use thread::Thread;
@@ -127,28 +128,45 @@ pub struct Reader {
     code_peeks: tau_sdk::peeks::Peeks,
 }
 
+/// What a session of the reader saves, and what's kept of its PDF for any session that reads it:
+/// its threads, highlights and flashcard marks, and where and how it was read.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Saved {
+    path: Option<String>,
+    threads: Vec<Thread>,
+    place: Option<(BlockId, f32)>,
+    agents: AgentId,
+    highlights: Vec<(usize, (usize, usize))>,
+    carded: Vec<(usize, (usize, usize))>,
+    zoom: f32,
+    outline: bool,
+}
+
 impl App for Reader {
+    type Saved = Saved;
+
     fn manifest() -> Manifest {
         let open = tau_sdk::tool::<calls::reader::Open>();
         let uses = ["agent.*", "files.read", "files.write", calls::cards::Add::COMMAND, "lsp.peek"].map(String::from).to_vec();
         Manifest { provides: vec![open], uses, ..tau_sdk::manifest("reader") }
     }
 
-    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
+    fn init(started: Started<Saved>) -> (Self, Vec<Cmd>) {
+        let opened = opened(&started.props);
+        let saved = started.saved.unwrap_or(Saved { zoom: 1., ..Saved::default() });
         let mut reader = Reader {
-            threads: serde_json::from_value(saved["threads"].clone()).unwrap_or_default(),
-            place: serde_json::from_value(saved["place"].clone()).ok(),
-            agents: saved["agents"].as_u64().unwrap_or(0) as AgentId,
-            highlights: serde_json::from_value(saved["highlights"].clone()).unwrap_or_default(),
-            carded: serde_json::from_value(saved["carded"].clone()).unwrap_or_default(),
-            outlining: saved["outline"].as_bool().unwrap_or(false),
-            zoom: saved["zoom"].as_f64().map_or(1., |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1),
-            at: opened(&flags.props).at,
+            threads: saved.threads,
+            place: saved.place,
+            agents: saved.agents,
+            highlights: saved.highlights,
+            carded: saved.carded,
+            outlining: saved.outline,
+            zoom: saved.zoom.clamp(ZOOM.0, ZOOM.1),
+            at: opened.at,
             ..Reader::default()
         };
         let mut out = vec![];
-        match saved["path"].as_str().map(str::to_string).or(opened(&flags.props).path) {
+        match saved.path.or(opened.path) {
             Some(path) => reader.open(path, &mut out),
             None => out.push(Cmd::Send { to: To::Owner, body: Message::Close }),
         }
@@ -177,13 +195,14 @@ impl App for Reader {
         View { title, listed: self.path.is_some(), ui: Some(self.layout()), blocks, ..View::default() }
     }
 
-    fn save(&self) -> Option<String> {
-        self.path.as_ref().map(|_| self.kept().to_string())
+    fn save(&self) -> Option<Saved> {
+        self.path.as_ref().map(|_| self.kept())
     }
 
     /// What it's made of its PDF, kept where any session of it finds it, once it's read what it had.
     fn save_files(&self) -> Vec<(String, String)> {
-        self.path.as_deref().filter(|_| self.notes_read).map(|path| (notes_file(path), self.kept().to_string())).into_iter().collect()
+        let kept = || serde_json::to_string(&self.kept()).unwrap_or_default();
+        self.path.as_deref().filter(|_| self.notes_read).map(|path| (notes_file(path), kept())).into_iter().collect()
     }
 }
 
@@ -289,27 +308,33 @@ impl Reader {
         out.extend([Cmd::FocusField(KEYS.into()), Cmd::Save]);
     }
 
-    fn kept(&self) -> Value {
-        let threads: Vec<&Thread> = self.threads.iter().filter(|thread| !thread.turns.is_empty()).collect();
-        json!({ "path": self.path, "threads": threads, "place": self.place, "agents": self.agents, "highlights": self.highlights, "carded": self.carded, "zoom": self.zoom, "outline": self.outlining })
+    fn kept(&self) -> Saved {
+        Saved {
+            path: self.path.clone(),
+            threads: self.threads.iter().filter(|thread| !thread.turns.is_empty()).cloned().collect(),
+            place: self.place,
+            agents: self.agents,
+            highlights: self.highlights.clone(),
+            carded: self.carded.clone(),
+            zoom: self.zoom,
+            outline: self.outlining,
+        }
     }
 
     /// What's kept of the PDF, read: it's what this session shows from now on. Not there yet, what
     /// this session had is written there.
     fn noted(&mut self, text: Result<String, tau_protocol::Error>, out: &mut Vec<Cmd>) {
         self.notes_read = true;
-        let Some(saved) = text.ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+        let Some(saved) = text.ok().and_then(|text| serde_json::from_str::<Saved>(&text).ok()) else {
             return out.push(Cmd::Save);
         };
-        self.threads = serde_json::from_value(saved["threads"].clone()).unwrap_or_default();
-        self.highlights = serde_json::from_value(saved["highlights"].clone()).unwrap_or_default();
-        self.carded = serde_json::from_value(saved["carded"].clone()).unwrap_or_default();
+        (self.threads, self.highlights, self.carded) = (saved.threads, saved.highlights, saved.carded);
         let most = self.threads.iter().map(|thread| thread.agent).max().unwrap_or(0);
-        self.agents = (saved["agents"].as_u64().unwrap_or(0) as AgentId).max(most);
-        self.outlining = saved["outline"].as_bool().unwrap_or(self.outlining);
-        self.zoom = saved["zoom"].as_f64().map_or(self.zoom, |zoom| zoom as f32).clamp(ZOOM.0, ZOOM.1);
+        self.agents = saved.agents.max(most);
+        self.outlining = saved.outline;
+        self.zoom = saved.zoom.clamp(ZOOM.0, ZOOM.1);
         (self.open, self.removed) = (None, vec![]);
-        if let Ok(place) = serde_json::from_value::<(BlockId, f32)>(saved["place"].clone()) {
+        if let Some(place) = saved.place {
             self.place = Some(place);
             if !self.pages.is_empty() && self.at.is_none() {
                 out.push(Cmd::Reveal { block: place.0, at: place.1 });

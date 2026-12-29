@@ -13,9 +13,9 @@ use std::sync::{Arc, RwLock, mpsc};
 
 use serde_json::{Value, json};
 use tau_protocol::calls::{Call, Told, agent};
-use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Flags, Given, Heard, Manifest, Msg, View};
+use tau_protocol::{AgentId, Cmd, Command as Listed, Doing, Error, ErrorKind, Given, Heard, Manifest, Msg, View};
 use tau_sdk::tasks::{self, Sender, Task};
-use tau_sdk::{command, done};
+use tau_sdk::{Started, command, done};
 
 use crate::agents::{self, Command, Incoming};
 use crate::inbox::Inbox;
@@ -53,6 +53,8 @@ struct Caller {
 }
 
 impl tau_sdk::App for App {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![
             command::<agent::Setup>(),
@@ -69,8 +71,8 @@ impl tau_sdk::App for App {
         Manifest { about: "run agents on your models, which can use the commands its plugin uses".into(), provides, ..tau_sdk::manifest("agent") }
     }
 
-    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        if flags.resident {
+    fn init(started: Started<()>) -> (Self, Vec<Cmd>) {
+        if started.resident {
             crate::remote::start();
         }
         let (heard, said) = tasks::channel();
@@ -426,7 +428,7 @@ mod tests {
 
     fn started() -> Runtime<App> {
         let mut app = Runtime::default();
-        app.init(Flags::default(), 0);
+        app.init(tau_protocol::Flags::default(), 0);
         app
     }
 
@@ -455,7 +457,7 @@ mod tests {
         let (send, sent) = mpsc::channel();
         let outbox = tau_sdk::outbox::Outbox::new(move |cmds| drop(send.send(cmds)));
         let mut app = Runtime::<App>::default();
-        tau_sdk::outbox::with(&outbox, || app.init(Flags::default(), 0));
+        tau_sdk::outbox::with(&outbox, || app.init(tau_protocol::Flags::default(), 0));
         let setup = json!({ "agent": 0, "setup": tau_protocol::Setup { tools: Some(vec![]), ..tau_protocol::Setup::default() } });
         app.update(used(1, "setup", setup, 7), 0);
         let theirs = app.app_mut().unwrap().callers.get_mut(&7).unwrap();

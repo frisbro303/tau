@@ -20,7 +20,7 @@ world app {
   export manifest: func() -> string;                    // a Manifest
   export init: func(given: string, now: u64) -> string; // Flags in, a Step out
   export update: func(msg: string, now: u64) -> string; // a Msg in, a Step out
-  export save: func() -> option<string>;                // what's kept of it
+  export save: func() -> option<string>;                // JSON of what's kept of it
 }
 ```
 
@@ -34,13 +34,17 @@ Plugins are written against `tau-sdk` (`crates/sdk`), and `tau_sdk::app!(MyApp)`
 
 ```rust
 trait App {
+    type Saved: Serialize + DeserializeOwned;           // what it keeps
     fn manifest() -> Manifest;
-    fn init(flags: Flags) -> (Self, Vec<Cmd>);
+    fn init(started: Started<Self::Saved>) -> (Self, Vec<Cmd>);
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd>;
     fn view(&self) -> View;
-    fn save(&self) -> Option<String>;
+    fn save(&self) -> Option<Self::Saved>;
 }
+struct Started<S> { props: Value, resident: bool, saved: Option<S> }
 ```
+
+The runtime reads what was saved as `Saved`: a save that no longer reads starts it as new.
 
 `Runtime<A>` calls `view` after each `init` and `update`, and sends a block's node only when
 it's changed since it was last sent.
@@ -197,8 +201,9 @@ window above the status bar (where the manager's `Node::Questions` is), where it
 choice }`, `None` if it went away unanswered) or taken back (`Unask(tag)`). It's how a plugin
 asks the user to approve what its agent wants to do.
 
-`Save` saves it: tau calls `save`, and keeps that as `"model"`, beside what's tau's (its title,
-what the plugins it uses keep for it, `"kept"`, and its children's sessions by name). A plugin that saves nothing
+`Save` saves it: tau calls `save`, and keeps that as `"saved"`, beside what's tau's (its plugin,
+its description, whether it's `owned` and `listed`, what the plugins it uses keep for it,
+`"kept"`, and its children's sessions by name, `"children"`). A plugin that saves nothing
 after it saved something starts a new session; the old one stays.
 
 ## Msg: what happens
@@ -212,8 +217,8 @@ files), `Woke`, `Clock`, `Failed`, and `Closing`. The manager's own:
 
 ## Flags: what it starts with
 
-What it saved, its `props` from its owner, and whether it's `resident`: the instance a plugin's
-commands are told (see Commands).
+`Flags { saved, props, resident }`: what it saved (JSON, as `save` gave it), its `props` from its
+owner, and whether it's `resident`, the instance a plugin's commands are told (see Commands).
 
 ## Commands
 
@@ -358,5 +363,5 @@ commands and skills, children, its own UI) stays, used by a shipped plugin or no
 
 ## No migrations
 
-While tau is young, when what's saved changes shape, the saves are rewritten once, by a script
-kept outside the repository; tau reads only the shape it writes.
+While tau is young, when what's saved changes shape, the saves are rewritten once, by
+`script/migrate` (which backs them up first); tau reads only the shape it writes.

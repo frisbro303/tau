@@ -9,20 +9,22 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use tau_protocol::calls::files::{Edit, List, Read, Write};
 use tau_protocol::calls::{Call, Told};
-use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
-use tau_sdk::{App, command, tool};
+use tau_protocol::{Cmd, Error, Manifest, Msg, View};
+use tau_sdk::{App, Started, command, tool};
 
 use tools::unreadable;
 
 pub struct Files;
 
 impl App for Files {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![tool::<Read>(), tool::<Write>(), tool::<Edit>(), command::<List>()];
         Manifest { about: "read, write and change any of your files".into(), provides, ..tau_sdk::manifest("files") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Files, vec![])
     }
 

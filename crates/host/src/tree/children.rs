@@ -71,7 +71,7 @@ impl Tree {
             }
             None => None,
         };
-        let name = saved.as_ref().and_then(|(_, saved)| saved["plugin"].as_str()).unwrap_or(&wanted.plugin).to_string();
+        let name = saved.as_ref().map_or(&wanted.plugin, |(_, saved)| &saved.plugin).clone();
         let (plugin, from) = self.plugin(&name).ok_or(match saved {
             Some(_) => format!("Couldn't resume: it's a session of “{name}”, which isn't in ~/.tau/plugins/."),
             None => format!("There's no plugin “{name}”."),

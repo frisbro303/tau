@@ -1,7 +1,7 @@
 use serde_json::json;
 use tau_protocol::calls::shell::JobShown;
 use tau_protocol::calls::{Call, cards, files, shell};
-use tau_protocol::{Heard, Part, Plugin, Step};
+use tau_protocol::{Flags, Heard, Part, Plugin, Step};
 use tau_sdk::Runtime;
 
 use super::shell::{common_prefix, shown_name};
@@ -11,7 +11,7 @@ use super::*;
 
 type Running = Runtime<Chat>;
 
-fn opened(saved: Option<String>) -> (Running, Step) {
+fn opened(saved: Option<Value>) -> (Running, Step) {
     let mut chat = Running::default();
     let step = chat.init(Flags { saved, ..Flags::default() }, 0);
     (chat, step)
@@ -184,16 +184,16 @@ fn its_opener_can_want_it_on_a_family_of_models() {
 fn a_saved_conversation_comes_back_as_it_was() {
     let saved = json!({ "usage": [10, 5], "items": [
         { "user": "fix it\nplease" },
-        { "assistant": "*done*" },
-        { "tool": "bash", "id": "1", "summary": "ls", "output": ["a", true], "diff": "@@ -1 +1 @@\n-a\n+b\n", "took_ms": 1500 },
+        { "reply": "*done*" },
+        { "tool": { "id": "1", "name": "!", "command": "shell.bash", "input": { "command": "ls", "background": false }, "summary": "ls", "image": false,
+            "output": ["a", true], "diff": "@@ -1 +1 @@\n-a\n+b\n", "took": 1500 } },
         { "error": "no" },
         { "note": "Stopped." },
-    ], "title": "Fixing" });
-    let (chat, first) = opened(Some(saved.to_string()));
+    ], "usage": [10, 5], "title": "Fixing", "context": null, "mode": "auto", "reads_pass": false });
+    let (chat, first) = opened(Some(saved.clone()));
     assert_eq!(view(&first).blocks.len(), 5);
     assert_eq!(view(&first).title, "Fixing");
-    let again: Value = serde_json::from_str(&chat.save().unwrap()).unwrap();
-    assert_eq!((&again["items"], &again["usage"]), (&saved["items"], &saved["usage"]), "saved as it was");
+    assert_eq!(chat.save(), Some(saved), "saved as it was");
     assert_eq!(fresh().save(), None, "nothing said: nothing to save");
 }
 
@@ -220,7 +220,7 @@ fn thinking_shows_in_the_status_and_folds_into_a_row_that_opens() {
     assert!(shown(&open).contains("Then that."));
     let replied = hear(&mut chat, Heard::Text("Done.".into()), 0);
     assert!(format!("{:?}", view(&replied).presence).contains("working… "));
-    assert!(model(&chat).save().unwrap().contains("\"thinking\":\"First this.\\nThen that.\""));
+    assert!(chat.save().unwrap().to_string().contains(r#""thought":{"text":"First this.\nThen that."}"#));
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn in_manual_mode_a_call_waits_for_enter_and_what_is_typed_refuses_it() {
     let undone = hear(&mut chat, Heard::ToolResult { id: "b".into(), output: "refused".into(), error: true, image: false }, 0);
     assert!(!shown(&undone).contains("new line"));
     hear(&mut chat, asks("c"), 0);
-    assert!(model(&chat).save().unwrap_or_default().contains("\"mode\":\"manual\""));
+    assert_eq!(chat.save().unwrap()["mode"], "manual");
     let left = chat.update(Msg::Key { field: Some(PROMPT.into()), key: Key::BackTab }, 0);
     assert!(allowed(&left, "c"));
 }

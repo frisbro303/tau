@@ -36,7 +36,7 @@ impl Plugin for Posted {
         tau_sdk::outbox::with(&self.outbox, || self.plugin.update(msg, now))
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         self.plugin.save()
     }
 
@@ -56,7 +56,7 @@ pub struct Answer {
     /// Its steps, each with the input it answered.
     pub steps: Vec<(u64, Step)>,
     /// What it saves, if it asked to be saved.
-    pub saved: Option<Option<String>>,
+    pub saved: Option<Option<serde_json::Value>>,
     /// The last input it had been told: what it asked for is of the world as it was then.
     pub told: u64,
     /// How many times it had been swapped.
@@ -195,7 +195,7 @@ mod tests {
             }
         }
 
-        fn save(&self) -> Option<String> {
+        fn save(&self) -> Option<serde_json::Value> {
             None
         }
     }

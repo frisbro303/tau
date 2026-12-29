@@ -3,20 +3,22 @@
 //! begun.
 
 use tau_protocol::calls::typst::{Check, Complete, Offered};
-use tau_protocol::{Cmd, Error, ErrorKind, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, ErrorKind, Manifest, Msg, View};
 use tau_sdk::tasks::answer_call_blocking;
-use tau_sdk::{App, command};
+use tau_sdk::{App, Started, command};
 
 #[derive(Default)]
 pub struct Typst;
 
 impl App for Typst {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![command::<Check>(), command::<Complete>()];
         Manifest { about: "read your files from the folder a source is in, and fetch Typst's packages".into(), provides, ..tau_sdk::manifest("typst") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Typst, vec![])
     }
 

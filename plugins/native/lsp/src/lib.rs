@@ -24,9 +24,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tau_protocol::calls::{Call, lsp};
-use tau_protocol::{Cmd, Error, ErrorKind, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, ErrorKind, Manifest, Msg, View};
 use tau_sdk::tasks::{answer_blocking, answer_call_blocking};
-use tau_sdk::{App, command};
+use tau_sdk::{App, Started, command};
 
 pub struct Lsp {
     servers: servers::Servers,
@@ -87,6 +87,8 @@ fn said(found: &Found) -> lsp::Found {
 }
 
 impl App for Lsp {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![
             command::<lsp::Edit>(),
@@ -100,7 +102,7 @@ impl App for Lsp {
         Manifest { about: "language servers: what's wrong in code, what could be typed, and what a word is".into(), provides, ..tau_sdk::manifest("lsp") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Lsp::new(), vec![])
     }
 
@@ -284,7 +286,7 @@ mod app {
         let (send, sent) = std::sync::mpsc::channel();
         let outbox = Outbox::new(move |cmds| drop(send.send(cmds)));
         let mut lsp = tau_sdk::Runtime::<Lsp>::default();
-        tau_sdk::outbox::with(&outbox, || lsp.init(Flags::default(), 0));
+        tau_sdk::outbox::with(&outbox, || lsp.init(tau_protocol::Flags::default(), 0));
         (lsp, sent, outbox)
     }
 
@@ -295,7 +297,7 @@ mod app {
 
     #[test]
     fn a_file_with_no_server_is_refused() {
-        let (mut lsp, _) = Lsp::init(Flags::default());
+        let (mut lsp, _) = Lsp::init(Started::default());
         let said = used(&mut lsp, 1, "edit", json!({ "path": "/d/notes.txt", "text": "hi" }));
         assert!(matches!(&said[..], [Cmd::Reply { call: 1, part: tau_protocol::Part::Done(Err(_)) }]), "{said:?}");
     }

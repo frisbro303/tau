@@ -8,6 +8,8 @@ pub mod typst;
 
 use std::collections::HashMap;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use serde_json;
@@ -16,8 +18,11 @@ use tau_protocol::calls::{agent, files};
 use tau_protocol::{Agent, AgentId, BlockId, Call, Cmd, Flags, Heard, Manifest, Mark, Msg, Node, PROTOCOL, Part, Plugin, Shown, Step, View};
 
 pub trait App: Sized {
+    /// What it saves, given back when its session's resumed: `()`, if it saves nothing.
+    type Saved: Serialize + DeserializeOwned;
+
     fn manifest() -> Manifest;
-    fn init(flags: Flags) -> (Self, Vec<Cmd>);
+    fn init(started: Started<Self::Saved>) -> (Self, Vec<Cmd>);
     fn update(&mut self, msg: Msg, now: u64) -> Vec<Cmd>;
     fn view(&self) -> View;
     /// The agents it has, the `agent` plugin's: each set up as it's declared, and anew when that
@@ -30,7 +35,7 @@ pub trait App: Sized {
     fn marks(&self) -> Vec<(String, Vec<Mark>)> {
         vec![]
     }
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<Self::Saved> {
         None
     }
     /// Files it keeps beside what it saves, by their paths: each written, when it's changed, as
@@ -38,6 +43,15 @@ pub trait App: Sized {
     fn save_files(&self) -> Vec<(String, String)> {
         vec![]
     }
+}
+
+/// What an app's started with: its props (typed: `calls::Props`), whether it's the one instance
+/// of its plugin its commands are told, and what it saved last, if it did and it can be read.
+#[derive(Debug, Default)]
+pub struct Started<S> {
+    pub props: Value,
+    pub resident: bool,
+    pub saved: Option<S>,
 }
 
 /// What a plugin built into tau sends from threads of its own: `Cmd`s, done as if it had
@@ -304,8 +318,10 @@ impl<A: App + 'static> Plugin for Runtime<A> {
         self.agents.clear();
         self.marked.clear();
         self.written.clear();
+        let saved = flags.saved.and_then(|saved| serde_json::from_value(saved).ok());
+        let started = Started { props: flags.props, resident: flags.resident, saved };
         let cmds = self.told(|app| {
-            let (started, cmds) = A::init(flags);
+            let (started, cmds) = A::init(started);
             *app = Some(started);
             cmds
         });
@@ -322,8 +338,8 @@ impl<A: App + 'static> Plugin for Runtime<A> {
         self.step(cmds)
     }
 
-    fn save(&self) -> Option<String> {
-        self.app.as_ref().and_then(A::save)
+    fn save(&self) -> Option<Value> {
+        self.app.as_ref().and_then(A::save).and_then(|saved| serde_json::to_value(saved).ok())
     }
 }
 
@@ -376,7 +392,7 @@ macro_rules! app {
                 }
 
                 fn save() -> Option<String> {
-                    RUNTIME.with_borrow(|runtime| runtime.save())
+                    RUNTIME.with_borrow(|runtime| runtime.save()).map(|saved| saved.to_string())
                 }
             }
 

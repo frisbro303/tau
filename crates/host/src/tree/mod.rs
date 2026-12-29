@@ -23,7 +23,7 @@ use tau_protocol::{BlockId, Child as Declared, Cmd, Doing, Msg, Node, Open, Plug
 
 use crate::commands::Uses;
 use crate::plugins::Available;
-use crate::session::Store;
+use crate::session::{Session, Store};
 use running::Runner;
 pub use running::{Answer, Input};
 
@@ -107,7 +107,7 @@ pub struct Opening {
     pub plugin: Box<dyn Plugin + Send>,
     pub from: Option<Available>,
     pub props: Value,
-    pub saved: Option<(u64, Value)>,
+    pub saved: Option<(u64, Session)>,
     /// On a thread of its own, or answering at once.
     pub thread: bool,
 }
@@ -121,7 +121,7 @@ impl Opening {
 pub struct Instance {
     runner: Runner,
     /// What its plugin last saved.
-    saved: Option<String>,
+    saved: Option<Value>,
     /// It's been closed: what told its plugin so; and whether that's been answered.
     closed: Option<u64>,
     ended: bool,
@@ -131,7 +131,7 @@ pub struct Instance {
     from: Option<Available>,
     loaded: Option<SystemTime>,
     /// Its plugin isn't allowed yet: what it's to be opened with once it is.
-    asking: Option<(Available, Option<String>)>,
+    asking: Option<(Available, Option<Value>)>,
     /// What the plugins it's used are doing for it, by their instances, if anything.
     doing: HashMap<Id, Doing>,
     /// What they keep for it, by plugin: saved with its session.
@@ -198,21 +198,11 @@ impl Instance {
         }
     }
 
-    fn restore(&mut self, session: u64, saved: &Value) -> Option<String> {
+    /// It's session `session`, saved as `saved`: what its plugin saved, to be started with.
+    fn restore(&mut self, session: u64, saved: Session) -> Option<Value> {
         self.session = Some(session);
-        self.title = saved["description"].as_str().unwrap_or_default().to_string();
-        self.listed = saved["listed"].as_bool().unwrap_or(false);
-        self.kept = serde_json::from_value(saved["kept"].clone()).unwrap_or_default();
-        for child in saved["children"].as_array().into_iter().flatten() {
-            if let (Some(name), Some(session)) = (child["id"].as_str(), child["session"].as_u64()) {
-                self.restorable.insert(name.to_string(), session);
-            }
-        }
-        match &saved["model"] {
-            Value::Null => None,
-            Value::String(model) => Some(model.clone()),
-            model => Some(model.to_string()),
-        }
+        (self.title, self.listed, self.kept, self.restorable) = (saved.description, saved.listed, saved.kept, saved.children);
+        saved.saved
     }
 
     pub fn ui(&self) -> Option<&Node> {
@@ -341,7 +331,8 @@ impl Tree {
     /// The manager at the root, the sessions open when tau relaunched reopened.
     pub fn open_manager(&mut self) -> Id {
         let manager = Box::new(tau_sdk::Runtime::<manager::Manager>::default());
-        self.open_root(Opening { props: serde_json::json!({ "reopen": reopened() }), ..Opening::of(manager) })
+        let props = serde_json::to_value(manager::Relaunched { reopen: reopened() }).unwrap_or_default();
+        self.open_root(Opening { props, ..Opening::of(manager) })
     }
 
     /// The root: what it's given, it has.
@@ -502,7 +493,7 @@ impl Tree {
     }
 
     /// A new instance, not yet started: and what it saved, to be started with.
-    fn make(&mut self, opening: Opening, owner: Option<(Id, String)>) -> (Id, Option<String>) {
+    fn make(&mut self, opening: Opening, owner: Option<(Id, String)>) -> (Id, Option<Value>) {
         let Opening { plugin, from, props, saved, thread } = opening;
         self.next += 1;
         let id = self.next;
@@ -520,7 +511,7 @@ impl Tree {
         };
         let owned = owner.as_ref().is_some_and(|(owner, _)| *owner != self.root);
         let mut instance = Instance::new(runner, from.clone(), props, owner, owned, uses);
-        let saved = saved.and_then(|(session, saved)| instance.restore(session, &saved));
+        let saved = saved.and_then(|(session, saved)| instance.restore(session, saved));
         let saved = match from.filter(|plugin| !plugin.allowed()) {
             Some(plugin) => {
                 instance.asking = Some((plugin, saved));
@@ -534,7 +525,7 @@ impl Tree {
     }
 
     /// Its plugin started, with what it saved, and what it's given.
-    fn opened(&mut self, at: Id, saved: Option<String>) {
+    fn opened(&mut self, at: Id, saved: Option<Value>) {
         let Some(instance) = self.instances.get(&at) else { return };
         if instance.asking.is_some() {
             return;

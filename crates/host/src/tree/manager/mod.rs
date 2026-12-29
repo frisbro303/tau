@@ -28,13 +28,20 @@ mod lists;
 mod tests;
 mod view;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use tau_protocol::{Child, Cmd, Flags, Key, Manifest, Message, Msg, Offered, Open, Presence, Request, Target, To, View};
+use tau_protocol::{Child, Cmd, Key, Manifest, Message, Msg, Offered, Open, Presence, Request, Target, To, View};
 
-use tau_sdk::App;
+use tau_sdk::{App, Started};
 
 use lists::{List, ROWS};
+
+/// What the manager's opened with: the sessions open when tau relaunched, the one shown first.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Relaunched {
+    pub reopen: Vec<u64>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Own {
@@ -97,14 +104,16 @@ pub struct Manager {
 }
 
 impl App for Manager {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         tau_sdk::manifest("manager")
     }
 
     /// The sessions open when tau relaunched, reopened, the first shown; or a new chat.
-    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
+    fn init(started: Started<()>) -> (Self, Vec<Cmd>) {
         let mut manager = Manager::default();
-        let reopen: Vec<u64> = flags.props["reopen"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        let Relaunched { reopen } = serde_json::from_value(started.props).unwrap_or_default();
         for &session in reopen.iter().rev() {
             manager.declare("", Some(session), Value::Null);
         }

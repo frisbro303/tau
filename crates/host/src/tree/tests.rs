@@ -12,7 +12,7 @@ struct Script {
     flags: Arc<Mutex<Option<Flags>>>,
     asks: Arc<Mutex<Vec<Cmd>>>,
     shape: Arc<Mutex<Shape>>,
-    saves: Arc<Mutex<Option<String>>>,
+    saves: Arc<Mutex<Option<Value>>>,
 }
 
 impl Script {
@@ -57,7 +57,7 @@ impl Plugin for Scripted {
         }
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         self.0.saves.lock().unwrap().clone()
     }
 }
@@ -257,7 +257,7 @@ fn a_new_session_is_not_opened_over_a_blank_one() {
 #[test]
 fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     let (owner, kid) = (Script::default(), Script::default());
-    *owner.saves.lock().unwrap() = Some(r#"{"mine":1}"#.into());
+    *owner.saves.lock().unwrap() = Some(serde_json::json!({ "mine": 1 }));
     *kid.saves.lock().unwrap() = Some("kid's own".into());
     let (mut tree, root) = rooted(&owner);
     kid.as_plugin(&mut tree, "kid");
@@ -268,17 +268,17 @@ fn a_session_is_saved_with_those_it_owns_and_resumed_with_them() {
     let id = tree.get(root).unwrap().session().expect("saved");
     let saved = store().load(id).unwrap();
     let kid_session = tree.get(child).unwrap().session().unwrap();
-    assert_eq!(saved["model"], serde_json::json!({ "mine": 1 }));
-    assert_eq!(saved["children"], serde_json::json!([{ "id": "k", "session": kid_session }]));
-    assert_eq!(store().load(kid_session).unwrap()["model"], "kid's own");
+    assert_eq!(saved.saved, Some(serde_json::json!({ "mine": 1 })));
+    assert_eq!(saved.children, [("k".to_string(), kid_session)].into());
+    assert_eq!(store().load(kid_session).unwrap().saved, Some("kid's own".into()));
 
     let (again, again_kid) = (Script::default(), Script::default());
     let mut tree = self::tree();
     again_kid.as_plugin(&mut tree, "kid");
     *again.shape.lock().unwrap() = owning(vec![declared("k", "kid")]);
     tree.open_root(Opening { saved: Some((id, saved)), ..Opening::of(again.plugin()) });
-    assert_eq!(again.flags.lock().unwrap().as_ref().unwrap().saved.as_deref(), Some(r#"{"mine":1}"#));
-    assert_eq!(again_kid.flags.lock().unwrap().as_ref().unwrap().saved.as_deref(), Some("kid's own"), "what it owned, resumed");
+    assert_eq!(again.flags.lock().unwrap().as_ref().unwrap().saved, Some(serde_json::json!({ "mine": 1 })));
+    assert_eq!(again_kid.flags.lock().unwrap().as_ref().unwrap().saved, Some("kid's own".into()), "what it owned, resumed");
 }
 
 #[test]

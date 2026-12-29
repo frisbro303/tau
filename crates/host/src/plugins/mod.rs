@@ -19,7 +19,7 @@ mod provided;
 mod wasm;
 
 pub use found::found;
-pub use found::{Available, SHIPPED, available, chat, entries, named, ours, renamed};
+pub use found::{Available, SHIPPED, available, chat, entries, named, ours};
 pub use instance::Sandboxed;
 pub use provided::{Loaded, Provided, load, loaded, ready, reload, report, start};
 pub use wasm::{Resident, TIMED_OUT, TIMEOUT, fingerprint, manifest};

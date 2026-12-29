@@ -7,14 +7,13 @@ mod stats;
 mod train;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use tau_protocol::calls::{Told, agent, cards, reader};
 use tau_protocol::{
-    Agent, AgentId, Cmd, Color, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div, size, text,
+    Agent, AgentId, Cmd, Color, Entry, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, View, div, size, text,
 };
-use tau_sdk::App;
 use tau_sdk::tasks::{self, Task};
 use tau_sdk::typst::escaped;
+use tau_sdk::{App, Started};
 
 use deck::{Card, Deck, Op, Source};
 use fsrs::{Rating, Weights};
@@ -92,7 +91,16 @@ pub struct Cards {
     reading: Option<Task>,
 }
 
+/// What Cards saves: how it's set, and the weights it learnt from the reviews.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Saved {
+    settings: Settings,
+    learnt: Option<Learnt>,
+}
+
 impl App for Cards {
+    type Saved = Saved;
+
     fn manifest() -> Manifest {
         let review = Entry {
             id: "review".into(),
@@ -109,13 +117,11 @@ impl App for Cards {
         Manifest { entries: vec![review], provides: vec![add], uses, skills: vec![rules], ..tau_sdk::manifest("cards") }
     }
 
-    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let saved = flags.saved.as_ref().and_then(|saved| serde_json::from_str::<Value>(saved).ok()).unwrap_or_default();
-        let settings = serde_json::from_value(saved["settings"].clone()).ok();
-        let learnt = serde_json::from_value(saved["learnt"].clone()).ok();
-        let kept = flags.saved.is_some();
-        let mut cards = Cards { settings: settings.unwrap_or_default(), learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
-        if flags.resident {
+    fn init(started: Started<Saved>) -> (Self, Vec<Cmd>) {
+        let kept = started.saved.is_some();
+        let Saved { settings, learnt } = started.saved.unwrap_or_default();
+        let mut cards = Cards { settings, learnt, kept, history_days: 30, forecast_days: 30, ..Cards::default() };
+        if started.resident {
             return (cards, vec![]);
         }
         cards.read_deck();
@@ -137,8 +143,8 @@ impl App for Cards {
         self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect()
     }
 
-    fn save(&self) -> Option<String> {
-        Some(json!({ "settings": self.settings, "learnt": self.learnt }).to_string())
+    fn save(&self) -> Option<Saved> {
+        Some(Saved { settings: self.settings, learnt: self.learnt })
     }
 }
 

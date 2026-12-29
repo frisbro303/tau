@@ -3,7 +3,7 @@
 
 use serde_json::json;
 use tau_protocol::{Cmd, Command, Flags, Manifest, Msg, Skill, View};
-use tau_sdk::App;
+use tau_sdk::{App, Started};
 
 struct Probe;
 
@@ -12,6 +12,8 @@ fn tool(name: &str, description: &str, input: serde_json::Value) -> Command {
 }
 
 impl App for Probe {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         Manifest {
             provides: vec![
@@ -25,7 +27,7 @@ impl App for Probe {
         }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Probe, vec![])
     }
 

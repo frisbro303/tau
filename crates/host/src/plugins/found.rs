@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use tau_protocol::Manifest;
 
 use super::instance::Sandboxed;
@@ -22,9 +23,7 @@ impl Available {
 
     /// The build the user accepted is this one, or they accepted whatever its file holds.
     fn accepted(&self) -> bool {
-        let entry = &allowed()[&self.name];
-        let build = entry.as_str().or(entry["build"].as_str());
-        build == Some(&self.fingerprint) || self.always()
+        self.entry().build.as_ref() == Some(&self.fingerprint) || self.always()
     }
 
     /// Whatever its file holds runs, not only the build that was allowed.
@@ -33,15 +32,18 @@ impl Available {
     }
 
     fn always(&self) -> bool {
-        let entry = &allowed()[&self.name];
-        entry.as_str().or(entry["always"].as_str()) == Some(&always(&self.file))
+        self.entry().always.as_ref() == Some(&self.file)
+    }
+
+    /// What the user allowed of it.
+    fn entry(&self) -> Allowed {
+        allowed().remove(&self.name).unwrap_or_default()
     }
 
     /// The commands it uses that the user hasn't accepted.
     pub fn unaccepted(&self) -> Vec<String> {
-        let entry = &allowed()[&self.name];
-        let accepted: Vec<&str> = entry["uses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        self.uses().into_iter().filter(|used| !accepted.contains(&used.as_str())).collect()
+        let accepted = self.entry().uses;
+        self.uses().into_iter().filter(|used| !accepted.contains(used)).collect()
     }
 
     /// The commands its manifest says it uses.
@@ -57,11 +59,13 @@ impl Available {
         }
         let file = allowed_file().ok_or("there's no home to keep it in")?;
         let mut all = allowed();
-        all[&self.name] = match always_ {
-            true => json!({ "always": always(&self.file), "uses": self.uses() }),
-            false => json!({ "build": self.fingerprint, "uses": self.uses() }),
+        let uses = self.uses();
+        let entry = match always_ {
+            true => Allowed { always: Some(self.file.clone()), uses, ..Allowed::default() },
+            false => Allowed { build: Some(self.fingerprint.clone()), uses, ..Allowed::default() },
         };
-        tau_config::keep(&file, all.to_string()).map_err(|e| e.to_string())
+        all.insert(self.name.clone(), entry);
+        tau_config::keep(&file, serde_json::to_string(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     }
 
     fn ours(&self) -> bool {
@@ -89,15 +93,22 @@ impl Available {
     }
 }
 
-fn always(file: &std::path::Path) -> String {
-    format!("always:{}", file.display())
+/// What the user allowed of a plugin, in `~/.tau/allowed.json`: one build of it, or whatever
+/// its file holds, and the commands it uses.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Allowed {
+    /// The fingerprint of the build allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
+    /// The file whatever is in which is allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    always: Option<PathBuf>,
+    #[serde(default)]
+    uses: Vec<String>,
 }
 
 /// Tau's own, always allowed: those in `plugins/wasm`, which `Tau.app` ships.
 pub const SHIPPED: [&str; 4] = ["cards", "chat", "editor", "reader"];
-
-/// Plugins tau ships under another name now: their saved sessions open in it.
-const RENAMED: [(&str, &str); 1] = [("sezai", "editor")];
 
 /// The plugins there are, as their files are now: the user's, in `~/.tau/plugins/`, and
 /// those tau ships, where the user has none of their own.
@@ -188,13 +199,7 @@ pub fn chat() -> Available {
     ours("chat")
 }
 
-/// What plugin `name` is called now.
-pub fn renamed(name: &str) -> &str {
-    RENAMED.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| *new)
-}
-
 pub fn named(name: &str) -> Option<Available> {
-    let name = renamed(name);
     available().into_iter().find(|plugin| plugin.name == name)
 }
 
@@ -202,9 +207,10 @@ fn allowed_file() -> Option<PathBuf> {
     tau_config::file("allowed.json")
 }
 
-fn allowed() -> Value {
-    let read = allowed_file().and_then(|file| std::fs::read_to_string(file).ok()).and_then(|text| serde_json::from_str(&text).ok());
-    read.filter(Value::is_object).unwrap_or_else(|| json!({}))
+/// What the user allowed, by plugin; nothing, if it can't be read.
+fn allowed() -> BTreeMap<String, Allowed> {
+    let text = allowed_file().and_then(|file| std::fs::read_to_string(file).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
 /// The plugins in `dir`, as their files are now: and what's wrong with the files that aren't.

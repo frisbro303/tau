@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Brings what tau keeps in ~/.tau up to the format this build reads, backing it all up first
+to ~/.tau/backups/migrate-<time>/. Run it once, with no tau running; running it again changes
+nothing more.
+  script/migrate              ~/.tau
+  script/migrate <dir>        a copy of it
+"""
+
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+RENAMED = {"sezai": "editor"}
+
+
+def chat_item(item):
+    if "tool" in item and isinstance(item["tool"], dict):
+        return item
+    if "tool" in item:
+        output = item.get("output")
+        tool = {
+            "id": item.get("id", ""),
+            "name": item["tool"],
+            "command": item.get("command"),
+            "input": item.get("input"),
+            "summary": item.get("summary", ""),
+            "image": item.get("image") is True,
+            "output": output if isinstance(output, list) and len(output) == 2 else None,
+            "diff": item.get("diff"),
+            "took": item.get("took_ms") or 0,
+        }
+        return {"tool": tool}
+    if "assistant" in item:
+        return {"reply": item["assistant"]}
+    if "thinking" in item:
+        return {"thought": {"text": item["thinking"]}}
+    if "thought" in item and isinstance(item["thought"], str):
+        return {"thought": {"text": item["thought"]}}
+    return item
+
+
+def chat(saved):
+    items = [chat_item(item) for item in saved.get("items") or [] if isinstance(item, dict)]
+    return {
+        "items": items,
+        "usage": saved.get("usage"),
+        "title": saved.get("title"),
+        "context": saved.get("context"),
+        "mode": saved.get("mode") or "auto",
+        "reads_pass": saved.get("reads_pass") is True,
+    }
+
+
+def editor(saved):
+    buffers = [path for path in saved.get("buffers") or [] if isinstance(path, str)]
+    if isinstance(saved.get("path"), str):
+        buffers.append(saved["path"])
+    current = saved.get("current") if isinstance(saved.get("current"), int) else 0
+    return {"buffers": buffers, "current": min(current, max(len(buffers) - 1, 0)), "preview": saved.get("preview") is True}
+
+
+def reader(saved):
+    zoom = saved.get("zoom")
+    return {
+        "path": saved.get("path"),
+        "threads": saved.get("threads") or [],
+        "place": saved.get("place"),
+        "agents": saved.get("agents") or 0,
+        "highlights": saved.get("highlights") or [],
+        "carded": saved.get("carded") or [],
+        "zoom": zoom if isinstance(zoom, (int, float)) else 1.0,
+        "outline": saved.get("outline") is True,
+    }
+
+
+def cards(saved):
+    return {"settings": saved.get("settings"), "learnt": saved.get("learnt")}
+
+
+SAVES = {"chat": chat, "editor": editor, "reader": reader, "cards": cards}
+
+
+def session(old):
+    plugin = RENAMED.get(old.get("plugin"), old.get("plugin"))
+    saved = old["saved"] if "saved" in old else old.get("model")
+    if isinstance(saved, str):
+        try:
+            saved = json.loads(saved)
+        except ValueError:
+            pass
+    if isinstance(saved, dict) and plugin in SAVES:
+        saved = SAVES[plugin](saved)
+    kept = dict(old.get("kept") or {})
+    if old.get("agent") is not None:
+        kept.setdefault("agent", old["agent"])
+    children = old.get("children") or {}
+    if isinstance(children, list):
+        children = {child["id"]: child["session"] for child in children if isinstance(child, dict) and "id" in child and "session" in child}
+    return {
+        "plugin": plugin,
+        "description": old.get("description") or "",
+        "owned": old.get("owned") is True,
+        "listed": old.get("listed") is True,
+        "saved": saved,
+        "kept": kept,
+        "children": children,
+    }
+
+
+def allowed(old):
+    new = {}
+    for name, entry in old.items():
+        if isinstance(entry, str):
+            entry = {"always": entry[len("always:"):]} if entry.startswith("always:") else {"build": entry}
+        if isinstance(entry, dict) and isinstance(entry.get("always"), str) and entry["always"].startswith("always:"):
+            entry = {**entry, "always": entry["always"][len("always:"):]}
+        if isinstance(entry, dict):
+            new[name] = {**entry, "uses": entry.get("uses") or []}
+    return new
+
+
+def write(path, value):
+    new = path.with_name(path.name + ".new")
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        json.dump(value, file, ensure_ascii=False, separators=(",", ":"))
+    os.replace(new, path)
+
+
+def main():
+    home = Path(sys.argv[1] if len(sys.argv) > 1 else Path.home() / ".tau").expanduser()
+    sessions, allowed_file = home / "sessions", home / "allowed.json"
+    backup = home / "backups" / time.strftime("migrate-%Y%m%d-%H%M%S")
+    backup.mkdir(parents=True)
+    if sessions.is_dir():
+        shutil.copytree(sessions, backup / "sessions")
+    if allowed_file.is_file():
+        shutil.copy2(allowed_file, backup / "allowed.json")
+    print(f"backed up to {backup}")
+
+    changed, unreadable = 0, []
+    for path in sorted(sessions.glob("*.json")) if sessions.is_dir() else []:
+        try:
+            old = json.loads(path.read_text())
+        except ValueError:
+            unreadable.append(path.name)
+            continue
+        new = session(old)
+        if new != old:
+            write(path, new)
+            changed += 1
+    print(f"sessions: {changed} migrated" + (f", unreadable left as they are: {', '.join(unreadable)}" if unreadable else ""))
+
+    if allowed_file.is_file():
+        old = json.loads(allowed_file.read_text())
+        new = allowed(old)
+        if new != old:
+            write(allowed_file, new)
+            print("allowed.json migrated")
+
+
+main()

@@ -9,13 +9,14 @@ struct Notes {
 }
 
 impl App for Notes {
+    type Saved = Vec<String>;
+
     fn manifest() -> Manifest {
         manifest("notes")
     }
 
-    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
-        let said = flags.saved.map(|saved| saved.lines().map(String::from).collect()).unwrap_or_default();
-        (Notes { said }, vec![])
+    fn init(started: Started<Vec<String>>) -> (Self, Vec<Cmd>) {
+        (Notes { said: started.saved.unwrap_or_default() }, vec![])
     }
 
     fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
@@ -35,8 +36,8 @@ impl App for Notes {
         }
     }
 
-    fn save(&self) -> Option<String> {
-        (!self.said.is_empty()).then(|| self.said.join("\n"))
+    fn save(&self) -> Option<Vec<String>> {
+        (!self.said.is_empty()).then(|| self.said.clone())
     }
 }
 
@@ -52,13 +53,13 @@ fn told(step: &Step) -> Vec<(u64, bool)> {
 fn blocks_are_told_whole_only_when_they_change() {
     let mut runtime = Runtime::<Notes>::default();
     assert_eq!(runtime.name(), "notes");
-    let first = runtime.init(Flags { saved: Some("a\nb".into()), ..Flags::default() }, 0);
+    let first = runtime.init(Flags { saved: Some(serde_json::json!(["a", "b"])), ..Flags::default() }, 0);
     assert_eq!(told(&first), [(0, true), (1, true)]);
     let more = runtime.update(entered("c"), 0);
     assert_eq!(more.cmds, [Cmd::Save]);
     assert_eq!(told(&more), [(0, false), (1, false), (2, true)], "only the new one's node");
     assert_eq!(more.view.unwrap().title, "3 notes");
-    assert_eq!(runtime.save().as_deref(), Some("a\nb\nc"));
+    assert_eq!(runtime.save(), Some(serde_json::json!(["a", "b", "c"])));
     let again = runtime.init(Flags { saved: runtime.save(), ..Flags::default() }, 0);
     assert_eq!(told(&again), [(0, true), (1, true), (2, true)], "started anew, all of it");
 }
@@ -68,11 +69,13 @@ fn blocks_are_told_whole_only_when_they_change() {
 struct Agents(u32);
 
 impl App for Agents {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         Manifest { uses: vec!["agent.*".into()], ..crate::manifest("agents") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Agents(1), vec![Cmd::Clock])
     }
 
@@ -116,11 +119,13 @@ struct Waits {
 }
 
 impl App for Waits {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         Manifest { uses: vec!["other.*".into()], ..crate::manifest("waits") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Waits::default(), vec![])
     }
 
@@ -209,11 +214,13 @@ fn watch(mut stream: crate::tasks::Stream<Watch>) -> crate::tasks::Task {
 }
 
 impl App for Streams {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         Manifest { uses: vec!["shell.*".into()], ..crate::manifest("streams") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         let watching = Some(watch(crate::tasks::stream(Watch {})));
         (Streams { watching, ..Streams::default() }, vec![])
     }
@@ -272,11 +279,13 @@ struct Marks {
 }
 
 impl App for Marks {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         Manifest { uses: vec!["files.write".into()], ..crate::manifest("marks") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Marks::default(), vec![])
     }
 
@@ -332,10 +341,12 @@ fn blocking_work_wakes_its_task_from_its_thread_and_is_stopped_with_it() {
         task: Option<crate::tasks::Task>,
     }
     impl App for Blocks {
+        type Saved = ();
+
         fn manifest() -> Manifest {
             crate::manifest("blocks")
         }
-        fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
             (Blocks::default(), vec![])
         }
         fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {

@@ -89,18 +89,18 @@ impl Sandboxed {
 
     /// What it answered: what of it tau can't read is skipped, and said so.
     fn read(&mut self, answered: &str) -> Step {
-        let Ok(answer) = serde_json::from_str::<Value>(answered) else {
+        let Ok(answer) = serde_json::from_str::<Answer>(answered) else {
             self.skipped.push(format!("skipped, tau can't read it: {}", cut(answered)));
             return Step::default();
         };
         let mut cmds = vec![];
-        for cmd in answer["cmds"].as_array().into_iter().flatten() {
+        for cmd in answer.cmds {
             match serde_json::from_value::<Cmd>(cmd.clone()) {
                 Ok(cmd) => cmds.push(cmd),
                 Err(why) => self.skipped.push(format!("skipped, tau can't read it ({why}): {}", cut(&cmd.to_string()))),
             }
         }
-        let view = match serde_json::from_value::<Option<View>>(answer["view"].clone()) {
+        let view = match serde_json::from_value::<Option<View>>(answer.view) {
             Ok(view) => view,
             Err(why) => {
                 self.skipped.push(format!("its view skipped, tau can't read it ({why})"));
@@ -109,6 +109,15 @@ impl Sandboxed {
         };
         Step { cmds, view }
     }
+}
+
+/// A [`Step`] as a plugin answers it, read a part at a time: what can be read of it is kept.
+#[derive(serde::Deserialize)]
+struct Answer {
+    #[serde(default)]
+    cmds: Vec<Value>,
+    #[serde(default)]
+    view: Value,
 }
 
 /// The call `cmd` answers last, if it does.
@@ -169,8 +178,8 @@ impl Plugin for Sandboxed {
         std::mem::take(&mut self.skipped)
     }
 
-    fn save(&self) -> Option<String> {
-        let saved = self.call(Resident::save).flatten();
+    fn save(&self) -> Option<serde_json::Value> {
+        let saved = self.call(Resident::save).flatten().and_then(|saved| serde_json::from_str(&saved).ok());
         if let Some(flags) = self.flags.borrow_mut().as_mut()
             && saved.is_some()
         {
@@ -236,8 +245,9 @@ mod tests {
     fn chat_in_the_sandbox_goes_on_with_what_was_saved() {
         let (dir, plugin) = scratch("chat", &chat());
         let mut inside = plugin.open();
-        let saved = json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "assistant": "*ho*" }] });
-        let first = inside.init(Flags { saved: Some(saved.to_string()), ..Flags::default() }, 7);
+        let saved =
+            json!({ "usage": [10, 5], "items": [{ "user": "hi" }, { "reply": "*ho*" }], "title": null, "context": null, "mode": "auto", "reads_pass": false });
+        let first = inside.init(Flags { saved: Some(saved), ..Flags::default() }, 7);
         let set_up = first.cmds.iter().filter(|cmd| matches!(cmd, Cmd::Use { command, .. } if command == "agent.setup")).count();
         let view = first.view.unwrap();
         assert_eq!((view.blocks.len(), set_up), (2, 1));
@@ -246,7 +256,7 @@ mod tests {
         assert!(run, "{sent:?}");
         let blocks = sent.view.unwrap().blocks;
         assert_eq!(blocks.iter().map(|b| b.node.is_some()).collect::<Vec<_>>(), [false, false, true], "only what's new");
-        let again: serde_json::Value = serde_json::from_str(&inside.save().unwrap()).unwrap();
+        let again = inside.save().unwrap();
         assert_eq!(again["items"].as_array().unwrap().len(), 3);
         assert_eq!(inside.name(), "chat");
         std::fs::remove_dir_all(dir).unwrap();
@@ -256,8 +266,9 @@ mod tests {
     fn one_that_took_too_long_starts_again_from_what_it_saved_last() {
         let (dir, plugin) = scratch("restart", &chat());
         let mut inside = plugin.open();
-        let saved = json!({ "items": [{ "user": "hi" }, { "assistant": "ho" }] });
-        inside.init(Flags { saved: Some(saved.to_string()), ..Flags::default() }, 0);
+        let saved =
+            json!({ "usage": null, "items": [{ "user": "hi" }, { "reply": "ho" }], "title": null, "context": null, "mode": "auto", "reads_pass": false });
+        inside.init(Flags { saved: Some(saved), ..Flags::default() }, 0);
         inside.update(Msg::Entered { field: "prompt".into(), text: "go".into(), when: When::Next }, 0);
         inside.save().unwrap();
         inside.update(Msg::Entered { field: "prompt".into(), text: "lost".into(), when: When::Next }, 0);

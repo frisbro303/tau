@@ -54,7 +54,7 @@ impl Plugin for Scripted {
         }
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         None
     }
 }
@@ -217,7 +217,7 @@ impl Plugin for Late {
         Step { cmds, view: None }
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         None
     }
 }
@@ -346,7 +346,7 @@ impl Plugin for Writer {
         Step { cmds, view: None }
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         None
     }
 }
@@ -405,7 +405,7 @@ impl Plugin for Steady {
         Step { cmds: vec![], view: Some(self.0.shape.lock().unwrap().clone()) }
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         None
     }
 }
@@ -624,7 +624,7 @@ impl Plugin for Threaded {
         Step { cmds: vec![Cmd::FocusField(focus.into())], view: Some(self.shape()) }
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<serde_json::Value> {
         None
     }
 }

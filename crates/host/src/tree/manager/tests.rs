@@ -79,10 +79,10 @@ fn going_to_a_place_in_a_file_already_open_tells_its_session_where() {
 
 #[test]
 fn it_starts_with_what_was_open_when_tau_relaunched_or_a_chat() {
-    let (m, cmds) = Manager::init(Flags::default());
+    let (m, cmds) = Manager::init(Started::default());
     assert_eq!(m.view().children[0].plugin, "chat");
     assert_eq!(cmds, [Cmd::Manage(Request::Entries)]);
-    let (m, _) = Manager::init(Flags { props: json!({ "reopen": [7, 3] }), ..Flags::default() });
+    let (m, _) = Manager::init(Started { props: json!({ "reopen": [7, 3] }), ..Started::default() });
     let saved: Vec<Option<u64>> = m.view().children.iter().map(|child| child.session).collect();
     assert_eq!(saved, [Some(3), Some(7)]);
     let first = m.view().children.into_iter().find(|child| child.session == Some(7)).unwrap();

@@ -1,14 +1,33 @@
 //! Saved conversations: one JSON file each in `~/.tau/sessions/`, named by the session's id.
-//! What's in one is the caller's, but for its `description`, what it's listed as. They hold
-//! all that was said and what tools printed, so only the user can read them.
+//! They hold all that was said and what tools printed, so only the user can read them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// A saved session: its plugin, what it's listed as, what its plugin saved, what the plugins it
+/// uses keep for it, and the sessions of those it owns.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub plugin: String,
+    pub description: String,
+    /// It's owned by another session, saved with it: not one to resume on its own.
+    pub owned: bool,
+    /// It's listed among the sessions to resume.
+    pub listed: bool,
+    /// What its plugin saved, as it saved it.
+    pub saved: Option<Value>,
+    /// What the plugins it uses keep for it, by plugin.
+    pub kept: BTreeMap<String, Value>,
+    /// The sessions of those it owns, by the names its plugin gave them.
+    pub children: BTreeMap<String, u64>,
+}
 
 /// The sessions there are.
 pub struct Store {
@@ -60,14 +79,15 @@ impl Store {
     }
 
     /// Replace session `id`, whole or not at all.
-    pub fn save(&self, id: u64, session: &Value) -> io::Result<()> {
+    pub fn save(&self, id: u64, session: &Session) -> io::Result<()> {
         let new = self.dir.join(format!("{id}.new"));
-        private().create(true).truncate(true).open(&new)?.write_all(session.to_string().as_bytes())?;
+        private().create(true).truncate(true).open(&new)?.write_all(&serde_json::to_vec(session)?)?;
         fs::rename(new, self.path(id))
     }
 
-    pub fn load(&self, id: u64) -> Result<Value, String> {
-        read(&self.path(id))
+    pub fn load(&self, id: u64) -> Result<Session, String> {
+        let text = fs::read_to_string(self.path(id)).map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
     }
 
     /// The saved sessions, the latest first.
@@ -76,21 +96,13 @@ impl Store {
             .ids()
             .filter_map(|id| {
                 let saved = fs::metadata(self.path(id)).and_then(|m| m.modified()).ok()?;
-                let session = self.load(id).ok()?;
-                let description = session["description"].as_str()?.to_string();
-                let plugin = crate::plugins::renamed(session["plugin"].as_str()?).to_string();
-                let listed = session["listed"].as_bool().unwrap_or(false);
-                Some(Info { id, description, saved, owned: session["owned"].as_bool().unwrap_or(false), plugin, listed })
+                let Session { plugin, description, owned, listed, .. } = self.load(id).ok()?;
+                Some(Info { id, description, saved, owned, plugin, listed })
             })
             .collect();
         all.sort_by(|a, b| b.saved.cmp(&a.saved).then(b.id.cmp(&a.id)));
         all
     }
-}
-
-fn read(path: &Path) -> Result<Value, String> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 fn private() -> fs::OpenOptions {
@@ -101,7 +113,6 @@ fn private() -> fs::OpenOptions {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
 
     use super::*;
 
@@ -116,10 +127,24 @@ mod tests {
         let (first, second) = (store.create().unwrap(), store.create().unwrap());
         assert_eq!((first, second), (1, 2));
         assert!(store.list().is_empty(), "claimed but not saved");
-        store.save(first, &json!({ "plugin": "chat", "description": "fix it" })).unwrap();
-        store.save(first, &json!({ "plugin": "chat", "description": "fix it, and test it" })).unwrap();
+        let session = |description: &str| Session { plugin: "chat".into(), description: description.into(), ..Session::default() };
+        store.save(first, &session("fix it")).unwrap();
+        store.save(first, &session("fix it, and test it")).unwrap();
         let listed: Vec<_> = store.list().into_iter().map(|s| (s.id, s.description)).collect();
         assert_eq!(listed, [(1, "fix it, and test it".into())]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Every session in `$SAVES`, a copy of `~/.tau/sessions` brought up to date with
+    /// `script/migrate`, reads.
+    #[test]
+    fn every_saved_session_reads() {
+        let Ok(dir) = std::env::var("SAVES") else { return };
+        let store = Store::under(dir.into());
+        let ids: Vec<u64> = fs::read_dir(&store.dir).unwrap().filter_map(|entry| entry.unwrap().path().file_stem()?.to_str()?.parse().ok()).collect();
+        for id in &ids {
+            store.load(*id).unwrap_or_else(|why| panic!("{id}: {why}"));
+        }
+        assert!(!ids.is_empty());
     }
 }

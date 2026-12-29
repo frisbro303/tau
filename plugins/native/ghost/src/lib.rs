@@ -3,21 +3,23 @@
 //! Anthropic API key) from what's around it. The editor shows it grey till it's taken.
 
 use tau_protocol::calls::{Call, agent, ghost};
-use tau_protocol::{Cmd, Error, ErrorKind, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, ErrorKind, Manifest, Msg, View};
 use tau_sdk::tasks;
-use tau_sdk::{App, command};
+use tau_sdk::{App, Started, command};
 
 #[derive(Default)]
 pub struct Ghost;
 
 impl App for Ghost {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![command::<ghost::Complete>()];
         let uses = vec![agent::Ask::COMMAND.into()];
         Manifest { about: "send what's around the cursor in a file to Anthropic's API".into(), provides, uses, ..tau_sdk::manifest("ghost") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Ghost, vec![])
     }
 

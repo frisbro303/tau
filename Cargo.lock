@@ -6183,6 +6183,7 @@ dependencies = [
  "base64 0.22.1",
  "jiff",
  "libc",
+ "serde",
  "serde_json",
  "tau-agent",
  "tau-config",

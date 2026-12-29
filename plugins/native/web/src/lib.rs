@@ -3,9 +3,9 @@
 use base64::Engine as _;
 use tau_protocol::calls::Told;
 use tau_protocol::calls::web::Fetch;
-use tau_protocol::{Cmd, Error, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Error, Manifest, Msg, View};
 use tau_sdk::tasks::answer_call_blocking;
-use tau_sdk::{App, tool};
+use tau_sdk::{App, Started, tool};
 
 /// The most a fetch takes in.
 const MOST: u64 = 256 << 20;
@@ -16,12 +16,14 @@ const MAX_BYTES: usize = 50 * 1024;
 pub struct Web;
 
 impl App for Web {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![tool::<Fetch>()];
         Manifest { about: "fetch anything from the internet, and so send what's in the address to anyone".into(), provides, ..tau_sdk::manifest("web") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Web, vec![])
     }
 

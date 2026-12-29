@@ -14,9 +14,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tau_protocol::calls::shell::{self, Action, Completed, JobShown};
 use tau_protocol::calls::{Call, Told};
-use tau_protocol::{Cmd, Doing, Error, Flags, Manifest, Msg, View};
+use tau_protocol::{Cmd, Doing, Error, Manifest, Msg, View};
 use tau_sdk::tasks::{self, answer_blocking, blocking};
-use tau_sdk::{App, command, tool};
+use tau_sdk::{App, Started, command, tool};
 
 use jobs::Jobs;
 use tools::BASH_TIMEOUT;
@@ -32,12 +32,14 @@ fn home() -> PathBuf {
 }
 
 impl App for Shell {
+    type Saved = ();
+
     fn manifest() -> Manifest {
         let provides = vec![tool::<shell::Bash>(), tool::<shell::Jobs>(), command::<shell::Watch>(), command::<shell::Complete>()];
         Manifest { about: "run any command: which can do anything you can".into(), provides, ..tau_sdk::manifest("shell") }
     }
 
-    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+    fn init(_: Started<()>) -> (Self, Vec<Cmd>) {
         (Shell::default(), vec![])
     }
 
@@ -184,7 +186,7 @@ mod tests {
 
     fn started() -> Runtime<Shell> {
         let mut shell = Runtime::default();
-        shell.init(Flags::default(), 0);
+        shell.init(tau_protocol::Flags::default(), 0);
         shell
     }
 

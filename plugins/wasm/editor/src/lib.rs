@@ -17,12 +17,13 @@ mod tests;
 mod view;
 mod writing;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tau_protocol::calls::editor::{At, Opened};
 use tau_protocol::calls::{self, Call, Props, Told};
-use tau_protocol::{Cmd, Entry, Error, ErrorKind, Flags, Key, Manifest, Mark, Message, Msg, Peek, Skill, To, View, When};
-use tau_sdk::App;
+use tau_protocol::{Cmd, Entry, Error, ErrorKind, Key, Manifest, Mark, Message, Msg, Peek, Skill, To, View, When};
 use tau_sdk::tasks::Task;
+use tau_sdk::{App, Started};
 
 use buffer::Buffer;
 use complete::Completing;
@@ -46,7 +47,17 @@ pub struct Editor {
     finding: Option<Task>,
 }
 
+/// What the editor saves: the files open in it, the one shown, and whether it previews.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Saved {
+    buffers: Vec<String>,
+    current: usize,
+    preview: bool,
+}
+
 impl App for Editor {
+    type Saved = Saved;
+
     fn manifest() -> Manifest {
         let open = tau_sdk::tool::<calls::editor::Open>();
         let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
@@ -55,18 +66,16 @@ impl App for Editor {
         Manifest { entries: vec![entry], provides: vec![open], uses, skills: vec![writing], ..tau_sdk::manifest("editor") }
     }
 
-    fn init(flags: Flags) -> (Self, Vec<Cmd>) {
+    fn init(started: Started<Saved>) -> (Self, Vec<Cmd>) {
         let mut editor = Editor::default();
-        let saved: Value = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
+        let saved = started.saved.unwrap_or_default();
         let mut out = vec![];
-        let mut paths: Vec<String> = saved["buffers"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(String::from)).collect();
-        paths.extend(saved["path"].as_str().map(String::from));
-        for path in paths {
+        for path in saved.buffers {
             editor.add(path, None, &mut out);
         }
-        editor.previewing = saved["preview"].as_bool().unwrap_or(false);
-        editor.current = saved["current"].as_u64().map_or(0, |ix| ix as usize).min(editor.buffers.len().saturating_sub(1));
-        if let Ok(Opened { path: Some(path), at }) = Opened::read(&flags.props) {
+        editor.previewing = saved.preview;
+        editor.current = saved.current.min(editor.buffers.len().saturating_sub(1));
+        if let Ok(Opened { path: Some(path), at }) = Opened::read(&started.props) {
             editor.open(path, at.map(|at| (at.line, at.character)), &mut out);
         }
         match editor.buffers.is_empty() {
@@ -207,11 +216,9 @@ impl App for Editor {
         self.buffers.get(self.current).map(|buffer| (buffer.field(), self.shown_marks())).into_iter().collect()
     }
 
-    fn save(&self) -> Option<String> {
-        (!self.buffers.is_empty()).then(|| {
-            let paths: Vec<&str> = self.buffers.iter().map(|buffer| buffer.path.as_str()).collect();
-            json!({ "buffers": paths, "current": self.current, "preview": self.previewing }).to_string()
-        })
+    fn save(&self) -> Option<Saved> {
+        let buffers = self.buffers.iter().map(|buffer| buffer.path.clone()).collect();
+        (!self.buffers.is_empty()).then_some(Saved { buffers, current: self.current, preview: self.previewing })
     }
 }
 

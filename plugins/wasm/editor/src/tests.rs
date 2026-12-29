@@ -1,4 +1,5 @@
-use tau_protocol::{Look, Part, Plugin};
+use serde_json::json;
+use tau_protocol::{Flags, Look, Part, Plugin};
 use tau_sdk::Runtime;
 
 use super::buffer::{SAVE_AFTER, merged};
@@ -173,7 +174,7 @@ fn what_changes_on_disk_comes_in() {
 #[test]
 fn it_opens_what_it_had_again_and_makes_what_is_not_there() {
     let (run, _) = given("/d/a.typ", "x");
-    let (_, again) = Run::start(Flags { saved: run.editor().save(), ..Flags::default() });
+    let (_, again) = Run::start(Flags { saved: run.0.save(), ..Flags::default() });
     assert!(reads(&again, "/d/a.typ"));
     let (mut new, out) = Run::start(Flags { props: json!({ "path": "/d/new.typ" }), ..Flags::default() });
     let read = read_as(&mut new, &out, Err(tau_protocol::Error::new(tau_protocol::ErrorKind::NotFound, "/d/new.typ: no such file")));
@@ -209,7 +210,7 @@ fn files_opened_join_the_editor_as_buffers_each_kept_as_it_is() {
     assert!(back.contains(&Cmd::FocusField("text:1".into())) && !reads(&back, "/d/a.rs"), "not opened twice");
     let stepped = run.tell(Msg::Key { field: Some("text:1".into()), key: Key::Shortcut("cmd-shift-]".into()) });
     assert!(stepped.contains(&Cmd::FocusField("text:2".into())));
-    let (again, out) = Run::start(Flags { saved: run.editor().save(), ..Flags::default() });
+    let (again, out) = Run::start(Flags { saved: run.0.save(), ..Flags::default() });
     assert!(reads(&out, "/d/a.rs") && reads(&out, "/d/b.rs"));
     assert_eq!(again.editor().current, 1);
     let closed = run.tell(Msg::Pressed("close:2".into()));
@@ -245,7 +246,7 @@ fn a_typst_file_is_shown_typeset_beside_it_when_asked() {
     assert!(!shown(&run).contains("Preview"));
     run.key("cmd-shift-v");
     assert!(shown(&run).contains(r#""Preview":{"field":"text:1","root":"/d/notes"}"#), "{}", shown(&run));
-    let (again, _) = Run::start(Flags { saved: run.editor().save(), ..Flags::default() });
+    let (again, _) = Run::start(Flags { saved: run.0.save(), ..Flags::default() });
     assert!(again.editor().previewing, "kept");
     let (mut code, _) = given("/d/a.rs", "fn main() {}\n");
     code.0.update(Msg::Key { field: Some(TEXT.into()), key: Key::Shortcut("cmd-shift-v".into()) }, 0);

@@ -1,4 +1,5 @@
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tau_protocol::calls::{Call, files, shell};
 use tau_protocol::size;
 use tau_protocol::{Color, Node, Text, div, elapsed};
@@ -9,12 +10,16 @@ use crate::source;
 const FOLDED_LINES: usize = 8;
 const FOLDED_DIFF: usize = 24;
 
+/// A part of the conversation, as it's shown and saved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Item {
     User(String),
     /// What the model said, in Typst.
     Reply(String),
     Thought {
         text: String,
+        #[serde(skip)]
         open: bool,
     },
     Tool(Tool),
@@ -22,6 +27,7 @@ pub enum Item {
     Note(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub id: String,
     pub name: String,
@@ -34,7 +40,9 @@ pub struct Tool {
     pub image: bool,
     pub output: Option<(String, bool)>,
     pub diff: Option<String>,
+    #[serde(skip)]
     pub open: bool,
+    #[serde(skip)]
     pub started: u64,
     /// How long it ran, once it's done.
     pub took: Option<u64>,
@@ -62,44 +70,6 @@ impl Item {
                     .into()
             }
         }
-    }
-
-    pub fn save(&self) -> Value {
-        match self {
-            Item::User(text) => json!({ "user": text }),
-            Item::Reply(text) => json!({ "assistant": text }),
-            Item::Thought { text, .. } => json!({ "thinking": text }),
-            Item::Tool(Tool { id, name, command, input, summary, image, output, diff, took, .. }) => {
-                let mut saved = json!({ "tool": name, "id": id, "summary": summary, "output": output, "diff": diff, "took_ms": took });
-                if let Some(command) = command {
-                    (saved["command"], saved["input"]) = (json!(command), input.clone());
-                }
-                if *image {
-                    saved["image"] = json!(true);
-                }
-                saved
-            }
-            Item::Error(text) => json!({ "error": text }),
-            Item::Note(text) => json!({ "note": text }),
-        }
-    }
-
-    pub fn load(saved: &Value) -> Option<Item> {
-        let text = |key: &str| saved[key].as_str().map(str::to_string);
-        if let Some(name) = text("tool") {
-            let output = saved["output"][0].as_str().map(|out| (out.to_string(), saved["output"][1] == true));
-            let took = Some(saved["took_ms"].as_u64().unwrap_or(0));
-            let (command, input, image) = (text("command"), saved["input"].clone(), saved["image"] == true);
-            let tool =
-                Tool { id: text("id")?, name, command, input, summary: text("summary")?, image, output, diff: text("diff"), open: false, started: 0, took };
-            return Some(Item::Tool(tool));
-        }
-        text("user")
-            .map(Item::User)
-            .or_else(|| text("assistant").map(Item::Reply))
-            .or_else(|| text("thinking").map(|text| Item::Thought { text, open: false }))
-            .or_else(|| text("error").map(Item::Error))
-            .or_else(|| text("note").map(Item::Note))
     }
 }
 
@@ -295,14 +265,4 @@ fn first_line(text: &str) -> String {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
     if lines.next().is_some() { format!("{first} …") } else { first.to_string() }
-}
-
-pub fn save_all<S: serde::Serializer>(items: &[Item], serializer: S) -> Result<S::Ok, S::Error> {
-    use serde::Serialize;
-    items.iter().map(Item::save).collect::<Vec<Value>>().serialize(serializer)
-}
-
-pub fn load_all<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Item>, D::Error> {
-    use serde::Deserialize;
-    Ok(Vec::<Value>::deserialize(deserializer)?.iter().filter_map(Item::load).collect())
 }

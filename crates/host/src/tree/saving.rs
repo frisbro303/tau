@@ -9,6 +9,7 @@ use tau_protocol::Msg;
 
 use super::{Id, Out, Tree, running};
 use crate::plugins::Available;
+use crate::session::Session;
 
 impl Tree {
     /// It's saved as its plugin last gave it, with what's tau's of it: what it's called, what the
@@ -16,26 +17,17 @@ impl Tree {
     /// its owner's saved with it in.
     pub(super) fn save_session(&mut self, at: Id) -> Result<(), String> {
         let Some(instance) = self.instances.get(&at).filter(|instance| !instance.resident) else { return Ok(()) };
-        let (Some(model), Some(store)) = (instance.saved.clone(), &self.store) else { return Ok(()) };
-        let model = serde_json::from_str(&model).unwrap_or(Value::String(model));
-        let children: Vec<Value> = instance
-            .children
-            .iter()
-            .filter_map(|(name, child)| Some(serde_json::json!({ "id": name, "session": self.instances.get(&child.id)?.session? })))
-            .collect();
-        let mut session = serde_json::json!({
-            "plugin": instance.plugin(),
-            "description": instance.description(),
-            "kept": instance.kept,
-            "model": model,
-            "children": children,
-        });
-        if instance.owned {
-            session["owned"] = true.into();
-        }
-        if instance.listed {
-            session["listed"] = true.into();
-        }
+        let (Some(saved), Some(store)) = (instance.saved.clone(), &self.store) else { return Ok(()) };
+        let children = instance.children.iter().filter_map(|(name, child)| Some((name.clone(), self.instances.get(&child.id)?.session?))).collect();
+        let session = Session {
+            plugin: instance.plugin().to_string(),
+            description: instance.description(),
+            owned: instance.owned,
+            listed: instance.listed,
+            saved: Some(saved),
+            kept: instance.kept.clone(),
+            children,
+        };
         let id = match instance.session {
             Some(id) => id,
             None => store.create().map_err(|e| e.to_string())?,

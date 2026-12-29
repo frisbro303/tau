@@ -39,10 +39,10 @@ use serde_json::Value;
 use tau_protocol::calls::shell::JobShown;
 use tau_protocol::calls::{self, Call, Props};
 use tau_protocol::{
-    Agent, Cmd, Entry, Flags, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To, View, When,
+    Agent, Cmd, Entry, Key, MAIN, Manifest, Message, Model, Msg, PROMPT_FILE, Peek, Presence, Scroll, Setup, Shown, TAU_PROMPT, To, View, When,
 };
-use tau_sdk::App;
 use tau_sdk::tasks::{self, Task, then};
+use tau_sdk::{App, Started};
 
 use items::Item;
 use jobs::watch;
@@ -93,80 +93,60 @@ enum Command {
 const TOOLS: [&str; 11] =
     ["files.read", "files.write", "files.edit", "shell.bash", "shell.jobs", "web.fetch", "cards.add", "editor.open", "reader.open", "describe", "skill"];
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct Chat {
-    #[serde(serialize_with = "items::save_all", deserialize_with = "items::load_all", default)]
     items: Vec<Item>,
-    #[serde(default)]
     usage: Option<(u64, u64)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
-    #[serde(skip)]
     titled: bool,
-    #[serde(skip)]
     working: bool,
     /// Whether each item's changed since it was last shown; those past its end are new.
-    #[serde(skip)]
     stale: RefCell<Vec<bool>>,
-    #[serde(skip)]
     stopping: Option<AfterTurn>,
-    #[serde(skip)]
     queued: Vec<String>,
-    #[serde(skip)]
     followups: VecDeque<String>,
-    #[serde(skip)]
     model: String,
-    #[serde(skip)]
     models: Vec<Model>,
-    #[serde(skip)]
     now: u64,
-    #[serde(skip)]
     turn_started: u64,
-    #[serde(skip)]
     jobs: usize,
     /// The jobs panel, while it's open: its jobs as last told.
-    #[serde(skip)]
     job_list: Option<Vec<JobShown>>,
     /// The job whose output the panel shows, and the end of it.
-    #[serde(skip)]
     job_output: Option<(u64, String)>,
-    #[serde(skip)]
     typed: String,
     /// Its jobs, watched as they change.
-    #[serde(skip)]
     watching: Option<Task>,
     /// The commands the user runs themselves, by their items' ids.
-    #[serde(skip)]
     shells: std::collections::HashMap<String, Task>,
     /// What finishes the shell line, asked for.
-    #[serde(skip)]
     finishing: Option<Task>,
     /// What words in its code are, as said.
-    #[serde(skip)]
     peeks: tau_sdk::peeks::Peeks,
     /// Its jobs, as last told.
-    #[serde(skip)]
     jobs_seen: Vec<JobShown>,
-    #[serde(skip)]
     asked: u64,
     /// What its opener told it, for the model with the first thing the user says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<String>,
     /// The model its opener wants it on (a family, "opus"), till the models are known.
-    #[serde(skip)]
     wanted: Option<String>,
-    #[serde(skip)]
     shelled: Vec<String>,
-    #[serde(skip)]
     completions: Option<Completions>,
-    #[serde(default)]
     mode: Mode,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reads_pass: bool,
-    #[serde(skip)]
     asking: VecDeque<Asking>,
-    #[serde(skip)]
     thinking: bool,
+}
+
+/// What a chat saves: what was said, its title, what its opener told it, and how it runs calls.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Saved {
+    items: Vec<Item>,
+    usage: Option<(u64, u64)>,
+    title: Option<String>,
+    context: Option<String>,
+    mode: Mode,
+    reads_pass: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,16 +173,24 @@ struct Completions {
 }
 
 impl App for Chat {
+    type Saved = Saved;
+
     fn manifest() -> Manifest {
         let new = Entry { id: "new".into(), name: "New chat".into(), about: "a new session".into(), ..Entry::default() };
         let uses = ["agent.*", "files.*", "shell.*", "web.fetch", "cards.add", "editor.open", "reader.open", "lsp.peek"].map(String::from).to_vec();
         Manifest { entries: vec![new], uses, ..tau_sdk::manifest("chat") }
     }
 
-    fn init(flags: Flags) -> (Chat, Vec<Cmd>) {
-        let mut chat: Chat = flags.saved.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
+    fn init(started: Started<Saved>) -> (Chat, Vec<Cmd>) {
+        let Saved { mut items, usage, title, context, mode, reads_pass } = started.saved.unwrap_or_default();
+        for item in &mut items {
+            if let Item::Tool(tool) = item {
+                tool.took.get_or_insert(0);
+            }
+        }
+        let mut chat = Chat { items, usage, title, context, mode, reads_pass, ..Chat::default() };
         chat.titled = chat.title.is_some() || !chat.items.is_empty();
-        chat.props(&flags.props);
+        chat.props(&started.props);
         chat.watching = Some(watch(tasks::stream(calls::shell::Watch {})));
         (chat, vec![])
     }
@@ -235,9 +223,16 @@ impl App for Chat {
         vec![Agent { id: MAIN, setup: Setup { instructions: instructions(), tools, approve: true, ..Setup::default() } }]
     }
 
-    fn save(&self) -> Option<String> {
+    fn save(&self) -> Option<Saved> {
         let kept = self.items.iter().any(|item| matches!(item, Item::User(_) | Item::Reply(_)));
-        kept.then(|| serde_json::to_string(self).ok()).flatten()
+        kept.then(|| Saved {
+            items: self.items.clone(),
+            usage: self.usage,
+            title: self.title.clone(),
+            context: self.context.clone(),
+            mode: self.mode,
+            reads_pass: self.reads_pass,
+        })
     }
 }
 
