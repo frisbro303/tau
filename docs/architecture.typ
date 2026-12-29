@@ -5,6 +5,7 @@
 #let app = rgb("#dbe9f9")
 #let host = rgb("#f6ecd9")
 #let wasm = rgb("#e6f4e1")
+#let native = rgb("#fbdcc7")
 #let proto = rgb("#eee6f6")
 #let muted(body) = text(fill: luma(90), size: 9pt, body)
 #let crate(name) = text(font: "DejaVu Sans Mono", size: 8.5pt, weight: "bold", name)
@@ -57,27 +58,28 @@
   edge((4, 2.3), (4, 3.5), snap-to: (<cards>, <router>), "<|-|>"),
 
   // What provides the commands.
-  node((0, 4.7), named([files], [read, write, edit, list]), fill: host, width: w, name: <files>),
-  node((1, 4.7), named([shell], [bash, jobs, complete]), fill: host, width: w, name: <shell>),
-  node((2, 4.7), named([web], [fetch]), fill: host, width: w, name: <web>),
-  node((3, 4.7), named([typst], [check, complete]), fill: host, width: w, name: <typst>),
-  node((4, 4.7), named([agent], [model turns: \ run, steer, … \ #crate("crates/agent")]), fill: host, width: w, name: <agent>),
-  node((5, 4.7), named([plugins' own], [`cards.add`, `editor.open`, \ `reader.open`: each use \ a fresh instance]), fill: wasm, width: 112pt, name: <provided>),
+  node((0, 4.85), named([files], [read, write, edit, list]), fill: native, width: w, name: <files>),
+  node((1, 4.85), named([shell], [bash, jobs, complete]), fill: native, width: w, name: <shell>),
+  node((2, 4.85), named([web], [fetch]), fill: native, width: w, name: <web>),
+  node((3, 4.85), named([typst], [check, complete]), fill: native, width: w, name: <typst>),
+  node((4, 4.85), named([agent], [model turns: \ run, steer, … \ #crate("crates/agent")]), fill: native, width: w, name: <agent>),
+  node((5, 4.85), named([plugins' own], [`cards.add`, `editor.open`, \ `reader.open`: each use \ a fresh instance]), fill: wasm, width: 112pt, name: <provided>),
   for (x, at) in ((0, <files>), (1, <shell>), (2, <web>), (3, <typst>), (4, <agent>), (5, <provided>)) {
-    edge((x, 3.5), (x, 4.7), snap-to: (<router>, at), "<|-|>")
+    edge((x, 3.5), (x, 4.85), snap-to: (<router>, at), "<|-|>")
   },
 
-  node(enclose: (<files>, <typst>, <natives-name>), [], stroke: (paint: host.darken(30%), dash: "dashed", thickness: 0.8pt), corner-radius: 8pt, inset: 8pt, layer: -1, name: <natives>),
-  node((1.5, 5.4), crate("crates/natives"), stroke: none, name: <natives-name>),
+  node((2, 5.4), crate("crates/natives"), stroke: none, name: <natives-name>),
+  node((0, 5.4), align(left, [*plugins* \ #muted[what provides the commands]]), stroke: none, name: <plugins-note>),
+  node(enclose: (<files>, <provided>, <natives-name>, <plugins-note>), stroke: luma(150) + 0.8pt, fill: white, corner-radius: 8pt, inset: 10pt, layer: -1, name: <plugins>),
 
-  node((4, 6.4), named([models], [Claude, OpenAI-compatible, \ or on another machine]), fill: luma(245), width: 150pt, name: <models>),
+  node((4, 6.5), named([models], [Claude, OpenAI-compatible, \ or on another machine]), fill: luma(245), width: 150pt, name: <models>),
   edge(<agent>, <models>, "<|-|>", label: muted[turns; its tools \ are commands], label-side: left),
 
   // Which runs where.
-  node(enclose: (<manager>, <tree-note>, <router>, <files>, <provided>, <models>, <host-name>), stroke: host.darken(30%) + 1pt, fill: host.lighten(75%), corner-radius: 10pt, inset: 14pt, layer: -2),
+  node(enclose: (<manager>, <tree-note>, <router>, <plugins>, <models>, <host-name>), stroke: host.darken(30%) + 1pt, fill: host.lighten(75%), corner-radius: 10pt, inset: 14pt, layer: -2),
   node((0, 1.0), align(left, crate("crates/host") + muted[ #h(4pt) no UI]), stroke: none, name: <host-name>),
 
   tall((0, 7.6), 16pt),
   node(enclose: ((0, 7.6), (5, 7.6)), [], fill: proto, stroke: proto.darken(35%) + 1pt, corner-radius: 10pt, inset: 8pt),
-  over((2.55, 7.6), [#crate("crates/protocol") #h(8pt) #muted[the types all share: Msg, View, Cmd, Node, Manifest, Command] #h(16pt) #box(fill: wasm, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[wasm32, written with #crate("crates/sdk")] #h(8pt) #box(fill: host, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[Rust, built into tau]]),
+  over((2.55, 7.6), [#crate("crates/protocol") #h(8pt) #muted[the types all share] #h(16pt) #box(fill: wasm, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[plugins in wasm32 (#crate("crates/sdk"))] #h(8pt) #box(fill: native, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[tau's own plugins, Rust] #h(8pt) #box(fill: host, stroke: 0.6pt, width: 9pt, height: 9pt) #muted[the host, Rust]]),
 )
