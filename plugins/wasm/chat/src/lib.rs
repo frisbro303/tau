@@ -15,12 +15,20 @@
 //!
 //! Its agent is its own: a model, set up as tau, with tau's tools, once the chat may use the
 //! models and tau's tools.
+//!
+//! - [`turns`]: its agent's turns, what it says, and the calls it asks about
+//! - [`shell`]: commands the user runs themselves
+//! - [`jobs`]: background jobs, watched and listed
+//! - [`items`], [`view`]: what's in the transcript, and how it looks
 
 mod commands;
 mod items;
+mod jobs;
+mod shell;
 mod source;
 #[cfg(test)]
 mod tests;
+mod turns;
 mod view;
 
 use std::cell::RefCell;
@@ -40,6 +48,8 @@ use tau_sdk::App;
 use tau_sdk::tasks::{self, Stream, Task, then, uses};
 
 use items::{Item, Tool};
+use jobs::*;
+use shell::*;
 
 /// The prompt's field.
 const JOBS: &str = "jobs";
@@ -240,23 +250,6 @@ impl App for Chat {
     }
 }
 
-/// Its jobs, watched: each time they change, told the chat.
-fn watch(mut jobs: Stream) -> Task {
-    let next = async move {
-        let changed = jobs.next_part().await;
-        (changed, jobs)
-    };
-    tasks::spawn(
-        next,
-        then(|chat: &mut Chat, (changed, jobs): (Option<Value>, Stream), out: &mut Vec<Cmd>| {
-            if let Some(changed) = changed {
-                chat.jobs_changed(changed, out);
-                chat.watching = Some(watch(jobs));
-            }
-        }),
-    )
-}
-
 /// What a command said, as text.
 fn text(said: &Result<Value, String>) -> String {
     match said {
@@ -314,27 +307,6 @@ impl Chat {
         }
     }
 
-    fn agent(&mut self, command: Command, out: &mut Vec<Cmd>) {
-        out.push(agent_cmd(command));
-    }
-
-    /// Its jobs, as they are now.
-    fn jobs_changed(&mut self, data: Value, out: &mut Vec<Cmd>) {
-        {
-            let jobs: Vec<JobShown> = serde_json::from_value(data).unwrap_or_default();
-            self.jobs = jobs.iter().filter(|job| job.ended.is_none()).count();
-            let ended: Vec<JobShown> =
-                jobs.iter().filter(|job| job.ended.is_some() && self.jobs_seen.iter().any(|seen| seen.id == job.id && seen.ended.is_none())).cloned().collect();
-            if self.job_list.is_some() {
-                self.job_list = Some(jobs.clone());
-            }
-            self.jobs_seen = jobs;
-            for job in ended {
-                self.job_finished(job.id, job.ended.unwrap_or_default(), &job.command, out);
-            }
-        }
-    }
-
     /// What the word `word` in its link `url` is, `column` characters into its line: asked of
     /// the language servers, looked for near the files it's shown, the latest first.
     fn peek(&mut self, asked: u64, url: String, word: String, column: usize) -> Vec<Cmd> {
@@ -355,82 +327,6 @@ impl Chat {
         tasks::spawn(uses(command, input), then(done))
     }
 
-    /// The user's answer to a call it asked about in tau's strip.
-    fn answered(&mut self, tag: u64, choice: Option<usize>, out: &mut Vec<Cmd>) {
-        let Some(at) = self.asking.iter().position(|asking| asking.tag == tag) else { return };
-        let Some(Asking { call, .. }) = self.asking.remove(at) else { return };
-        let command = match choice {
-            Some(0) => Command::Allow { call },
-            _ => Command::Refuse { call, why: "The user refused this call.".into() },
-        };
-        self.agent(command, out);
-    }
-
-    /// A call to wait for the user, asked in tau's strip.
-    fn ask(&mut self, call: String, name: String, input: String, always: bool, out: &mut Vec<Cmd>) {
-        self.asked += 1;
-        let summary = self.items.iter().rev().find_map(|item| match item {
-            Item::Tool(tool) if tool.id == call => Some(tool.summary.clone()),
-            _ => None,
-        });
-        let (question, detail, choices) = view::asked(&name, &input, summary.unwrap_or_default());
-        out.push(Cmd::Ask { tag: self.asked, question, detail: detail.map(Box::new), choices });
-        self.asking.push_back(Asking { tag: self.asked, call, always });
-    }
-
-    fn heard(&mut self, heard: Heard, out: &mut Vec<Cmd>) {
-        self.thinking = match &heard {
-            Heard::Thinking(_) => true,
-            Heard::Text(_) | Heard::ToolCall { .. } | Heard::Done { .. } | Heard::Error(_) => false,
-            _ => self.thinking,
-        };
-        match heard {
-            Heard::Created { model } => self.model = model,
-            Heard::Models { models, current } => self.models(models, current, out),
-            Heard::Withdrawn(text) => self.queued.retain(|q| *q != text),
-            Heard::ModelSet(Ok(model)) if self.items.is_empty() => self.model = model,
-            Heard::ModelSet(Ok(model)) => {
-                self.say(format!("Going on with {model}."), out);
-                self.model = model;
-            }
-            Heard::ModelSet(Err(why)) => self.say(format!("Couldn't switch: {why}."), out),
-            Heard::Asks { call, name, input, always } if always || (self.mode == Mode::Manual && !(self.reads_pass && reading(&name))) => {
-                self.ask(call, name, input, always, out);
-                out.push(Cmd::Scroll(Scroll::End));
-            }
-            Heard::Asks { call, .. } => self.agent(Command::Allow { call }, out),
-            Heard::Text(text) => self.reply(text),
-            Heard::Thinking(more) => self.think(more),
-            Heard::Steered(said) => self.steered(said),
-            Heard::ToolCall { id, name, summary } => {
-                let name = if id.starts_with(SHELL) { "!".into() } else { name };
-                self.push(Item::Tool(Tool { id, name, summary, output: None, diff: None, open: false, started: self.now, took: None }));
-            }
-            Heard::ToolResult { id, output, error } => self.tool_result(id, output, error),
-            Heard::Diff { id, diff } => self.change_tool(&id, |tool| tool.diff = Some(diff)),
-            Heard::Described(description) => {
-                self.titled = true;
-                self.title = Some(description);
-                // The call isn't shown: what's said after it is still a paragraph of its own.
-                if matches!(self.items.last(), Some(Item::Reply(_))) {
-                    self.reply("\n\n".into());
-                }
-            }
-            Heard::Usage { context, written } => self.usage = Some((context, written)),
-            Heard::Error(message) => self.push(Item::Error(message)),
-            Heard::Done { left } => self.turn_ended(left, out),
-        }
-    }
-
-    fn models(&mut self, models: Vec<Model>, current: String, out: &mut Vec<Cmd>) {
-        if let Some(wanted) = self.wanted.take()
-            && let Some(model) = of_family(&models, &current, &wanted)
-        {
-            self.agent(Command::SetModel(model), out);
-        }
-        (self.models, self.model) = (models, current);
-    }
-
     /// The prompt opened to edit: tau's own written there first, if it's not been yet.
     fn edit_prompt(&mut self, had: Option<String>, out: &mut Vec<Cmd>) {
         match had.filter(|text| !text.trim().is_empty()) {
@@ -443,101 +339,6 @@ impl Chat {
                 };
                 self.using("files.write", input, written).detach();
             }
-        }
-    }
-
-    fn toggle_jobs(&mut self, out: &mut Vec<Cmd>) {
-        match self.job_list.take() {
-            Some(_) => self.job_output = None,
-            None => {
-                self.job_list = Some(self.jobs_seen.clone());
-                out.push(Cmd::Wake { after: JOBS_EVERY, tag: JOBS.into() });
-            }
-        }
-    }
-
-    fn jobs_ticked(&mut self, out: &mut Vec<Cmd>) {
-        if self.job_list.is_none() {
-            return;
-        }
-        if let Some((id, _)) = self.job_output {
-            self.job_output(id);
-        }
-        out.push(Cmd::Wake { after: JOBS_EVERY, tag: JOBS.into() });
-    }
-
-    fn job_pressed(&mut self, what: &str) {
-        let (what, id) = what.split_once(':').unwrap_or((what, ""));
-        let id = id.parse::<u64>().ok();
-        match (what, id) {
-            ("jobs-close", _) => {
-                (self.job_list, self.job_output) = (None, None);
-            }
-            ("jobs-kill-all", _) => {
-                let running: Vec<u64> = self.jobs_seen.iter().filter(|job| job.ended.is_none()).map(|job| job.id).collect();
-                for id in running {
-                    self.kill(id);
-                }
-            }
-            ("job-kill", Some(id)) => self.kill(id),
-            ("job-output", Some(id)) => match self.job_output.as_ref().is_some_and(|(shown, _)| *shown == id) {
-                true => self.job_output = None,
-                false => {
-                    self.job_output = Some((id, String::new()));
-                    self.job_output(id);
-                }
-            },
-            _ => {}
-        }
-    }
-
-    fn kill(&mut self, id: u64) {
-        self.using("shell.jobs", serde_json::json!({ "action": "kill", "id": id }), |_, _, _| {}).detach();
-    }
-
-    /// The end of job `id`'s output, for the panel, if it still shows it.
-    fn job_output(&mut self, id: u64) {
-        let said = move |chat: &mut Chat, said: Result<Value, String>, _: &mut Vec<Cmd>| {
-            let said = text(&said);
-            if let Some((shown, shows)) = &mut chat.job_output
-                && *shown == id
-            {
-                *shows = said.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string());
-            }
-        };
-        self.using("shell.jobs", serde_json::json!({ "action": "output", "id": id }), said).detach();
-    }
-
-    fn job_finished(&mut self, id: u64, ended: String, command: &str, out: &mut Vec<Cmd>) {
-        let command = command.lines().next().unwrap_or_default();
-        self.push(Item::Note(format!("Background job {id} finished ({ended}): {command}")));
-        // Idle, the model hears of it now; working, at its next step.
-        if !self.working {
-            self.start_turn(String::new(), out);
-        }
-    }
-
-    fn steered(&mut self, said: Vec<String>) {
-        for text in said {
-            if let Some(ix) = self.queued.iter().position(|q| *q == text) {
-                self.queued.remove(ix);
-            }
-            self.user(text);
-        }
-    }
-
-    fn tool_result(&mut self, id: String, output: String, error: bool) {
-        let now = self.now;
-        let mut ran = None;
-        self.change_tool(&id, |tool| {
-            ran = Some(tool.summary.clone());
-            (tool.output, tool.took) = (Some((output.clone(), error)), Some(now.saturating_sub(tool.started)));
-            if error {
-                tool.diff = None;
-            }
-        });
-        if let Some(command) = ran.filter(|_| id.starts_with(SHELL)) {
-            self.shelled.push(format!("<user-shell>\n$ {command}\n{output}\n</user-shell>"));
         }
     }
 
@@ -642,147 +443,6 @@ impl Chat {
         }
     }
 
-    /// A command the user runs themselves, shown as a call of its own.
-    fn shell(&mut self, command: String) {
-        let id = format!("{SHELL}{}", self.calls_made());
-        self.push(Item::Tool(Tool {
-            id: id.clone(),
-            name: "!".into(),
-            summary: command.clone(),
-            output: None,
-            diff: None,
-            open: false,
-            started: self.now,
-            took: None,
-        }));
-        let ran = {
-            let id = id.clone();
-            move |chat: &mut Chat, said: Result<Value, String>, _: &mut Vec<Cmd>| {
-                chat.shells.remove(&id);
-                chat.tool_result(id, text(&said), said.is_err());
-            }
-        };
-        let task = self.using("shell.bash", serde_json::json!({ "command": command }), ran);
-        self.shells.insert(id, task);
-    }
-
-    fn calls_made(&self) -> usize {
-        self.items.iter().filter(|item| matches!(item, Item::Tool(tool) if tool.id.starts_with(SHELL))).count() + 1
-    }
-
-    fn answer(&mut self, refused: Option<String>, out: &mut Vec<Cmd>) {
-        let Some(Asking { tag, call, .. }) = self.asking.pop_front() else { return };
-        out.push(Cmd::Unask(tag));
-        let command = match refused {
-            None => Command::Allow { call },
-            Some(why) => Command::Refuse { call, why },
-        };
-        self.agent(command, out);
-    }
-
-    fn set_mode(&mut self, mode: Mode, out: &mut Vec<Cmd>) {
-        if self.mode == mode {
-            return;
-        }
-        self.mode = mode;
-        if mode == Mode::Auto {
-            let (always, allowed) = std::mem::take(&mut self.asking).into_iter().partition(|asking| asking.always);
-            self.asking = always;
-            for Asking { tag, call, .. } in allowed {
-                out.push(Cmd::Unask(tag));
-                self.agent(Command::Allow { call }, out);
-            }
-        }
-        let note = match mode {
-            Mode::Manual => "Manual mode: each tool call waits for you. ⇧Tab goes back to auto.",
-            Mode::Auto => "Auto mode: tools run without asking. ⇧Tab goes back to manual.",
-        };
-        self.say(note.into(), out);
-        if !self.working {
-            out.push(Cmd::Save);
-        }
-    }
-
-    fn completed(&mut self, line: String, from: usize, options: Vec<String>, out: &mut Vec<Cmd>) {
-        let Some(head) = self.typed.strip_suffix(&line).filter(|head| head.trim_start() == "!") else { return };
-        let (base, word) = line.split_at(from.min(line.len()));
-        let base = format!("{head}{base}");
-        self.completions = None;
-        match &options[..] {
-            [] => {}
-            [only] => {
-                let space = if only.ends_with('/') { "" } else { " " };
-                self.set_field(format!("{base}{only}{space}"), out);
-            }
-            _ => {
-                let common = common_prefix(&options);
-                if common.len() > word.len() {
-                    self.set_field(format!("{base}{common}"), out);
-                }
-                self.completions = Some(Completions { base, options, picked: None });
-            }
-        }
-    }
-
-    fn step(&mut self, forward: bool, out: &mut Vec<Cmd>) {
-        let Some(completions) = &mut self.completions else { return };
-        let count = completions.options.len();
-        let picked = match (completions.picked, forward) {
-            (None, true) => 0,
-            (None, false) => count - 1,
-            (Some(ix), true) => (ix + 1) % count,
-            (Some(ix), false) => (ix + count - 1) % count,
-        };
-        completions.picked = Some(picked);
-        let text = format!("{}{}", completions.base, completions.options[picked]);
-        self.set_field(text, out);
-    }
-
-    fn shelling(&self) -> bool {
-        self.items.iter().any(|item| matches!(item, Item::Tool(tool) if tool.id.starts_with(SHELL) && tool.output.is_none()))
-    }
-
-    fn user(&mut self, text: String) {
-        if !self.titled {
-            self.titled = true;
-            self.title = Some(text.lines().next().unwrap_or_default().chars().take(60).collect());
-        }
-        self.push(Item::User(text));
-    }
-
-    fn reply(&mut self, more: String) {
-        match self.items.last_mut() {
-            Some(Item::Reply(text)) => {
-                text.push_str(&more);
-                self.touch(self.items.len() - 1);
-            }
-            _ => self.push(Item::Reply(more)),
-        }
-    }
-
-    fn think(&mut self, more: String) {
-        if more.is_empty() {
-            return;
-        }
-        match self.items.last_mut() {
-            Some(Item::Thought { text, .. }) => {
-                text.push_str(&more);
-                self.touch(self.items.len() - 1);
-            }
-            _ => self.push(Item::Thought { text: more, open: false }),
-        }
-    }
-
-    fn change_tool(&mut self, id: &str, change: impl FnOnce(&mut Tool)) {
-        let found = self.items.iter().rposition(|item| matches!(item, Item::Tool(tool) if tool.id == id));
-        if let Some(ix) = found
-            && let Item::Tool(tool) = &mut self.items[ix]
-        {
-            change(tool);
-            self.touch(ix);
-        }
-    }
-
     fn pressed(&mut self, what: &str, out: &mut Vec<Cmd>) {
         if let Some((ix, k)) = what.strip_prefix("open:").and_then(|rest| rest.split_once(':')) {
             let path = match (self.items.get(ix.parse().unwrap_or(usize::MAX)), k.parse::<usize>()) {
@@ -829,41 +489,6 @@ impl Chat {
                 self.answer(Some(why), out);
             }
             _ => {}
-        }
-    }
-
-    fn submit(&mut self, text: String, when: When, out: &mut Vec<Cmd>) {
-        if self.working {
-            if when == When::Later {
-                if !text.is_empty() {
-                    self.followups.push_back(text);
-                }
-                return;
-            }
-            // Stopped before the message is there, so the turn being stopped can't take it.
-            if when == When::Now && !(text.is_empty() && self.queued.is_empty()) {
-                self.interrupt(AfterTurn::Send, out);
-            }
-            if !text.is_empty() {
-                self.steer(text, out);
-            }
-            return;
-        }
-        if text.is_empty() {
-            return;
-        }
-        self.start_turn(text, out);
-    }
-
-    fn steer(&mut self, text: String, out: &mut Vec<Cmd>) {
-        self.agent(Command::Steer(text.clone()), out);
-        self.queued.push(text);
-    }
-
-    fn interrupt(&mut self, after: AfterTurn, out: &mut Vec<Cmd>) {
-        if self.working {
-            self.stopping = Some(after);
-            self.agent(Command::Cancel, out);
         }
     }
 
@@ -915,104 +540,8 @@ impl Chat {
             _ => {}
         }
     }
-
-    /// A turn with `prompt` (empty: only what's in the inbox, a job's end, say).
-    fn start_turn(&mut self, prompt: String, out: &mut Vec<Cmd>) {
-        (self.working, self.stopping, self.turn_started) = (true, None, self.now);
-        // What the user sends is shown; what comes of it, they scroll to.
-        if !prompt.is_empty() {
-            self.user(prompt.clone());
-            out.push(Cmd::Scroll(Scroll::End));
-        }
-        let shelled = std::mem::take(&mut self.shelled);
-        let prompt = match shelled.is_empty() {
-            true => prompt,
-            false => format!("Commands I ran in the shell myself, and what they printed:\n{}\n\n{prompt}", shelled.join("\n")).trim_end().to_string(),
-        };
-        let prompt = match self.context.take() {
-            Some(context) if !prompt.is_empty() => format!("<context>\n{context}\n</context>\n\n{prompt}"),
-            context => {
-                self.context = context;
-                prompt
-            }
-        };
-        self.agent(Command::Run(prompt), out);
-    }
-
-    fn turn_ended(&mut self, left: Vec<String>, out: &mut Vec<Cmd>) {
-        let stopped = self.stopping.take();
-        self.working = false;
-        self.queued.clear();
-        out.extend(self.asking.drain(..).map(|asking| Cmd::Unask(asking.tag)));
-        if stopped == Some(AfterTurn::GiveBack) {
-            self.push(Item::Note("Stopped.".into()));
-            // Everything waiting goes back in the prompt, steers and follow-ups alike.
-            let waiting: Vec<String> = left.into_iter().chain(self.followups.drain(..)).collect();
-            if !waiting.is_empty() {
-                let back = waiting.into_iter().chain((!self.typed.is_empty()).then(|| self.typed.clone())).collect::<Vec<_>>().join(" ");
-                self.set_field(back, out);
-            }
-            out.push(Cmd::Save);
-            return;
-        }
-        if stopped.is_some() {
-            self.push(Item::Note("Interrupted.".into()));
-        }
-        // Before the next turn takes the agent.
-        out.push(Cmd::Save);
-        // What steered and wasn't handed over goes first; then the next follow-up.
-        let next = if left.is_empty() { self.followups.pop_front() } else { Some(left.join("\n\n")) };
-        if let Some(prompt) = next {
-            self.start_turn(prompt, out);
-        }
-    }
 }
 
 tau_sdk::app!(Chat);
 
 const MOST_LISTED: usize = 60;
-
-/// What's asked of its agent, as a command.
-fn agent_cmd(command: Command) -> Cmd {
-    let (name, fields) = match command {
-        Command::Run(prompt) => ("run", serde_json::json!({ "prompt": prompt })),
-        Command::Cancel => ("cancel", serde_json::json!({})),
-        Command::Steer(text) => ("steer", serde_json::json!({ "text": text })),
-        Command::Withdraw(text) => ("withdraw", serde_json::json!({ "text": text })),
-        Command::SetModel(model) => ("model", serde_json::json!({ "model": model })),
-        Command::Clear => ("clear", serde_json::json!({})),
-        Command::Allow { call } => ("allow", serde_json::json!({ "call": call })),
-        Command::Refuse { call, why } => ("refuse", serde_json::json!({ "call": call, "why": why })),
-    };
-    tau_sdk::to_agent(MAIN, name, fields)
-}
-
-fn reading(tool: &str) -> bool {
-    let tool = tool.rsplit("__").next().unwrap_or(tool);
-    matches!(tool, "files_read" | "web_fetch" | "skill" | "shell_jobs")
-}
-
-fn common_prefix(options: &[String]) -> String {
-    let first = &options[0];
-    let mut len = first.len();
-    for option in &options[1..] {
-        len = first.char_indices().zip(option.chars()).find(|((_, a), b)| a != b).map_or(len.min(option.len()), |((at, _), _)| at.min(len));
-    }
-    first[..len].to_string()
-}
-
-fn shown_name(option: &str) -> &str {
-    let trimmed = option.strip_suffix('/').unwrap_or(option);
-    match trimmed.rfind('/') {
-        Some(at) => &option[at + 1..],
-        None => option,
-    }
-}
-
-/// A model of `family` ("opus"), on the provider of `current` if it has one; none if it's on one.
-fn of_family(models: &[Model], current: &str, family: &str) -> Option<String> {
-    let provider = current.split('/').next().unwrap_or_default();
-    let of = |m: &&Model| m.id.to_lowercase().contains(family) || m.name.to_lowercase().contains(family);
-    let model = models.iter().filter(of).find(|m| m.provider == provider).or_else(|| models.iter().find(of))?;
-    Some(model.full()).filter(|full| full != current)
-}
