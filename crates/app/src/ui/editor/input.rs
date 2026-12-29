@@ -29,15 +29,12 @@ impl EntityInputHandler for Editor {
         match range.or(self.marked.clone()) {
             Some(range) => self.replace(range, text, false, cx),
             None => {
-                let ghost = self.ghost.take();
                 self.type_in(text, cx);
                 let mut chars = text.chars();
                 if let (Some(_), None, true) = (chars.next(), chars.next(), self.look.code) {
                     self.complete_after(cx);
-                    self.ghost_after(ghost, text, cx);
                 } else {
                     self.close_completion();
-                    self.drop_ghost();
                 }
             }
         }

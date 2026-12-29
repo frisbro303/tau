@@ -1,12 +1,75 @@
-//! What's likely typed next in code: the rest of the line at the cursor, written by a small,
-//! fast model (Claude Haiku, with the Anthropic API key) from what's around it, shown grey till
-//! it's taken.
+//! `ghost`, a plugin built into tau: what's likely typed next in code, the rest of the line at
+//! the cursor, written by a small, fast model (Claude Haiku, with the Anthropic API key) from
+//! what's around it. The editor shows it grey till it's taken.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tau_agent::api;
+use tau_protocol::{Cmd, Flags, Manifest, Msg, View};
+use tau_sdk::outbox::Working;
+use tau_sdk::{App, command};
+
+#[derive(Default)]
+pub struct Ghost {
+    working: Working,
+}
+
+impl App for Ghost {
+    fn manifest() -> Manifest {
+        let provides = vec![command(
+            "complete",
+            "The rest of the line at byte offset `at` in `text` (of the file `path`), as a model would go on: none, if nothing's \
+             clearly next.",
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string" },
+                "text": { "type": "string" },
+                "at": { "type": "integer" }
+            }, "required": ["path", "text", "at"] }),
+        )];
+        Manifest { about: "send what's around the cursor in a file to Anthropic's API".into(), provides, ..tau_sdk::manifest("ghost") }
+    }
+
+    fn init(_: Flags) -> (Self, Vec<Cmd>) {
+        (Ghost::default(), vec![])
+    }
+
+    fn update(&mut self, msg: Msg, _: u64) -> Vec<Cmd> {
+        match msg {
+            Msg::Used { call, command, input, .. } if command == "complete" => {
+                if client().is_none() {
+                    return vec![tau_sdk::done(call, Err(NO_MODEL.into()))];
+                }
+                self.working.start(call, move |_, _| completed(&input));
+                vec![]
+            }
+            Msg::Used { call, command, .. } => vec![tau_sdk::done(call, Err(format!("there's no command `ghost.{command}`")))],
+            Msg::Stopped(call) => {
+                self.working.stop(call);
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn view(&self) -> View {
+        View::default()
+    }
+}
+
+/// Why there's nothing to complete with.
+pub const NO_MODEL: &str = "no model for completions";
+
+fn completed(input: &Value) -> Result<Value, String> {
+    let path = input["path"].as_str().ok_or("missing `path`")?;
+    let text = input["text"].as_str().ok_or("missing `text`")?;
+    let at = input["at"].as_u64().ok_or("missing `at`")? as usize;
+    if at > text.len() || !text.is_char_boundary(at) {
+        return Err("`at` isn't in the text".into());
+    }
+    complete(path, text, at).map(Value::String)
+}
 
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 
@@ -34,14 +97,9 @@ fn client() -> Option<&'static Mutex<api::Client>> {
         .as_ref()
 }
 
-/// Whether there's a model to ask.
-pub fn available() -> bool {
-    client().is_some()
-}
-
 /// The rest of the line at `cursor` in `text` (of the file `path`), as the model would go on.
-pub fn complete(path: &str, text: &str, cursor: usize) -> Result<String, String> {
-    let client = client().ok_or("no model for completions")?;
+fn complete(path: &str, text: &str, cursor: usize) -> Result<String, String> {
+    let client = client().ok_or(NO_MODEL)?;
     let start = floor(text, cursor.saturating_sub(BEFORE));
     let end = floor(text, (cursor + AFTER).min(text.len()));
     let prompt = format!("File: {path}\n\n{}<cursor/>{}", &text[start..cursor], &text[cursor..end]);

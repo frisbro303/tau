@@ -6168,6 +6168,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ghost"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tau-agent",
+ "tau-config",
+ "tau-protocol",
+ "tau-sdk",
+]
+
+[[package]]
 name = "tau-host"
 version = "0.1.0"
 dependencies = [
@@ -6178,6 +6189,7 @@ dependencies = [
  "tau-agent",
  "tau-config",
  "tau-files",
+ "tau-ghost",
  "tau-protocol",
  "tau-sdk",
  "tau-shell",

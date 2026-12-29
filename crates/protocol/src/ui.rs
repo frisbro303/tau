@@ -412,6 +412,11 @@ pub enum Look {
         text: String,
         style: MarkStyle,
     },
+    /// What's likely typed next: `text`, shown grey at its place (an empty range) while the
+    /// cursor's there. Its plugin takes it (Tab, say: one of its editor's `keys`) with an `Edit`.
+    Ghost {
+        text: String,
+    },
     /// Typeset by Typst in place of what's there, on its line, in the editor's size and color:
     /// `source` is Typst (`$x^2$`, say). As it is till it's typeset, or if it can't be.
     Typeset {

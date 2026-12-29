@@ -1,0 +1,13 @@
+[package]
+name = "tau-ghost"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tau-agent.workspace = true
+tau-config.workspace = true
+tau-protocol.workspace = true
+tau-sdk.workspace = true

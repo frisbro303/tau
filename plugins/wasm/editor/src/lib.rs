@@ -1,5 +1,6 @@
 mod buffer;
 mod find;
+mod ghost;
 mod writing;
 
 use serde_json::{Value, json};
@@ -23,14 +24,17 @@ pub struct Editor {
     marked: Vec<Mark>,
     /// A Typst file's shown typeset beside it, as it's written.
     previewing: bool,
-    /// The files read and written, by the path each is of.
+    /// The files read and written, by the path each is of; and what's likely typed next, asked for.
     disk: Calls<Disk>,
+    ghost: ghost::Ghost,
 }
 
 #[derive(Clone, Debug)]
 enum Disk {
     Read(String),
     Wrote(String),
+    /// What's likely typed next, the `asked`th time, at the cursor's place then.
+    Ghost(u64, usize),
 }
 
 impl App for Editor {
@@ -55,7 +59,7 @@ impl App for Editor {
         };
         let entry = Entry { id: "editor".into(), name: "Editor".into(), about: "the files open in it".into(), one: true, ..Entry::default() };
         let writing = Skill { name: writing::NAME.into(), description: writing::DESCRIPTION.into(), text: writing::GUIDE.into() };
-        let uses = vec!["files.read".into(), "files.write".into()];
+        let uses = vec!["files.read".into(), "files.write".into(), "ghost.complete".into()];
         Manifest { entries: vec![entry], provides: vec![open], uses, skills: vec![writing], ..tau_sdk::manifest("editor") }
     }
 
@@ -89,11 +93,19 @@ impl App for Editor {
                 if let Some(buffer) = self.by_field(&field) {
                     let to = to.min(buffer.text.len());
                     buffer.typed(from, to, &text, &mut out);
+                    let key = buffer.key;
+                    if self.ghost.typed(from, to, &text) {
+                        out.push(Cmd::Wake { after: ghost::PAUSE, tag: format!("ghost:{key}:{}", self.ghost.asked) });
+                    }
                 }
             }
             Msg::Selected { field, from, to } => {
                 if let Some(buffer) = self.by_field(&field) {
                     buffer.selected = (from.min(buffer.text.len()), to.min(buffer.text.len()));
+                    let selected = buffer.selected;
+                    if self.ghost.shown.as_ref().is_some_and(|(at, _)| selected != (*at, *at)) {
+                        self.ghost.let_go();
+                    }
                 }
             }
             Msg::Props(props) => {
@@ -125,6 +137,8 @@ impl App for Editor {
                     self.previewing = !self.previewing;
                     out.push(Cmd::Save);
                 }
+                ghost::TAKE => self.take_ghost(&mut out),
+                ghost::LET_GO => self.ghost.let_go(),
                 _ => {}
             },
             Msg::Pressed(press) => {
@@ -175,6 +189,7 @@ impl App for Editor {
             }
             Msg::Reply { call, part: Part::Done(said) } => match self.disk.done(call) {
                 Some(Disk::Read(path)) => self.read(&path, files::text(said), &mut out),
+                Some(Disk::Ghost(asked, at)) => self.ghost_said(asked, at, said),
                 Some(Disk::Wrote(path)) => {
                     if let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.path == path) {
                         buffer.wrote(said.map(|_| ()));
@@ -292,6 +307,7 @@ impl Editor {
         }
         if ix != self.current {
             self.seek = None;
+            self.ghost.let_go();
             if !self.marked.is_empty() && self.current < self.buffers.len() {
                 out.push(Cmd::Mark { id: self.buffer().field(), marks: vec![] });
             }
@@ -332,6 +348,9 @@ impl Editor {
     fn woke(&mut self, tag: &str, out: &mut Vec<Cmd>) {
         let mut parts = tag.split(':');
         let (what, key, version) = (parts.next().unwrap_or_default(), parts.next().and_then(|key| key.parse::<u64>().ok()), parts.next());
+        if what == "ghost" {
+            return self.ask_ghost(key, version.and_then(|v| v.parse().ok()), out);
+        }
         let Some(buffer) = key.and_then(|key| self.buffers.iter_mut().find(|buffer| buffer.key == key)) else { return };
         match what {
             "save" if version.and_then(|v| v.parse().ok()) == Some(buffer.version) && buffer.edited() => buffer.write(out),
@@ -439,9 +458,47 @@ impl Editor {
         }
     }
 
+    /// Typing paused, the `asked`th time, in buffer `key`: what's likely typed next is asked for,
+    /// if it's still the one shown, nothing's selected, and there's room for more on the line.
+    fn ask_ghost(&mut self, key: Option<u64>, asked: Option<u64>, out: &mut Vec<Cmd>) {
+        let Some(buffer) = self.buffers.get(self.current).filter(|buffer| Some(buffer.key) == key) else { return };
+        let (at, to) = buffer.selected;
+        if asked != Some(self.ghost.asked) || self.ghost.off || at != to || !ghost::room_after(&buffer.text, at) {
+            return;
+        }
+        let input = json!({ "path": buffer.path, "text": buffer.text, "at": at });
+        out.push(self.disk.using("ghost.complete", input, Disk::Ghost(self.ghost.asked, at)));
+    }
+
+    /// What's likely typed next, said: shown, if nothing's happened since it was asked for.
+    fn ghost_said(&mut self, asked: u64, at: usize, said: Result<Value, String>) {
+        let still = asked == self.ghost.asked && self.buffers.get(self.current).is_some_and(|buffer| buffer.selected == (at, at));
+        match said {
+            Ok(Value::String(text)) if still && !text.trim().is_empty() => self.ghost.shown = Some((at, text)),
+            Err(why) if why.contains("no model") || why.contains("may not use") || why.contains("there's no command") => self.ghost.off = true,
+            _ => {}
+        }
+    }
+
+    /// What's shown grey, taken: typed in, the cursor after it.
+    fn take_ghost(&mut self, out: &mut Vec<Cmd>) {
+        let Some((at, text)) = self.ghost.shown.clone() else { return };
+        self.ghost.let_go();
+        let buffer = self.buffer_mut();
+        if buffer.selected != (at, at) || at > buffer.text.len() {
+            return;
+        }
+        out.push(Cmd::Edit { id: buffer.field(), from: at, to: at, text: text.clone() });
+        buffer.typed(at, at, &text, out);
+        let after = at + text.len();
+        buffer.selected = (after, after);
+        out.push(Cmd::Select { id: buffer.field(), from: after, to: after });
+    }
+
     fn mark(&mut self, out: &mut Vec<Cmd>) {
         let Some(buffer) = self.buffers.get(self.current) else { return };
-        let marks = find::marks(&self.found(), self.seek.as_ref().and_then(|seek| seek.current));
+        let mut marks = find::marks(&self.found(), self.seek.as_ref().and_then(|seek| seek.current));
+        marks.extend(self.ghost.mark());
         if marks != self.marked {
             self.marked = marks.clone();
             out.push(Cmd::Mark { id: buffer.field(), marks });
@@ -476,7 +533,7 @@ impl Editor {
         let editor = Node::Editor(tau_protocol::Editor {
             id: buffer.field(),
             size: Some(size::BODY),
-            keys: KEYS.map(String::from).to_vec(),
+            keys: KEYS.iter().chain(self.ghost.shown.as_ref().map_or(&[][..], |_| &[ghost::TAKE, ghost::LET_GO][..])).map(|keys| keys.to_string()).collect(),
             language: Some(buffer.path.clone()),
             code: true,
             ..tau_protocol::Editor::default()
