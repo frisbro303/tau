@@ -3,7 +3,7 @@
 `crates/protocol`, `wit/app.wit`. There's one kind of plugin. It's written the Elm way: it
 keeps a model, updates it with what happens, and says how it is, whole, as a `View`. Tau makes
 the world match the view, and does the one-off `Cmd`s it asks for. A plugin is refused only when
-its major version differs from tau's. What it shows, if anything, is up to it. Plugins give
+its major version differs from tau's (`PROTOCOL`, now 1.0). What it shows, if anything, is up to it. Plugins give
 commands (`cards.add`) and use one another's, tau's own among them; an agent's tools are
 commands. Its manifest can give commands and skills as well as sessions, or only those.
 
@@ -230,28 +230,39 @@ An error (`tau_protocol::Error`) is what it is, for its caller to act on, and wh
 for people and models: `{ kind, message }`. Its `kind` is `failed` (asking again may go
 otherwise), `invalid` (what it was given can't be read), `refused` (the caller's manifest doesn't
 list it), `no_command`, `unavailable` (what it needs isn't there: a model, a key, a server),
-`out_of_step` (what it has isn't as the caller thinks: it's to send it all again) or `stopped`
-(given up on). Refused, no command and unavailable are `lasting()`: asking again comes to the same.
+`not_found` (what it's about isn't there: a file, a job), `out_of_step` (what it has isn't as
+the caller thinks: it's to send it all again) or `stopped` (given up on). Refused, no command and
+unavailable are `lasting()`: asking again comes to the same.
 
 Every command tau's plugins give is typed, in `tau_protocol::calls`: what it's given is a type
-of its own (`calls::files::Read`), which says what it says (`Said`). Its manifest entry is made
-from the type (`tau_sdk::command::<files::Read>()`): the type's doc comment is the command's
-description, its fields' are theirs, and its input's JSON Schema is made by `schemars`, so the
-schema a model's given is what the plugin reads. A caller uses one with `tasks::call(…).await`,
-or `tau_sdk::send(…)` when what comes of it is told otherwise (an agent's `run`); its plugin
-reads it with `Call::read`, or answers it with `answer_call`. A plugin the user writes types its
-own commands the same way.
+of its own (`calls::files::Read`), which says what it says (`Said`) and what it does past that
+(`ASKS`, `CHANGES`, `DRY`, `GIVEN`: the flags below). Its manifest entry is made from the type:
+`tau_sdk::tool::<files::Read>()` for a command agents may use (a `Tool`: what it says is `Told
+{ text, image, diff }`, what its model's told), `tau_sdk::command::<lsp::Hover>()` for one only
+plugins may. The type's doc comment is the command's description, its fields' are theirs, and
+its input's JSON Schema is made by `schemars`, so the schema a model's given is what the plugin
+reads. A caller uses one with `tasks::call(…).await`, or `tau_sdk::send(…)` when what comes of it
+is told otherwise (an agent's `run`); one that says what it does as it goes (`Streams`, its
+`Part`s) with `tasks::stream(…)`. Its plugin reads it with `Call::read`, and answers it with
+`answer_call`, or `tau_sdk::reply::<C>`; a part, with `tasks::data::<C>`. A plugin the user
+writes types its own commands the same way.
+
+A tool call an agent makes says which command it is: `Heard::ToolCall { id, name, command,
+input, summary }` (`command` in full, none for the agent's own `skill` and `describe`; `input`
+as the model gave it, for the caller to read typed), and `Heard::ToolResult { id, output,
+error, image }`; a call it asks about, `Heard::Asks { call, name, command, input, always }`.
 
 A plugin's own commands are in its manifest's `provides`. They're told one instance of it,
 started the first time one is used (`resident`; it's not a session), and kept:
-`Msg::Used { call, command: <name>, input, caller }`, `caller` the instance that used it (what a
-plugin keeps for each, jobs or agents, is theirs). It answers with `Reply`s of `call` whenever
+`Msg::Used { call, command: <name>, input, caller, given }`, `caller` the instance that used it
+(what a plugin keeps for each, jobs or agents, is theirs), `given` what a command that's given it
+is given (below). It answers with `Reply`s of `call` whenever
 it's ready, the last `Done`, and is told `Stopped(call)` if that's given up on and `Left(caller)`
 when the caller closes. A wasm plugin restarted (a call took too long) or failed answers each
 call it hadn't with why. Its calls are answered one after another: what takes long is best
 answered later. With the SDK, a task does so (`tau_sdk::tasks`): `answer(call, async { … })`,
 where `call(…).await` (untyped, `uses`) waits for a command without holding the plugin up,
-`stream(…)` hears one's parts as they come, `sleep(ms).await` waits a while, and
+`stream(…)` hears one's parts as they come, read, `sleep(ms).await` waits a while, and
 `yield_now().await` lets other calls through a long computation; `spawn(work, then)` gives the
 app what a task comes to, `tell(…)` hands it something on the way, and dropping a task's handle
 stops it, and what it was using. In a plugin built into tau, `blocking(…).await` does work on a
@@ -269,9 +280,10 @@ tell its caller anything (`Tell { caller, msg }`).
 A command's flags, in the manifest: `asks` (an agent's call of it waits for the user, even
 where others run without asking: `Heard::Asks` says `always`), `changes` (once it's done, the
 other instances are told `FilesChanged`), `dry` (given `"dry": true`, it changes nothing, and
-says what it would: a `diff`), `given` (its input is given `commands`, those its caller may
-use but its own plugin's, described, and `skills`, every skill there is), and `hidden` (for
-plugins only: no agent has it as a tool).
+says what it would: a `diff`), `given` (each use is given, with `Msg::Used`, `Given { commands,
+skills }`: the commands its caller may use but its own plugin's, by their full names, and every
+skill there is), and `hidden` (for plugins only: no agent has it as a tool; `command::<C>()`
+sets it, `tool::<C>()` doesn't).
 
 Tau's own plugins are written in Rust, built in, and trusted, and run as any other does
 (`plugins/native`): they're apps of the SDK's, which can do long work on threads of their own,
@@ -279,12 +291,13 @@ heard through tasks (`blocking`, `channel`: the agents' threads say what they he
 tools, so). Only a wasm plugin can be installed.
 
 - `files`: `read` (by lines; `whole`, or `bytes` in base64; a picture, seen), `write` (`append`,
-  folders made), `edit` (exact replacements), `list`. `~/` is the user's home.
+  folders made), `edit` (exact replacements), `list` (hidden). `~/` is the user's home; what
+  isn't there is `not_found`.
 - `shell`: `bash` (a command, or one left `background` as a job: the caller's `Busy` while its
-  jobs run), `jobs` (`list`, `output`,
-  `kill`, `wait`, `watch`: the jobs as they change), `complete` (hidden: what finishes a line).
+  jobs run), `jobs` (`list`, `output`, `kill`, `wait`), `watch` (hidden, streamed: the jobs as
+  they change, `Vec<JobShown>`), `complete` (hidden: what finishes a line).
 - `web`: `fetch` (a page, as text).
-- `typst`: `check` (what Typst finds wrong in a source) and `complete`.
+- `typst`: `check` (what Typst finds wrong in a source) and `complete` (`Offered`), both hidden.
 - `agent`: `setup` (`given`: the commands its caller may use are its tools), `run` (done when
   the turn is: its tools are used within it, as the caller, with `tasks::uses_within`, and
   stopped with it), `cancel`, `steer`, `withdraw`,
@@ -322,9 +335,13 @@ reopen it), `provides` and `uses` (its commands, and those it uses: see Commands
 - **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool. An agent's setup can name skills it always follows (`skills`): their text is put in its
   instructions instead (the reader's models follow Cards' `flashcards`, how cards are written).
 
-Any instance may ask for a session of a plugin with `Cmd::Start { plugin, props }`: the manager
-opens it beside the one shown. Of a plugin with one session, while it has it, that one is given
-the props instead (told as `Props`), where it is: a command hands its session what was asked so.
+Any instance may ask for a session of a plugin with `Cmd::Start { plugin, props, show }`
+(`tau_sdk::start(&props, show)`): the manager opens it beside the one shown, and with `show`,
+goes to it. A plugin's props are typed (`calls::Props`: `editor::Opened`, `reader::Opened`,
+`chat::Opened`), read with `Props::read`. Their `at` is where in it: one opened with the same
+props but for `at` is the same session, gone there (told the props as `Props`). Of a plugin with
+one session, while it has it, that one is given the props instead, where it is: a command hands
+its session what was asked so.
 
 ## The manager
 
