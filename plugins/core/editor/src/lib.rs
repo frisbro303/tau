@@ -475,12 +475,10 @@ impl Editor {
         let typst = buffer.path.ends_with(".typ");
         let written = match self.previewing && typst {
             true => {
-                let half = |s: &mut tau_protocol::Style| {
-                    (s.width, s.min_width, s.min_height) = (Some(Length::Percent(50.)), Some(Length::Rem(0.)), Some(Length::Rem(0.)))
-                };
+                let half = |s: &mut tau_protocol::Style| (s.min_width, s.min_height) = (Some(Length::Rem(0.)), Some(Length::Rem(0.)));
                 let root = buffer.path.rsplit_once('/').map(|(folder, _)| if folder.is_empty() { "/".to_string() } else { folder.to_string() });
                 let shown = Node::Preview { field: buffer.field(), root };
-                let pane = div().id(format!("preview:{}", buffer.key)).pad(24, 24).fill(Color::Surface).child(shown).style(|s| {
+                let pane = div().id(format!("preview:{}", buffer.key)).grow().pad(24, 24).fill(Color::Surface).child(shown).style(|s| {
                     half(s);
                     s.overflow_y = Some(Overflow::Scroll);
                 });
