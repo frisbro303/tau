@@ -2,14 +2,15 @@ mod ask;
 mod deck;
 mod fsrs;
 mod pages;
+mod skill;
 mod stats;
 mod train;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tau_protocol::{
-    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Tool, View, div,
-    size, text,
+    Agent, AgentId, Cmd, Color, Command, Entry, Flags, Heard, Justify, Key, Length, Manifest, Msg, Node, Overflow, Position, Setup, Sides, Skill, Tool, View,
+    div, size, text,
 };
 use tau_sdk::App;
 use tau_sdk::typst::escaped;
@@ -100,15 +101,11 @@ impl App for Cards {
         };
         let add = Tool {
             name: "add".into(),
-            description: "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, \
-                          and added if they accept it. Cards are for what's worth knowing by heart: definitions, statements \
-                          (theorems, lemmas, formulas), named results, what a notation means; and, where a picture is what's to remember, \
-                          \"Sketch …\"/\"Visualize …\" with a figure as the back (CeTZ: `#import \"@preview/cetz:0.4.2\": canvas, draw`, drawn in \
-                          `tau-theme.foreground`/`accent`, never black, as the card is dark). Front and back are Typst markup: a question that asks one thing and one thing only, and its short answer: a single item to recall. \
-                          Never two questions joined by \"and\", never a question whose answer is a list (\"What are the conditions/properties/steps of …?\"): \
-                          that's a card per item, each front singling its item out (\"Besides X, what must … ?\"); a statement with many hypotheses \
-                          gives them on the front and asks what follows. More to ask is more cards. Give its `source` if it comes from a PDF."
-                .into(),
+            description: format!(
+                "Propose a flashcard for the user's deck, reviewed in tau's Cards (spaced repetition): it's shown to them, and added \
+                 if they accept it. Write it as the `{}` skill says (read it first). Give its `source` if it comes from a PDF.",
+                skill::NAME
+            ),
             input: json!({
                 "type": "object",
                 "properties": {
@@ -125,7 +122,8 @@ impl App for Cards {
             }),
             asks: true,
         };
-        Manifest { commands: vec![review], tools: vec![add], ..tau_sdk::manifest("cards") }
+        let rules = Skill { name: skill::NAME.into(), description: skill::DESCRIPTION.into(), text: skill::RULES.into() };
+        Manifest { commands: vec![review], tools: vec![add], skills: vec![rules], ..tau_sdk::manifest("cards") }
     }
 
     fn init(flags: Flags) -> (Self, Vec<Cmd>) {
@@ -192,7 +190,7 @@ impl App for Cards {
     fn view(&self) -> View {
         let due = self.wall().map_or(0, |now| self.deck().due(now, self.offset(), self.settings.new_per_day));
         let title = if due > 0 { format!("Cards · {due} due") } else { "Cards".into() };
-        let setup = Setup { instructions: ask::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false };
+        let setup = Setup { instructions: ask::INSTRUCTIONS.into(), tools: Some(vec![]), ..Setup::default() };
         let agents = self.asking.iter().map(|asking| Agent { id: asking.agent, setup: setup.clone() }).collect();
         View { title, listed: false, ui: Some(self.layout()), agents, ..View::default() }
     }
@@ -609,6 +607,15 @@ tau_sdk::app!(Cards);
 
 #[cfg(test)]
 mod tests {
+    use tau_sdk::App;
+
+    #[test]
+    fn it_gives_the_rules_cards_are_written_by_as_a_skill_its_tool_points_to() {
+        let manifest = super::Cards::manifest();
+        assert!(manifest.skills.iter().any(|skill| skill.name == "flashcards" && skill.text.contains("One card, one thing to recall")));
+        assert!(manifest.tools[0].description.contains("`flashcards` skill"));
+    }
+
     #[test]
     fn a_peek_cropped_by_a_negative_margin_is_mended_to_a_clip() {
         let old = "#set page(width: 560pt, height: 132.4pt, margin: (top: -426.5pt, rest: 0pt), fill: white)\n#image(\"/a.pdf\", page: 4, width: 100%)\n#place(top + left, dx: 1pt, dy: 2pt, rect())\n";

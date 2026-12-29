@@ -168,8 +168,9 @@ impl App for Reader {
         let title = self.path.as_deref().map_or("Reader", |path| path.rsplit('/').next().unwrap_or(path)).to_string();
         let growing = self.open.and_then(|k| self.threads.get(k)).filter(|thread| self.working.contains(&thread.agent)).map(|thread| thread.page);
         let blocks = (0..self.pages.len()).map(|ix| Shown { id: block(ix), growing: growing == Some(ix), node: Some(self.page(ix)) }).collect();
-        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), approve: false };
-        let card = Setup { instructions: thread::CARD.into(), tools: Some(vec![]), approve: false };
+        let rules = vec![thread::FLASHCARDS.to_string()];
+        let setup = Setup { instructions: thread::INSTRUCTIONS.into(), tools: Some(vec![]), skills: rules.clone(), ..Setup::default() };
+        let card = Setup { instructions: thread::CARD.into(), tools: Some(vec![]), skills: rules, ..Setup::default() };
         let agents = self
             .threads
             .iter()

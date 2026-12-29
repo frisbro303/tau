@@ -215,7 +215,8 @@ reopen it), `tools` and `skills`.
   tau's own plugins' tools may `Write` and `Append` files too, as their sessions may, and `Read`
   them: what it reads is told it (`Msg::Read`), up to four times, till it answers. It may ask
   for a session too (`Cmd::Start`), of itself, say, to show what was called for.
-- **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool.
+- **Skills** are instructions for a kind of task: listed for every agent, read with the `skill` tool. An agent's setup can name skills it always follows (`skills`): their text is put in its
+  instructions instead (the reader's models follow Cards' `flashcards`, how cards are written).
 
 Any instance may ask for a session of a plugin with `Cmd::Start { plugin, props }`: the manager
 opens it beside the one shown. Of a plugin with one session, while it has it, that one is given

@@ -39,19 +39,29 @@ fn project(folder: Option<std::path::PathBuf>) -> (Option<std::path::PathBuf>, S
     (Some(root), here)
 }
 
+/// The fonts, read and parsed once for every document there is: their data is shared, so a
+/// document's copy of them is only handles.
+fn loaded() -> &'static (Vec<Font>, LazyHash<FontBook>) {
+    static FONTS: std::sync::OnceLock<(Vec<Font>, LazyHash<FontBook>)> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let system = SYSTEM_FONTS.iter().filter_map(|path| std::fs::read(path).ok());
+        let fonts: Vec<Font> = typst_assets::fonts().map(|data| data.to_vec()).chain(system).flat_map(|data| Font::iter(Bytes::new(data))).collect();
+        let book = LazyHash::new(FontBook::from_fonts(&fonts));
+        (fonts, book)
+    })
+}
+
 fn id(path: &str) -> FileId {
     FileId::new(RootedPath::new(VirtualRoot::Project, VirtualPath::new(path).expect("a path")))
 }
 
 impl Doc {
     pub fn new() -> Self {
-        let system = SYSTEM_FONTS.iter().filter_map(|path| std::fs::read(path).ok());
-        let fonts: Vec<Font> = typst_assets::fonts().map(|data| data.to_vec()).chain(system).flat_map(|data| Font::iter(Bytes::new(data))).collect();
-        let book = FontBook::from_fonts(&fonts);
+        let (fonts, book) = loaded();
         Doc {
             library: LazyHash::new(Library::default()),
-            book: LazyHash::new(book),
-            fonts,
+            book: book.clone(),
+            fonts: fonts.clone(),
             main: Source::new(id("/main.typ"), String::new()),
             theme: (id("/pi.tmTheme"), Bytes::new(Vec::new())),
             root: None,

@@ -162,6 +162,10 @@ pub struct Setup {
     pub instructions: String,
     pub tools: Option<Vec<String>>,
     pub approve: bool,
+    /// Skills (a plugin's, by name) it follows always: their text is put in its instructions,
+    /// so it needn't read them.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 /// What an instance may do beyond itself: given it by its owner, who has it too. The manager

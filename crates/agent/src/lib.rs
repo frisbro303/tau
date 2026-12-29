@@ -325,7 +325,8 @@ impl Agent {
             }
             emit(event);
         };
-        let instructions = format!("{}{}", self.setup.instructions, extensions::skills_listed(self.setup.tools.as_deref()));
+        let followed: String = self.setup.skills.iter().filter_map(|name| extensions::skill(name)).map(|text| format!("\n\n{}", text.trim())).collect();
+        let instructions = format!("{}{followed}{}", self.setup.instructions, extensions::skills_listed(self.setup.tools.as_deref()));
         let turn = Turn {
             system: system(&instructions, &self.cwd),
             cwd: self.cwd.clone(),
