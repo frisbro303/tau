@@ -66,8 +66,6 @@ fn hooks() -> Hooks {
     *HOOKS.get_or_init(|| Hooks { picture: |pixels| Arc::new(pixels) })
 }
 
-pub const WORD: &str = "tau-word:";
-
 /// The reply's text size, in points (shown a point to a pixel).
 const SIZE: f32 = tau_protocol::size::BODY as f32;
 

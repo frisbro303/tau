@@ -28,11 +28,6 @@ use tau_protocol::{Cmd, Command, Error, ErrorKind, Flags, Manifest, Msg, View};
 use tau_sdk::tasks::{answer_blocking, answer_call_blocking};
 use tau_sdk::{App, command};
 
-/// The link round a line of a file's code: `tau-code:<line>:<path>`.
-pub const ANCHOR: &str = "tau-code:";
-/// The link round code with no file: `tau-word:<lang>`.
-pub const WORD: &str = "tau-word:";
-
 pub struct Lsp {
     servers: servers::Servers,
     problems: Arc<Problems>,
@@ -266,10 +261,10 @@ fn peek(
     near: &[PathBuf],
     editing: &HashSet<PathBuf>,
 ) -> Result<Option<servers::Hovered>, String> {
-    if let Some(lang) = url.strip_prefix(WORD) {
+    if let Some(lang) = url.strip_prefix(lsp::WORD) {
         return servers.hover_symbol(word, Some(lang), near);
     }
-    let Some((line, path)) = url.strip_prefix(ANCHOR).and_then(|rest| rest.split_once(':')) else { return Ok(None) };
+    let Some((line, path)) = url.strip_prefix(lsp::CODE).and_then(|rest| rest.split_once(':')) else { return Ok(None) };
     let line = line.parse().map_err(|_| "no line in the link")?;
     let path = languages::resolve(Path::new(path));
     servers.hover(&path, line, column, word, editing.contains(&path))

@@ -2,6 +2,7 @@
 //! whole, in the theme's colors (`tau-theme.dim` and so on).
 
 pub use tau_sdk::typst::plain;
+use tau_protocol::calls::lsp::CODE;
 use tau_sdk::typst::string;
 
 /// `text` as code: in `lang`'s colors, or all in `color`.
@@ -29,7 +30,6 @@ pub fn headed(name: &str, body: &str) -> String {
     format!("#grid(columns: (auto, 1fr), column-gutter: 8pt, text(fill: tau-theme.foreground, weight: \"bold\", raw({})), [{body}])", string(name))
 }
 
-const ANCHOR: &str = "tau-code:";
 
 /// What links each line of code to its line in file `path` (the app asks the file's language
 /// server what a word in it is), or nothing, with no file.
@@ -37,7 +37,7 @@ fn anchored(path: Option<&str>) -> String {
     match path {
         Some(path) => format!(
             "#let file = {}\n\
-             #let at(n, line) = if n == none {{ line }} else {{ link(\"{ANCHOR}\" + str(n) + \":\" + file, line) }}\n\
+             #let at(n, line) = if n == none {{ line }} else {{ link(\"{CODE}\" + str(n) + \":\" + file, line) }}\n\
              #show link: set text(fill: tau-theme.foreground)\n",
             string(path),
         ),

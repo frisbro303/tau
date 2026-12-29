@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use super::Call;
 
+/// The link round a line of a file's code: `tau-code:<line>:<path>`.
+pub const CODE: &str = "tau-code:";
+/// The link round code with no file: `tau-word:<lang>`, the language as its fence says.
+pub const WORD: &str = "tau-word:";
+
 /// A file as it is in the caller's editor, to its language server, as of its `version`:
 /// its whole `text`, or the `changes` made to it since `base`, the version last sent. If
 /// what it has of the file isn't as of `base`, it fails as `OutOfStep`: the whole text's to
@@ -147,8 +152,8 @@ pub struct Hovered {
     pub settled: bool,
 }
 
-/// What `word` in a link round code is (`tau-code:<line>:<path>`, or `tau-word:<lang>` for
-/// code with no file, looked for in the projects of the files `near`): Typst.
+/// What `word` in a link round code is ([`CODE`], or [`WORD`] for code with no file, looked
+/// for in the projects of the files `near`: none, if none's given): Typst.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Peek {
     pub url: String,

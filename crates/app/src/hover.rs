@@ -7,14 +7,13 @@
 use std::time::Duration;
 
 use gpui::{AnyElement, App, Bounds, Pixels, Window, anchored, deferred, div, point, prelude::*, px};
+use tau_protocol::calls::lsp::{CODE, WORD};
 use tau_protocol::{Msg, Peek};
 
 use crate::theme::Theme;
 
-pub const ANCHOR: &str = "tau-code:";
 /// After this in a `tau-press:` link, what's shown as the mouse rests on it: Typst.
 pub const PEEK: char = '\u{1f}';
-pub const WORD: &str = tau_typeset::WORD;
 const REST: Duration = Duration::from_millis(350);
 const WIDTH: f32 = 560.;
 const TALLEST: f32 = 420.;
@@ -59,7 +58,7 @@ impl State {
 
 /// Whether a link's round code: a line of a file, or code in a language.
 pub fn anchor(url: &str) -> bool {
-    url.starts_with(WORD) || url.strip_prefix(ANCHOR).and_then(|rest| rest.split_once(':')).is_some_and(|(line, _)| line.parse::<usize>().is_ok())
+    url.starts_with(WORD) || url.strip_prefix(CODE).and_then(|rest| rest.split_once(':')).is_some_and(|(line, _)| line.parse::<usize>().is_ok())
 }
 
 /// The mouse is over block `id`, on `target` (at `word`, in the window), or on nothing there:

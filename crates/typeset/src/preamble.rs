@@ -1,4 +1,6 @@
-use super::{Look, MONO_SIZE, SIZE, WORD};
+use tau_protocol::calls::lsp::WORD;
+
+use super::{Look, MONO_SIZE, SIZE};
 
 /// Below a page's last baseline, in points: room for descenders, which Typst's height
 /// leaves out (it ends at the baseline). Enough for a first-level heading's.
